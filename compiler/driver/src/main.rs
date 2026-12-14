@@ -1913,6 +1913,69 @@ fn apply_pkg_syntax_fixes(
     Ok(syntax_changed)
 }
 
+fn collect_safe_fixes_for_checked(
+    display_name: &str,
+    source: &str,
+    source_files: Option<Vec<proto_mir::MirSourceFile>>,
+    checked: &proto_sema::CheckResult,
+) -> Vec<proto_syntax::Fix> {
+    let mut raw_fixes: Vec<proto_syntax::Fix> = checked
+        .errors
+        .iter()
+        .chain(checked.hints.iter())
+        .filter_map(|e| e.fix.clone().filter(|f| f.safe))
+        .collect();
+    if checked.errors.is_empty() {
+        let mut mir = proto_mir::lower(display_name, source, &checked.module);
+        if let Some(files) = source_files {
+            mir.source_files = files;
+        }
+        proto_lower::insert_drops(&mut mir);
+        let check_errors = proto_check::check_module(source, &mut mir);
+        if !check_errors.is_empty() {
+            for err in report::check_errors_to_syntax_errors(source, &mir, &check_errors) {
+                if let Some(f) = err.fix.filter(|f| f.safe) {
+                    raw_fixes.push(f);
+                }
+            }
+        }
+    }
+    raw_fixes
+}
+
+fn group_pkg_fixes_by_file(
+    raw_fixes: Vec<proto_syntax::Fix>,
+    source_map: &proto_syntax::SourceMap,
+    root_entry_start: usize,
+    user_file_count: usize,
+) -> std::collections::BTreeMap<usize, Vec<(proto_syntax::Span, String, String)>> {
+    let mut by_file: std::collections::BTreeMap<usize, Vec<(proto_syntax::Span, String, String)>> =
+        std::collections::BTreeMap::new();
+    for f in raw_fixes {
+        let Some(sp) = f.span() else {
+            continue;
+        };
+        let Some(idx) = source_map
+            .entries()
+            .iter()
+            .position(|e| sp.start >= e.start && sp.end <= e.end)
+        else {
+            continue;
+        };
+        if idx < root_entry_start || idx >= user_file_count {
+            continue;
+        }
+        let entry = &source_map.entries()[idx];
+        let local_span = proto_syntax::Span::new(sp.start - entry.start, sp.end - entry.start);
+        let desc = f.description.unwrap_or_else(|| "applied fix".to_string());
+        by_file
+            .entry(idx - root_entry_start)
+            .or_default()
+            .push((local_span, f.code, desc));
+    }
+    by_file
+}
+
 fn fix_package_dir(dir: &Path) -> bool {
     let pk_paths = match collect_pkg_src_pk_paths(dir) {
         Ok(p) => p,
@@ -1951,36 +2014,18 @@ fn fix_package_dir(dir: &Path) -> bool {
         );
         let root_file_count = target.packages.last().map_or(0, |p| p.files.len());
         let root_entry_start = target.user_file_count.saturating_sub(root_file_count);
-        let mut by_file: std::collections::BTreeMap<
-            usize,
-            Vec<(proto_syntax::Span, String, String)>,
-        > = std::collections::BTreeMap::new();
-        for err in checked.errors.into_iter().chain(checked.hints) {
-            let Some(f) = err.fix.filter(|f| f.safe) else {
-                continue;
-            };
-            let Some(sp) = f.span() else {
-                continue;
-            };
-            let entry_idx = target
-                .source_map
-                .entries()
-                .iter()
-                .position(|e| sp.start >= e.start && sp.end <= e.end);
-            let Some(idx) = entry_idx else {
-                continue;
-            };
-            if idx < root_entry_start || idx >= target.user_file_count {
-                continue;
-            }
-            let entry = &target.source_map.entries()[idx];
-            let local_span = proto_syntax::Span::new(sp.start - entry.start, sp.end - entry.start);
-            let desc = f.description.unwrap_or_else(|| "applied fix".to_string());
-            by_file
-                .entry(idx - root_entry_start)
-                .or_default()
-                .push((local_span, f.code, desc));
-        }
+        let raw_fixes = collect_safe_fixes_for_checked(
+            &target.display_name,
+            target.source_map.combined(),
+            Some(mir_source_files(&target.source_map)),
+            &checked,
+        );
+        let by_file = group_pkg_fixes_by_file(
+            raw_fixes,
+            &target.source_map,
+            root_entry_start,
+            target.user_file_count,
+        );
         if by_file.is_empty() {
             break;
         }
@@ -2029,12 +2074,10 @@ fn fix_single_file(path: &Path) -> bool {
     let mut applied_lines: Vec<(u32, String)> = Vec::new();
     for _pass in 0..4 {
         let checked = proto_sema::check(&current);
-        let mut fixes: Vec<(proto_syntax::Span, String, String)> = checked
-            .errors
+        let raw_fixes = collect_safe_fixes_for_checked(&label, &current, None, &checked);
+        let mut fixes: Vec<(proto_syntax::Span, String, String)> = raw_fixes
             .into_iter()
-            .chain(checked.hints)
-            .filter_map(|e| {
-                let f = e.fix.filter(|f| f.safe)?;
+            .filter_map(|f| {
                 let sp = f.span()?;
                 let desc = f.description.unwrap_or_else(|| "applied fix".to_string());
                 Some((sp, f.code, desc))

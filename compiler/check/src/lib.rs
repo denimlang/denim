@@ -39,6 +39,9 @@ pub enum CheckFix {
     ViewInOwnedSlotParam,
     BorrowIntoTypeParam,
     BorrowIndexElem,
+    StringReadNeedsOwn {
+        read_span: Span,
+    },
     InnerLocalBorrow {
         fn_id: FnId,
         src_id: MirLocalId,

@@ -3,7 +3,7 @@
 use proto_mir::MirType;
 use proto_sema::{IntKind, StructId};
 
-use crate::c_ast::{CCmpOp, CExpr, CFn, CStmt, CType, CWrapOp};
+use crate::c_ast::{CCmpOp, CExpr, CFn, CInit, CStmt, CType, CWrapOp};
 
 use super::types::OptionLayout;
 use super::{Emitter, field_access, field_access_ptr};
@@ -219,6 +219,42 @@ impl Emitter<'_> {
                 body.push(CStmt::Label(cont_label));
             }
         }
+    }
+
+    pub(super) fn ensure_str_view_helper(&mut self) -> String {
+        let fn_name = "proto_rt_str_view".to_string();
+        if !self.declared_rt_helpers.insert(fn_name.clone()) {
+            return fn_name;
+        }
+        self.ensure_str_type();
+        self.needs_stddef_h = true;
+        let str_ty = CType::Named("proto_rt_str".to_string());
+        let s_expr = CExpr::Ident("s".to_string());
+        let ret_expr = CExpr::CompoundLit {
+            ty: str_ty.clone(),
+            init: Box::new(CInit::StructFields(vec![
+                (
+                    "data".to_string(),
+                    CInit::Expr(field_access(s_expr.clone(), "data")),
+                ),
+                ("len".to_string(), CInit::Expr(field_access(s_expr, "len"))),
+                (
+                    "alloc".to_string(),
+                    CInit::Expr(CExpr::Ident("NULL".to_string())),
+                ),
+            ])),
+        };
+        self.push_rt_helper(CFn {
+            is_static: true,
+            is_inline: true,
+            name: fn_name.clone(),
+            params: vec![("s".to_string(), str_ty.clone())],
+            ret: str_ty,
+            locals: Vec::new(),
+            unused_params: Vec::new(),
+            body: vec![CStmt::Return(Some(ret_expr))],
+        });
+        fn_name
     }
 
     pub(super) fn ensure_str_data_helper(&mut self) -> String {

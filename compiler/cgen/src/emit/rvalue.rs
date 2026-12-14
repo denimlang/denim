@@ -51,17 +51,11 @@ impl Emitter<'_> {
                 }
             }
             Rvalue::IntFits { operand, from, to } => {
-                self.helpers.insert(RuntimeHelper::ConvertFits {
-                    from: *from,
-                    to: *to,
-                });
-                CExpr::Call {
-                    callee: format!("proto_rt_int_fits_{}_{}", from.name(), to.name()),
-                    args: vec![self.emit_operand(f, operand)],
-                }
+                self.emit_int_fits_rvalue(f, operand, *from, *to)
             }
             Rvalue::ArrayToView { .. }
             | Rvalue::ListToView { .. }
+            | Rvalue::ReadString(_)
             | Rvalue::ListZero { .. }
             | Rvalue::ListLit { .. }
             | Rvalue::TryListLit { .. }
@@ -120,6 +114,20 @@ impl Emitter<'_> {
             } => CExpr::AddrOf(Box::new(
                 self.emit_payload_field(f, place, kind, *field_idx),
             )),
+        }
+    }
+
+    fn emit_int_fits_rvalue(
+        &mut self,
+        f: &MirFn,
+        operand: &Operand,
+        from: IntKind,
+        to: IntKind,
+    ) -> CExpr {
+        self.helpers.insert(RuntimeHelper::ConvertFits { from, to });
+        CExpr::Call {
+            callee: format!("proto_rt_int_fits_{}_{}", from.name(), to.name()),
+            args: vec![self.emit_operand(f, operand)],
         }
     }
 
@@ -355,6 +363,14 @@ impl Emitter<'_> {
             }
             Rvalue::ListToView { place, elem_ty } => {
                 self.emit_list_to_view_rvalue(f, place, elem_ty, dest_ty)
+            }
+            Rvalue::ReadString(place) => {
+                let helper = self.ensure_str_view_helper();
+                let p_expr = self.emit_place(f, place);
+                CExpr::Call {
+                    callee: helper,
+                    args: vec![p_expr],
+                }
             }
             Rvalue::ListZero { .. } => {
                 let list_ty = self.lower_type(dest_ty);

@@ -1026,8 +1026,13 @@ impl<'a> Checker<'a> {
                 &self.enum_defs,
                 &self.distinct_defs,
             );
-            if !is_copy && arg.mode != ParamMode::Own && is_named_place_for_own(&elem_expr) {
-                let borrowed = self.expr_is_borrowed_place(&elem_expr, ctx);
+            let is_str_index = matches!(elem_expr.kind, HirExprKind::Index { .. })
+                && *self.peel_distinct(&elem_expr.ty) == Type::String;
+            if !is_copy
+                && arg.mode != ParamMode::Own
+                && (is_named_place_for_own(&elem_expr) || is_str_index)
+            {
+                let borrowed = is_str_index || self.expr_is_borrowed_place(&elem_expr, ctx);
                 let mut err = SemaError::new(
                     if borrowed {
                         format!("`{name}` moves `{arg_text}`, which is borrowed")
@@ -1043,11 +1048,23 @@ impl<'a> Checker<'a> {
                 };
                 err = if arg_text.contains('\n') {
                     err.with_hint(format!("write `{repl}`"))
+                } else if !borrowed && *self.peel_distinct(&elem_expr.ty) == Type::String {
+                    err.with_safe_fix(arg.span, repl, "marked string move `own`")
                 } else {
                     err.with_code_fix(arg.span, repl)
                 };
                 self.errors.push(err);
             }
+            let elem_expr = if arg.mode == ParamMode::Own {
+                let ty = elem_expr.ty.clone();
+                HirExpr {
+                    kind: HirExprKind::Own(Box::new(elem_expr)),
+                    ty,
+                    span: arg.span,
+                }
+            } else {
+                elem_expr
+            };
             hir_elems.push(elem_expr);
         }
         if had_error {
@@ -1180,6 +1197,7 @@ impl<'a> Checker<'a> {
         {
             self.report_distinct_conv_move_error(target_name, arg, &hir_arg, ctx);
         }
+        let hir_arg = wrap_own_if(hir_arg, arg.mode == ParamMode::Own, arg.span);
         HirExpr {
             kind: HirExprKind::DistinctCast(Box::new(hir_arg)),
             ty: target_ty,
@@ -1773,6 +1791,8 @@ impl<'a> Checker<'a> {
         let raw = self.check_expr(&arg.value, Some(&param.ty), ctx);
         ctx.needs_own_on_unwrap = prev_own;
         // Named non-copy variables passed to `own` params require call-site `own`.
+        let is_str_index = matches!(raw.kind, HirExprKind::Index { .. })
+            && *self.peel_distinct(&raw.ty) == Type::String;
         if param.mode == ParamMode::Own
             && !raw.ty.is_error()
             && !is_copy_type(
@@ -1781,10 +1801,10 @@ impl<'a> Checker<'a> {
                 &self.enum_defs,
                 &self.distinct_defs,
             )
-            && is_named_place_for_own(&raw)
+            && (is_named_place_for_own(&raw) || is_str_index)
             && arg.mode != ParamMode::Own
         {
-            let borrowed = self.expr_is_borrowed_place(&raw, ctx);
+            let borrowed = is_str_index || self.expr_is_borrowed_place(&raw, ctx);
             let mut err = SemaError::new(
                 if borrowed {
                     format!(
@@ -1807,6 +1827,8 @@ impl<'a> Checker<'a> {
             };
             err = if arg_text.contains('\n') {
                 err.with_hint(format!("write `{repl}`"))
+            } else if !borrowed && *self.peel_distinct(&raw.ty) == Type::String {
+                err.with_safe_fix(arg.span, repl, "marked string move `own`")
             } else {
                 err.with_code_fix(arg.span, repl)
             };
@@ -2059,21 +2081,38 @@ impl Checker<'_> {
     pub(super) fn expr_is_borrowed_place(&self, expr: &HirExpr, ctx: &FnContext) -> bool {
         match &expr.kind {
             HirExprKind::SelfRef => ctx.receiver.is_some_and(|r| r.mode != ParamMode::Own),
-            HirExprKind::Local(lid) => match ctx.local_origins.get(lid.0) {
-                Some(super::context::LocalOrigin::Param) => ctx
-                    .locals
-                    .get(lid.0)
-                    .is_some_and(|l| l.mode != ParamMode::Own),
-                Some(super::context::LocalOrigin::ForMut | super::context::LocalOrigin::Other) => {
-                    true
+            HirExprKind::Local(lid) => {
+                if ctx.string_read_locals.contains(lid) {
+                    return true;
                 }
-                _ => false,
-            },
+                match ctx.local_origins.get(lid.0) {
+                    Some(super::context::LocalOrigin::Param) => ctx
+                        .locals
+                        .get(lid.0)
+                        .is_some_and(|l| l.mode != ParamMode::Own),
+                    Some(
+                        super::context::LocalOrigin::ForMut | super::context::LocalOrigin::Other,
+                    ) => true,
+                    _ => false,
+                }
+            }
             HirExprKind::Field { object, .. } | HirExprKind::Index { object, .. } => {
                 self.expr_is_borrowed_place(object, ctx)
             }
             _ => false,
         }
+    }
+}
+
+fn wrap_own_if(expr: HirExpr, is_own: bool, span: Span) -> HirExpr {
+    if !is_own {
+        return expr;
+    }
+    let ty = expr.ty.clone();
+    HirExpr {
+        kind: HirExprKind::Own(Box::new(expr)),
+        ty,
+        span,
     }
 }
 
@@ -2115,5 +2154,6 @@ fn needs_parens_when_unwrapped(kind: &ExprKind) -> bool {
             | ExprKind::Closure(_)
             | ExprKind::Ref(_)
             | ExprKind::Weak(_)
+            | ExprKind::Own(_)
     )
 }

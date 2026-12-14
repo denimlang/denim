@@ -686,6 +686,7 @@ impl<'a> Checker<'a> {
             | HirExprKind::Ref(operand)
             | HirExprKind::RefTryNew(operand)
             | HirExprKind::Weak(operand)
+            | HirExprKind::Own(operand)
             | HirExprKind::RefDeref(operand)
             | HirExprKind::AtomicNew(operand)
             | HirExprKind::LockNew(operand)

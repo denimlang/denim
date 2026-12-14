@@ -602,7 +602,7 @@ fn refusal_hints_and_with_issues() {
     let move_elem = check_err_in(
         &dir,
         "move_elem.pk",
-        "fn main() {\n    ds := list(\"a{1}\")\n    d := ds[0]\n    _ := d\n}\n",
+        "fn main() {\n    ds := list(list(1))\n    d := ds[0]\n    _ := d\n}\n",
     );
     assert!(
         move_elem.contains("fix │ with d := ds[0] { ... }"),

@@ -355,7 +355,8 @@ fn specialize_rvalue(rv: &mut Rvalue, dest_k: Option<IntKind>, mapping: &[(TypeP
         Rvalue::Len { place, .. }
         | Rvalue::ReadTag(place)
         | Rvalue::ReadPayload { place, .. }
-        | Rvalue::AddrOfPayload { place, .. } => subst_place(place, mapping),
+        | Rvalue::AddrOfPayload { place, .. }
+        | Rvalue::ReadString(place) => subst_place(place, mapping),
         Rvalue::ArrayToView { place, elem_ty, .. }
         | Rvalue::ListToView { place, elem_ty }
         | Rvalue::ListPop { place, elem_ty }

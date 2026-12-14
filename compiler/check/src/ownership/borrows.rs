@@ -7,7 +7,7 @@ use proto_mir::{
 
 use crate::views::{
     FlowInfo, FnEscapeSummary, Origin, OriginSource, collect_mut_loan_roots, owns_nothing,
-    place_may_own, root_local_of_place, type_always_owns_storage,
+    place_may_own, place_traverses_view, root_local_of_place, type_always_owns_storage,
 };
 use crate::{CheckError, push_unique};
 
@@ -672,6 +672,28 @@ fn collect_string_view_borrows(
     }
 }
 
+fn collect_read_string_borrows(
+    mir: &MirModule,
+    func: &MirFn,
+    place: &Place,
+    flow_info: Option<&FlowInfo>,
+    borrows: &HashMap<MirLocalId, Vec<Place>>,
+    out: &mut Vec<Place>,
+) {
+    collect_string_view_borrows(mir, func, place, flow_info, borrows, out);
+    let mut_direct = !place_traverses_view(func, place)
+        && match place.base {
+            PlaceBase::Local(id) | PlaceBase::Deref(id) => {
+                let loc = &func.locals[id.0];
+                loc.is_mut || loc.mode == ParamMode::Mut
+            }
+            PlaceBase::Global(_) => true,
+        };
+    if mut_direct {
+        push_unique_place(out, place.clone());
+    }
+}
+
 fn collect_use_place_borrows(
     mir: &MirModule,
     p: &Place,
@@ -708,10 +730,13 @@ fn rvalue_borrowed_places(
             place,
             container: IndexContainer::String,
             ..
+        } => {
+            collect_string_view_borrows(mir, func, place, flow_info, borrows, &mut out);
         }
-        | Rvalue::ListToView { place, .. }
-            if place.ty == MirType::String =>
-        {
+        Rvalue::ReadString(place) => {
+            collect_read_string_borrows(mir, func, place, flow_info, borrows, &mut out);
+        }
+        Rvalue::ListToView { place, .. } if place.ty == MirType::String => {
             collect_string_view_borrows(mir, func, place, flow_info, borrows, &mut out);
         }
         Rvalue::Slice {

@@ -1,0 +1,142 @@
+// Command-line argument cursor over `[]string`.
+//
+// `of(argv)` skips `argv[0]`. `next()` yields `Arg.Flag(name)` or `Arg.Word(text)`
+// as views of `argv` without allocating; `--` ends flag parsing and a lone `-` is a word.
+// `value()` returns the `=` part of the last flag if present, or takes the next argument
+// as-is even if it looks like a flag (`--os --copy` gives `"--copy"`), as getopt does.
+// An `=` value left untaken is reported as `Err(Error.Unexpected(text))` on the next `next()`.
+
+use std.fmt
+
+pub enum Arg {
+    Flag(name: string)
+    Word(text: string)
+}
+
+pub enum Error {
+    Missing(flag: string)
+    Unexpected(text: string)
+}
+
+impl Error {
+    pub fn format(self, mut w: fmt.Writer) {
+        switch self {
+            case Error.Missing(flag):
+                if flag.len == 0 {
+                    w.write("missing value")
+                } else {
+                    w.write("missing value for ")
+                    w.write(flag)
+                }
+            case Error.Unexpected(text):
+                w.write("unexpected value: ")
+                w.write(text)
+        }
+    }
+}
+
+pub struct Args {
+    items: []string
+    i: int >= 0
+    pending: Option[string]
+    pending_item: string
+    last_flag: string
+    literal: bool
+    assert(i <= items.len)
+}
+
+pub fn of(argv: []string) -> Args {
+    if argv.len > 0 {
+        return Args{
+            items: argv,
+            i: 1,
+            pending: None,
+            pending_item: "",
+            last_flag: "",
+            literal: false,
+        }
+    }
+    return Args{
+        items: argv,
+        i: 0,
+        pending: None,
+        pending_item: "",
+        last_flag: "",
+        literal: false,
+    }
+}
+
+impl Args {
+    pub fn next(mut self) -> Result[Option[Arg], Error] {
+        if self.pending != None {
+            self.pending = None
+            return Err(Error.Unexpected(self.pending_item))
+        }
+        if !self.literal && self.i < self.items.len && self.items[self.i] == "--" {
+            self.literal = true
+            self.i += 1
+        }
+        if self.i >= self.items.len {
+            self.last_flag = ""
+            return None
+        }
+        idx := self.i
+        self.i = idx + 1
+        item := self.items[idx]
+        if self.literal {
+            self.last_flag = ""
+            return Arg.Word(item)
+        }
+        if item.len > 1 && item.starts_with("-") {
+            if pair := item.split_once("=") {
+                self.last_flag = pair.before
+                self.pending = pair.after
+                self.pending_item = item
+                return Arg.Flag(pair.before)
+            }
+            self.last_flag = item
+            return Arg.Flag(item)
+        }
+        self.last_flag = ""
+        return Arg.Word(item)
+    }
+
+    pub fn value(mut self) -> Result[string, Error] {
+        // Read the string out before clearing self.pending so the switch borrow ends first.
+        mut has_pending := false
+        mut out := ""
+        switch self.pending {
+            case Some(val):
+                has_pending = true
+                out = val
+            case None:
+        }
+        if has_pending {
+            self.pending = None
+            return out
+        }
+        if self.i < self.items.len {
+            idx := self.i
+            self.i = idx + 1
+            return self.items[idx]
+        }
+        return Err(Error.Missing(self.last_flag))
+    }
+
+    pub fn word(mut self) -> Option[string] {
+        self.last_flag = ""
+        if self.i >= self.items.len {
+            return None
+        }
+        idx := self.i
+        self.i = idx + 1
+        return self.items[idx]
+    }
+
+    pub fn rest(mut self) -> []string {
+        self.last_flag = ""
+        start := self.i
+        self.i = self.items.len
+        return self.items[start..self.items.len]
+    }
+}

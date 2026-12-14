@@ -225,7 +225,8 @@ impl<'a> Checker<'a> {
                 | ExprKind::Unary { expr: inner, .. }
                 | ExprKind::Try(inner)
                 | ExprKind::Ref(inner)
-                | ExprKind::Weak(inner) => stack.push(inner),
+                | ExprKind::Weak(inner)
+                | ExprKind::Own(inner) => stack.push(inner),
                 ExprKind::Closure(_) => {}
                 ExprKind::Binary { lhs, rhs, .. } => {
                     stack.push(rhs);

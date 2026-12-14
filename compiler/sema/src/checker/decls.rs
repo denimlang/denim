@@ -937,7 +937,8 @@ fn collect_rule_field_names(expr: &Expr, out: &mut HashSet<String>) {
             | ExprKind::Unary { expr: inner, .. }
             | ExprKind::Try(inner)
             | ExprKind::Ref(inner)
-            | ExprKind::Weak(inner) => stack.push(inner),
+            | ExprKind::Weak(inner)
+            | ExprKind::Own(inner) => stack.push(inner),
             ExprKind::Binary { lhs, rhs, .. } => {
                 stack.push(rhs);
                 stack.push(lhs);

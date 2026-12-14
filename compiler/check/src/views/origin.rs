@@ -34,6 +34,7 @@ pub(super) enum ScopeCause {
         span: Span,
         is_closure: bool,
         copy: BorrowCopy,
+        read_string_span: Option<Span>,
     },
     Arena {
         holder: MirLocalId,
@@ -131,7 +132,7 @@ pub(super) enum FnTarget {
 }
 
 pub(crate) struct FlowInfo {
-    pub(super) origins: HashMap<MirLocalId, Origin>,
+    pub(crate) origins: HashMap<MirLocalId, Origin>,
     pub(super) loan_roots: HashMap<MirLocalId, MirLocalId>,
     pub(super) owned_slot_locals: HashSet<MirLocalId>,
     pub(super) fn_targets: HashMap<MirLocalId, Vec<FnTarget>>,
@@ -1108,6 +1109,7 @@ fn mark_borrow_copy(mut orig: Origin, copy: BorrowCopy) -> Origin {
             span,
             is_closure,
             copy,
+            read_string_span: None,
         });
     }
     orig
@@ -1233,6 +1235,7 @@ pub(super) fn rvalue_origin(
         Rvalue::ArrayToView { place, .. } | Rvalue::ListToView { place, .. } => {
             place_borrow_origin(mir, func, place, info)
         }
+        Rvalue::ReadString(place) => read_string_origin(mir, func, place, stmt_span, info),
         Rvalue::Slice {
             place,
             container: IndexContainer::View,
@@ -1307,6 +1310,46 @@ pub(super) fn rvalue_origin(
         | Rvalue::AtomicLoad { .. }
         | Rvalue::AtomicAdd { .. } => Origin::empty(),
     }
+}
+
+fn read_string_origin(
+    mir: &MirModule,
+    func: &MirFn,
+    place: &Place,
+    stmt_span: Span,
+    info: &FlowInfo,
+) -> Origin {
+    let mut orig = place_borrow_origin(mir, func, place, info);
+    let can_mark_own = !place_traverses_view(func, place)
+        && place
+            .projections
+            .iter()
+            .all(|p| matches!(p, Projection::Field { .. }))
+        && matches!(place.base, PlaceBase::Local(id) if {
+            let loc = &func.locals[id.0];
+            !loc.is_temp
+                && !loc.is_borrowed
+                && !(loc.is_param && loc.mode != ParamMode::Own)
+        });
+    if can_mark_own
+        && stmt_span.end > stmt_span.start
+        && let Some(ScopeCause::Borrow {
+            local,
+            span,
+            is_closure: false,
+            copy: BorrowCopy::None,
+            read_string_span: None,
+        }) = orig.cause
+    {
+        orig.cause = Some(ScopeCause::Borrow {
+            local,
+            span,
+            is_closure: false,
+            copy: BorrowCopy::None,
+            read_string_span: Some(stmt_span),
+        });
+    }
+    orig
 }
 
 fn struct_lit_origin(
@@ -1559,6 +1602,7 @@ fn closure_origin(
                     span: func.locals[id.0].decl_span,
                     is_closure: true,
                     copy: BorrowCopy::None,
+                    read_string_span: None,
                 }),
                 is_view: true,
                 may_own: false,
@@ -1576,6 +1620,7 @@ fn closure_origin(
             span: c.span,
             is_closure: true,
             copy: BorrowCopy::None,
+            read_string_span: None,
         });
     }
     orig
@@ -1732,7 +1777,7 @@ fn type_always_owns_storage_inner(
     }
 }
 
-fn place_traverses_view(func: &MirFn, place: &Place) -> bool {
+pub(crate) fn place_traverses_view(func: &MirFn, place: &Place) -> bool {
     let base_is_view = match place.base {
         PlaceBase::Local(id) | PlaceBase::Deref(id) => {
             matches!(strip_ptr(&func.locals[id.0].ty), MirType::View { .. })
@@ -1841,6 +1886,7 @@ pub(super) fn place_borrow_origin(
                     span: func.locals[root_id.0].decl_span,
                     is_closure: false,
                     copy: BorrowCopy::None,
+                    read_string_span: None,
                 }),
                 is_view: true,
                 may_own: false,

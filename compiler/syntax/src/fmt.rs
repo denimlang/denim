@@ -250,6 +250,7 @@ fn collect_expr_edits(source: &str, expr: &Expr, edits: &mut Vec<Edit>) {
         | ExprKind::Try(inner)
         | ExprKind::Ref(inner)
         | ExprKind::Weak(inner)
+        | ExprKind::Own(inner)
         | ExprKind::Field { object: inner, .. } => {
             collect_expr_edits(source, inner, edits);
         }

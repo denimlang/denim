@@ -1,0 +1,116 @@
+// expect: parsed=h:true|copy:true|os1:macos|os2:linux|dash:-|w1:--x|w2:pos1|rest:r1,r2
+// expect: errs=missing value for --os|unexpected value: --copy=yes
+use std.args
+use std.mem
+
+fn run_parse(argv: []string) -> Result[string, args.Error] {
+    mut a := args.of(argv)
+    mut saw_h := false
+    mut saw_copy := false
+    mut os1 := ""
+    mut os2 := ""
+    mut saw_dash := ""
+    mut w1 := ""
+    mut w2 := ""
+    mut r1 := ""
+    mut r2 := ""
+    for arg := a.next()? {
+        switch arg {
+            case args.Arg.Flag(name):
+                switch name {
+                    case "-h":
+                        saw_h = true
+                    case "--copy":
+                        saw_copy = true
+                    case "--os":
+                        if os1.len == 0 {
+                            os1 = a.value()?
+                        } else {
+                            os2 = a.value()?
+                        }
+                    default:
+                        return Err(args.Error.Unexpected(name))
+                }
+            case args.Arg.Word(text):
+                if saw_dash.len == 0 {
+                    saw_dash = text
+                } else if w1.len == 0 {
+                    w1 = text
+                    w2 = a.word() or ""
+                    tail := a.rest()
+                    if tail.len >= 2 {
+                        r1 = tail[0]
+                        r2 = tail[1]
+                    }
+                }
+        }
+    }
+    return "parsed=h:{saw_h}|copy:{saw_copy}|os1:{os1}|os2:{os2}|dash:{saw_dash}|w1:{w1}|w2:{w2}|rest:{r1},{r2}"
+}
+
+fn check_errors(argv_missing: []string, argv_unexp: []string) -> string {
+    mut m_msg := ""
+    mut a1 := args.of(argv_missing)
+    switch a1.next() {
+        case Ok(Some(args.Arg.Flag(_))):
+            switch a1.value() {
+                case Ok(_):
+                case Err(e):
+                    m_msg = "{e}"
+            }
+        default:
+    }
+
+    mut u_msg := ""
+    mut a2 := args.of(argv_unexp)
+    switch a2.next() {
+        case Ok(Some(args.Arg.Flag(_))):
+            switch a2.next() {
+                case Ok(_):
+                case Err(e):
+                    u_msg = "{e}"
+            }
+        default:
+    }
+    return "errs={m_msg}|{u_msg}"
+}
+
+fn main() {
+    mut argv := [..]string{}
+    p0 := "prog-{0}"
+    p1 := "-h"
+    p2 := "--copy"
+    p3 := "--os"
+    p4 := "macos"
+    p5 := "--os=linux"
+    p6 := "-"
+    p7 := "--"
+    p8 := "--x"
+    p9 := "pos1"
+    p10 := "r1"
+    p11 := "r2"
+    argv.push(own p0)
+    argv.push(own p1)
+    argv.push(own p2)
+    argv.push(own p3)
+    argv.push(own p4)
+    argv.push(own p5)
+    argv.push(own p6)
+    argv.push(own p7)
+    argv.push(own p8)
+    argv.push(own p9)
+    argv.push(own p10)
+    argv.push(own p11)
+
+    with Alloc = mem.none {
+        mut check_no_alloc := args.of(argv)
+        _ := check_no_alloc.next()
+    }
+
+    line1 := run_parse(argv) or "err"
+    print(line1)
+
+    miss_argv := list("prog", "--os")
+    unexp_argv := list("prog", "--copy=yes")
+    print(check_errors(miss_argv, unexp_argv))
+}

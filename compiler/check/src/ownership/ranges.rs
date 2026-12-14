@@ -242,7 +242,7 @@ fn rvalue_slice_origins(
                 },
             );
         }
-        Rvalue::ListToView { place, .. } => {
+        Rvalue::ListToView { place, .. } | Rvalue::ReadString(place) => {
             push_unique_origin(
                 &mut out,
                 SliceOrigin {

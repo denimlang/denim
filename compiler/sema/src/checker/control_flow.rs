@@ -607,6 +607,7 @@ fn analyze_expr_self_rec_tail(expr: &HirExpr, target: SelfTarget<'_>) -> PathOut
         | HirExprKind::RefTryNew(inner)
         | HirExprKind::RefDeref(inner)
         | HirExprKind::Weak(inner)
+        | HirExprKind::Own(inner)
         | HirExprKind::AtomicNew(inner)
         | HirExprKind::LockNew(inner) => analyze_expr_self_rec(inner, target),
         HirExprKind::RefSame { lhs, rhs } => {

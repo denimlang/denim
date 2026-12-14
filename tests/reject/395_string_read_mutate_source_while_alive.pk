@@ -1,0 +1,8 @@
+// error-line: 6
+// error-contains: cannot mutate `s` while it is borrowed by `r`
+fn main() {
+    mut s := "hello-{1}"
+    r := s
+    s = "world-{2}"
+    print(r)
+}

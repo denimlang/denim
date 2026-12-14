@@ -1,0 +1,8 @@
+// error-line: 6
+// error-contains: own s
+fn main() {
+    s := "hello-{1}"
+    mut out := [..]string{}
+    out.push(s)
+    print("{out.len}")
+}

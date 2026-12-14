@@ -1,7 +1,7 @@
 //! Enum constructors, prelude `Some`/`Ok`/`Err`, `panic`, `?`, and `or` expressions.
 
 use proto_syntax::Span;
-use proto_syntax::ast::{Block, CallArg, Expr, Ident, OrFallback};
+use proto_syntax::ast::{Block, CallArg, Expr, Ident, OrFallback, ParamMode};
 
 use crate::diagnostic::SemaError;
 use crate::hir::{HirExpr, HirExprKind, HirOrFallback, HirStringPart, HirTryKind, is_copy_type};
@@ -85,7 +85,15 @@ impl<'a> Checker<'a> {
                 );
             }
             let raw = self.check_expr(&arg.value, Some(&field.ty), ctx);
-            let coerced = self.coerce_or_error(raw, &field.ty);
+            let mut coerced = self.coerce_or_error(raw, &field.ty);
+            if arg.mode == ParamMode::Own {
+                let ty = coerced.ty.clone();
+                coerced = HirExpr {
+                    kind: HirExprKind::Own(Box::new(coerced)),
+                    ty,
+                    span: arg.span,
+                };
+            }
             hir_args.push(coerced);
         }
 
@@ -153,6 +161,15 @@ impl<'a> Checker<'a> {
             self.maybe_hint_redundant_wrapper("Some", exp, &arg.value, &val, span, needs_own);
         }
         let inner_ty = val.ty.clone();
+        let val = if arg.mode == ParamMode::Own {
+            HirExpr {
+                kind: HirExprKind::Own(Box::new(val)),
+                ty: inner_ty.clone(),
+                span: arg.span,
+            }
+        } else {
+            val
+        };
         HirExpr {
             kind: HirExprKind::OptionSome(Box::new(val)),
             ty: Type::Option(Box::new(inner_ty)),
@@ -231,6 +248,16 @@ impl<'a> Checker<'a> {
         {
             self.maybe_hint_redundant_wrapper("Ok", exp, &arg.value, &val, span, needs_own);
         }
+        let val = if arg.mode == ParamMode::Own {
+            let ty = val.ty.clone();
+            HirExpr {
+                kind: HirExprKind::Own(Box::new(val)),
+                ty,
+                span: arg.span,
+            }
+        } else {
+            val
+        };
         HirExpr {
             kind: HirExprKind::ResultOk(Some(Box::new(val))),
             ty: Type::Result {
@@ -321,6 +348,15 @@ impl<'a> Checker<'a> {
                 return hir_error(span);
             }
             let member_ty = raw.ty.clone();
+            let raw = if arg.mode == ParamMode::Own {
+                HirExpr {
+                    kind: HirExprKind::Own(Box::new(raw)),
+                    ty: member_ty.clone(),
+                    span: arg.span,
+                }
+            } else {
+                raw
+            };
             let v_idx = self.add_error_set_member(errset_eid, member_ty, arg.span);
             let wrapped = HirExpr {
                 kind: HirExprKind::EnumVariant {
@@ -341,7 +377,15 @@ impl<'a> Checker<'a> {
             };
         }
         let raw = self.check_expr(&arg.value, Some(err), ctx);
-        let val = self.coerce_or_error(raw, err);
+        let mut val = self.coerce_or_error(raw, err);
+        if arg.mode == ParamMode::Own {
+            let ty = val.ty.clone();
+            val = HirExpr {
+                kind: HirExprKind::Own(Box::new(val)),
+                ty,
+                span: arg.span,
+            };
+        }
         HirExpr {
             kind: HirExprKind::ResultErr(Box::new(val)),
             ty: Type::Result {

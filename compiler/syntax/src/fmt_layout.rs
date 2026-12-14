@@ -553,6 +553,7 @@ fn collect_expr_braces(source: &str, expr: &Expr, info: &mut BraceInfo) {
         | ExprKind::Try(inner)
         | ExprKind::Ref(inner)
         | ExprKind::Weak(inner)
+        | ExprKind::Own(inner)
         | ExprKind::Field { object: inner, .. } => collect_expr_braces(source, inner, info),
         ExprKind::Closure(cl) => match &cl.body {
             ClosureBody::Expr(e) => collect_expr_braces(source, e, info),

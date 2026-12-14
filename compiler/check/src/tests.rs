@@ -1774,17 +1774,17 @@ fn summaries_carry_views_through_own_params_and_owned_slot_handles() {
         ),
         (
             "set_name_on_make_mut_handle",
-            "fn __str_view(s: string) -> string { return s.clone() }\nstruct User { name: string }\nfn set_name(mut u: User, own name: string) { u.name = name }\nfn main() {\n    text := \"hello\"\n    mut r := ref User{ name: \"init\" }\n    v := __str_view(text)\n    with mut h := r.make_mut() {\n        set_name(mut h, own v)\n    }\n}\n",
+            "fn __str_view(s: string) -> string { return s.clone() }\nstruct User { name: string }\nfn set_name(mut u: User, own name: string) { u.name = own name }\nfn main() {\n    text := \"hello\"\n    mut r := ref User{ name: \"init\" }\n    v := __str_view(text)\n    with mut h := r.make_mut() {\n        set_name(mut h, own v)\n    }\n}\n",
             "cannot store a view in a `ref`, `Lock`, or other owned slot",
         ),
         (
             "set_name_local_locks_source",
-            "fn __str_view(s: string) -> string { return s.clone() }\nstruct User { name: string }\nfn set_name(mut u: User, own name: string) { u.name = name }\nfn main() {\n    mut text := \"hello\"\n    mut u := User{ name: \"init\" }\n    v := __str_view(text)\n    set_name(mut u, own v)\n    text = \"other\"\n    print(u.name)\n}\n",
+            "fn __str_view(s: string) -> string { return s.clone() }\nstruct User { name: string }\nfn set_name(mut u: User, own name: string) { u.name = own name }\nfn main() {\n    mut text := \"hello\"\n    mut u := User{ name: \"init\" }\n    v := __str_view(text)\n    set_name(mut u, own v)\n    text = \"other\"\n    print(u.name)\n}\n",
             "cannot mutate `text` while it is borrowed by `u`",
         ),
         (
             "set_name_local_pairwise_alias",
-            "fn __str_view(s: string) -> string { return s.clone() }\nstruct User { name: string }\nfn set_name(mut u: User, own name: string) { u.name = name }\nfn clash(mut s: string, u: User) {\n    s = \"x\"\n    print(u.name)\n}\nfn main() {\n    mut text := \"hello\"\n    mut u := User{ name: \"init\" }\n    v := __str_view(text)\n    set_name(mut u, own v)\n    clash(mut text, u)\n}\n",
+            "fn __str_view(s: string) -> string { return s.clone() }\nstruct User { name: string }\nfn set_name(mut u: User, own name: string) { u.name = own name }\nfn clash(mut s: string, u: User) {\n    s = \"x\"\n    print(u.name)\n}\nfn main() {\n    mut text := \"hello\"\n    mut u := User{ name: \"init\" }\n    v := __str_view(text)\n    set_name(mut u, own v)\n    clash(mut text, u)\n}\n",
             "cannot both read and mutate `text` in the same call",
         ),
         (
@@ -1824,7 +1824,7 @@ fn summaries_carry_views_through_own_params_and_owned_slot_handles() {
     let ok_cases = [
         (
             "set_name_local_and_mutate_after_last_use",
-            "fn __str_view(s: string) -> string { return s.clone() }\nstruct User { name: string }\nfn set_name(mut u: User, own name: string) { u.name = name }\nfn main() {\n    mut text := \"hello\"\n    mut u := User{ name: \"init\" }\n    v := __str_view(text)\n    set_name(mut u, own v)\n    print(u.name)\n    text = \"other\"\n    print(text)\n}\n",
+            "fn __str_view(s: string) -> string { return s.clone() }\nstruct User { name: string }\nfn set_name(mut u: User, own name: string) { u.name = own name }\nfn main() {\n    mut text := \"hello\"\n    mut u := User{ name: \"init\" }\n    v := __str_view(text)\n    set_name(mut u, own v)\n    print(u.name)\n    text = \"other\"\n    print(text)\n}\n",
         ),
         (
             "list_push_and_lit_view_mutate_after_last_use",

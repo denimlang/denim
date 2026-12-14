@@ -5,7 +5,7 @@ struct Boxed {
 }
 
 fn set_name(mut b: Boxed, own s: string) {
-    b.name = s
+    b.name = own s
 }
 
 fn main() {

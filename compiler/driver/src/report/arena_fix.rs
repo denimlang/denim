@@ -79,6 +79,25 @@ fn check_error_to_syntax_error(
                 );
             }
         }
+        CheckFix::StringReadNeedsOwn { read_span } => {
+            if read_span.start < read_span.end
+                && read_span.end <= source.len()
+                && !source[read_span.start..read_span.end].contains('\n')
+            {
+                let expr_text = source[read_span.start..read_span.end].trim();
+                diag.fix = Some(Fix {
+                    target: FixTarget::SameLine(read_span),
+                    code: format!("own {expr_text}"),
+                    safe: true,
+                    description: Some("marked string move `own`".to_string()),
+                });
+                diag.hint = Some(format!(
+                    "or call `{expr_text}.clone()` to keep using `{expr_text}`"
+                ));
+            } else {
+                diag.hint = Some("mark it `own` to move it, or call `.clone()`".to_string());
+            }
+        }
         CheckFix::InnerLocalBorrow {
             fn_id,
             src_id,
@@ -173,7 +192,8 @@ fn build_arena_fix(source: &str, span: Span, kind: CheckFix) -> Option<(Span, St
         | CheckFix::BorrowIntoTypeParam
         | CheckFix::BorrowIndexElem
         | CheckFix::InnerLocalBorrow { .. }
-        | CheckFix::CopyViewEscape { .. } => None,
+        | CheckFix::CopyViewEscape { .. }
+        | CheckFix::StringReadNeedsOwn { .. } => None,
     }
 }
 
@@ -789,7 +809,11 @@ fn return_clone_fix(source: &str, span: Span) -> Option<(Span, String)> {
 fn clone_fix(source: &str, span: Span) -> Option<(Span, String)> {
     let raw = source.get(span.start..span.end)?;
     let t = raw.trim();
-    if t.is_empty() || raw.contains(['\n', '\r']) || t.contains('=') || t.starts_with("own ") {
+    if t.is_empty() || raw.contains(['\n', '\r']) || t.contains('=') {
+        return None;
+    }
+    let t = t.strip_prefix("own ").map(str::trim_start).unwrap_or(t);
+    if t.is_empty() {
         return None;
     }
     if let Some(base) = t.strip_suffix(".clone()") {

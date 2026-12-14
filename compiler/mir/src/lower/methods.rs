@@ -25,7 +25,7 @@ impl FnBuilder<'_, '_> {
             HirMethod::ListPush => {
                 let place = self.lower_place(receiver, hir_fn);
                 let elem_ty = list_elem_ty(&place.ty);
-                let val = self.lower_expr_move(&args[0].value, hir_fn);
+                let val = self.lower_expr_move_explicit(&args[0].value, hir_fn);
                 if !self.terminated
                     && let Some(erule) = self.expr_elem_rule(receiver, hir_fn)
                 {
@@ -178,7 +178,7 @@ impl FnBuilder<'_, '_> {
     ) {
         let place = self.lower_place(receiver, hir_fn);
         let inner_ty = lock_inner_ty(&place.ty);
-        let value = self.lower_expr_move(&args[0].value, hir_fn);
+        let value = self.lower_expr_move_explicit(&args[0].value, hir_fn);
         if !self.terminated
             && let MirType::Struct(sid) = inner_ty
             && self.hir_mod.structs.get(sid.0).is_some_and(|s| s.has_rules)
@@ -270,7 +270,7 @@ impl FnBuilder<'_, '_> {
                 let place = self.lower_place(receiver, hir_fn);
                 let elem_ty = list_elem_ty(&place.ty);
                 let err_enum = result_err_enum(&dest.ty);
-                let value = self.lower_expr_move(&args[0].value, hir_fn);
+                let value = self.lower_expr_move_explicit(&args[0].value, hir_fn);
                 if !self.terminated
                     && let Some(erule) = self.expr_elem_rule(receiver, hir_fn)
                 {
@@ -467,7 +467,7 @@ impl FnBuilder<'_, '_> {
             HirMethod::LockReplace => {
                 let place = self.lower_place(receiver, hir_fn);
                 let inner_ty = lock_inner_ty(&place.ty);
-                let value = self.lower_expr_move(&args[0].value, hir_fn);
+                let value = self.lower_expr_move_explicit(&args[0].value, hir_fn);
                 if !self.terminated
                     && let MirType::Struct(sid) = inner_ty
                     && self.hir_mod.structs.get(sid.0).is_some_and(|s| s.has_rules)
@@ -592,7 +592,7 @@ impl FnBuilder<'_, '_> {
         if self.terminated {
             return;
         }
-        let val = self.lower_expr_move(&args[1].value, hir_fn);
+        let val = self.lower_expr_move_explicit(&args[1].value, hir_fn);
         if self.terminated {
             return;
         }

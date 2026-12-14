@@ -20,7 +20,7 @@ use origin::{
 };
 pub(crate) use origin::{
     FlowInfo, Origin, OriginSource, collect_mut_loan_roots, owns_nothing, place_may_own,
-    root_local_of_place, type_always_owns_storage, type_holds_view_below_top,
+    place_traverses_view, root_local_of_place, type_always_owns_storage, type_holds_view_below_top,
 };
 pub(crate) use summary::{FnEscapeSummary, infer_escape_summaries};
 
@@ -624,7 +624,17 @@ fn report_scope_escape(
             span: _,
             is_closure,
             copy,
-        }) => report_borrow_escape(ctx, site, src_id, is_closure, copy, span, line),
+            read_string_span,
+        }) => report_borrow_escape(
+            ctx,
+            site,
+            src_id,
+            is_closure,
+            copy,
+            read_string_span,
+            span,
+            line,
+        ),
         None => push_unique(
             ctx.errors,
             ctx.reported,
@@ -637,12 +647,14 @@ fn report_scope_escape(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn report_borrow_escape(
     ctx: &mut ViewCheckCtx<'_>,
     site: EscapeSite<'_>,
     src_id: MirLocalId,
     is_closure: bool,
     copy: BorrowCopy,
+    read_string_span: Option<Span>,
     span: Span,
     line: u32,
 ) {
@@ -655,6 +667,31 @@ fn report_borrow_escape(
         format!("local `{}`", src.name)
     };
     let is_fn = is_closure || is_fn_type(site.ty());
+
+    if copy == BorrowCopy::None
+        && !is_fn
+        && let Some(read_span) = read_string_span
+    {
+        let mut err = CheckError::new(
+            format!(
+                "cannot outlive {src_desc}: reading `{}` borrows it instead of moving it",
+                src.name
+            ),
+            span,
+        )
+        .with_check_fix(CheckFix::StringReadNeedsOwn { read_span });
+        if !src.is_temp && src.decl_span.end > src.decl_span.start {
+            err = err.with_secondary(src.decl_span, format!("`{}` declared here", src.name));
+        }
+        push_unique(
+            ctx.errors,
+            ctx.reported,
+            line,
+            format!("string_read_needs_own_{}_{}", src_id.0, read_span.start),
+            err,
+        );
+        return;
+    }
 
     if copy != BorrowCopy::None && !is_fn {
         let inner_site_ty = strip_ptr(site.ty());

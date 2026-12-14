@@ -186,7 +186,7 @@ fn main() -> Result[void, _] {
             with Alloc = arena {
                 msg := \"config has {n} bytes\"
                 print(msg)
-                last = msg
+                last = own msg
             }
         }
     }
@@ -206,8 +206,8 @@ fn main() -> Result[void, _] {
     let stderr = String::from_utf8_lossy(&out.stderr);
     let expected = "\n\
 src/main.pk:23:24: value cannot leave the arena block
-   23 │ last = msg
-      │        ─── allocated in the arena on line 21; arena block starts on line 20
+   23 │ last = own msg
+      │        ─────── allocated in the arena on line 21; arena block starts on line 20
   fix │ last = msg.clone_in(mem.heap)
 
 app: 1 error

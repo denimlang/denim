@@ -5,6 +5,7 @@ use proto_mir::{
     MirType, Operand, ParamMode, Place, PlaceBase, Projection, Rvalue, Span,
 };
 
+use crate::views::FlowInfo;
 use crate::{CheckError, push_unique};
 
 use super::borrows::{
@@ -28,6 +29,7 @@ use super::{
 pub(super) struct VerifyCtx<'a> {
     pub mir: &'a MirModule,
     pub func: &'a MirFn,
+    pub flow_info: Option<&'a FlowInfo>,
     pub closure_mut_captures: &'a HashMap<MirLocalId, Vec<Place>>,
     pub place_borrows: &'a HashMap<MirLocalId, Vec<Place>>,
     pub mut_borrowed_places: &'a HashMap<MirLocalId, Vec<Place>>,
@@ -36,6 +38,7 @@ pub(super) struct VerifyCtx<'a> {
     pub state: &'a mut FlowState,
     pub moved_in_stmt: HashSet<MovePath>,
     pub stmt_is_call: bool,
+    pub allow_view_string_move: bool,
     pub reported: &'a mut HashSet<(u32, String)>,
     pub errors: &'a mut Vec<CheckError>,
     pub chk08_out: &'a mut Vec<MirStmt>,
@@ -229,7 +232,21 @@ fn verify_assign(
             || matches!(place.base, PlaceBase::Local(id) if ctx.func.locals[id.0].is_with_loan || ctx.func.locals[id.0].is_borrowed));
 
     if !is_loan_holder_init {
+        let is_temp_move = place.projections.is_empty()
+            && matches!(place.base, PlaceBase::Local(id) if ctx.func.locals[id.0].is_temp)
+            && matches!(
+                rvalue,
+                Rvalue::Use(Operand::Move(_))
+                    | Rvalue::OptionSome(Operand::Move(_))
+                    | Rvalue::ResultOk(Some(Operand::Move(_)))
+                    | Rvalue::ResultErr(Operand::Move(_))
+            );
+        let prev_allow = ctx.allow_view_string_move;
+        if is_temp_move {
+            ctx.allow_view_string_move = true;
+        }
         check_rvalue_uses(ctx, rvalue, pos, span, line);
+        ctx.allow_view_string_move = prev_allow;
     }
     check_mut_aggregate_slice_overlap(ctx, place, rvalue, span, line);
     if let Rvalue::ListPop { place: lp, .. }
@@ -526,6 +543,7 @@ fn check_rvalue_uses(ctx: &mut VerifyCtx<'_>, rv: &Rvalue, pos: Pos, span: Span,
         }
         Rvalue::ArrayToView { place, .. }
         | Rvalue::ListToView { place, .. }
+        | Rvalue::ReadString(place)
         | Rvalue::ReadTag(place)
         | Rvalue::ReadPayload {
             place,
@@ -887,11 +905,53 @@ fn check_move_local(
         );
         return;
     }
+    if !ctx.allow_view_string_move
+        && p.projections.is_empty()
+        && loc.ty == MirType::String
+        && local_is_read_string(ctx.func, id)
+        && ctx.flow_info.is_some_and(|info| {
+            info.origins
+                .get(&id)
+                .is_some_and(|orig| orig.is_view && !orig.may_own)
+        })
+    {
+        push_unique(
+            ctx.errors,
+            ctx.reported,
+            line,
+            format!("move_read_string_{}", loc.name),
+            CheckError::new(
+                format!(
+                    "cannot move read `string` `{}` (it borrows its source)",
+                    loc.name
+                ),
+                span,
+            )
+            .with_secondary(loc.decl_span, "read here")
+            .with_fix(format!("call `{}.clone()` instead", loc.name)),
+        );
+        return;
+    }
     ctx.moved_in_stmt.insert(path.clone());
     ctx.state
         .moved
         .entry(path)
         .or_insert(MoveInfo { span, line, pos });
+}
+
+fn local_is_read_string(func: &MirFn, id: MirLocalId) -> bool {
+    for bb in &func.blocks {
+        for stmt in &bb.stmts {
+            if let MirStmt::Assign { place, rvalue, .. } = stmt
+                && place.projections.is_empty()
+                && place.base == PlaceBase::Local(id)
+                && matches!(rvalue.as_ref(), Rvalue::ReadString(_))
+            {
+                return true;
+            }
+        }
+    }
+    false
 }
 
 fn check_moved_access(

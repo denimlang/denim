@@ -379,6 +379,21 @@ fn step_call_indirect(
     }
 }
 
+fn step_value_clone(
+    bank: &mut FactBank,
+    dst: Option<&PlacePath>,
+    dst_ty: &MirType,
+    src: &Place,
+    mir: &MirModule,
+) {
+    if matches!(src.ty, MirType::View { .. }) && matches!(dst_ty, MirType::List { .. }) {
+        step_copy_len(bank, dst, dst_ty, src, mir);
+    } else {
+        let op = Operand::Copy(src.clone());
+        step_use(bank, dst, dst_ty, &op, mir);
+    }
+}
+
 fn step_assign(bank: &mut FactBank, place: &Place, rvalue: &Rvalue, mir: &MirModule) {
     let dst_path = PlacePath::from_place(place);
     match rvalue {
@@ -431,16 +446,13 @@ fn step_assign(bank: &mut FactBank, place: &Place, rvalue: &Rvalue, mir: &MirMod
             step_fixed_len(bank, dst_path.as_ref(), &place.ty, *len, mir);
         }
         Rvalue::ListZero { .. } => step_fixed_len(bank, dst_path.as_ref(), &place.ty, 0, mir),
-        Rvalue::ListToView { place: src, .. } | Rvalue::ListClone { place: src, .. } => {
+        Rvalue::ListToView { place: src, .. }
+        | Rvalue::ReadString(src)
+        | Rvalue::ListClone { place: src, .. } => {
             step_copy_len(bank, dst_path.as_ref(), &place.ty, src, mir);
         }
         Rvalue::ValueClone { place: src, .. } | Rvalue::CloneIn { place: src, .. } => {
-            if matches!(src.ty, MirType::View { .. }) && matches!(place.ty, MirType::List { .. }) {
-                step_copy_len(bank, dst_path.as_ref(), &place.ty, src, mir);
-            } else {
-                let op = Operand::Copy(src.clone());
-                step_use(bank, dst_path.as_ref(), &place.ty, &op, mir);
-            }
+            step_value_clone(bank, dst_path.as_ref(), &place.ty, src, mir);
         }
         Rvalue::Slice {
             start,

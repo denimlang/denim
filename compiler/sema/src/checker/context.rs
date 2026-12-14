@@ -140,6 +140,8 @@ pub(super) struct FnContext {
     /// Mutable locals holding a view stored in a container (`for mut`, `switch` on `Result`/`enum`):
     /// the slot may be rebound, but elements behind the view stay read-only.
     pub(super) readonly_view_locals: HashSet<LocalId>,
+    /// Locals initialized from a `string` place read (`r := place` without `own`).
+    pub(super) string_read_locals: HashSet<LocalId>,
     /// True when checking the direct value of an `own` argument that did not already write `own`.
     pub(super) needs_own_on_unwrap: bool,
 }
@@ -175,6 +177,7 @@ impl FnContext {
             allowing_make_mut_span: None,
             in_scoped_alloc: false,
             readonly_view_locals: HashSet::new(),
+            string_read_locals: HashSet::new(),
             needs_own_on_unwrap: false,
         }
     }

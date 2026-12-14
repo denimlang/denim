@@ -200,6 +200,8 @@ pub enum Rvalue {
         place: Place,
         elem_ty: MirType,
     },
+    /// Non-owning read of a `string` place: copies `{ data, len }` with `alloc = NULL`.
+    ReadString(Place),
     /// Empty growable list literal `[..]T{}`.
     ListZero {
         elem_ty: MirType,
@@ -476,6 +478,7 @@ impl Rvalue {
             Self::ConstFloat { .. }
             | Self::ArrayToView { .. }
             | Self::ListToView { .. }
+            | Self::ReadString(_)
             | Self::ListZero { .. }
             | Self::ListPop { .. }
             | Self::ListClone { .. }
@@ -542,6 +545,7 @@ impl Rvalue {
             | Self::LockNew { value: op, .. } => visit_op(op, &mut f),
             Self::ArrayToView { place, .. }
             | Self::ListToView { place, .. }
+            | Self::ReadString(place)
             | Self::Slice { place, .. }
             | Self::ReadPayload { place, .. }
             | Self::AddrOfPayload { place, .. }

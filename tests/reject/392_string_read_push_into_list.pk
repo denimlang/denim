@@ -1,0 +1,10 @@
+// error-line: 8
+// error-contains: borrowed
+// error-contains: r.clone()
+fn main() {
+    s := "hello-{1}"
+    r := s
+    mut out := [..]string{}
+    out.push(r)
+    print("{out.len}")
+}

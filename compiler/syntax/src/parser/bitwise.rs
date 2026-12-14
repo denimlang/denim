@@ -21,9 +21,8 @@ impl Parser<'_> {
                 | ExprKind::Group(inner)
                 | ExprKind::Try(inner)
                 | ExprKind::Ref(inner)
-                | ExprKind::Weak(inner) => {
-                    stack.push(inner);
-                }
+                | ExprKind::Weak(inner)
+                | ExprKind::Own(inner) => stack.push(inner),
                 ExprKind::Closure(c) => {
                     if let ClosureBody::Expr(e) = &c.body {
                         stack.push(e);

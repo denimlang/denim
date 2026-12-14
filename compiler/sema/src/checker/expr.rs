@@ -110,6 +110,15 @@ impl<'a> Checker<'a> {
             } => self.check_bind_else_expr(inner, fallback, expr.span, ctx),
             ExprKind::Ref(inner) => self.check_ref_expr(inner, expr.span, expected, ctx),
             ExprKind::Weak(inner) => self.check_weak_expr(inner, expr.span, expected, ctx),
+            ExprKind::Own(inner) => {
+                let h_inner = self.check_expr(inner, expected, ctx);
+                let ty = h_inner.ty.clone();
+                HirExpr {
+                    kind: HirExprKind::Own(Box::new(h_inner)),
+                    ty,
+                    span: expr.span,
+                }
+            }
             ExprKind::Closure(closure) => self.check_closure_expr(closure, expected, ctx),
             ExprKind::PrefixBracket(pb) => self.check_prefix_bracket_expr(pb, expr.span, ctx),
         }

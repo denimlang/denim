@@ -4,27 +4,27 @@ use std.mem
 
 fn store_deep(mut dst: string, n: int) {
     s0 := "v={n}"
-    s1 := s0
-    s2 := s1
-    s3 := s2
-    s4 := s3
-    s5 := s4
-    s6 := s5
-    s7 := s6
-    s8 := s7
-    s9 := s8
-    s10 := s9
-    s11 := s10
-    s12 := s11
-    s13 := s12
-    s14 := s13
-    s15 := s14
-    s16 := s15
-    s17 := s16
-    s18 := s17
-    s19 := s18
-    s20 := s19
-    dst = s20
+    s1 := own s0
+    s2 := own s1
+    s3 := own s2
+    s4 := own s3
+    s5 := own s4
+    s6 := own s5
+    s7 := own s6
+    s8 := own s7
+    s9 := own s8
+    s10 := own s9
+    s11 := own s10
+    s12 := own s11
+    s13 := own s12
+    s14 := own s13
+    s15 := own s14
+    s16 := own s15
+    s17 := own s16
+    s18 := own s17
+    s19 := own s18
+    s20 := own s19
+    dst = own s20
 }
 
 fn main() {

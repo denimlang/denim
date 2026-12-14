@@ -2532,3 +2532,286 @@ fn main() {
         String::from_utf8_lossy(&oom_out.stderr)
     );
 }
+
+const STD_ARGS_PKG_SRC: &str = r#"
+use std.args
+use std.mem
+
+enum CheckFail {
+    Mismatch
+}
+
+fn check(cond: bool) -> Result[void, CheckFail] {
+    if !cond {
+        return Err(CheckFail.Mismatch)
+    }
+    return Ok()
+}
+
+fn test_flags_and_values() -> Result[void, CheckFail] {
+    argv := ["prog", "-h", "--copy", "--os", "macos", "--os=linux", "-", "--", "--x"]
+    with Alloc = mem.none {
+        mut a := args.of(argv[..])
+        mut saw_h := false
+        mut saw_copy := false
+        mut os1 := ""
+        mut os2 := ""
+        mut dash := ""
+        mut lit := ""
+        for arg := a.next() or { return Err(CheckFail.Mismatch) } {
+            switch arg {
+                case args.Arg.Flag(name):
+                    switch name {
+                        case "-h":
+                            saw_h = true
+                        case "--copy":
+                            saw_copy = true
+                        case "--os":
+                            v := a.value() or { return Err(CheckFail.Mismatch) }
+                            if os1.len == 0 {
+                                os1 = v
+                            } else {
+                                os2 = v
+                            }
+                        default:
+                            return Err(CheckFail.Mismatch)
+                    }
+                case args.Arg.Word(text):
+                    if dash.len == 0 {
+                        dash = text
+                    } else {
+                        lit = text
+                    }
+            }
+        }
+        check(saw_h)?
+        check(saw_copy)?
+        check(os1 == "macos")?
+        check(os2 == "linux")?
+        check(dash == "-")?
+        check(lit == "--x")?
+        return Ok()
+    }
+}
+
+fn test_missing_and_unexpected() -> Result[void, CheckFail] {
+    miss_argv := ["prog", "--os"]
+    mut a1 := args.of(miss_argv[..])
+    switch a1.next() {
+        case Ok(Some(args.Arg.Flag(name))):
+            check(name == "--os")?
+        default:
+            return Err(CheckFail.Mismatch)
+    }
+    switch a1.value() {
+        case Err(e):
+            switch e {
+                case args.Error.Missing(flag):
+                    check(flag == "--os")?
+                default:
+                    return Err(CheckFail.Mismatch)
+            }
+            check("{e}" == "missing value for --os")?
+        case Ok(_):
+            return Err(CheckFail.Mismatch)
+    }
+
+    unexp_argv := ["prog", "--copy=yes", "-h"]
+    mut a2 := args.of(unexp_argv[..])
+    switch a2.next() {
+        case Ok(Some(args.Arg.Flag(name))):
+            check(name == "--copy")?
+        default:
+            return Err(CheckFail.Mismatch)
+    }
+    switch a2.next() {
+        case Err(e):
+            switch e {
+                case args.Error.Unexpected(text):
+                    check(text == "--copy=yes")?
+                default:
+                    return Err(CheckFail.Mismatch)
+            }
+            check("{e}" == "unexpected value: --copy=yes")?
+        case Ok(_):
+            return Err(CheckFail.Mismatch)
+    }
+
+    // Untaken `=` at the end of argv still reports Unexpected on the next `next()`.
+    tail_argv := ["prog", "--copy=yes"]
+    mut a3 := args.of(tail_argv[..])
+    switch a3.next() {
+        case Ok(Some(args.Arg.Flag(name))):
+            check(name == "--copy")?
+        default:
+            return Err(CheckFail.Mismatch)
+    }
+    switch a3.next() {
+        case Err(args.Error.Unexpected(text)):
+            check(text == "--copy=yes")?
+        default:
+            return Err(CheckFail.Mismatch)
+    }
+    return Ok()
+}
+
+fn test_word_and_rest() -> Result[void, CheckFail] {
+    argv := ["prog", "--copy", "first", "second", "--third"]
+    with Alloc = mem.none {
+        mut a := args.of(argv[..])
+        switch a.next() {
+            case Ok(Some(args.Arg.Flag(name))):
+                check(name == "--copy")?
+            default:
+                return Err(CheckFail.Mismatch)
+        }
+        w := a.word() or ""
+        check(w == "first")?
+        tail := a.rest()
+        if tail.len != 2 {
+            return Err(CheckFail.Mismatch)
+        }
+        check(tail[0] == "second")?
+        check(tail[1] == "--third")?
+        check(a.word() == None)?
+        check(a.rest().len == 0)?
+        switch a.next() {
+            case Ok(None):
+            default:
+                return Err(CheckFail.Mismatch)
+        }
+        return Ok()
+    }
+}
+
+fn test_edge_cases() -> Result[void, CheckFail] {
+    // `--copy=yes` followed by `word()`: the next `next()` still reports `Unexpected("--copy=yes")`.
+    word_argv := ["prog", "--copy=yes", "foo"]
+    mut aw := args.of(word_argv[..])
+    switch aw.next() {
+        case Ok(Some(args.Arg.Flag(name))):
+            check(name == "--copy")?
+        default:
+            return Err(CheckFail.Mismatch)
+    }
+    check(aw.word() == "foo")?
+    switch aw.next() {
+        case Err(args.Error.Unexpected(text)):
+            check(text == "--copy=yes")?
+        default:
+            return Err(CheckFail.Mismatch)
+    }
+
+    // `--copy=yes` followed by `rest()`: the next `next()` still reports `Unexpected("--copy=yes")`.
+    rest_argv := ["prog", "--copy=yes", "foo", "bar"]
+    mut ar := args.of(rest_argv[..])
+    switch ar.next() {
+        case Ok(Some(args.Arg.Flag(name))):
+            check(name == "--copy")?
+        default:
+            return Err(CheckFail.Mismatch)
+    }
+    tail := ar.rest()
+    if tail.len != 2 {
+        return Err(CheckFail.Mismatch)
+    }
+    check(tail[0] == "foo")?
+    check(tail[1] == "bar")?
+    switch ar.next() {
+        case Err(args.Error.Unexpected(text)):
+            check(text == "--copy=yes")?
+        default:
+            return Err(CheckFail.Mismatch)
+    }
+
+    // `--` as the last argument: `next()` returns `None`.
+    end_dash := ["prog", "--"]
+    mut ad := args.of(end_dash[..])
+    switch ad.next() {
+        case Ok(None):
+        default:
+            return Err(CheckFail.Mismatch)
+    }
+
+    // `--os=`: `value()` returns `""`.
+    empty_val := ["prog", "--os="]
+    mut av := args.of(empty_val[..])
+    switch av.next() {
+        case Ok(Some(args.Arg.Flag(name))):
+            check(name == "--os")?
+        default:
+            return Err(CheckFail.Mismatch)
+    }
+    switch av.value() {
+        case Ok(v):
+            check(v == "")?
+        case Err(_):
+            return Err(CheckFail.Mismatch)
+    }
+
+    // Empty `argv` (no program name): `next()` returns `None`.
+    empty_argv := [..]string{}
+    mut ae := args.of(empty_argv)
+    switch ae.next() {
+        case Ok(None):
+        default:
+            return Err(CheckFail.Mismatch)
+    }
+
+    return Ok()
+}
+
+test "std.args flags, values, --, lone -, errors, word, rest, and edge cases" {
+    test_flags_and_values()?
+    test_missing_and_unexpected()?
+    test_word_and_rest()?
+    test_edge_cases()?
+}
+
+fn main() -> Result[u8, CheckFail] {
+    test_flags_and_values()?
+    test_missing_and_unexpected()?
+    test_word_and_rest()?
+    test_edge_cases()?
+    print("args-ok")
+    return Ok(u8(0))
+}
+"#;
+
+#[test]
+fn std_args_package_tests() {
+    let dir = temp_dir("std-args-pkg");
+    let pkg = dir.join("args_test");
+    fs::create_dir_all(pkg.join("src")).expect("mkdir src");
+    fs::write(
+        pkg.join("package.toml"),
+        "[package]\nname = \"args_test\"\nversion = \"0.1.0\"\n\n[checks]\nunproved = \"error\"\n",
+    )
+    .expect("write package.toml");
+    fs::write(pkg.join("src/main.pk"), STD_ARGS_PKG_SRC).expect("write src/main.pk");
+
+    let test_out = crate::common::proto_cmd()
+        .args(["test", pkg.to_str().unwrap()])
+        .output()
+        .expect("proto test");
+    assert!(
+        test_out.status.success(),
+        "proto test failed:\nstdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&test_out.stdout),
+        String::from_utf8_lossy(&test_out.stderr)
+    );
+
+    let (_, run, san_run) = build_emit_and_run_san(&pkg.join("src/main.pk"), &dir, "std_args");
+    assert!(
+        run.status.success(),
+        "run failed:\n{}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&run.stdout).trim(), "args-ok");
+    assert!(
+        san_run.status.success(),
+        "san failed:\n{}",
+        String::from_utf8_lossy(&san_run.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&san_run.stdout).trim(), "args-ok");
+}

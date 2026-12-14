@@ -797,7 +797,7 @@ impl FnBuilder<'_, '_> {
                 _ => {}
             }
         }
-        let op = opt_expr.map(|e| self.lower_expr_move(e, hir_fn));
+        let op = opt_expr.map(|e| self.lower_return_expr_move(e, hir_fn));
         if !self.terminated
             && let Some(ref ret_op) = op
             && hir_fn.return_rule.is_some()

@@ -1,0 +1,10 @@
+// error-line: 8
+// error-contains: cannot move read `string` `r`
+// error-contains: r.clone()
+fn main() {
+    s := "hello-{1}"
+    r := s
+    mut out := [..]string{}
+    out.push(own r)
+    print("{out.len}")
+}

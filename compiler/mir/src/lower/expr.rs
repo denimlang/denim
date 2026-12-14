@@ -15,7 +15,10 @@ use super::FnBuilder;
 use super::places::expr_may_mutate;
 
 impl FnBuilder<'_, '_> {
-    pub(super) fn lower_expr_move(&mut self, expr: &HirExpr, hir_fn: &HirFn) -> Operand {
+    pub(super) fn lower_expr_move_explicit(&mut self, expr: &HirExpr, hir_fn: &HirFn) -> Operand {
+        if let HirExprKind::Own(inner) = &expr.kind {
+            return self.lower_expr_move_explicit(inner, hir_fn);
+        }
         self.check_hover_probe(expr.span);
         if expr.ty.is_never() {
             let void_dest = Place::local(MirLocalId(0), MirType::Void);
@@ -40,6 +43,116 @@ impl FnBuilder<'_, '_> {
                 field: HirField::StructField(_),
                 ..
             } if !self.lower_ty(&expr.ty).is_copy(self.structs, self.enums) => {
+                let p = self.lower_place(expr, hir_fn);
+                if !self.terminated {
+                    self.emit_dirty_struct_checks_for_place(&p, expr.span, hir_fn);
+                }
+                self.operand_for_move(p)
+            }
+            _ => {
+                let dest = self.lower_expr_into_temp(expr, hir_fn);
+                self.operand_for_move(dest)
+            }
+        }
+    }
+
+    pub(super) fn is_owned_return_string_place(&self, expr: &HirExpr, hir_fn: &HirFn) -> bool {
+        if self.lower_ty(&expr.ty) != MirType::String {
+            return false;
+        }
+        let mut cur = expr;
+        let mut had_field = false;
+        loop {
+            match &cur.kind {
+                HirExprKind::Local(lid) => {
+                    let Some(&(mir_id, is_deref)) = self.hir_local_map.get(lid) else {
+                        return false;
+                    };
+                    if is_deref {
+                        return false;
+                    }
+                    let loc = &self.locals[mir_id.0];
+                    return !(loc.is_param && loc.mode != proto_sema::ParamMode::Own)
+                        && !loc.is_borrowed
+                        && !loc.is_with_loan;
+                }
+                HirExprKind::SelfRef => {
+                    return hir_fn
+                        .receiver
+                        .is_some_and(|r| r.mode == proto_sema::ParamMode::Own);
+                }
+                HirExprKind::Field {
+                    object,
+                    field: HirField::StructField(_),
+                } => {
+                    had_field = true;
+                    cur = object;
+                }
+                HirExprKind::Global(_) | HirExprKind::RefDeref(_) | HirExprKind::Index { .. } => {
+                    return false;
+                }
+                _ => return had_field,
+            }
+        }
+    }
+
+    pub(super) fn lower_return_expr_move(&mut self, expr: &HirExpr, hir_fn: &HirFn) -> Operand {
+        if self.is_owned_return_string_place(expr, hir_fn) {
+            return self.lower_expr_move_explicit(expr, hir_fn);
+        }
+        match &expr.kind {
+            HirExprKind::OptionSome(inner) if self.is_owned_return_string_place(inner, hir_fn) => {
+                let val = self.lower_expr_move_explicit(inner, hir_fn);
+                let ty = self.lower_ty(&expr.ty);
+                let tmp = self.alloc_temp(ty.clone());
+                let dest = Place::local(tmp, ty);
+                self.emit_assign(dest.clone(), Rvalue::OptionSome(val));
+                return self.operand_for_move(dest);
+            }
+            HirExprKind::ResultOk(Some(inner))
+                if self.is_owned_return_string_place(inner, hir_fn) =>
+            {
+                let val = self.lower_expr_move_explicit(inner, hir_fn);
+                let ty = self.lower_ty(&expr.ty);
+                let tmp = self.alloc_temp(ty.clone());
+                let dest = Place::local(tmp, ty);
+                self.emit_assign(dest.clone(), Rvalue::ResultOk(Some(val)));
+                return self.operand_for_move(dest);
+            }
+            _ => {}
+        }
+        self.lower_expr_move(expr, hir_fn)
+    }
+
+    pub(super) fn lower_expr_move(&mut self, expr: &HirExpr, hir_fn: &HirFn) -> Operand {
+        if let HirExprKind::Own(inner) = &expr.kind {
+            return self.lower_expr_move_explicit(inner, hir_fn);
+        }
+        self.check_hover_probe(expr.span);
+        if expr.ty.is_never() {
+            let void_dest = Place::local(MirLocalId(0), MirType::Void);
+            self.lower_expr_into(expr, void_dest, hir_fn);
+            return Operand::ConstBool(false);
+        }
+        let is_string = self.lower_ty(&expr.ty) == MirType::String;
+        match &expr.kind {
+            HirExprKind::IntLit(v) => {
+                let k = expr.ty.as_int().unwrap_or(IntKind::Int);
+                Operand::ConstInt(*v, k)
+            }
+            HirExprKind::BoolLit(b) => Operand::ConstBool(*b),
+            HirExprKind::StringLit(s) => Operand::ConstString(s.clone()),
+            HirExprKind::Const(cid) => Operand::ConstRef(*cid),
+            HirExprKind::FnRef(fid) => self.lower_fn_ref_operand(*fid),
+            HirExprKind::Local(_) | HirExprKind::SelfRef if !is_string => {
+                let p = self.lower_place(expr, hir_fn);
+                self.emit_dirty_struct_checks_for_place(&p, expr.span, hir_fn);
+                self.operand_for_move(p)
+            }
+            HirExprKind::Field {
+                field: HirField::StructField(_),
+                ..
+            } if !is_string && !self.lower_ty(&expr.ty).is_copy(self.structs, self.enums) => {
                 let p = self.lower_place(expr, hir_fn);
                 if !self.terminated {
                     self.emit_dirty_struct_checks_for_place(&p, expr.span, hir_fn);
@@ -144,7 +257,8 @@ impl FnBuilder<'_, '_> {
                     },
                 );
             }
-            HirExprKind::IntLit(_)
+            HirExprKind::Own(_)
+            | HirExprKind::IntLit(_)
             | HirExprKind::BoolLit(_)
             | HirExprKind::StringLit(_)
             | HirExprKind::Const(_)
@@ -344,6 +458,12 @@ impl FnBuilder<'_, '_> {
 
     fn lower_leaf_or_field_expr(&mut self, expr: &HirExpr, dest: Place, hir_fn: &HirFn) {
         match &expr.kind {
+            HirExprKind::Own(inner) => {
+                let op = self.lower_expr_move_explicit(inner, hir_fn);
+                if !self.terminated {
+                    self.emit_assign(dest, Rvalue::Use(op));
+                }
+            }
             HirExprKind::IntLit(v) => {
                 let k = self.lower_ty(&expr.ty).as_int().unwrap_or(IntKind::Int);
                 self.emit_assign(dest, Rvalue::Use(Operand::ConstInt(*v, k)));
@@ -372,8 +492,12 @@ impl FnBuilder<'_, '_> {
             } => {
                 let src = self.lower_place(expr, hir_fn);
                 self.emit_dirty_struct_checks_for_place(&src, expr.span, hir_fn);
-                let op = self.operand_for_move(src.clone());
-                self.emit_assign(dest.clone(), Rvalue::Use(op));
+                if src.ty == MirType::String {
+                    self.emit_assign(dest.clone(), Rvalue::ReadString(src.clone()));
+                } else {
+                    let op = self.operand_for_move(src.clone());
+                    self.emit_assign(dest.clone(), Rvalue::Use(op));
+                }
                 if let HirExprKind::Index { object, .. } = &expr.kind
                     && !self.place_touches_dirty(&src)
                     && let Some(erule) = self.expr_elem_rule(object, hir_fn)
@@ -1004,7 +1128,7 @@ impl FnBuilder<'_, '_> {
         match &expr.kind {
             HirExprKind::Ref(inner) => {
                 let inner_ty = self.lower_ty(&inner.ty);
-                let value = self.lower_expr_move(inner, hir_fn);
+                let value = self.lower_expr_move_explicit(inner, hir_fn);
                 if !self.terminated {
                     self.emit_assign(dest, Rvalue::RefNew { inner_ty, value });
                 }
@@ -1018,7 +1142,7 @@ impl FnBuilder<'_, '_> {
                     },
                     _ => proto_sema::EnumId(0),
                 };
-                let value = self.lower_expr_move(inner, hir_fn);
+                let value = self.lower_expr_move_explicit(inner, hir_fn);
                 if !self.terminated {
                     self.emit_assign(
                         dest,
@@ -1065,7 +1189,7 @@ impl FnBuilder<'_, '_> {
             }
             HirExprKind::LockNew(inner) => {
                 let inner_ty = self.lower_ty(&inner.ty);
-                let value = self.lower_expr_move(inner, hir_fn);
+                let value = self.lower_expr_move_explicit(inner, hir_fn);
                 if !self.terminated {
                     self.emit_assign(dest, Rvalue::LockNew { inner_ty, value });
                 }

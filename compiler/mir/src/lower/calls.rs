@@ -143,7 +143,7 @@ impl FnBuilder<'_, '_> {
             );
         let raw_recv = match recv_mode {
             ParamMode::Mut => Operand::AddrOf(self.lower_place(receiver, hir_fn)),
-            ParamMode::Own => self.lower_expr_move(receiver, hir_fn),
+            ParamMode::Own => self.lower_expr_move_explicit(receiver, hir_fn),
             ParamMode::Read => self.lower_expr_operand(receiver, hir_fn),
         };
         let recv_op = if !self.terminated
@@ -433,7 +433,7 @@ impl FnBuilder<'_, '_> {
                 let place = self.lower_place(receiver, hir_fn);
                 Operand::AddrOf(place)
             }
-            ParamMode::Own => self.lower_expr_move(receiver, hir_fn),
+            ParamMode::Own => self.lower_expr_move_explicit(receiver, hir_fn),
             ParamMode::Read => self.lower_expr_operand(receiver, hir_fn),
         }
     }
@@ -486,7 +486,7 @@ impl FnBuilder<'_, '_> {
                 let place = self.lower_as_addressable_place(&arg.value, hir_fn);
                 Operand::AddrOf(place)
             }
-            ParamMode::Own => self.lower_expr_move(&arg.value, hir_fn),
+            ParamMode::Own => self.lower_expr_move_explicit(&arg.value, hir_fn),
             ParamMode::Read => {
                 let raw = self.lower_expr_operand(&arg.value, hir_fn);
                 if !self.terminated && later_args.iter().any(|a| expr_may_mutate(&a.value)) {
@@ -661,7 +661,7 @@ impl FnBuilder<'_, '_> {
                     let p = self.lower_place(&arg.value, hir_fn);
                     Operand::AddrOf(p)
                 }
-                ParamMode::Own => self.lower_expr_move(&arg.value, hir_fn),
+                ParamMode::Own => self.lower_expr_move_explicit(&arg.value, hir_fn),
                 ParamMode::Read => self.lower_expr_operand(&arg.value, hir_fn),
             };
             if self.terminated {

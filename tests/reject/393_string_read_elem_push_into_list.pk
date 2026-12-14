@@ -1,0 +1,14 @@
+// error-line: 7
+// error-contains: borrowed
+// error-contains: xs[0].clone()
+fn take(xs: []string) {
+    assert(xs.len > 0)
+    mut out := [..]string{}
+    out.push(xs[0])
+    print("{out.len}")
+}
+
+fn main() {
+    xs := list("a-{1}")
+    take(xs)
+}

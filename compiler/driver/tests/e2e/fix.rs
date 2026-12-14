@@ -388,7 +388,7 @@ fn m5e_24_proto_fix_never_applies_requirements_own_moves_or_param_mut() {
         ),
         (
             "own_move.pk",
-            "fn consume(own s: string) { print(s) }\nfn main() {\n    s := \"hi\"\n    consume(s)\n}\n",
+            "fn consume(own xs: [..]int) { print(\"{xs.len}\") }\nfn main() {\n    xs := list(1)\n    consume(xs)\n}\n",
         ),
         (
             "param_mut.pk",
@@ -572,5 +572,64 @@ fn main() {
     assert!(
         bad_err.contains("`Fs` is a capability kind") && !bad_err.contains("define `fn Fs`"),
         "expected capability kind diagnostic without `define fn Fs`, got:\n{bad_err}"
+    );
+}
+
+#[test]
+fn string_read_proto_fix_adds_own_moves() {
+    let dir = common::temp_dir("string-read-fix-own");
+    let path = dir.join("str_own.pk");
+    fs::write(
+        &path,
+        "\
+struct Item {
+    name: string
+}
+
+fn make_item(n: int) -> Item {
+    s := \"item-{n}\"
+    return Item{name: s}
+}
+
+fn main() {
+    mut xs := [..]string{}
+    a := \"v-{1}\"
+    xs.push(a)
+    it := make_item(2)
+    print(\"{xs[0]}:{it.name}\")
+}
+",
+    )
+    .expect("write str_own.pk");
+
+    let fix_out = common::proto_cmd()
+        .current_dir(&dir)
+        .args(["fix", "str_own.pk"])
+        .output()
+        .expect("proto fix str_own.pk");
+    assert!(
+        fix_out.status.success(),
+        "proto fix failed:\n{}",
+        String::from_utf8_lossy(&fix_out.stderr)
+    );
+    let fixed = fs::read_to_string(&path).expect("read fixed str_own.pk");
+    assert!(
+        fixed.contains("Item{name: own s}") && fixed.contains("xs.push(own a)"),
+        "expected proto fix to add `own` to string moves:\n{fixed}"
+    );
+
+    let run_out = common::proto_cmd()
+        .current_dir(&dir)
+        .args(["run", "str_own.pk"])
+        .output()
+        .expect("proto run str_own.pk");
+    assert!(
+        run_out.status.success(),
+        "proto run failed:\n{}",
+        String::from_utf8_lossy(&run_out.stderr)
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&run_out.stdout).trim(),
+        "v-1:item-2"
     );
 }

@@ -1,0 +1,17 @@
+// error-line: 10
+// error-contains: borrowed
+use std.args
+
+fn main() {
+    mut argv := list("prog-{0}", "--os=macos")
+    mut a := args.of(argv)
+    opt := a.next() or None
+    arg := opt or args.Arg.Word("")
+    argv.push("extra-{1}")
+    switch arg {
+        case args.Arg.Flag(name):
+            print(name)
+        case args.Arg.Word(text):
+            print(text)
+    }
+}

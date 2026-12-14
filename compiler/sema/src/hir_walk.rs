@@ -75,6 +75,7 @@ pub fn walk_expr_nodes(expr: &HirExpr, visit: &mut impl FnMut(HirNode<'_>)) {
         | HirExprKind::Ref(e)
         | HirExprKind::RefTryNew(e)
         | HirExprKind::Weak(e)
+        | HirExprKind::Own(e)
         | HirExprKind::RefDeref(e)
         | HirExprKind::AtomicNew(e)
         | HirExprKind::LockNew(e)
@@ -560,6 +561,7 @@ fn walk_ast_expr(expr: &Expr, visit: &mut impl FnMut(AstNode<'_>)) {
         | ExprKind::Try(e)
         | ExprKind::Ref(e)
         | ExprKind::Weak(e)
+        | ExprKind::Own(e)
         | ExprKind::Field { object: e, .. } => walk_ast_expr(e, visit),
         ExprKind::Binary { lhs, rhs, .. }
         | ExprKind::Index {

@@ -1911,6 +1911,7 @@ impl<'a> ElemRuleChecker<'a> {
             Rvalue::Use(Operand::Copy(place) | Operand::Move(place))
             | Rvalue::ArrayToView { place, .. }
             | Rvalue::ListToView { place, .. }
+            | Rvalue::ReadString(place)
             | Rvalue::Slice { place, .. }
             | Rvalue::ListClone { place, .. }
             | Rvalue::ListTryClone { place, .. }
@@ -2047,6 +2048,7 @@ impl<'a> ElemRuleChecker<'a> {
             Rvalue::Use(operand) => self.operand_satisfies_rule(operand, pos, facts, rule),
             Rvalue::ArrayToView { place, .. }
             | Rvalue::ListToView { place, .. }
+            | Rvalue::ReadString(place)
             | Rvalue::Slice { place, .. }
             | Rvalue::ListClone { place, .. }
             | Rvalue::ListTryClone { place, .. }

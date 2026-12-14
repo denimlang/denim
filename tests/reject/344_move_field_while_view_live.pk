@@ -8,6 +8,6 @@ struct Output {
 fn main() {
     o := Output{stdout: "hello-{1}", stderr: "err-{2}"}
     v := o.stdout[0..5]
-    s := o.stdout
+    s := own o.stdout
     print("{v} {s}")
 }

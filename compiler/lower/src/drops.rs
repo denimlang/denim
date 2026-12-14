@@ -703,6 +703,7 @@ fn rvalue_mentions_local_or_indirection(rv: &Rvalue, target: MirLocalId) -> bool
         }
         Rvalue::ArrayToView { place, .. }
         | Rvalue::ListToView { place, .. }
+        | Rvalue::ReadString(place)
         | Rvalue::Len { place, .. }
         | Rvalue::ReadTag(place)
         | Rvalue::ReadPayload { place, .. }

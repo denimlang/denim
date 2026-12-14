@@ -68,11 +68,12 @@ pub enum StdPkg {
     Rand,
     Fmt,
     Math,
+    Args,
 }
 
 impl StdPkg {
     /// All built-in standard library packages in fixed order.
-    pub const ALL: [Self; 13] = [
+    pub const ALL: [Self; 14] = [
         Self::Core,
         Self::Io,
         Self::Os,
@@ -86,6 +87,7 @@ impl StdPkg {
         Self::Rand,
         Self::Fmt,
         Self::Math,
+        Self::Args,
     ];
 
     /// Looks up a built-in `std.<name>` package by its short name.
@@ -104,6 +106,7 @@ impl StdPkg {
             "rand" => Some(Self::Rand),
             "fmt" => Some(Self::Fmt),
             "math" => Some(Self::Math),
+            "args" => Some(Self::Args),
             _ => None,
         }
     }
@@ -125,6 +128,7 @@ impl StdPkg {
             Self::Rand => "rand",
             Self::Fmt => "fmt",
             Self::Math => "math",
+            Self::Args => "args",
         }
     }
 
@@ -145,6 +149,7 @@ impl StdPkg {
             Self::Rand => "std_rand",
             Self::Fmt => "std_fmt",
             Self::Math => "std_math",
+            Self::Args => "std_args",
         }
     }
 
@@ -165,6 +170,7 @@ impl StdPkg {
             Self::Rand => "std/rand/rand.pk",
             Self::Fmt => "std/fmt/fmt.pk",
             Self::Math => "std/math/math.pk",
+            Self::Args => "std/args/args.pk",
         }
     }
 
@@ -185,6 +191,7 @@ impl StdPkg {
             Self::Rand => include_str!("../../../std/rand/rand.pk"),
             Self::Fmt => include_str!("../../../std/fmt/fmt.pk"),
             Self::Math => include_str!("../../../std/math/math.pk"),
+            Self::Args => include_str!("../../../std/args/args.pk"),
         }
     }
 

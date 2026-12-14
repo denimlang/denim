@@ -7,7 +7,9 @@ use proto_syntax::ast::{
 };
 
 use crate::diagnostic::SemaError;
-use crate::hir::{HirBlock, HirExpr, HirExprKind, HirForKind, HirIfBranch, HirStmt, HirStmtKind};
+use crate::hir::{
+    HirBlock, HirExpr, HirExprKind, HirField, HirForKind, HirIfBranch, HirStmt, HirStmtKind,
+};
 use crate::types::{CapKind, Type, TypeOwner};
 
 use super::Checker;
@@ -182,6 +184,7 @@ impl<'a> Checker<'a> {
 
         let (inferred_elem_rule, elem_rule_inferred) =
             self.binding_elem_rule_from_init(&hir_val, &ty, mutable, ctx);
+        let is_str_read = self.is_string_place_read(&ty, &hir_val);
         let local = ctx.declare_with_origin(
             name.name.clone(),
             mutable,
@@ -189,6 +192,9 @@ impl<'a> Checker<'a> {
             name.span,
             LocalOrigin::LocalDecl,
         );
+        if is_str_read {
+            ctx.string_read_locals.insert(local);
+        }
         self.record_def(name.span, name.span);
         ctx.locals[local.0].elem_rule = inferred_elem_rule;
         ctx.local_elem_rule_inferred[local.0] = elem_rule_inferred;
@@ -203,6 +209,22 @@ impl<'a> Checker<'a> {
             mutable,
             value: hir_val,
         }
+    }
+
+    fn is_string_place_read(&self, ty: &Type, hir_val: &HirExpr) -> bool {
+        *self.peel_distinct(ty) == Type::String
+            && matches!(
+                hir_val.kind,
+                HirExprKind::Local(_)
+                    | HirExprKind::SelfRef
+                    | HirExprKind::Global(_)
+                    | HirExprKind::RefDeref(_)
+                    | HirExprKind::Index { .. }
+                    | HirExprKind::Field {
+                        field: HirField::StructField(_),
+                        ..
+                    }
+            )
     }
 
     fn check_assign_stmt(

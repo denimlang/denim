@@ -70,6 +70,7 @@ pub(super) fn rvalue_indexes_zero_array(rv: &Rvalue) -> bool {
         }
         Rvalue::ArrayToView { place, .. }
         | Rvalue::ListToView { place, .. }
+        | Rvalue::ReadString(place)
         | Rvalue::Len { place, .. }
         | Rvalue::ReadTag(place)
         | Rvalue::ReadPayload { place, .. }

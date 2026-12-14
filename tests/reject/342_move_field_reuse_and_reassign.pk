@@ -7,7 +7,7 @@ struct Output {
 
 fn main() {
     mut o := Output{stdout: "hello-{1}", stderr: "err-{2}"}
-    a := o.stdout
+    a := own o.stdout
     o.stdout = "revive-{3}"
     print("{a} {o.stdout}")
 }

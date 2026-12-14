@@ -230,7 +230,7 @@ fn main() {
     mut disk_res := \"\"
     with Fs = d.fs() {
         disk_res = switch wrap_single(\"nope.txt\") {
-            case Ok(s): s
+            case Ok(s): own s
             case Err(AppErr.Disk(fs.Error.NotFound(p))): \"notfound:{p}\"
             default: \"other\"
         }

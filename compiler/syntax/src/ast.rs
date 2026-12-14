@@ -670,6 +670,8 @@ pub enum ExprKind {
     Ref(Box<Expr>),
     /// `weak expr` — create a weak handle to an existing `ref`.
     Weak(Box<Expr>),
+    /// `own place` — explicitly move ownership out of a named place.
+    Own(Box<Expr>),
     /// Arrow closure: `x => expr`, `(a, b) => { ... }`, `own (x) => ...`.
     Closure(Box<ClosureExpr>),
     /// Brackets placed before an identifier without `{}` or `()`, e.g. `[..]data`, `[]data`, `[N]data`.

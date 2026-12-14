@@ -631,6 +631,7 @@ pub(super) fn for_each_child_expr<'a>(expr: &'a HirExpr, f: &mut dyn FnMut(&'a H
         | HirExprKind::Ref(operand)
         | HirExprKind::RefTryNew(operand)
         | HirExprKind::Weak(operand)
+        | HirExprKind::Own(operand)
         | HirExprKind::RefDeref(operand)
         | HirExprKind::AtomicNew(operand)
         | HirExprKind::LockNew(operand)

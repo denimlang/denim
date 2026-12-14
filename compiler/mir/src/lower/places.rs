@@ -12,6 +12,7 @@ use super::FnBuilder;
 impl FnBuilder<'_, '_> {
     pub(super) fn lower_place(&mut self, expr: &HirExpr, hir_fn: &HirFn) -> Place {
         match &expr.kind {
+            HirExprKind::Own(inner) => self.lower_place(inner, hir_fn),
             HirExprKind::Local(lid) => {
                 let (mir_id, is_deref) = self.hir_local_map[lid];
                 let ty = self.lower_ty(&expr.ty);
@@ -148,11 +149,10 @@ impl FnBuilder<'_, '_> {
             HirExprKind::ArrayToView(inner)
             | HirExprKind::ListToView(inner)
             | HirExprKind::OptionSome(inner)
-            | HirExprKind::RefDeref(inner) => {
+            | HirExprKind::RefDeref(inner)
+            | HirExprKind::Own(inner)
+            | HirExprKind::Slice { object: inner, .. } => {
                 self.collect_view_borrow_places(inner, hir_fn, out);
-            }
-            HirExprKind::Slice { object, .. } => {
-                self.collect_view_borrow_places(object, hir_fn, out);
             }
             HirExprKind::Local(lid) => {
                 if let Some(&(mir_id, is_deref)) = self.hir_local_map.get(lid) {
@@ -248,6 +248,7 @@ impl FnBuilder<'_, '_> {
 
     fn try_field_chain_place(&self, expr: &HirExpr, hir_fn: &HirFn) -> Option<Place> {
         match &expr.kind {
+            HirExprKind::Own(inner) => self.try_field_chain_place(inner, hir_fn),
             HirExprKind::Local(lid) => {
                 let &(mir_id, is_deref) = self.hir_local_map.get(lid)?;
                 let base_ty = self.lower_ty(&hir_fn.locals[lid.0].ty);
@@ -374,6 +375,7 @@ pub(super) fn expr_may_mutate(expr: &HirExpr) -> bool {
         | HirExprKind::Ref(inner)
         | HirExprKind::RefTryNew(inner)
         | HirExprKind::Weak(inner)
+        | HirExprKind::Own(inner)
         | HirExprKind::RefDeref(inner)
         | HirExprKind::AtomicNew(inner)
         | HirExprKind::LockNew(inner)

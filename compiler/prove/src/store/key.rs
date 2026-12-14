@@ -903,6 +903,10 @@ impl<'a> KeyBuilder<'a> {
                 self.hash_place(place);
                 self.hash_type(elem_ty);
             }
+            Rvalue::ReadString(place) => {
+                self.h.write_u8(46);
+                self.hash_place(place);
+            }
             Rvalue::ListZero { elem_ty } => {
                 self.h.write_u8(24);
                 self.hash_type(elem_ty);

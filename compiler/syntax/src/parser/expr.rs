@@ -246,6 +246,22 @@ impl Parser<'_> {
     }
 
     #[inline(never)]
+    fn parse_own_expr(&mut self, prefix_bp: u8, allow_struct_lit: bool) -> Option<Expr> {
+        let kw = self.advance_span();
+        if !self.enter_nesting(kw) {
+            return None;
+        }
+        let operand = self.parse_expr_bp(prefix_bp, allow_struct_lit);
+        self.leave_nesting();
+        let operand = operand?;
+        let span = Span::new(kw.start, operand.span.end);
+        Some(Expr {
+            kind: ExprKind::Own(Box::new(operand)),
+            span,
+        })
+    }
+
+    #[inline(never)]
     fn parse_or_rhs(&mut self, lhs: Expr, or_bp: u8, allow_struct_lit: bool) -> Option<Expr> {
         self.advance_span(); // `or`
         let fallback = if self.at(&TokenKind::LBrace) {
@@ -711,6 +727,7 @@ impl Parser<'_> {
             TokenKind::Own if self.looks_like_own_closure() => {
                 self.parse_closure_expr(false, true, allow_struct_lit)
             }
+            TokenKind::Own => self.parse_own_expr(PREFIX_BP, allow_struct_lit),
             TokenKind::LParen if self.looks_like_paren_closure(0) => {
                 self.parse_closure_expr(false, false, allow_struct_lit)
             }

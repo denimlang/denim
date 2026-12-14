@@ -385,6 +385,7 @@ fn compute_post_aggregate(
         | Rvalue::ListToView {
             place: src_place, ..
         }
+        | Rvalue::ReadString(src_place)
         | Rvalue::ListClone {
             place: src_place, ..
         }

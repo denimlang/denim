@@ -600,6 +600,8 @@ pub enum HirExprKind {
     RefTryNew(Box<HirExpr>),
     /// Create a weak handle from an existing `ref` (`weak expr`).
     Weak(Box<HirExpr>),
+    /// Explicitly move ownership out of a named place (`own place`).
+    Own(Box<HirExpr>),
     /// Identity comparison on two `ref T` values (`ref.same(a, b)`).
     RefSame {
         lhs: Box<HirExpr>,
