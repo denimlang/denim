@@ -20,7 +20,7 @@ several runs, so process start and reading the input are not counted.
 Usage:
     python3 scripts/bench_ports.py                      # all ports, -O0 and -O2
     python3 scripts/bench_ports.py --port puff --opt -O2 -O3 --runs 7
-    python3 scripts/bench_ports.py --denim ~/proto/lang/target/debug/denim
+    python3 scripts/bench_ports.py --denim ~/denim/lang/target/debug/denim
 """
 
 from __future__ import annotations
@@ -267,7 +267,7 @@ def find_denim(arg: str | None) -> str:
             return str(p)
     found = shutil.which("denim")
     if not found:
-        die("no denim compiler found; run `cargo build --release` in ~/proto/lang or pass --denim")
+        die("no denim compiler found; run `cargo build --release` in ~/denim/lang or pass --denim")
     return found
 
 
