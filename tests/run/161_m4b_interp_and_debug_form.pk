@@ -1,4 +1,4 @@
-// expect: plain=hi 7 true fs.Error.NotFound(path: "a.txt")
+// expect: plain=hi 7 true not found: a.txt
 // expect: p.pos = Point{x: 1, y: 2}
 // expect: s = Shape.Rect(w: 3, h: 4)
 // expect: opt_some = Some(3)
@@ -109,13 +109,13 @@ fn main() {
     }
     print("{big=}")
 
-    mut many := [..]int{}
+    mut many := list()
     for i in 0..25 {
         many.push(i)
     }
     print("{many=}")
 
-    mut wide := [..]int{}
+    mut wide := list()
     for i in 0..16 {
         wide.push(10000000 + i)
     }

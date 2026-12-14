@@ -344,6 +344,7 @@ fn visit_rvalue_for_disqualified(rv: &Rvalue, bad: &mut HashSet<MirLocalId>) {
         | Rvalue::AddrOfPayload { place, .. }
         | Rvalue::ListToView { place, .. }
         | Rvalue::ListPop { place, .. }
+        | Rvalue::Replace { place, .. }
         | Rvalue::ListClone { place, .. }
         | Rvalue::ListTryClone { place, .. }
         | Rvalue::ListTryPush { place, .. }

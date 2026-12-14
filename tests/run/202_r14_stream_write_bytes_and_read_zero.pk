@@ -3,7 +3,7 @@ use std.io
 use std.mem
 
 fn main() -> Result[void, _] {
-    arr := [u8(97), u8(98), u8(99), u8(100)]
+    arr := [u8(97), 98, 99, 100]
     mut empty := [0]u8{}
     n := io.stdin().read(mut empty)?
     part := empty[0..n]

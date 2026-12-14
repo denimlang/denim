@@ -112,6 +112,30 @@ PROTO_RT_MAYBE_UNUSED static inline bool proto_rt_f32_is_finite(float x) {
     return (proto_rt_f32_to_bits(x) & 0x7F800000U) != 0x7F800000U;
 }
 
+PROTO_RT_MAYBE_UNUSED static inline uint64_t proto_rt_f64_total_key(double x) {
+    uint64_t u = proto_rt_f64_to_bits(x);
+    if ((u & 0x7FFFFFFFFFFFFFFFULL) > 0x7FF0000000000000ULL) {
+        return 0xFFFFFFFFFFFFFFFFULL;
+    }
+    return ((u >> 63) != 0ULL) ? ~u : (u ^ (1ULL << 63));
+}
+
+PROTO_RT_MAYBE_UNUSED static inline bool proto_rt_f64_total_lt(double a, double b) {
+    return proto_rt_f64_total_key(a) < proto_rt_f64_total_key(b);
+}
+
+PROTO_RT_MAYBE_UNUSED static inline uint32_t proto_rt_f32_total_key(float x) {
+    uint32_t u = proto_rt_f32_to_bits(x);
+    if ((u & 0x7FFFFFFFU) > 0x7F800000U) {
+        return 0xFFFFFFFFU;
+    }
+    return ((u >> 31) != 0U) ? ~u : (u ^ (1U << 31));
+}
+
+PROTO_RT_MAYBE_UNUSED static inline bool proto_rt_f32_total_lt(float a, float b) {
+    return proto_rt_f32_total_key(a) < proto_rt_f32_total_key(b);
+}
+
 PROTO_RT_MAYBE_UNUSED static inline double proto_rt_f64_sqrt(double x) {
     return __builtin_sqrt(x);
 }

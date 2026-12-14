@@ -737,7 +737,7 @@ impl<'a> Checker<'a> {
         let rhs_needs_hint =
             is_untyped_int_expr(rhs) || rhs_flt || needs_expected_type_hint(rhs) || rhs_arr;
 
-        if lhs_needs_hint && !rhs_needs_hint {
+        let (l, r) = if lhs_needs_hint && !rhs_needs_hint {
             let r = self.check_expr(rhs, None, ctx);
             let hint = self.equality_hint_for_other(lhs, &r.ty);
             let l = self.check_expr(lhs, hint.as_ref(), ctx);
@@ -748,11 +748,41 @@ impl<'a> Checker<'a> {
             let r = self.check_expr(rhs, hint.as_ref(), ctx);
             (l, r)
         } else {
-            (
-                self.check_expr(lhs, None, ctx),
-                self.check_expr(rhs, None, ctx),
-            )
+            let lhs_is_enum_ctor = is_likely_enum_variant_expr(lhs);
+            let rhs_is_enum_ctor = is_likely_enum_variant_expr(rhs);
+            if lhs_is_enum_ctor && !rhs_is_enum_ctor {
+                let r = self.check_expr(rhs, None, ctx);
+                let l_hint = matches!(
+                    self.peel_distinct(peel_lift_target(&r.ty)),
+                    Type::Enum(_)
+                )
+                .then_some(&r.ty);
+                let l = self.check_expr(lhs, l_hint, ctx);
+                (l, r)
+            } else {
+                let l = self.check_expr(lhs, None, ctx);
+                let r_hint = matches!(
+                    self.peel_distinct(peel_lift_target(&l.ty)),
+                    Type::Enum(_)
+                )
+                .then_some(&l.ty);
+                let r = self.check_expr(rhs, r_hint, ctx);
+                (l, r)
+            }
+        };
+        if let HirExprKind::Local(lid) = l.kind
+            && !super::first_use::is_undecided_or_literal_expr(rhs, ctx)
+            && !r.ty.is_error()
+        {
+            self.note_local_use_expected(lid, &r.ty, l.span, true, ctx);
         }
+        if let HirExprKind::Local(lid) = r.kind
+            && !super::first_use::is_undecided_or_literal_expr(lhs, ctx)
+            && !l.ty.is_error()
+        {
+            self.note_local_use_expected(lid, &l.ty, r.span, true, ctx);
+        }
+        (l, r)
     }
 
     /// Type-checks two integer (or `distinct` integer) operands with an optional expected type hint.
@@ -778,7 +808,7 @@ impl<'a> Checker<'a> {
     ) -> (HirExpr, HirExpr) {
         let lhs_untyped = is_untyped_int_expr(lhs);
         let rhs_untyped = is_untyped_int_expr(rhs);
-        if lhs_untyped && rhs_untyped {
+        let (l, r) = if lhs_untyped && rhs_untyped {
             (
                 self.check_expr(lhs, hint_ty, ctx),
                 self.check_expr(rhs, hint_ty, ctx),
@@ -812,7 +842,20 @@ impl<'a> Checker<'a> {
                 self.check_expr(lhs, hint_ty, ctx),
                 self.check_expr(rhs, hint_ty, ctx),
             )
+        };
+        if let HirExprKind::Local(lid) = l.kind
+            && !super::first_use::is_undecided_or_literal_expr(rhs, ctx)
+            && !r.ty.is_error()
+        {
+            self.note_local_use_expected(lid, &r.ty, l.span, false, ctx);
         }
+        if let HirExprKind::Local(lid) = r.kind
+            && !super::first_use::is_undecided_or_literal_expr(lhs, ctx)
+            && !l.ty.is_error()
+        {
+            self.note_local_use_expected(lid, &l.ty, r.span, false, ctx);
+        }
+        (l, r)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1170,5 +1213,26 @@ impl<'a> Checker<'a> {
             ty: probe_tp,
             span,
         })
+    }
+}
+
+fn is_likely_enum_variant_expr(expr: &Expr) -> bool {
+    match &expr.kind {
+        ExprKind::Group(inner) => is_likely_enum_variant_expr(inner),
+        ExprKind::Field { object, .. } => matches!(
+            &object.kind,
+            ExprKind::Ident(id) if id.name.chars().next().is_some_and(char::is_uppercase)
+        ) || matches!(
+            &object.kind,
+            ExprKind::Field { field, .. } if field.name.chars().next().is_some_and(char::is_uppercase)
+        ) || matches!(&object.kind, ExprKind::GenericTypeRef(_)),
+        ExprKind::MethodCall { receiver, .. } => matches!(
+            &receiver.kind,
+            ExprKind::Ident(id) if id.name.chars().next().is_some_and(char::is_uppercase)
+        ) || matches!(
+            &receiver.kind,
+            ExprKind::Field { field, .. } if field.name.chars().next().is_some_and(char::is_uppercase)
+        ) || matches!(&receiver.kind, ExprKind::GenericTypeRef(_)),
+        _ => false,
     }
 }

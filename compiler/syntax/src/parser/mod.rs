@@ -384,6 +384,7 @@ const fn can_start_expr(kind: &TokenKind) -> bool {
             | TokenKind::Bang
             | TokenKind::Tilde
             | TokenKind::PlusPlus
+            | TokenKind::Dot
             | TokenKind::DotDot
             | TokenKind::DotDotEq
             | TokenKind::If

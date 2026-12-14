@@ -17,6 +17,6 @@ fn f(w: u16) -> u8 {
 }
 
 fn main() {
-    a := int(f(u16(300)))
+    a := int(f(300))
     print("{a}")
 }

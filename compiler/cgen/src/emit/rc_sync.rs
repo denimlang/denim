@@ -522,6 +522,41 @@ impl Emitter<'_> {
         });
         fn_name
     }
+
+    pub(super) fn ensure_replace_helper(&mut self, ty: &MirType) -> String {
+        let fn_name = format!("proto_rt_replace_{}", self.type_mangle(ty));
+        if !self.declared_rt_helpers.insert(fn_name.clone()) {
+            return fn_name;
+        }
+        let val_c = self.lower_type(ty);
+        let p_deref = CExpr::Deref(Box::new(CExpr::Ident("p".to_string())));
+        let body = vec![
+            CStmt::VarDecl {
+                name: "old".to_string(),
+                ty: val_c.clone(),
+                init: CInit::Expr(p_deref.clone()),
+            },
+            CStmt::Assign {
+                lhs: p_deref,
+                rhs: CExpr::Ident("val".to_string()),
+            },
+            CStmt::Return(Some(CExpr::Ident("old".to_string()))),
+        ];
+        self.push_rt_helper(CFn {
+            is_static: true,
+            is_inline: false,
+            name: fn_name.clone(),
+            params: vec![
+                ("p".to_string(), CType::Ptr(Box::new(val_c.clone()))),
+                ("val".to_string(), val_c.clone()),
+            ],
+            ret: val_c,
+            locals: Vec::new(),
+            unused_params: Vec::new(),
+            body,
+        });
+        fn_name
+    }
 }
 
 fn build_ref_try_new_body(

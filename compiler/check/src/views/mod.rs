@@ -316,6 +316,15 @@ fn check_assign_escapes(
                 report_scope_escape(ctx, EscapeSite::Lock { ty: &lp.ty }, &vo, 0, span, line);
             }
         }
+        Rvalue::Replace {
+            place: lp, value, ..
+        } => {
+            let vo = operand_origin(ctx.mir, ctx.func, value, ctx.info);
+            let dest_depth = write_dest_depth(ctx.func, lp, &ctx.info.loan_roots);
+            if dest_depth < vo.max_scope {
+                report_scope_escape(ctx, EscapeSite::Assign { place: lp }, &vo, dest_depth, span, line);
+            }
+        }
         Rvalue::LockNew {
             inner_ty, value, ..
         } => {
@@ -369,6 +378,9 @@ fn check_rvalue_rule2(
             place: lp, value, ..
         }
         | Rvalue::ListTryInsert {
+            place: lp, value, ..
+        }
+        | Rvalue::Replace {
             place: lp, value, ..
         } => {
             if operand_origin(ctx.mir, ctx.func, value, ctx.info).is_view {

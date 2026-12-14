@@ -1,11 +1,11 @@
 // expect: C=1 R=1
-const A: w64 = w64(18446744073709551615)
+const A: w64 = 18446744073709551615
 const C: w64 = A * A
 
 fn id(x: w64) -> w64 { return x }
 
 fn main() {
-    a := id(w64(18446744073709551615))
+    a := id(18446744073709551615)
     r := a * a
     print("C={C} R={r}")
 }

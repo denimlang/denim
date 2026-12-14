@@ -2,8 +2,8 @@
 type Nib = u8 in 0..=15
 fn main() {
     mut xs := [..]Nib{}
-    mut ys := [..]u8{}
-    ys.push(u8(3))
+    mut ys := list()
+    ys.push(3)
     xs.append(ys)
     print("{xs.len}")
 }

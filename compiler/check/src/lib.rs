@@ -39,6 +39,7 @@ pub enum CheckFix {
     ViewInOwnedSlotParam,
     BorrowIntoTypeParam,
     BorrowIndexElem,
+    TakeOrReplace,
     StringReadNeedsOwn {
         read_span: Span,
     },

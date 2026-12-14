@@ -1002,6 +1002,9 @@ impl SummaryCtx<'_> {
             }
             | Rvalue::ListTryInsert {
                 place: lp, value, ..
+            }
+            | Rvalue::Replace {
+                place: lp, value, ..
             } => {
                 let vo = operand_origin(self.mir, self.func, value, self.info);
                 self.record_place_write(lp, &vo, span, out);

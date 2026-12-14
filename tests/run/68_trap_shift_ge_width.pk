@@ -6,6 +6,6 @@ fn shift_u32(a: u32, n: int) -> u32 {
 }
 
 fn main() {
-    res := shift_u32(u32(1), 32)
+    res := shift_u32(1, 32)
     print("{res}")
 }

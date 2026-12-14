@@ -625,6 +625,13 @@ fn walk_ast_expr(expr: &Expr, visit: &mut impl FnMut(AstNode<'_>)) {
             }
         }
         ExprKind::GenericTypeRef(ty) => walk_ast_type(ty, visit),
+        ExprKind::ContextVariant { args, .. } => {
+            if let Some(args) = args {
+                for arg in args {
+                    walk_ast_expr(&arg.value, visit);
+                }
+            }
+        }
         ExprKind::ArrayLit(es) => {
             for e in es {
                 walk_ast_expr(e, visit);

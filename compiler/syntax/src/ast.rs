@@ -574,6 +574,8 @@ pub enum PatternKind {
         name: Ident,
         /// `Some(args)` when `(...)` was written, `None` for bare names (`None`, `Point`, `h`, `MAX`).
         args: Option<Vec<Pattern>>,
+        /// `true` when written with a leading dot (`.Red`, `.Ident(s)`).
+        leading_dot: bool,
     },
 }
 
@@ -676,6 +678,11 @@ pub enum ExprKind {
     Closure(Box<ClosureExpr>),
     /// Brackets placed before an identifier without `{}` or `()`, e.g. `[..]data`, `[]data`, `[N]data`.
     PrefixBracket(Box<PrefixBracketExpr>),
+    /// Context-inferred enum variant: `.Red`, `.Rgb(1, 2, 3)`.
+    ContextVariant {
+        variant: Ident,
+        args: Option<Vec<CallArg>>,
+    },
 }
 
 /// Prefix-bracket form written in expression position without `{}` or `()`.

@@ -6,6 +6,6 @@ fn to_u32(x: i32) -> u32 {
 }
 
 fn main() {
-    res := to_u32(i32(-1))
+    res := to_u32((-1))
     print("{res}")
 }

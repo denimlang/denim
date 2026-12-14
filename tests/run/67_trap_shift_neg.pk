@@ -6,6 +6,6 @@ fn shift_i32(a: i32, n: int) -> i32 {
 }
 
 fn main() {
-    res := shift_i32(i32(1), -1)
+    res := shift_i32(1, -1)
     print("{res}")
 }

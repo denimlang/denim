@@ -16,7 +16,7 @@ fn main() {
     COUNTER.store(12)
     final_cnt := COUNTER.load()
 
-    _ := WRAP.add(w8(6))
+    _ := WRAP.add(6)
     w_val := WRAP.load()
     READY.store(true)
     flag := READY.load()
@@ -25,17 +25,17 @@ fn main() {
     VALUE.set(42)
     lv := VALUE.get()
 
-    mut first := [..]int{}
+    mut first := list()
     first.push(1)
     first.push(2)
     ITEMS.set(own first)
 
-    mut second := [..]int{}
+    mut second := list()
     second.push(99)
     old := ITEMS.replace(own second)
 
     // Leave `second` inside global `ITEMS` so main's global teardown must drop it!
-    mut third := [..]int{}
+    mut third := list()
     third.push(7)
     replaced := ITEMS.replace(own third)
     print("lock_int={lv} old_len={old.len} new_len={replaced.len}")

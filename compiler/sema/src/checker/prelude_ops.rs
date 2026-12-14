@@ -343,6 +343,43 @@ impl<'a> Checker<'a> {
         if let Type::Enum(errset_eid) = **err
             && self.is_error_set_enum(errset_eid)
         {
+            let mut inner_arg = &arg.value;
+            while let proto_syntax::ast::ExprKind::Group(inner) = &inner_arg.kind {
+                inner_arg = inner;
+            }
+            if let proto_syntax::ast::ExprKind::ContextVariant {
+                variant,
+                args: v_args,
+            } = &inner_arg.kind
+            {
+                if let Some(call_args) = v_args {
+                    self.mark_call_args_used(call_args, ctx);
+                }
+                let candidates = self.find_enums_with_variant(&variant.name);
+                let mut err = SemaError::new(
+                    format!(
+                        "cannot tell which error enum `.{}` belongs to in a `Result[..., _]` function",
+                        variant.name
+                    ),
+                    inner_arg.span,
+                );
+                if candidates.len() == 1 {
+                    let ename = &candidates[0];
+                    let src = self.slice(inner_arg.span);
+                    if !src.contains(['\n', '\r']) {
+                        err = err.with_code_fix(inner_arg.span, format!("{ename}{src}"));
+                    } else {
+                        err = err.with_fix(format!("write `Err({ename}.{}`)", variant.name));
+                    }
+                } else {
+                    err = err.with_fix(format!(
+                        "name the error enum, e.g. `Err(MyError.{})`",
+                        variant.name
+                    ));
+                }
+                self.errors.push(err);
+                return hir_error(span);
+            }
             let raw = self.check_expr(&arg.value, None, ctx);
             if raw.ty.is_error() {
                 return hir_error(span);

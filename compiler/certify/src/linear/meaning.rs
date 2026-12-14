@@ -478,7 +478,7 @@ fn step_assign(bank: &mut FactBank, place: &Place, rvalue: &Rvalue, mir: &MirMod
         | Rvalue::EnumLit { .. } => {
             step_tagged_rvalue(bank, dst_path.as_ref(), &place.ty, rvalue, mir);
         }
-        Rvalue::ListPop { place: src, .. }
+        Rvalue::ListPop { place: src, .. } | Rvalue::Replace { place: src, .. }
         | Rvalue::ListTryPush { place: src, .. }
         | Rvalue::ListTryInsert { place: src, .. } => {
             if let Some(sp) = PlacePath::from_place(src) {

@@ -132,11 +132,19 @@ impl<'a> Checker<'a> {
                 | HirMethod::ListAppend
                 | HirMethod::ListTryAppend
                 | HirMethod::ListPop
+                | HirMethod::Take
+                | HirMethod::MemReplace
                 | HirMethod::ListClear
                 | HirMethod::ListTruncate
                 | HirMethod::ListReserve
                 | HirMethod::ListTryReserve
                 | HirMethod::ListSwap
+                | HirMethod::Sort
+                | HirMethod::SortBy
+                | HirMethod::TrySort
+                | HirMethod::TrySortBy
+                | HirMethod::SortUnstable
+                | HirMethod::SortUnstableBy
                 | HirMethod::RefMakeMut
                 | HirMethod::RefTryMakeMut
                 | HirMethod::AtomicStore
@@ -763,11 +771,19 @@ fn is_mutating_builtin_method(method: &HirMethod) -> bool {
             | HirMethod::ListAppend
             | HirMethod::ListTryAppend
             | HirMethod::ListPop
+            | HirMethod::Take
+            | HirMethod::MemReplace
             | HirMethod::ListClear
             | HirMethod::ListTruncate
             | HirMethod::ListReserve
             | HirMethod::ListTryReserve
             | HirMethod::ListSwap
+            | HirMethod::Sort
+            | HirMethod::SortBy
+            | HirMethod::TrySort
+            | HirMethod::TrySortBy
+            | HirMethod::SortUnstable
+            | HirMethod::SortUnstableBy
             | HirMethod::RefMakeMut
             | HirMethod::RefTryMakeMut
             | HirMethod::AtomicStore

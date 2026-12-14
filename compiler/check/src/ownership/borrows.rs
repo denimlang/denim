@@ -774,6 +774,7 @@ fn rvalue_borrowed_places(
         Rvalue::ReadPayload { place, .. }
         | Rvalue::AddrOfPayload { place, .. }
         | Rvalue::ListPop { place, .. }
+        | Rvalue::Replace { place, .. }
             if !owns_nothing(mir, dest_ty) =>
         {
             collect_place_existing_borrows(mir, place, borrows, &mut out);

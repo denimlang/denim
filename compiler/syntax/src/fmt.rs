@@ -312,6 +312,11 @@ fn collect_expr_edits(source: &str, expr: &Expr, edits: &mut Vec<Edit>) {
             collect_call_arg_edits(source, &gc.args, expr.span.end, edits);
         }
         ExprKind::GenericTypeRef(ty) => collect_type_edits(source, ty, edits),
+        ExprKind::ContextVariant { args, .. } => {
+            if let Some(args) = args {
+                collect_call_arg_edits(source, args, expr.span.end, edits);
+            }
+        }
         ExprKind::If(ie) => {
             for br in &ie.branches {
                 collect_expr_edits(source, &br.cond, edits);

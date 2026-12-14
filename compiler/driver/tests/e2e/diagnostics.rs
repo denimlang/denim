@@ -315,7 +315,7 @@ b.pk:3:12: `data[..]` borrows `data`, which is freed when `test` returns
     let coerced_file = dir.join("d.pk");
     fs::write(
         &coerced_file,
-        "fn test() -> []int {\n    data := [..]int{}\n    return data\n}\n",
+        "fn test() -> []int {\n    data := list()\n    return data\n}\n",
     )
     .expect("write d.pk");
     let coerced_out = crate::common::proto_cmd()
@@ -340,7 +340,7 @@ d.pk:1:14: `test` returns a view of `data`, which is freed when `test` returns
     let multi_file = dir.join("m.pk");
     fs::write(
         &multi_file,
-        "fn test(flag: bool) -> []int {\n    data := [..]int{}\n    if flag {\n        return data\n    }\n    return data\n}\n",
+        "fn test(flag: bool) -> []int {\n    data := list()\n    if flag {\n        return data\n    }\n    return data\n}\n",
     )
     .expect("write m.pk");
     let multi_out = crate::common::proto_cmd()
@@ -401,7 +401,7 @@ fn unused_pure_call_emits_hint_without_fix() {
         &file,
         "\
 fn test() -> [..]int {
-    data := [..]int{}
+    data := list()
     return data
 }
 

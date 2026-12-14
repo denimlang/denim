@@ -144,6 +144,16 @@ pub(super) struct FnContext {
     pub(super) string_read_locals: HashSet<LocalId>,
     /// True when checking the direct value of an `own` argument that did not already write `own`.
     pub(super) needs_own_on_unwrap: bool,
+    /// Undecided locals initialized from a bare literal, `None`, or `list()`.
+    pub(super) pending_locals: HashMap<LocalId, super::first_use::PendingLocal>,
+    /// Pre-decided local types carried across first-use inference passes (keyed by decl name span).
+    pub(super) predecided_locals: HashMap<Span, (Type, Span)>,
+    /// Locals whose type was decided from their first use (for mismatch secondary spans).
+    pub(super) decided_from_use: HashMap<LocalId, (Type, Span)>,
+    /// Uses of `decided_from_use` locals: `(use_span, decided_ty, decide_span)`.
+    pub(super) decided_local_uses: Vec<(Span, Type, Span)>,
+    /// Locals initialized with explicit `[..]T{}` or `T(lit)` tracked for redundant-type hints.
+    pub(super) redundant_decl_candidates: HashMap<LocalId, super::first_use::RedundantDeclCandidate>,
 }
 
 impl FnContext {
@@ -179,6 +189,11 @@ impl FnContext {
             readonly_view_locals: HashSet::new(),
             string_read_locals: HashSet::new(),
             needs_own_on_unwrap: false,
+            pending_locals: HashMap::new(),
+            predecided_locals: HashMap::new(),
+            decided_from_use: HashMap::new(),
+            decided_local_uses: Vec::new(),
+            redundant_decl_candidates: HashMap::new(),
         }
     }
 

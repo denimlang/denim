@@ -1,6 +1,6 @@
 // expect: bound=10,20 wildcard_ok=true
 fn make_ok_some() -> Result[Option[[..]int], int] {
-    mut xs := [..]int{}
+    mut xs := list()
     xs.push(10)
     xs.push(20)
     return xs

@@ -277,6 +277,7 @@ impl<'a> Checker<'a> {
                             name,
                             args,
                             pat.span,
+                            false,
                             ctx,
                         );
                         return HirPattern::EnumVariant {
@@ -312,8 +313,15 @@ impl<'a> Checker<'a> {
         }
         if matched.len() == 1 {
             let (v_idx, m_eid) = matched[0];
-            let inner =
-                self.check_enum_variant_pattern(m_eid, (None, None), name, args, pat.span, ctx);
+            let inner = self.check_enum_variant_pattern(
+                m_eid,
+                (None, None),
+                name,
+                args,
+                pat.span,
+                false,
+                ctx,
+            );
             return HirPattern::EnumVariant {
                 enum_id: eid,
                 variant_idx: v_idx,

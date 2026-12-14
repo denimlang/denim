@@ -256,8 +256,30 @@ impl Parser<'_> {
             (ClosureBody::Block(blk), e)
         } else {
             let expr = self.parse_expr_bp(0, allow_struct_lit)?;
-            let e = expr.span.end;
-            (ClosureBody::Expr(Box::new(expr)), e)
+            if let Some(op) = super::stmts::assign_op_from_token(self.peek_kind()) {
+                let op_span = self.advance_span();
+                let value = self.parse_expr_bp(0, allow_struct_lit)?;
+                let sspan = Span::new(expr.span.start, value.span.end);
+                let stmt = crate::ast::Stmt {
+                    kind: crate::ast::StmtKind::Assign {
+                        target: expr,
+                        op,
+                        op_span,
+                        value,
+                    },
+                    span: sspan,
+                };
+                (
+                    ClosureBody::Block(crate::ast::Block {
+                        stmts: vec![stmt],
+                        span: sspan,
+                    }),
+                    sspan.end,
+                )
+            } else {
+                let e = expr.span.end;
+                (ClosureBody::Expr(Box::new(expr)), e)
+            }
         };
         self.downgrade_option_unit_fix_if_body_uses_option(ret_err_start, body_tok_start, self.pos);
         let span = Span::new(start, end);

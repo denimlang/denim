@@ -2,8 +2,8 @@
 // expect: 43516171
 
 fn adler32_a_u64b(data: []u8) -> u32 {
-    mut a := u32(1)
-    mut b := u64(0)
+    mut a := 1
+    mut b := 0
     mut i := 0
     for i < data.len {
         rem := data.len - i

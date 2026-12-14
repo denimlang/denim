@@ -21,9 +21,9 @@ fn table_lookup(sym: u16, tbl: [16]int) -> int {
 }
 
 fn main() {
-    cl := to_code_len(u16(12))
+    cl := to_code_len(12)
     mut tbl := [16]int{}
     tbl[12] = 7
-    v := table_lookup(u16(12), tbl)
+    v := table_lookup(12, tbl)
     print("{int(cl)} {int(u8(cl))} {v}")
 }

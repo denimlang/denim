@@ -42,6 +42,19 @@ impl<'a> Checker<'a> {
         self.deferred_std_fns.extend(core_fns);
     }
 
+    pub(super) fn ensure_os_kind_enum(&mut self) -> Option<EnumId> {
+        if self.checking_std_pkg == Some(StdPkg::Os) {
+            return self.enum_map.get("Kind").copied();
+        }
+        if let Some(exports) = self.std_cache.get(&StdPkg::Os) {
+            return exports.enums.get("Kind").copied();
+        }
+        let mut os_fns = Vec::new();
+        let exports = self.ensure_std_pkg_loaded(StdPkg::Os, &mut os_fns);
+        self.deferred_std_fns.extend(os_fns);
+        exports.enums.get("Kind").copied()
+    }
+
     pub(super) fn ensure_std_pkg_loaded(
         &mut self,
         pkg: StdPkg,
@@ -61,15 +74,22 @@ impl<'a> Checker<'a> {
             }
             (parsed_files, true)
         } else {
-            let base_offset = self.std_offsets.get(&pkg).copied();
-            let parsed = proto_syntax::parse_with_offset(pkg.source(), base_offset.unwrap_or(0));
-            debug_assert!(
-                parsed.errors.is_empty(),
-                "built-in std.{} failed to parse: {:?}",
-                pkg.name(),
-                parsed.errors
-            );
-            (vec![parsed.file], base_offset.is_some())
+            let sources = pkg.sources();
+            let offsets = self.std_offsets.get(&pkg);
+            let all_in_map = offsets.is_some_and(|v| v.len() == sources.len());
+            let mut parsed_files = Vec::with_capacity(sources.len());
+            for (idx, &(_name, src)) in sources.iter().enumerate() {
+                let base_offset = offsets.and_then(|v| v.get(idx).copied()).unwrap_or(0);
+                let parsed = proto_syntax::parse_with_offset(src, base_offset);
+                debug_assert!(
+                    parsed.errors.is_empty(),
+                    "built-in std.{} failed to parse: {:?}",
+                    pkg.name(),
+                    parsed.errors
+                );
+                parsed_files.push(parsed.file);
+            }
+            (parsed_files, all_in_map)
         };
         let exports = self.check_std_package(pkg, &files, source_in_map, out_fns);
         self.std_cache.insert(pkg, exports.clone());
@@ -103,6 +123,25 @@ impl<'a> Checker<'a> {
         self.active_int_width = crate::types::IntWidth::Portable32Or64;
         self.active_file_idx = 0;
 
+        let exports = self.check_std_package_items(pkg, files, out_fns);
+
+        self.checking_std_pkg = saved_checking_std_pkg;
+        self.active_int_width = saved_int_width;
+        self.source = saved_source;
+        self.hints = saved_hints;
+        self.struct_map = saved_structs;
+        self.enum_map = saved_enums;
+        self.type_map = saved_types;
+        self.const_map = saved_consts;
+        self.global_map = saved_globals;
+        self.fn_map = saved_fns;
+        self.pkg_exports = saved_pkg_exports;
+        self.file_used_pkgs = saved_file_used_pkgs;
+        self.active_file_idx = saved_active_file_idx;
+        exports
+    }
+
+    fn load_std_pkg_imports(&mut self, files: &[SourceFile], out_fns: &mut Vec<HirFn>) {
         for file in files {
             for item in &file.items {
                 if let proto_syntax::ast::Item::Use(decl) = item
@@ -117,7 +156,15 @@ impl<'a> Checker<'a> {
                 }
             }
         }
+    }
 
+    fn check_std_package_items(
+        &mut self,
+        pkg: StdPkg,
+        files: &[SourceFile],
+        out_fns: &mut Vec<HirFn>,
+    ) -> PkgExports {
+        self.load_std_pkg_imports(files, out_fns);
         let decls = self.collect_top_level_items(files);
         for &(_, sid, decl) in &decls.structs {
             self.resolve_struct_fields(sid, decl);
@@ -133,58 +180,29 @@ impl<'a> Checker<'a> {
             &mut self.distinct_defs,
         );
 
+        let std_file_imports = vec![self.pkg_exports.clone(); files.len()];
+        let mut const_eval_state = vec![super::context::EvalState::Unvisited; decls.consts.len()];
+        for idx in 0..decls.consts.len() {
+            self.eval_const_decl_int(idx, &decls.consts, &mut const_eval_state);
+        }
+        let declared_const_tys =
+            self.resolve_const_declared_types(&decls.consts, &std_file_imports);
         for &(_, fid, decl) in &decls.free_fns {
             self.resolve_fn_signature(fid, decl);
         }
         let method_ast = self.collect_and_resolve_impl_methods(files);
+        let pkg_consts =
+            self.check_all_consts(&decls.consts, &declared_const_tys, &std_file_imports);
+        self.deferred_std_consts.extend(pkg_consts);
         for &(_, sid, decl) in &decls.structs {
             self.resolve_struct_contracts(sid, decl);
         }
-        let mut exports = PkgExports {
-            is_std: true,
-            ..PkgExports::default()
-        };
 
-        for &(_, sid, decl) in &decls.structs {
-            if decl.vis == Visibility::Pub {
-                exports.structs.insert(decl.name.name.clone(), sid);
-            } else {
-                exports.private_names.insert(decl.name.name.clone());
-            }
-        }
-        for &(_, eid, decl) in &decls.enums {
-            if decl.vis == Visibility::Pub {
-                exports.enums.insert(decl.name.name.clone(), eid);
-            } else {
-                exports.private_names.insert(decl.name.name.clone());
-            }
-        }
-        for &(_, fid, decl) in &decls.free_fns {
-            if decl.vis == Visibility::Pub {
-                exports.fns.insert(decl.name.name.clone(), fid);
-            } else {
-                exports.private_names.insert(decl.name.name.clone());
-            }
-        }
-
+        let exports = collect_std_pkg_exports(&decls);
         for (file_idx, fid, decl) in decls.free_fns.into_iter().chain(method_ast) {
             self.active_file_idx = file_idx;
             out_fns.push(self.check_fn_body(fid, decl));
         }
-
-        self.checking_std_pkg = saved_checking_std_pkg;
-        self.active_int_width = saved_int_width;
-        self.source = saved_source;
-        self.hints = saved_hints;
-        self.struct_map = saved_structs;
-        self.enum_map = saved_enums;
-        self.type_map = saved_types;
-        self.const_map = saved_consts;
-        self.global_map = saved_globals;
-        self.fn_map = saved_fns;
-        self.pkg_exports = saved_pkg_exports;
-        self.file_used_pkgs = saved_file_used_pkgs;
-        self.active_file_idx = saved_active_file_idx;
         exports
     }
 
@@ -376,7 +394,9 @@ impl<'a> Checker<'a> {
             ),
             StdIntrinsic::OsVars => (Vec::new(), Type::List(Box::new(local_struct("Var")))),
             StdIntrinsic::OsExit => (vec![r("code", int_ty)], Type::Never),
-            StdIntrinsic::FsRead
+            StdIntrinsic::FsExists
+            | StdIntrinsic::FsStat
+            | StdIntrinsic::FsRead
             | StdIntrinsic::FsWrite
             | StdIntrinsic::FsList
             | StdIntrinsic::FsOpen
@@ -384,7 +404,15 @@ impl<'a> Checker<'a> {
             | StdIntrinsic::FsOpenAppend
             | StdIntrinsic::FsDir
             | StdIntrinsic::FsDirNext
-            | StdIntrinsic::FsDirClose => self.std_fs_intrinsic_sig(kind, span),
+            | StdIntrinsic::FsDirClose
+            | StdIntrinsic::FsMkdir
+            | StdIntrinsic::FsMkdirAll
+            | StdIntrinsic::FsRemove
+            | StdIntrinsic::FsRemoveAll
+            | StdIntrinsic::FsRename
+            | StdIntrinsic::FsCopy
+            | StdIntrinsic::FsCopyAll
+            | StdIntrinsic::FsLink => self.std_fs_intrinsic_sig(kind, span),
             StdIntrinsic::ProcRun => (
                 vec![r("cmd", local_struct("Cmd"))],
                 res(local_struct("Output"), local_err()),
@@ -486,6 +514,8 @@ impl<'a> Checker<'a> {
             err: Box::new(local_err.clone()),
         };
         match kind {
+            StdIntrinsic::FsExists => (vec![r("path", Type::String)], Type::Bool),
+            StdIntrinsic::FsStat => (vec![r("path", Type::String)], res(local_struct("Info"))),
             StdIntrinsic::FsRead => (vec![r("path", Type::String)], res(Type::String)),
             StdIntrinsic::FsWrite => (
                 vec![r("path", Type::String), r("data", Type::String)],
@@ -507,9 +537,52 @@ impl<'a> Checker<'a> {
                 vec![p("dir", ParamMode::Own, local_struct("Dir"))],
                 res(Type::Void),
             ),
+            StdIntrinsic::FsMkdir
+            | StdIntrinsic::FsMkdirAll
+            | StdIntrinsic::FsRemove
+            | StdIntrinsic::FsRemoveAll => (vec![r("path", Type::String)], res(Type::Void)),
+            StdIntrinsic::FsRename | StdIntrinsic::FsCopy | StdIntrinsic::FsCopyAll => (
+                vec![r("from", Type::String), r("to", Type::String)],
+                res(Type::Void),
+            ),
+            StdIntrinsic::FsLink => (
+                vec![r("target", Type::String), r("at", Type::String)],
+                res(Type::Void),
+            ),
             _ => unreachable!("unexpected fs intrinsic: {kind:?}"),
         }
     }
+}
+
+fn collect_std_pkg_exports(decls: &super::decls::CollectedDecls<'_>) -> PkgExports {
+    let mut exports = PkgExports {
+        is_std: true,
+        ..PkgExports::default()
+    };
+
+    for &(_, sid, decl) in &decls.structs {
+        if decl.vis == Visibility::Pub {
+            exports.structs.insert(decl.name.name.clone(), sid);
+        } else {
+            exports.private_names.insert(decl.name.name.clone());
+        }
+    }
+    for &(_, eid, decl) in &decls.enums {
+        if decl.vis == Visibility::Pub {
+            exports.enums.insert(decl.name.name.clone(), eid);
+        } else {
+            exports.private_names.insert(decl.name.name.clone());
+        }
+    }
+    for &(_, fid, decl) in &decls.free_fns {
+        if decl.vis == Visibility::Pub {
+            exports.fns.insert(decl.name.name.clone(), fid);
+        } else {
+            exports.private_names.insert(decl.name.name.clone());
+        }
+    }
+
+    exports
 }
 
 pub(super) fn full_line_span(source: &str, span: Span) -> Span {

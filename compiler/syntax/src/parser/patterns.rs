@@ -125,6 +125,7 @@ impl Parser<'_> {
                     span,
                 })
             }
+            TokenKind::Dot => self.parse_context_variant_pattern(),
             TokenKind::Ident(_) => self.parse_variant_pattern(),
             _ => {
                 self.err_expected("a pattern");
@@ -257,8 +258,51 @@ impl Parser<'_> {
                 qualifier,
                 name,
                 args,
+                leading_dot: false,
             },
             span: Span::new(start, end),
+        })
+    }
+
+    #[inline(never)]
+    fn parse_context_variant_pattern(&mut self) -> Option<Pattern> {
+        let dot = self.advance_span();
+        let name = self.expect_ident("a variant name after `.`")?;
+        let mut end = name.span.end;
+        let args = if let Some(lparen) = self.eat_span(&TokenKind::LParen) {
+            let mut subpats = Vec::new();
+            while !self.at(&TokenKind::RParen)
+                && !self.at_eof()
+                && !self.at_item_start()
+                && !self.depth_exceeded
+            {
+                let pat = self.parse_pattern()?;
+                subpats.push(pat);
+                if self.eat_span(&TokenKind::Comma).is_none() {
+                    break;
+                }
+            }
+            let rparen = self.expect_closing(
+                &TokenKind::RParen,
+                "`(`",
+                "`)`",
+                lparen,
+                "pattern arguments opened here",
+            )?;
+            end = rparen.end;
+            Some(subpats)
+        } else {
+            None
+        };
+        Some(Pattern {
+            kind: PatternKind::Variant {
+                pkg: None,
+                qualifier: None,
+                name,
+                args,
+                leading_dot: true,
+            },
+            span: Span::new(dot.start, end),
         })
     }
 }

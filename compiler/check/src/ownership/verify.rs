@@ -252,7 +252,8 @@ fn verify_assign(
     if let Rvalue::ListPop { place: lp, .. }
     | Rvalue::ListTryPush { place: lp, .. }
     | Rvalue::ListTryInsert { place: lp, .. }
-    | Rvalue::ListTryReserve { place: lp, .. } = rvalue
+    | Rvalue::ListTryReserve { place: lp, .. }
+    | Rvalue::Replace { place: lp, .. } = rvalue
     {
         check_place_access(ctx, lp, true, pos, span, line);
     }
@@ -521,6 +522,7 @@ fn check_rvalue_uses(ctx: &mut VerifyCtx<'_>, rv: &Rvalue, pos: Pos, span: Span,
         | Rvalue::AtomicNew { value: op, .. }
         | Rvalue::LockNew { value: op, .. }
         | Rvalue::LockReplace { value: op, .. }
+        | Rvalue::Replace { value: op, .. }
         | Rvalue::ListTryPush { value: op, .. }
         | Rvalue::ListTryReserve { cap: op, .. }
         | Rvalue::AtomicAdd { delta: op, .. } => check_operand_use(ctx, op, pos, span, line),
@@ -764,12 +766,15 @@ fn check_move_place(ctx: &mut VerifyCtx<'_>, p: &Place, pos: Pos, span: Span, li
             let (msg, fix) = if loc.is_temp {
                 (
                     "cannot move out of a borrowed `mut` reference".to_string(),
-                    "call `.clone()` or use `.replace(...)` instead".to_string(),
+                    "call `.clone()`, `.take()`, or `mem.replace(...)` instead".to_string(),
                 )
             } else {
                 (
                     format!("cannot move out of borrowed `mut` reference `{}`", loc.name),
-                    format!("call `{}.clone()` or use `.replace(...)` instead", loc.name),
+                    format!(
+                        "call `{}.clone()`, `.take()`, or `mem.replace(...)` instead",
+                        loc.name
+                    ),
                 )
             };
             push_unique(
@@ -777,7 +782,9 @@ fn check_move_place(ctx: &mut VerifyCtx<'_>, p: &Place, pos: Pos, span: Span, li
                 ctx.reported,
                 line,
                 format!("move_deref_{}", id.0),
-                CheckError::new(msg, span).with_fix(fix),
+                CheckError::new(msg, span)
+                    .with_fix(fix)
+                    .with_check_fix(crate::CheckFix::TakeOrReplace),
             );
         }
         PlaceBase::Local(id) => {

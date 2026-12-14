@@ -8,8 +8,8 @@ fn f(ok: bool) -> Result[int, int] {
     return (a.len + b.len)
 }
 fn g() -> Result[int, int] {
-    mut c := [..][..]int{}
-    mut d := [..]int{}
+    mut c := list()
+    mut d := list()
     d.push(3)
     c.push(own d)
     v := f(false)?

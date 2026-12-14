@@ -5,6 +5,6 @@ fn neg_i32(a: i32) -> i32 {
 }
 
 fn main() {
-    res := neg_i32(i32(-2147483648))
+    res := neg_i32((-2147483648))
     print("{res}")
 }

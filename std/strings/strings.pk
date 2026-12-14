@@ -6,7 +6,7 @@ pub struct Builder {
 
 impl Builder {
     pub fn with_cap(cap: int) -> Builder {
-        mut b := [..]u8{}
+        mut b := list()
         if cap > 0 {
             b.reserve(math.sat_add(cap, 1))
         }
@@ -14,7 +14,7 @@ impl Builder {
     }
 
     pub fn try_with_cap(cap: int) -> Result[Builder, AllocError] {
-        mut b := [..]u8{}
+        mut b := list()
         if cap > 0 {
             need := math.checked_add(cap, 1) or { return Err(AllocError.OutOfMemory) }
             b.try_reserve(need)?
@@ -225,4 +225,88 @@ pub fn parse_int(s: string) -> Result[int, ParseError] {
 
 pub fn parse_f64(s: string) -> Result[f64, ParseError] {
     return __rt_parse_f64(s)
+}
+
+pub fn to_lower(s: string) -> string {
+    b := []u8(s)
+    mut out := Builder.with_cap(b.len)
+    mut i := 0
+    for i < b.len {
+        mut ch := b[i]
+        if ch >= 65 && ch <= 90 {
+            ch += 32
+        }
+        out.buf.push(ch)
+        i += 1
+    }
+    return out.finish()
+}
+
+pub fn try_to_lower(s: string) -> Result[string, AllocError] {
+    b := []u8(s)
+    mut out := Builder.try_with_cap(b.len)?
+    mut i := 0
+    for i < b.len {
+        mut ch := b[i]
+        if ch >= 65 && ch <= 90 {
+            ch += 32
+        }
+        out.buf.try_push(ch)?
+        i += 1
+    }
+    return out.finish()
+}
+
+pub fn to_upper(s: string) -> string {
+    b := []u8(s)
+    mut out := Builder.with_cap(b.len)
+    mut i := 0
+    for i < b.len {
+        mut ch := b[i]
+        if ch >= 97 && ch <= 122 {
+            ch -= 32
+        }
+        out.buf.push(ch)
+        i += 1
+    }
+    return out.finish()
+}
+
+pub fn try_to_upper(s: string) -> Result[string, AllocError] {
+    b := []u8(s)
+    mut out := Builder.try_with_cap(b.len)?
+    mut i := 0
+    for i < b.len {
+        mut ch := b[i]
+        if ch >= 97 && ch <= 122 {
+            ch -= 32
+        }
+        out.buf.try_push(ch)?
+        i += 1
+    }
+    return out.finish()
+}
+
+pub fn equal_fold(a: string, b: string) -> bool {
+    ab := []u8(a)
+    bb := []u8(b)
+    if ab.len != bb.len {
+        return false
+    }
+    mut i := 0
+    for i < ab.len {
+        mut ca := ab[i]
+        if ca >= 65 && ca <= 90 {
+            ca += 32
+        }
+        mut cb := bb[i]
+        if cb >= 65 && cb <= 90 {
+            cb += 32
+        }
+        if ca != cb {
+            return false
+        }
+        i += 1
+    }
+    return true
 }

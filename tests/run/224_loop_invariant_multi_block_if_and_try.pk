@@ -36,7 +36,7 @@ fn scan(xs: []u8) -> Result[int >= 0, E] {
 }
 
 fn main() {
-    xs := [u8(5), u8(20), u8(3)]
+    xs := [u8(5), 20, 3]
     r := scan(xs) or {
         print("-1")
         return

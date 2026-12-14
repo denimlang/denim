@@ -76,7 +76,7 @@ pub fn check_workspace_with_options(
 ) -> CheckResult {
     let mut checker = Checker::new(source, None);
     for &(pkg, offset) in &options.std_offsets {
-        checker.std_offsets.insert(pkg, offset);
+        checker.std_offsets.entry(pkg).or_default().push(offset);
     }
     for (pkg, files) in &options.std_sources {
         checker.std_sources.insert(*pkg, files.clone());
@@ -132,6 +132,8 @@ impl<'a> Checker<'a> {
             );
         }
 
+        all_consts.extend(std::mem::take(&mut self.deferred_std_consts));
+        all_consts.sort_by_key(|c| c.id.0);
         all_functions.extend(std::mem::take(&mut self.deferred_std_fns));
         all_functions.sort_by_key(|f| f.id.0);
 
@@ -142,6 +144,7 @@ impl<'a> Checker<'a> {
         // Run cross-package type, purity, allocation, and authority checks once on the full workspace.
         self.check_format_method_restrictions(&all_functions);
         self.check_unconditional_self_recursion(&all_functions);
+        self.check_target_os_branches(&all_functions);
         self.check_recursive_types();
         self.check_ref_leak_cycles();
         self.check_storable_container_fields();

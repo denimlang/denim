@@ -4,6 +4,7 @@ mod alloc_none_ghosts;
 mod delete_checks;
 mod drops;
 mod ghosts;
+mod target;
 
 #[cfg(test)]
 mod tests;
@@ -61,6 +62,7 @@ fn lower_module_inner(mir: &mut MirModule, opts: LowerOptions, safety_net: bool)
         }
         lower_fn(f, opts, safety_net);
     }
+    target::fold_target_os(mir);
 }
 
 fn lower_fn(f: &mut MirFn, opts: LowerOptions, safety_net: bool) {

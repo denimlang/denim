@@ -46,12 +46,14 @@ impl<'a> Checker<'a> {
                 qualifier,
                 name,
                 args,
+                leading_dot,
             } => self.check_variant_pattern(
                 pat,
                 pkg.as_deref(),
                 qualifier.as_ref(),
                 name,
                 args.as_deref(),
+                *leading_dot,
                 ty,
                 allow_bare_binding,
                 ctx,
@@ -205,19 +207,25 @@ impl<'a> Checker<'a> {
         qualifier: Option<&Ident>,
         name: &Ident,
         args: Option<&[Pattern]>,
+        leading_dot: bool,
         ty: &Type,
         allow_bare_binding: bool,
         ctx: &mut FnContext,
     ) -> HirPattern {
         // Bare identifier in sub-pattern position (`Some(h)`, `Err(e)`, `Rect(w, h)`):
         // bind unless it names a unit variant of the matched type (`None`, `Ok`, `Empty`).
-        if allow_bare_binding && pkg.is_none() && qualifier.is_none() && args.is_none() {
+        if allow_bare_binding
+            && !leading_dot
+            && pkg.is_none()
+            && qualifier.is_none()
+            && args.is_none()
+        {
             return self.check_bare_sub_pattern(name, pat.span, ty, ctx);
         }
 
         match self.peel_distinct(ty).clone() {
             Type::Option(inner) => {
-                self.check_option_pattern(pat, pkg, qualifier, name, args, &inner, ctx)
+                self.check_option_pattern(pat, pkg, qualifier, name, args, leading_dot, &inner, ctx)
             }
             Type::Result { ok, err } => {
                 self.check_result_pattern(qualifier, name, args, pat.span, &ok, &err, ctx)
@@ -232,6 +240,7 @@ impl<'a> Checker<'a> {
                         name,
                         args,
                         pat.span,
+                        !leading_dot,
                         ctx,
                     )
                 }
@@ -352,11 +361,13 @@ impl<'a> Checker<'a> {
         qualifier: Option<&Ident>,
         name: &Ident,
         args: Option<&[Pattern]>,
+        leading_dot: bool,
         inner: &Type,
         ctx: &mut FnContext,
     ) -> HirPattern {
         let span = pat.span;
-        if pkg.is_none()
+        if !leading_dot
+            && pkg.is_none()
             && qualifier.is_none()
             && args.is_none()
             && name.name != "Some"
@@ -367,10 +378,10 @@ impl<'a> Checker<'a> {
             let sub = self.check_pattern(pat, inner, false, ctx);
             return HirPattern::OptionSome(Box::new(sub));
         }
-        if args.is_none()
-            && name.name != "Some"
-            && name.name != "None"
-            && qualifier.is_some_and(|q| q.name != "Option")
+        if (leading_dot
+            || (name.name != "Some"
+                && name.name != "None"
+                && qualifier.is_some_and(|q| q.name != "Option")))
             && matches!(self.peel_distinct(inner), Type::Enum(eid) if !self.is_error_set_enum(*eid))
         {
             let sub = self.check_pattern(pat, inner, false, ctx);
@@ -519,6 +530,7 @@ impl<'a> Checker<'a> {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn check_enum_variant_pattern(
         &mut self,
         eid: EnumId,
@@ -526,6 +538,7 @@ impl<'a> Checker<'a> {
         name: &Ident,
         args: Option<&[Pattern]>,
         span: Span,
+        emit_redundant_hint: bool,
         ctx: &mut FnContext,
     ) -> HirPattern {
         let (pkg, qualifier) = qual;
@@ -562,6 +575,23 @@ impl<'a> Checker<'a> {
             } else {
                 let def_span = self.enum_defs[eid.0].span;
                 self.record_def(q.span, def_span);
+                if emit_redundant_hint && self.checking_std_pkg.is_none() {
+                    let qual_span = match pkg {
+                        Some(p) => p.span.merge(q.span),
+                        None => q.span,
+                    };
+                    self.hints.push(
+                        SemaError::hint(
+                            format!("`{full_q}` is not needed here; write `.{}`", name.name),
+                            qual_span,
+                        )
+                        .with_safe_fix(
+                            qual_span,
+                            "",
+                            format!("removed redundant `{full_q}`"),
+                        ),
+                    );
+                }
             }
         }
         let Some(v_idx) = self.enum_defs[eid.0]
@@ -686,6 +716,7 @@ impl<'a> Checker<'a> {
                 qualifier: None,
                 name,
                 args: None,
+                leading_dot: false,
             } => self.resolve_pattern_named_int_const(name, false, pat.span, kind)?,
             _ => {
                 self.errors.push(

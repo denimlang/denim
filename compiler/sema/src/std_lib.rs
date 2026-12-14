@@ -195,6 +195,52 @@ impl StdPkg {
         }
     }
 
+    /// Embedded `(file_name, source)` pairs for this package on the host target,
+    /// including any per-target files (`_macos`, `_linux`, `_windows`).
+    #[must_use]
+    pub const fn sources(self) -> &'static [(&'static str, &'static str)] {
+        match self {
+            Self::Core => &[(
+                "std/core/core.pk",
+                include_str!("../../../std/core/core.pk"),
+            )],
+            Self::Io => &[("std/io/io.pk", include_str!("../../../std/io/io.pk"))],
+            Self::Os => &[("std/os/os.pk", include_str!("../../../std/os/os.pk"))],
+            Self::Fs => &[("std/fs/fs.pk", include_str!("../../../std/fs/fs.pk"))],
+            Self::Proc => &[(
+                "std/proc/proc.pk",
+                include_str!("../../../std/proc/proc.pk"),
+            )],
+            Self::Sim => &[("std/sim/sim.pk", include_str!("../../../std/sim/sim.pk"))],
+            Self::Mem => &[("std/mem/mem.pk", include_str!("../../../std/mem/mem.pk"))],
+            Self::Utf8 => &[(
+                "std/utf8/utf8.pk",
+                include_str!("../../../std/utf8/utf8.pk"),
+            )],
+            Self::Strings => &[(
+                "std/strings/strings.pk",
+                include_str!("../../../std/strings/strings.pk"),
+            )],
+            Self::Path => &[(
+                "std/path/path.pk",
+                include_str!("../../../std/path/path.pk"),
+            )],
+            Self::Rand => &[(
+                "std/rand/rand.pk",
+                include_str!("../../../std/rand/rand.pk"),
+            )],
+            Self::Fmt => &[("std/fmt/fmt.pk", include_str!("../../../std/fmt/fmt.pk"))],
+            Self::Math => &[(
+                "std/math/math.pk",
+                include_str!("../../../std/math/math.pk"),
+            )],
+            Self::Args => &[(
+                "std/args/args.pk",
+                include_str!("../../../std/args/args.pk"),
+            )],
+        }
+    }
+
     /// Compiler-provided value intrinsics exposed on `std.<pkg>` (e.g. `mem.heap`, `mem.none`).
     pub fn value_intrinsics(self) -> impl Iterator<Item = &'static StdValueIntrinsic> {
         StdValueIntrinsic::ALL

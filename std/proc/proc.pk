@@ -1,3 +1,4 @@
+use std.fmt
 use std.os
 
 pub struct Cmd {
@@ -25,6 +26,164 @@ pub enum Error {
     NotPermitted
     FailedToStart
     OutOfMemory
+}
+
+impl Error {
+    pub fn format(self, mut w: fmt.Writer) {
+        switch self {
+            case Error.NotFound(bin):
+                w.write(bin)
+                w.write(": program not found")
+            case Error.BadDir(dir):
+                w.write("no such folder: ")
+                w.write(dir)
+            case Error.NotPermitted:
+                w.write("not permitted to run programs")
+            case Error.FailedToStart:
+                w.write("failed to start")
+            case Error.OutOfMemory:
+                w.write("out of memory")
+        }
+    }
+}
+
+fn is_posix_safe(b: u8) -> bool {
+    if (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || (b >= 48 && b <= 57) {
+        return true
+    }
+    if b >= 43 && b <= 47 {
+        return true
+    }
+    return b == 37 || b == 58 || b == 61 || b == 64 || b == 95
+}
+
+fn write_arg_posix(s: string, mut w: fmt.Writer) {
+    b := []u8(s)
+    if b.len == 0 {
+        w.write("''")
+        return
+    }
+    mut safe := true
+    mut i := 0
+    for i < b.len {
+        if !is_posix_safe(b[i]) {
+            safe = false
+            break
+        }
+        i += 1
+    }
+    if safe {
+        w.write(s)
+        return
+    }
+    w.write_byte(39)
+    mut j := 0
+    for j < b.len {
+        if b[j] == 39 {
+            w.write("'\\''")
+        } else {
+            w.write_byte(b[j])
+        }
+        j += 1
+    }
+    w.write_byte(39)
+}
+
+fn needs_windows_quotes(b: []u8) -> bool {
+    if b.len == 0 {
+        return true
+    }
+    mut i := 0
+    for i < b.len {
+        c := b[i]
+        if c == 32 || c == 9 || c == 10 || c == 11 || c == 13 || c == 34 {
+            return true
+        }
+        i += 1
+    }
+    return false
+}
+
+fn write_backslashes(mut w: fmt.Writer, n: int >= 0) {
+    mut i := 0
+    for i < n {
+        w.write_byte(92)
+        i += 1
+    }
+}
+
+fn write_arg_windows(s: string, mut w: fmt.Writer) {
+    b := []u8(s)
+    if !needs_windows_quotes(b) {
+        w.write(s)
+        return
+    }
+    w.write_byte(34)
+    mut i := 0
+    for i < b.len {
+        bs_start := i
+        for i < b.len && b[i] == 92 {
+            i += 1
+        }
+        bs := i - bs_start
+        if i >= b.len {
+            write_backslashes(mut w, bs)
+            write_backslashes(mut w, bs)
+        } else if b[i] == 34 {
+            write_backslashes(mut w, bs)
+            write_backslashes(mut w, bs)
+            w.write_byte(92)
+            w.write_byte(34)
+            i += 1
+        } else {
+            write_backslashes(mut w, bs)
+            w.write_byte(b[i])
+            i += 1
+        }
+    }
+    w.write_byte(34)
+}
+
+fn write_arg_for(system: os.Kind, s: string, mut w: fmt.Writer) {
+    switch system {
+        case os.Kind.Windows:
+            write_arg_windows(s, mut w)
+        case os.Kind.MacOs, os.Kind.Linux:
+            write_arg_posix(s, mut w)
+    }
+}
+
+fn write_cmd_for(system: os.Kind, bin: string, args: []string, mut w: fmt.Writer) {
+    write_arg_for(system, bin, mut w)
+    mut i := 0
+    for i < args.len {
+        w.write_byte(32)
+        write_arg_for(system, args[i], mut w)
+        i += 1
+    }
+}
+
+struct QuotedCmd {
+    system: os.Kind
+    bin: string
+    args: []string
+}
+
+impl QuotedCmd {
+    fn format(self, mut w: fmt.Writer) {
+        write_cmd_for(self.system, self.bin, self.args, mut w)
+    }
+}
+
+impl Cmd {
+    pub fn format(self, mut w: fmt.Writer) {
+        write_cmd_for(target.os, self.bin, self.args[..], mut w)
+    }
+}
+
+pub fn quote_for(system: os.Kind, cmd: Cmd) -> string {
+    q := QuotedCmd{system: system, bin: cmd.bin, args: cmd.args[..]}
+    return "{q}"
 }
 
 pub fn run(cmd: Cmd) -> Result[Output, Error] {

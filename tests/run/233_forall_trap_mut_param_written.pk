@@ -23,7 +23,7 @@ fn check_mut(mut nodes: [..]Node, i: int in 0..nodes.len) -> int {
 }
 
 fn main() {
-    mut nodes := [..]Node{}
+    mut nodes := list()
     nodes.push(Node{parent: -1})
     nodes.push(Node{parent: 0})
     r := check_mut(mut nodes, 1)

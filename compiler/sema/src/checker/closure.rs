@@ -20,13 +20,19 @@ impl<'a> Checker<'a> {
         expected: Option<&Type>,
         outer_ctx: &mut FnContext,
     ) -> HirExpr {
-        let (exp_params, exp_ret) = match expected.map(|t| peel_lift_target(t).peel_alias()) {
-            Some(Type::Fn { params, ret, .. }) => (
-                Some(params.as_slice()),
-                (!ret.is_error()).then_some(ret.as_ref()),
-            ),
-            _ => (None, None),
-        };
+        let (exp_is_mut, exp_params, exp_ret) =
+            match expected.map(|t| peel_lift_target(t).peel_alias()) {
+                Some(Type::Fn {
+                    is_mut,
+                    params,
+                    ret,
+                }) => (
+                    *is_mut,
+                    Some(params.as_slice()),
+                    (!ret.is_error()).then_some(ret.as_ref()),
+                ),
+                _ => (false, None, None),
+            };
 
         if let Some(ep) = exp_params
             && ep.len() != closure.params.len()
@@ -72,13 +78,14 @@ impl<'a> Checker<'a> {
         );
 
         self.report_unused_locals(&inner_ctx);
-        let mutates_capture = self.finalize_closure_captures(closure, &mut inner_ctx, outer_ctx);
+        let mutates_capture =
+            self.finalize_closure_captures(closure, exp_is_mut, &mut inner_ctx, outer_ctx);
 
         if param_err {
             return hir_error(closure.span);
         }
 
-        let is_mut = closure.is_mut || mutates_capture;
+        let is_mut = closure.is_mut || mutates_capture || exp_is_mut;
         let fn_ty = Type::Fn {
             is_mut,
             params: fn_param_tys,
@@ -130,12 +137,28 @@ impl<'a> Checker<'a> {
                 param_err = true;
                 Type::Error
             };
+            let exp_mode = exp_params.and_then(|ps| ps.get(idx)).map(|ep| ep.mode);
             let mode = if p.mode == ParamMode::Read
-                && let Some(ep) = exp_params.and_then(|ps| ps.get(idx))
-                && ep.mode != ParamMode::Read
+                && let Some(em) = exp_mode
+                && em != ParamMode::Read
             {
-                ep.mode
+                em
             } else {
+                if self.checking_std_pkg.is_none()
+                    && p.mode != ParamMode::Read
+                    && exp_mode == Some(p.mode)
+                    && p.span.start < p.name.span.start
+                {
+                    let kw = if p.mode == ParamMode::Mut { "mut" } else { "own" };
+                    let rm_span = Span::new(p.span.start, p.name.span.start);
+                    self.hints.push(
+                        SemaError::hint(
+                            format!("`{kw}` is not needed here; the expected function type already gives it"),
+                            rm_span,
+                        )
+                        .with_safe_fix(rm_span, "", format!("removed redundant `{kw}`")),
+                    );
+                }
                 p.mode
             };
             let lid = inner_ctx.declare_with_mode(
@@ -243,6 +266,7 @@ impl<'a> Checker<'a> {
     fn finalize_closure_captures(
         &mut self,
         closure: &ClosureExpr,
+        exp_is_mut: bool,
         inner_ctx: &mut FnContext,
         outer_ctx: &mut FnContext,
     ) -> bool {
@@ -274,7 +298,7 @@ impl<'a> Checker<'a> {
             }
         }
 
-        if mutates_capture && !closure.is_mut {
+        if mutates_capture && !closure.is_mut && !exp_is_mut {
             let cap_name = first_mut_cap.as_deref().unwrap_or("its capture");
             self.errors.push(
                 SemaError::new(
@@ -289,6 +313,26 @@ impl<'a> Checker<'a> {
                     "added `mut` to closure",
                 ),
             );
+        } else if self.checking_std_pkg.is_none() && closure.is_mut && exp_is_mut {
+            let rest = self.source.get(closure.span.start..closure.span.end).unwrap_or("");
+            if rest.starts_with("mut") {
+                let mut rm_len = 3;
+                while rest
+                    .as_bytes()
+                    .get(rm_len)
+                    .is_some_and(|b| *b == b' ' || *b == b'\t')
+                {
+                    rm_len += 1;
+                }
+                let rm_span = Span::new(closure.span.start, closure.span.start + rm_len);
+                self.hints.push(
+                    SemaError::hint(
+                        "`mut` is not needed here; `mut fn` is already expected",
+                        rm_span,
+                    )
+                    .with_safe_fix(rm_span, "", "removed redundant `mut`"),
+                );
+            }
         }
         mutates_capture
     }

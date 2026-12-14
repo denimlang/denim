@@ -84,17 +84,39 @@ pub fn print_c_file(file: &CFile) -> String {
     out
 }
 
+fn needs_fs_dir_hdr(file: &CFile) -> bool {
+    file.std_helpers.contains(&StdRuntimeHelper::FsList)
+        || file.std_helpers.contains(&StdRuntimeHelper::FsDir)
+        || file.std_helpers.contains(&StdRuntimeHelper::FsRemoveAll)
+        || file.std_helpers.contains(&StdRuntimeHelper::FsCopyAll)
+}
+
+fn needs_fs_stat_hdr(file: &CFile) -> bool {
+    file.std_helpers.contains(&StdRuntimeHelper::FsExists)
+        || file.std_helpers.contains(&StdRuntimeHelper::FsStat)
+        || file.std_helpers.contains(&StdRuntimeHelper::FsMkdir)
+        || file.std_helpers.contains(&StdRuntimeHelper::FsMkdirAll)
+        || file.std_helpers.contains(&StdRuntimeHelper::FsRemove)
+        || file.std_helpers.contains(&StdRuntimeHelper::FsRename)
+        || file.std_helpers.contains(&StdRuntimeHelper::FsCopy)
+        || file.std_helpers.contains(&StdRuntimeHelper::FsLink)
+}
+
+fn needs_unistd_hdr(file: &CFile) -> bool {
+    file.needs_unistd_h
+        || file.std_helpers.contains(&StdRuntimeHelper::ProcRun)
+        || file.std_helpers.contains(&StdRuntimeHelper::OsVars)
+        || file.std_helpers.contains(&StdRuntimeHelper::OsCwd)
+        || file.std_helpers.contains(&StdRuntimeHelper::FsOpen)
+        || file.std_helpers.contains(&StdRuntimeHelper::FsRemove)
+        || file.std_helpers.contains(&StdRuntimeHelper::FsRemoveAll)
+        || file.std_helpers.contains(&StdRuntimeHelper::FsCopyAll)
+        || file.std_helpers.contains(&StdRuntimeHelper::FsLink)
+}
+
 fn print_includes(out: &mut String, file: &CFile) {
-    let needs_fs_dir_hdr = file.std_helpers.contains(&StdRuntimeHelper::FsList)
-        || file.std_helpers.contains(&StdRuntimeHelper::FsDir);
-    let needs_fs_open = file.std_helpers.contains(&StdRuntimeHelper::FsOpen);
-    let needs_os_vars = file.std_helpers.contains(&StdRuntimeHelper::OsVars);
-    let needs_os_cwd = file.std_helpers.contains(&StdRuntimeHelper::OsCwd);
-    let needs_proc_run = file.std_helpers.contains(&StdRuntimeHelper::ProcRun);
     let needs_fmt_int = file.std_helpers.contains(&StdRuntimeHelper::FmtI64)
         || file.std_helpers.contains(&StdRuntimeHelper::FmtU64);
-    let needs_unistd =
-        file.needs_unistd_h || needs_proc_run || needs_os_vars || needs_os_cwd || needs_fs_open;
     if file.needs_trap {
         out.push_str(
             "#if defined(__linux__) && !defined(_GNU_SOURCE)\n\
@@ -102,7 +124,7 @@ fn print_includes(out: &mut String, file: &CFile) {
              #endif\n",
         );
     }
-    if needs_fs_dir_hdr || needs_unistd {
+    if needs_fs_dir_hdr(file) || needs_fs_stat_hdr(file) || needs_unistd_hdr(file) {
         out.push_str(
             "#if !defined(_POSIX_C_SOURCE) && !defined(__APPLE__)\n\
              #define _POSIX_C_SOURCE 200809L\n\
@@ -143,14 +165,20 @@ fn print_includes(out: &mut String, file: &CFile) {
     if file.needs_string_h || needs_alloc || needs_float_rt {
         out.push_str("#include <string.h>\n");
     }
-    if needs_fs_dir_hdr {
+    print_posix_and_trap_includes(out, file);
+}
+
+fn print_posix_and_trap_includes(out: &mut String, file: &CFile) {
+    if needs_fs_dir_hdr(file) {
         out.push_str("#include <dirent.h>\n#include <sys/stat.h>\n");
+    } else if needs_fs_stat_hdr(file) {
+        out.push_str("#include <sys/stat.h>\n");
     }
     let needs_write_all = file.std_helpers.contains(&StdRuntimeHelper::StreamWrite)
         || file.std_helpers.contains(&StdRuntimeHelper::FmtStdout)
         || file.std_helpers.contains(&StdRuntimeHelper::FmtStderr)
         || file.needs_fmt_stream;
-    if needs_proc_run {
+    if file.std_helpers.contains(&StdRuntimeHelper::ProcRun) {
         out.push_str(
             "#include <fcntl.h>\n\
              #include <poll.h>\n\
@@ -158,14 +186,14 @@ fn print_includes(out: &mut String, file: &CFile) {
              #include <sys/wait.h>\n",
         );
     } else {
-        if needs_fs_open {
+        if file.std_helpers.contains(&StdRuntimeHelper::FsOpen) {
             out.push_str("#include <fcntl.h>\n");
         }
         if needs_write_all {
             out.push_str("#include <signal.h>\n");
         }
     }
-    if needs_unistd {
+    if needs_unistd_hdr(file) {
         out.push_str("#include <unistd.h>\n");
     }
     if file.needs_trap {

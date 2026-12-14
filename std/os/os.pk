@@ -1,3 +1,9 @@
+pub enum Kind {
+    Windows
+    MacOs
+    Linux
+}
+
 pub struct Var {
     pub name: string
     pub value: string
@@ -17,6 +23,19 @@ pub fn var(name: string) -> Option[string] {
 
 pub fn vars() -> [..]Var {
     return __rt_os_vars()
+}
+
+pub fn home() -> Option[string] {
+    name := switch target.os {
+        case Kind.Windows: "USERPROFILE"
+        case Kind.MacOs, Kind.Linux: "HOME"
+    }
+    if v := var(name) {
+        if v.len > 0 {
+            return v
+        }
+    }
+    return None
 }
 
 pub fn exit(code: int in 0..=255) -> never {

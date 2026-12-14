@@ -271,7 +271,7 @@ fn len_write_allowed(func: &MirFn, place: &Place, writes: &[WriteEffect]) -> boo
 
 fn rvalue_side_effects_allowed(func: &MirFn, rvalue: &Rvalue, writes: &[WriteEffect]) -> bool {
     match rvalue {
-        Rvalue::ListPop { place, .. }
+        Rvalue::ListPop { place, .. } | Rvalue::Replace { place, .. }
         | Rvalue::ListTryPush { place, .. }
         | Rvalue::ListTryInsert { place, .. } => len_write_allowed(func, place, writes),
         Rvalue::Use(Operand::AddrOf(place))

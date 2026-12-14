@@ -59,9 +59,36 @@ impl<'a> Checker<'a> {
 
         let mut hir_elems = Vec::with_capacity(elems.len());
         let mut elem_ty: Option<Type> = expected_elem.cloned();
+        let mut anchor_idx: Option<usize> = None;
 
-        for elem in elems {
-            let checked = self.check_expr(elem, elem_ty.as_ref(), ctx);
+        if elem_ty.is_none()
+            && elems
+                .iter()
+                .any(super::expr::expr_is_context_variant)
+        {
+            for (idx, elem) in elems.iter().enumerate() {
+                if !super::expr::needs_expected_type_hint(elem) {
+                    let saved_errs = self.errors.len();
+                    let saved_hints = self.hints.len();
+                    let probe = self.check_expr(elem, None, ctx);
+                    self.errors.truncate(saved_errs);
+                    self.hints.truncate(saved_hints);
+                    if !probe.ty.is_error() && !probe.ty.is_never() {
+                        elem_ty = Some(probe.ty);
+                        anchor_idx = Some(idx);
+                        break;
+                    }
+                }
+            }
+        }
+
+        for (idx, elem) in elems.iter().enumerate() {
+            let elem_exp = if anchor_idx == Some(idx) {
+                None
+            } else {
+                elem_ty.as_ref()
+            };
+            let checked = self.check_expr(elem, elem_exp, ctx);
             if checked.ty.is_error() {
                 return hir_error(span);
             }
@@ -217,6 +244,7 @@ impl<'a> Checker<'a> {
         ty_expr: &TypeExpr,
         fields: &[FieldInit],
         span: Span,
+        expected: Option<&Type>,
         ctx: &mut FnContext,
     ) -> HirExpr {
         let resolved_ty = self.resolve_type(ty_expr);
@@ -260,9 +288,30 @@ impl<'a> Checker<'a> {
             }
             Type::List(elem) => {
                 let elem_rule = self.extract_elem_rule(ty_expr, &Type::List(elem.clone()), ctx);
-                let mut res = self.check_list_zero_lit(elem, elem_rule, fields, span);
+                let no_rule = elem_rule.is_none()
+                    && !matches!(outer_ty, Type::Alias { .. } | Type::Distinct(_))
+                    && !matches!(elem.as_ref(), Type::Alias { .. });
+                let mut res = self.check_list_zero_lit(elem.clone(), elem_rule, fields, span);
                 if !res.ty.is_error() {
-                    res.ty = outer_ty;
+                    res.ty = outer_ty.clone();
+                    if fields.is_empty()
+                        && no_rule
+                        && self.checking_std_pkg.is_none()
+                        && let Some(Type::List(exp_el)) =
+                            expected.map(|t| peel_lift_target(t).peel_alias())
+                        && *exp_el == elem
+                    {
+                        let src = self.slice(span).trim();
+                        if !src.contains(['\n', '\r']) {
+                            self.hints.push(
+                                SemaError::hint(
+                                    format!("`{src}` is not needed here; write `list()`"),
+                                    span,
+                                )
+                                .with_safe_fix(span, "list()", format!("replaced `{src}` with `list()`")),
+                            );
+                        }
+                    }
                 }
                 res
             }

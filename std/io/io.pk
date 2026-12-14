@@ -1,9 +1,28 @@
+use std.fmt
+
 pub enum Error {
     Io
     Closed
     Invalid
     UnexpectedEof
     LineTooLong
+}
+
+impl Error {
+    pub fn format(self, mut w: fmt.Writer) {
+        switch self {
+            case Error.Io:
+                w.write("i/o error")
+            case Error.Closed:
+                w.write("stream closed")
+            case Error.Invalid:
+                w.write("invalid stream operation")
+            case Error.UnexpectedEof:
+                w.write("unexpected end of input")
+            case Error.LineTooLong:
+                w.write("line too long")
+        }
+    }
 }
 
 pub struct Stream {
@@ -205,7 +224,7 @@ impl Reader {
 }
 
 pub fn reader(own stream: Stream, cap: int) -> Reader {
-    mut buf := [..]u8{}
+    mut buf := list()
     if cap > 0 {
         buf.reserve(cap)
         mut i := 0
@@ -224,7 +243,7 @@ pub fn reader(own stream: Stream, cap: int) -> Reader {
 }
 
 pub fn try_reader(own stream: Stream, cap: int) -> Result[Reader, AllocError] {
-    mut buf := [..]u8{}
+    mut buf := list()
     if cap > 0 {
         buf.try_reserve(cap)?
         mut i := 0

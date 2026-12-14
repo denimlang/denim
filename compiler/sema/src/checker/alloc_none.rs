@@ -216,24 +216,9 @@ impl<'a> Checker<'a> {
             HirExprKind::Closure(c) if c.is_own && !c.captures.is_empty() => {
                 Some("`own` closure allocation".to_string())
             }
-            HirExprKind::StdIntrinsic { kind, .. } => match kind {
-                StdIntrinsic::OsCwd => Some("`os.cwd` allocation".to_string()),
-                StdIntrinsic::OsVars => Some("`os.vars` allocation".to_string()),
-                StdIntrinsic::FsRead => Some("`fs.read` allocation".to_string()),
-                StdIntrinsic::FsWrite => Some("`fs.write` allocation".to_string()),
-                StdIntrinsic::FsList => Some("`fs.list` allocation".to_string()),
-                StdIntrinsic::FsOpen => Some("`fs.open` allocation".to_string()),
-                StdIntrinsic::FsCreate => Some("`fs.create` allocation".to_string()),
-                StdIntrinsic::FsOpenAppend => Some("`fs.open_append` allocation".to_string()),
-                StdIntrinsic::FsDir => Some("`fs.dir` allocation".to_string()),
-                StdIntrinsic::FsDirNext => Some("`fs.Dir` iteration allocation".to_string()),
-                StdIntrinsic::FsDirClose => Some("`fs.Dir.close` allocation".to_string()),
-                StdIntrinsic::ProcRun => Some("`proc.run` allocation".to_string()),
-                StdIntrinsic::MemArenaNew => Some("`mem.Arena.new` allocation".to_string()),
-                StdIntrinsic::MemFixedNew => Some("`mem.FixedBuf.new` allocation".to_string()),
-                StdIntrinsic::MemLimitNew => Some("`mem.Limit.new` allocation".to_string()),
-                _ => None,
-            },
+            HirExprKind::StdIntrinsic { kind, .. } => {
+                std_intrinsic_alloc_label(*kind).map(str::to_string)
+            }
             HirExprKind::Call { callee, .. } => {
                 if fn_allocs.contains_key(callee) {
                     Some(format!(
@@ -713,6 +698,36 @@ pub(super) fn for_each_child_expr<'a>(expr: &'a HirExpr, f: &mut dyn FnMut(&'a H
     }
 }
 
+fn std_intrinsic_alloc_label(kind: StdIntrinsic) -> Option<&'static str> {
+    match kind {
+        StdIntrinsic::OsCwd => Some("`os.cwd` allocation"),
+        StdIntrinsic::OsVars => Some("`os.vars` allocation"),
+        StdIntrinsic::FsStat => Some("`fs.stat` allocation"),
+        StdIntrinsic::FsRead => Some("`fs.read` allocation"),
+        StdIntrinsic::FsWrite => Some("`fs.write` allocation"),
+        StdIntrinsic::FsList => Some("`fs.list` allocation"),
+        StdIntrinsic::FsOpen => Some("`fs.open` allocation"),
+        StdIntrinsic::FsCreate => Some("`fs.create` allocation"),
+        StdIntrinsic::FsOpenAppend => Some("`fs.open_append` allocation"),
+        StdIntrinsic::FsDir => Some("`fs.dir` allocation"),
+        StdIntrinsic::FsDirNext => Some("`fs.Dir` iteration allocation"),
+        StdIntrinsic::FsDirClose => Some("`fs.Dir.close` allocation"),
+        StdIntrinsic::FsMkdir => Some("`fs.mkdir` allocation"),
+        StdIntrinsic::FsMkdirAll => Some("`fs.mkdir_all` allocation"),
+        StdIntrinsic::FsRemove => Some("`fs.remove` allocation"),
+        StdIntrinsic::FsRemoveAll => Some("`fs.remove_all` allocation"),
+        StdIntrinsic::FsRename => Some("`fs.rename` allocation"),
+        StdIntrinsic::FsCopy => Some("`fs.copy` allocation"),
+        StdIntrinsic::FsCopyAll => Some("`fs.copy_all` allocation"),
+        StdIntrinsic::FsLink => Some("`fs.link` allocation"),
+        StdIntrinsic::ProcRun => Some("`proc.run` allocation"),
+        StdIntrinsic::MemArenaNew => Some("`mem.Arena.new` allocation"),
+        StdIntrinsic::MemFixedNew => Some("`mem.FixedBuf.new` allocation"),
+        StdIntrinsic::MemLimitNew => Some("`mem.Limit.new` allocation"),
+        _ => None,
+    }
+}
+
 fn builtin_method_alloc_label(method: &HirMethod) -> Option<&'static str> {
     match method {
         HirMethod::ListPush => Some("`.push()` allocation"),
@@ -721,6 +736,10 @@ fn builtin_method_alloc_label(method: &HirMethod) -> Option<&'static str> {
         HirMethod::ListTryInsert => Some("`.try_insert()` allocation"),
         HirMethod::ListReserve => Some("`.reserve()` allocation"),
         HirMethod::ListTryReserve => Some("`.try_reserve()` allocation"),
+        HirMethod::Sort => Some("`.sort()` allocation"),
+        HirMethod::SortBy => Some("`.sort_by()` allocation"),
+        HirMethod::TrySort => Some("`.try_sort()` allocation"),
+        HirMethod::TrySortBy => Some("`.try_sort_by()` allocation"),
         HirMethod::ListClone => Some("`.clone()` allocation"),
         HirMethod::ListTryClone => Some("`.try_clone()` allocation"),
         HirMethod::RefMakeMut => Some("`.make_mut()` allocation"),

@@ -833,26 +833,25 @@ fn tidy_std_target_files_unit() {
     // Add target-specific files: Windows-only (with an unproved check), POSIX-only (clean),
     // and Linux arm64-only (with an unproved check).
     fs::write(
-        tmp_std.join("os/os_windows.pk"),
+        tmp_std.join("rand/rand_windows.pk"),
         "fn win_only_bad(x: int) -> int {\n    return x + 1\n}\n",
     )
-    .expect("write os_windows.pk");
+    .expect("write rand_windows.pk");
     fs::write(
-        tmp_std.join("os/os_posix.pk"),
+        tmp_std.join("rand/rand_posix.pk"),
         "fn posix_only_ok() -> int {\n    return 1\n}\n",
     )
-    .expect("write os_posix.pk");
+    .expect("write rand_posix.pk");
     fs::write(
-        tmp_std.join("os/os_linux_arm64.pk"),
+        tmp_std.join("rand/rand_linux_arm64.pk"),
         "fn linux_arm64_bad(x: int) -> int {\n    return x + 2\n}\n",
     )
-    .expect("write os_linux_arm64.pk");
+    .expect("write rand_linux_arm64.pk");
 
     let target_sets = discover_std_target_sets(&tmp_std).expect("discover target sets");
-    assert_eq!(
-        target_sets.len(),
-        3,
-        "expected 3 distinct target sets (windows, linux/arm64, other posix), got {}",
+    assert!(
+        target_sets.len() >= 3,
+        "expected at least 3 distinct target sets (windows, linux/arm64, other posix), got {}",
         target_sets.len()
     );
 
@@ -861,17 +860,19 @@ fn tidy_std_target_files_unit() {
     let mut saw_other_posix = false;
     for (targets, pkg_files) in &target_sets {
         let by_pkg = check_std_unit(&dir, pkg_files).expect("check target set");
-        let os_unproved = &by_pkg["std.os"].unproved;
+        let rand_unproved = &by_pkg["std.rand"].unproved;
         if targets.iter().all(|t| t.os == StdOs::Windows) {
             saw_win = true;
             assert!(
-                os_unproved
+                rand_unproved
                     .iter()
-                    .any(|s| s.contains("std/os/os_windows.pk:2:")),
-                "expected unproved check in os_windows.pk, got: {os_unproved:?}"
+                    .any(|s| s.contains("std/rand/rand_windows.pk:2:")),
+                "expected unproved check in rand_windows.pk, got: {rand_unproved:?}"
             );
             assert!(
-                !os_unproved.iter().any(|s| s.contains("os_linux_arm64.pk")),
+                !rand_unproved
+                    .iter()
+                    .any(|s| s.contains("rand_linux_arm64.pk")),
                 "windows set must not include linux_arm64 file"
             );
         } else if targets
@@ -882,18 +883,18 @@ fn tidy_std_target_files_unit() {
         {
             saw_linux_arm64 = true;
             assert!(
-                os_unproved
+                rand_unproved
                     .iter()
-                    .any(|s| s.contains("std/os/os_linux_arm64.pk:2:")),
-                "expected unproved check in os_linux_arm64.pk, got: {os_unproved:?}"
+                    .any(|s| s.contains("std/rand/rand_linux_arm64.pk:2:")),
+                "expected unproved check in rand_linux_arm64.pk, got: {rand_unproved:?}"
             );
         } else {
             saw_other_posix = true;
             assert!(
-                !os_unproved
+                !rand_unproved
                     .iter()
-                    .any(|s| s.contains("os_windows.pk") || s.contains("os_linux_arm64.pk")),
-                "other posix targets must not include windows or linux_arm64 files: {os_unproved:?}"
+                    .any(|s| s.contains("rand_windows.pk") || s.contains("rand_linux_arm64.pk")),
+                "other posix targets must not include windows or linux_arm64 files: {rand_unproved:?}"
             );
         }
     }

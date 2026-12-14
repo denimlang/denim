@@ -13,7 +13,7 @@ struct R {
 fn show(r: R) { print("{r.lo} {r.hi}") }
 
 fn main() {
-    mut rs := [..]R{}
+    mut rs := list()
     rs.push(R{lo: 1, hi: 5})
     rs[0].lo = big()
     show(rs[0])

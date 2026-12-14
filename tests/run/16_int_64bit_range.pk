@@ -2,7 +2,7 @@
 fn main() {
     prod := i64(2147483647) * i64(2)
     big := i64(1000000) * i64(1000000)
-    u := u64(0x1234_5678_9ABC_00FF)
+    u := 0x1234_5678_9ABC_00FF
     mask := u8(u & u64(0xFF))
     print("prod={prod} big={big} mask={mask}")
 }

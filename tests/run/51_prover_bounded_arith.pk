@@ -14,7 +14,7 @@ fn split_u16(v: u16) -> [2]u8 {
 }
 
 fn main() {
-    s := sum_four_bytes([u8(255), u8(255), u8(255), u8(255)])
-    parts := split_u16(u16(0x1234))
+    s := sum_four_bytes([255, 255, 255, 255])
+    parts := split_u16(0x1234)
     print("sum={s} hi={parts[0]} lo={parts[1]}")
 }

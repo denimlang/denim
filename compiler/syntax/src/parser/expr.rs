@@ -744,6 +744,7 @@ impl Parser<'_> {
                 None
             }
             TokenKind::Ident(_) => self.parse_ident_primary(allow_struct_lit),
+            TokenKind::Dot => self.parse_context_variant(),
             TokenKind::LBracket => self.parse_array_or_zero_lit(),
             TokenKind::If => self.parse_if_expr(allow_struct_lit),
             TokenKind::Switch => self.parse_switch(true).map(|sw| {
@@ -758,6 +759,24 @@ impl Parser<'_> {
                 None
             }
         }
+    }
+
+    #[inline(never)]
+    fn parse_context_variant(&mut self) -> Option<Expr> {
+        let dot = self.advance_span();
+        let variant = self.expect_ident("a variant name after `.`")?;
+        let mut end = variant.span.end;
+        let args = if self.at(&TokenKind::LParen) {
+            let (call_args, args_end) = self.parse_call_args()?;
+            end = args_end;
+            Some(call_args)
+        } else {
+            None
+        };
+        Some(Expr {
+            kind: ExprKind::ContextVariant { variant, args },
+            span: Span::new(dot.start, end),
+        })
     }
 
     #[inline(never)]

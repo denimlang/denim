@@ -1136,7 +1136,7 @@ fn expr_is_void_call(expr: &Expr) -> bool {
     }
 }
 
-fn assign_op_from_token(kind: &TokenKind) -> Option<AssignOp> {
+pub(super) fn assign_op_from_token(kind: &TokenKind) -> Option<AssignOp> {
     match kind {
         TokenKind::Eq => Some(AssignOp::Assign),
         TokenKind::PlusEq => Some(AssignOp::AddAssign),

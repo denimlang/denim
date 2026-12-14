@@ -24,19 +24,19 @@ fn head_byte(a: [4]u8) -> u8 {
 }
 
 fn main() {
-    mut r1 := Row([..]int{})
+    mut r1 := Row(list())
     r1.push(1)
     r1.push(2)
     r1.push(3)
     v := sum_view(r1[..])
     s1 := keep([..]int(own r1))
 
-    mut r2 := Row([..]int{})
+    mut r2 := Row(list())
     r2.push(4)
     r2.push(5)
     s2 := keep(Ints(own r2))
 
-    tag := Tag([u8(42), u8(1), u8(2), u8(3)])
+    tag := Tag([42, 1, 2, 3])
     b := head_byte([4]u8(tag))
 
     print("{s1} {s2} {b} {v}")

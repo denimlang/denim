@@ -1099,6 +1099,12 @@ impl<'a> KeyBuilder<'a> {
                 self.hash_type(inner_ty);
                 self.hash_operand(delta);
             }
+            Rvalue::Replace { place, ty, value } => {
+                self.h.write_u8(52);
+                self.hash_place(place);
+                self.hash_type(ty);
+                self.hash_operand(value);
+            }
             Rvalue::StdIntrinsic { kind, args, ret_ty } => {
                 self.h.write_u8(46);
                 self.hash_std_intrinsic(*kind);

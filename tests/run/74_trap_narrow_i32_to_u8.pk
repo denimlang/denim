@@ -6,6 +6,6 @@ fn to_u8(x: i32) -> u8 {
 }
 
 fn main() {
-    res := to_u8(i32(300))
+    res := to_u8(300)
     print("{res}")
 }

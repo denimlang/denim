@@ -164,7 +164,7 @@ pub fn transfer_stmt(
 
 fn invalidate_rvalue_side_effects(state: &mut AbsState, rvalue: &Rvalue, env: &FnEnv<'_>) {
     match rvalue {
-        Rvalue::ListPop { place: lp, .. }
+        Rvalue::ListPop { place: lp, .. } | Rvalue::Replace { place: lp, .. }
         | Rvalue::ListTryPush { place: lp, .. }
         | Rvalue::ListTryInsert { place: lp, .. } => {
             invalidate_write(state, lp, env);

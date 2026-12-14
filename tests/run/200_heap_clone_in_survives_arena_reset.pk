@@ -19,7 +19,7 @@ fn copy_try(mut arena: mem.Arena) -> Result[string, _] {
 
 fn main() {
     mut arena := mem.Arena.new(4096)
-    mut kept := ref Bag{label: "", xs: [..]int{}}
+    mut kept := ref Bag{label: "", xs: list()}
     with Alloc = arena {
         n := 42
         b := ref Bag{label: "hello-{n}", xs: list(10, 20, 30)}

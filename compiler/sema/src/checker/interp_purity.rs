@@ -192,7 +192,9 @@ fn span_inside_any(span: Span, outer: &[Span]) -> bool {
 fn is_cap_acting_intrinsic(kind: StdIntrinsic) -> bool {
     matches!(
         kind,
-        StdIntrinsic::FsRead
+        StdIntrinsic::FsExists
+            | StdIntrinsic::FsStat
+            | StdIntrinsic::FsRead
             | StdIntrinsic::FsWrite
             | StdIntrinsic::FsList
             | StdIntrinsic::FsOpen
@@ -201,6 +203,14 @@ fn is_cap_acting_intrinsic(kind: StdIntrinsic) -> bool {
             | StdIntrinsic::FsDir
             | StdIntrinsic::FsDirNext
             | StdIntrinsic::FsDirClose
+            | StdIntrinsic::FsMkdir
+            | StdIntrinsic::FsMkdirAll
+            | StdIntrinsic::FsRemove
+            | StdIntrinsic::FsRemoveAll
+            | StdIntrinsic::FsRename
+            | StdIntrinsic::FsCopy
+            | StdIntrinsic::FsCopyAll
+            | StdIntrinsic::FsLink
             | StdIntrinsic::ProcRun
             | StdIntrinsic::OsExit
             | StdIntrinsic::OsCwd

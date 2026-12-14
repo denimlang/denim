@@ -1276,7 +1276,7 @@ pub(super) fn rvalue_origin(
             alloc().join(&operand_origin(mir, func, value, info))
         }
         Rvalue::LockNew { value, .. } => operand_origin(mir, func, value, info),
-        Rvalue::ListPop { place, .. }
+        Rvalue::ListPop { place, .. } | Rvalue::Replace { place, .. }
         | Rvalue::RefClone { place, .. }
         | Rvalue::RefGet { place, .. }
         | Rvalue::RefMakeMut { place, .. }
@@ -1388,6 +1388,8 @@ fn std_intrinsic_origin(
         | StdIntrinsic::FmtWriterWriteBytes
         | StdIntrinsic::FmtWriterWriteByte
         | StdIntrinsic::OsExit
+        | StdIntrinsic::TargetOs
+        | StdIntrinsic::FsExists
         | StdIntrinsic::IntSatAdd
         | StdIntrinsic::IntSatSub
         | StdIntrinsic::IntSatMul
@@ -1405,6 +1407,7 @@ fn std_intrinsic_origin(
         | StdIntrinsic::FloatToBits
         | StdIntrinsic::FloatFromBits
         | StdIntrinsic::FloatCheckedInt
+        | StdIntrinsic::FloatTotalLt
         | StdIntrinsic::IntToFloat
         | StdIntrinsic::FloatToFloat
         | StdIntrinsic::FloatInIntRange
@@ -1420,6 +1423,7 @@ fn std_intrinsic_origin(
         },
         StdIntrinsic::OsCwd
         | StdIntrinsic::OsVars
+        | StdIntrinsic::FsStat
         | StdIntrinsic::FsRead
         | StdIntrinsic::FsWrite
         | StdIntrinsic::FsList
@@ -1429,29 +1433,19 @@ fn std_intrinsic_origin(
         | StdIntrinsic::FsDir
         | StdIntrinsic::FsDirNext
         | StdIntrinsic::FsDirClose
+        | StdIntrinsic::FsMkdir
+        | StdIntrinsic::FsMkdirAll
+        | StdIntrinsic::FsRemove
+        | StdIntrinsic::FsRemoveAll
+        | StdIntrinsic::FsRename
+        | StdIntrinsic::FsCopy
+        | StdIntrinsic::FsCopyAll
+        | StdIntrinsic::FsLink
         | StdIntrinsic::ProcRun => cur_alloc_origin(func, cur_arena, stmt_span),
         StdIntrinsic::SimDiskFs
         | StdIntrinsic::MemArenaAlloc
         | StdIntrinsic::MemFixedAlloc
-        | StdIntrinsic::MemLimitAlloc => {
-            let mut orig = Origin::empty();
-            for arg in args {
-                if let Operand::Copy(p) | Operand::Move(p) | Operand::AddrOf(p) = arg
-                    && let Some(root) = root_local_of_place(p, &info.loan_roots)
-                    && let Some(o) = info.origins.get(&root)
-                {
-                    orig = orig.join(o);
-                }
-            }
-            if orig.sources.is_empty()
-                && let Some(&self_id) = func.params.first()
-                && let Some(o) = info.origins.get(&self_id)
-            {
-                orig = orig.join(o);
-            }
-            orig.is_view = true;
-            orig
-        }
+        | StdIntrinsic::MemLimitAlloc => cap_view_intrinsic_origin(func, args, info),
         StdIntrinsic::BytesToStr => args
             .first()
             .map_or_else(Origin::empty, |a| arg_borrow_origin(mir, func, a, info)),
@@ -1472,6 +1466,26 @@ fn std_intrinsic_origin(
         | StdIntrinsic::MemLimitUsed
         | StdIntrinsic::BytesIntoStr => join_operand_origins(mir, func, args.iter(), info),
     }
+}
+
+fn cap_view_intrinsic_origin(func: &MirFn, args: &[Operand], info: &FlowInfo) -> Origin {
+    let mut orig = Origin::empty();
+    for arg in args {
+        if let Operand::Copy(p) | Operand::Move(p) | Operand::AddrOf(p) = arg
+            && let Some(root) = root_local_of_place(p, &info.loan_roots)
+            && let Some(o) = info.origins.get(&root)
+        {
+            orig = orig.join(o);
+        }
+    }
+    if orig.sources.is_empty()
+        && let Some(&self_id) = func.params.first()
+        && let Some(o) = info.origins.get(&self_id)
+    {
+        orig = orig.join(o);
+    }
+    orig.is_view = true;
+    orig
 }
 
 fn clone_in_rvalue_origin(

@@ -67,16 +67,19 @@ impl<'a> Checker<'a> {
                 method,
                 type_args,
                 args,
-            } => self.check_method_call(receiver, method, type_args, args, expr.span, ctx),
+            } => self.check_method_call(receiver, method, type_args, args, expr.span, expected, ctx),
             ExprKind::Field { object, field } => {
-                self.check_field_expr(object, field, expr.span, ctx)
+                self.check_field_expr(object, field, expr.span, expected, ctx)
+            }
+            ExprKind::ContextVariant { variant, args } => {
+                self.check_context_variant_expr(variant, args.as_deref(), expr.span, expected, ctx)
             }
             ExprKind::Index { object, index } => {
                 self.check_index_or_slice_expr(object, index, expr.span, ctx)
             }
             ExprKind::ArrayLit(elems) => self.check_array_lit(elems, expr.span, expected, ctx),
             ExprKind::StructLit { ty, fields } => {
-                self.check_struct_or_array_zero_lit(ty, fields, expr.span, ctx)
+                self.check_struct_or_array_zero_lit(ty, fields, expr.span, expected, ctx)
             }
             ExprKind::TypeConv(tc) => self.check_type_conv_expr(&tc.ty, &tc.args, expr.span, ctx),
             ExprKind::GenericCall(gc) => self.check_generic_call_expr(gc, expr.span, expected, ctx),
@@ -917,6 +920,15 @@ impl<'a> Checker<'a> {
         if let Some(lid) = ctx.lookup(&ident.name) {
             ctx.mark_used(lid);
             self.record_def(ident.span, ctx.name_span(lid));
+            if let Some(exp) = expected {
+                self.note_local_use_expected(lid, exp, ident.span, true, ctx);
+            }
+            if let Some((decided_ty, decide_span)) = ctx.decided_from_use.get(&lid).cloned()
+                && ident.span != decide_span
+            {
+                ctx.decided_local_uses
+                    .push((ident.span, decided_ty, decide_span));
+            }
             let ty = ctx.locals[lid.0].ty.clone();
             return HirExpr {
                 kind: HirExprKind::Local(lid),
@@ -1134,26 +1146,45 @@ impl<'a> Checker<'a> {
             return self.check_if_expr_with_expected(ie, target, ctx);
         }
 
-        let mut hint: Option<Type> = None;
+        let has_ctx_variant = ie
+            .branches
+            .iter()
+            .any(|b| expr_is_context_variant(&b.value))
+            || expr_is_context_variant(&ie.else_expr);
+        let (mut hint, anchor_idx) = if has_ctx_variant {
+            self.probe_if_sibling_hint(ie, ctx)
+        } else {
+            (None, None)
+        };
         let mut heads = Vec::with_capacity(ie.branches.len());
         let mut pending = Vec::with_capacity(ie.branches.len() + 1);
-        for br in &ie.branches {
+        for (idx, br) in ie.branches.iter().enumerate() {
+            let mut arm_hint = if anchor_idx == Some(idx) { None } else { hint.clone() };
             if let Some(bind) = &br.bind {
                 let (cond, inner_ty) = self.check_opt_bind_expr(&br.cond, "if", bind, ctx);
                 ctx.push_scope();
                 let lid = self.declare_opt_bind_local(bind, &cond, inner_ty, br.span, ctx);
-                let arm = self.check_joinable_arm(&br.value, &mut hint, ctx);
+                let arm = self.check_joinable_arm(&br.value, &mut arm_hint, ctx);
                 ctx.pop_scope();
                 heads.push((Some(lid), cond, br.span));
                 pending.push(arm);
             } else {
                 let cond = self.check_bool_condition(&br.cond, "if", ctx);
-                let arm = self.check_joinable_arm(&br.value, &mut hint, ctx);
+                let arm = self.check_joinable_arm(&br.value, &mut arm_hint, ctx);
                 heads.push((None, cond, br.span));
                 pending.push(arm);
             }
+            if hint.is_none() {
+                hint = arm_hint;
+            }
         }
-        pending.push(self.check_joinable_arm(&ie.else_expr, &mut hint, ctx));
+        let else_idx = ie.branches.len();
+        let mut else_hint = if anchor_idx == Some(else_idx) {
+            None
+        } else {
+            hint.clone()
+        };
+        pending.push(self.check_joinable_arm(&ie.else_expr, &mut else_hint, ctx));
 
         let joined = self.join_pending_arms(&pending);
         let mut flags = ArmErrorFlags::default();
@@ -1235,10 +1266,48 @@ impl<'a> Checker<'a> {
             span: ie.span,
         }
     }
+    fn probe_if_sibling_hint(
+        &mut self,
+        ie: &IfExpr,
+        ctx: &mut FnContext,
+    ) -> (Option<Type>, Option<usize>) {
+        for (idx, br) in ie.branches.iter().enumerate() {
+            if br.bind.is_none() && !needs_expected_type_hint(&br.value) {
+                let saved_errs = self.errors.len();
+                let saved_hints = self.hints.len();
+                let probe = self.check_expr(&br.value, None, ctx);
+                self.errors.truncate(saved_errs);
+                self.hints.truncate(saved_hints);
+                if !probe.ty.is_error() && !probe.ty.is_never() {
+                    return (Some(probe.ty), Some(idx));
+                }
+            }
+        }
+        if !needs_expected_type_hint(&ie.else_expr) {
+            let saved_errs = self.errors.len();
+            let saved_hints = self.hints.len();
+            let probe = self.check_expr(&ie.else_expr, None, ctx);
+            self.errors.truncate(saved_errs);
+            self.hints.truncate(saved_hints);
+            if !probe.ty.is_error() && !probe.ty.is_never() {
+                return (Some(probe.ty), Some(ie.branches.len()));
+            }
+        }
+        (None, None)
+    }
+}
+
+pub(super) fn expr_is_context_variant(expr: &Expr) -> bool {
+    match &expr.kind {
+        ExprKind::ContextVariant { .. } => true,
+        ExprKind::Group(inner) => expr_is_context_variant(inner),
+        _ => false,
+    }
 }
 
 pub(super) fn needs_expected_type_hint(expr: &Expr) -> bool {
     match &expr.kind {
+        ExprKind::ContextVariant { .. } => true,
         ExprKind::Ident(id) => id.name == "None",
         ExprKind::Call { callee, .. } => matches!(
             &callee.kind,

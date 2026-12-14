@@ -74,10 +74,16 @@ fn check_error_to_syntax_error(
                 diag.hint = Some("or call `.clone()` / `.pop()` to take an owned copy".to_string());
             } else {
                 diag.hint = Some(
-                    "borrow it with `with x := ... { ... }`, or call `.clone()` or `.pop()`"
+                    "borrow it with `with x := ... { ... }`, or call `.take()`, `mem.replace(...)`, or `.clone()`"
                         .to_string(),
                 );
             }
+        }
+        CheckFix::TakeOrReplace => {
+            diag.hint = Some(
+                "use `.take()` or `mem.replace(mut ..., ...)` to take the value out, or call `.clone()`"
+                    .to_string(),
+            );
         }
         CheckFix::StringReadNeedsOwn { read_span } => {
             if read_span.start < read_span.end
@@ -191,6 +197,7 @@ fn build_arena_fix(source: &str, span: Span, kind: CheckFix) -> Option<(Span, St
         | CheckFix::ViewInOwnedSlotParam
         | CheckFix::BorrowIntoTypeParam
         | CheckFix::BorrowIndexElem
+        | CheckFix::TakeOrReplace
         | CheckFix::InnerLocalBorrow { .. }
         | CheckFix::CopyViewEscape { .. }
         | CheckFix::StringReadNeedsOwn { .. } => None,

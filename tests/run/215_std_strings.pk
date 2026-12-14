@@ -13,7 +13,7 @@ fn build_owned() -> string {
     mut b := strings.Builder.with_cap(16)
     assert(b.is_empty())
     b.write("hello")
-    b.write([u8(44)])
+    b.write([44])
     b.write([]u8(" world"))
     assert(b.len() == 12)
     with Alloc = mem.none {
@@ -27,7 +27,7 @@ fn build_fallible() -> Result[string, AllocError] {
     mut b := strings.Builder.try_with_cap(8)?
     b.try_reserve(16)?
     b.try_write("a")?
-    b.try_write([u8(45)])?
+    b.try_write([45])?
     b.try_write([]u8("b"))?
     n := 7
     b.try_write("={n}")?

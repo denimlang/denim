@@ -61,7 +61,6 @@ fn assert_san_traps(dir: &Path, name: &str, code: &str, expected_trap: &str) -> 
 }
 
 #[test]
-#[allow(clippy::too_many_lines)]
 fn f1_function_value_closure_and_struct_field_enforce_requirements() {
     let dir = temp_dir("f1");
 
@@ -380,7 +379,6 @@ fn main() {
 }
 
 #[test]
-#[allow(clippy::too_many_lines)]
 fn f6_range_shift_bag_push_and_list_ref_immediate_writes() {
     let dir = temp_dir("f6-ops");
 

@@ -466,7 +466,7 @@ fn backward_closure(
 
 fn rvalue_is_impure(rv: &Rvalue) -> bool {
     match rv {
-        Rvalue::ListPop { .. }
+        Rvalue::ListPop { .. } | Rvalue::Replace { .. }
         | Rvalue::ListTryPush { .. }
         | Rvalue::ListTryInsert { .. }
         | Rvalue::ListTryReserve { .. }

@@ -709,6 +709,7 @@ fn rvalue_mentions_local_or_indirection(rv: &Rvalue, target: MirLocalId) -> bool
         | Rvalue::ReadPayload { place, .. }
         | Rvalue::AddrOfPayload { place, .. }
         | Rvalue::ListPop { place, .. }
+        | Rvalue::Replace { place, .. }
         | Rvalue::ListClone { place, .. }
         | Rvalue::ListTryClone { place, .. }
         | Rvalue::ValueClone { place, .. }

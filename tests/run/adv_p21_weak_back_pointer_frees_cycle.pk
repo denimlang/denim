@@ -6,8 +6,8 @@ struct Node {
 }
 fn no_parent() -> Option[weak Node] { return None }
 fn main() {
-    kid := ref Node{val: 2, parent: Lock.new(no_parent()), kids: [..]ref Node{}}
-    mut ks := [..]ref Node{}
+    kid := ref Node{val: 2, parent: Lock.new(no_parent()), kids: list()}
+    mut ks := list()
     ks.push(kid.clone())
     root := ref Node{val: 1, parent: Lock.new(no_parent()), kids: ks}
     kid.parent.set((weak root))

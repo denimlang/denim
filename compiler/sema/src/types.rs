@@ -625,6 +625,9 @@ pub enum StdIntrinsic {
     OsVar,
     OsVars,
     OsExit,
+    TargetOs,
+    FsExists,
+    FsStat,
     FsRead,
     FsWrite,
     FsList,
@@ -634,6 +637,14 @@ pub enum StdIntrinsic {
     FsDir,
     FsDirNext,
     FsDirClose,
+    FsMkdir,
+    FsMkdirAll,
+    FsRemove,
+    FsRemoveAll,
+    FsRename,
+    FsCopy,
+    FsCopyAll,
+    FsLink,
     ProcRun,
     SimDiskNew,
     SimDiskAdd,
@@ -672,6 +683,7 @@ pub enum StdIntrinsic {
     FloatToBits,
     FloatFromBits,
     FloatCheckedInt,
+    FloatTotalLt,
     IntToFloat,
     FloatToFloat,
     FloatInIntRange,
@@ -701,6 +713,7 @@ impl StdIntrinsic {
                 | Self::FloatToBits
                 | Self::FloatFromBits
                 | Self::FloatCheckedInt
+                | Self::FloatTotalLt
                 | Self::IntToFloat
                 | Self::FloatToFloat
                 | Self::FloatInIntRange
@@ -723,6 +736,8 @@ impl StdIntrinsic {
             "__rt_os_var" => Some(Self::OsVar),
             "__rt_os_vars" => Some(Self::OsVars),
             "__rt_os_exit" => Some(Self::OsExit),
+            "__rt_fs_exists" => Some(Self::FsExists),
+            "__rt_fs_stat" => Some(Self::FsStat),
             "__rt_fs_read" => Some(Self::FsRead),
             "__rt_fs_write" => Some(Self::FsWrite),
             "__rt_fs_list" => Some(Self::FsList),
@@ -732,6 +747,14 @@ impl StdIntrinsic {
             "__rt_fs_dir" => Some(Self::FsDir),
             "__rt_fs_dir_next" => Some(Self::FsDirNext),
             "__rt_fs_dir_close" => Some(Self::FsDirClose),
+            "__rt_fs_mkdir" => Some(Self::FsMkdir),
+            "__rt_fs_mkdir_all" => Some(Self::FsMkdirAll),
+            "__rt_fs_remove" => Some(Self::FsRemove),
+            "__rt_fs_remove_all" => Some(Self::FsRemoveAll),
+            "__rt_fs_rename" => Some(Self::FsRename),
+            "__rt_fs_copy" => Some(Self::FsCopy),
+            "__rt_fs_copy_all" => Some(Self::FsCopyAll),
+            "__rt_fs_link" => Some(Self::FsLink),
             "__rt_proc_run" => Some(Self::ProcRun),
             "__rt_sim_disk_new" => Some(Self::SimDiskNew),
             "__rt_sim_disk_add" => Some(Self::SimDiskAdd),

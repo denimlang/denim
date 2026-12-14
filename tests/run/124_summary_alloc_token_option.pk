@@ -45,7 +45,7 @@ fn run_emit(mut p: Parser, js: []u8, mut tokens: []Token) -> Result[int, ParseEr
 
 fn main() {
     mut p := Parser{}
-    js := [u8(97), u8(98), u8(99), u8(100), u8(101), u8(102)]
+    js := [u8(97), 98, 99, 100, 101, 102]
     mut tokens := [Token{}, Token{}, Token{}]
 
     a := run_emit(mut p, js, mut tokens) or -1

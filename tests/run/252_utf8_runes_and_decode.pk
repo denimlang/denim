@@ -19,10 +19,10 @@ fn main() -> Result[void, _] {
         // Valid 1, 2, 3, 4-byte code points including U+10FFFF
         valid := [
             u8(0x41),
-            u8(0xC3), u8(0xA9),
-            u8(0xE2), u8(0x82), u8(0xAC),
-            u8(0xF0), u8(0x9F), u8(0x98), u8(0x80),
-            u8(0xF4), u8(0x8F), u8(0xBF), u8(0xBF),
+            0xC3, 0xA9,
+            0xE2, 0x82, 0xAC,
+            0xF0, 0x9F, 0x98, 0x80,
+            0xF4, 0x8F, 0xBF, 0xBF,
         ]
         mut cps := [5]u32{}
         mut lens := [5]int{}
@@ -61,21 +61,21 @@ fn main() -> Result[void, _] {
         //           0xED 0xA0 0x80 (surrogate: 3 bad bytes), 0xE2 0x82 (truncated: 2 bad bytes), 'c' (1)
         mixed := [
             u8(0x61),
-            u8(0x80),
-            u8(0xC0), u8(0xAF),
-            u8(0x62),
-            u8(0xED), u8(0xA0), u8(0x80),
-            u8(0xE2), u8(0x82),
-            u8(0x63),
+            0x80,
+            0xC0, 0xAF,
+            0x62,
+            0xED, 0xA0, 0x80,
+            0xE2, 0x82,
+            0x63,
         ]
         expected := [
             u32(0x61),
-            u32(0xFFFD),
-            u32(0xFFFD), u32(0xFFFD),
-            u32(0x62),
-            u32(0xFFFD), u32(0xFFFD), u32(0xFFFD),
-            u32(0xFFFD), u32(0xFFFD),
-            u32(0x63),
+            0xFFFD,
+            0xFFFD, 0xFFFD,
+            0x62,
+            0xFFFD, 0xFFFD, 0xFFFD,
+            0xFFFD, 0xFFFD,
+            0x63,
         ]
         mut mi := 0
         for r in utf8.runes(mixed[..]) {
@@ -107,9 +107,9 @@ fn main() -> Result[void, _] {
 
         // Overlong 3-byte, > U+10FFFF, 0xFF
         bad_more := [
-            u8(0xE0), u8(0x80), u8(0xAF),
-            u8(0xF4), u8(0x90), u8(0x80), u8(0x80),
-            u8(0xFF),
+            u8(0xE0), 0x80, 0xAF,
+            0xF4, 0x90, 0x80, 0x80,
+            0xFF,
         ]
         mut bm_count := 0
         for r in utf8.runes(bad_more[..]) {

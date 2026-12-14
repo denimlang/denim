@@ -1,3 +1,4 @@
+use std.os
 use std.strings
 
 fn is_sep(b: u8) -> bool {
@@ -119,7 +120,7 @@ impl PathParts {
     }
 
     pub fn list(self) -> [..]string {
-        mut out := [..]string{}
+        mut out := list()
         s := self.rest[..]
         b := []u8(s)
         mut pos := 0
@@ -141,7 +142,7 @@ impl PathParts {
     }
 
     pub fn try_list(self) -> Result[[..]string, AllocError] {
-        mut out := [..]string{}
+        mut out := list()
         s := self.rest[..]
         b := []u8(s)
         mut pos := 0
@@ -244,19 +245,58 @@ impl Path {
     }
 }
 
-struct CleanSeg {
-    start: int >= 0
-    end: int >= start
+fn walk_clean_segs(s: string, pos: int >= 0, rooted: bool, allow_backslash: bool) -> [..]string {
+    b := []u8(s)
+    mut segs := list()
+    mut i := pos
+    for i < b.len {
+        for i < b.len && (b[i] == 47 || (allow_backslash && b[i] == 92)) {
+            i += 1
+        }
+        if i >= b.len {
+            break
+        }
+        start := i
+        i += 1
+        for i < b.len && !(b[i] == 47 || (allow_backslash && b[i] == 92)) {
+            i += 1
+        }
+        end := i
+        seg_len := end - start
+        if seg_len == 1 && b[start] == 46 {
+            continue
+        }
+        if seg_len == 2 && b[start] == 46 && b[start + 1] == 46 {
+            if segs.len > 0 && segs[segs.len - 1] != ".." {
+                _ := segs.pop()
+            } else if !rooted {
+                segs.push(s[start..end].clone())
+            }
+            continue
+        }
+        segs.push(s[start..end].clone())
+    }
+    return segs
 }
 
-fn is_dotdot_seg(b: []u8, seg: CleanSeg) -> bool {
-    if seg.end - seg.start != 2 {
-        return false
+fn write_clean_segs(mut out: strings.Builder, segs: []string, sep: u8, leading_sep: bool, dot_if_empty: bool) {
+    if segs.len == 0 {
+        if dot_if_empty {
+            out.write(".")
+        }
+        return
     }
-    if b.len < 2 || seg.start > b.len - 2 {
-        return false
+    if leading_sep {
+        out.write([sep])
     }
-    return b[seg.start] == 46 && b[seg.start + 1] == 46
+    mut k := 0
+    for k < segs.len {
+        if k > 0 {
+            out.write([sep])
+        }
+        out.write(segs[k])
+        k += 1
+    }
 }
 
 pub fn clean(s: string) -> string {
@@ -277,36 +317,7 @@ pub fn clean(s: string) -> string {
         pos = 1
     }
 
-    mut segs := [..]CleanSeg{}
-    mut i := pos
-    for i < b.len {
-        for i < b.len && is_sep(b[i]) {
-            i += 1
-        }
-        if i >= b.len {
-            break
-        }
-        start := i
-        i += 1
-        for i < b.len && !is_sep(b[i]) {
-            i += 1
-        }
-        end := i
-        seg_len := end - start
-        if seg_len == 1 && b[start] == 46 {
-            continue
-        }
-        if seg_len == 2 && b[start] == 46 && b[start + 1] == 46 {
-            if segs.len > 0 && !is_dotdot_seg(b, segs[segs.len - 1]) {
-                _ := segs.pop()
-            } else if !rooted {
-                segs.push(CleanSeg{start: start, end: end})
-            }
-            continue
-        }
-        segs.push(CleanSeg{start: start, end: end})
-    }
-
+    segs := walk_clean_segs(s, pos, rooted, true)
     mut out := strings.Builder{}
     if has_drive && b.len >= 2 {
         out.write(b[0..2])
@@ -314,23 +325,7 @@ pub fn clean(s: string) -> string {
     if rooted {
         out.write([sep])
     }
-    if segs.len == 0 {
-        if !rooted {
-            out.write(".")
-        }
-    } else {
-        mut k := 0
-        for k < segs.len {
-            if k > 0 {
-                out.write([sep])
-            }
-            seg := segs[k]
-            if seg.start >= 0 && seg.start <= seg.end && seg.end <= b.len {
-                out.write(b[seg.start..seg.end])
-            }
-            k += 1
-        }
-    }
+    write_clean_segs(mut out, segs[..], sep, false, !rooted)
     return out.finish()
 }
 
@@ -351,4 +346,165 @@ pub fn join(a: string, b: string) -> string {
     }
     out.write(b)
     return out.finish()
+}
+
+fn join_windows(a: string, b: string) -> string {
+    if b.len == 0 {
+        return a.clone()
+    }
+    ab := []u8(a)
+    bb := []u8(b)
+    if bb.len >= 1 && is_sep(bb[0]) && !(bb.len >= 2 && is_sep(bb[1])) {
+        if has_drive_prefix(ab) && ab.len >= 2 {
+            mut out := strings.Builder{}
+            out.write(ab[0..2])
+            out.write(b)
+            return out.finish()
+        }
+        return b.clone()
+    }
+    if is_abs(b) || a.len == 0 {
+        return b.clone()
+    }
+    mut out := strings.Builder{}
+    out.write(a)
+    if ab.len > 0 && !is_sep(ab[ab.len - 1]) {
+        if !(ab.len == 2 && has_drive_prefix(ab)) {
+            out.write("\\")
+        }
+    }
+    out.write(b)
+    return out.finish()
+}
+
+fn clean_windows(s: string) -> string {
+    b := []u8(s)
+    if b.len >= 4 && b[0] == 92 && b[1] == 92 && b[2] == 63 && b[3] == 92 {
+        return s.clone()
+    }
+    mut out := strings.Builder{}
+    mut is_unc := false
+    mut has_drive := false
+    mut rooted := false
+    mut pos := 0
+
+    if b.len >= 2 && is_sep(b[0]) && is_sep(b[1]) {
+        mut p := 2
+        s1_start := p
+        for p < b.len && !is_sep(b[p]) {
+            p += 1
+        }
+        s1_end := p
+        if s1_end > s1_start {
+            if p < b.len && is_sep(b[p]) {
+                p += 1
+                s2_start := p
+                for p < b.len && !is_sep(b[p]) {
+                    p += 1
+                }
+                s2_end := p
+                if s2_end > s2_start {
+                    is_unc = true
+                    rooted = true
+                    pos = s2_end
+                    out.write("\\\\")
+                    out.write(b[s1_start..s1_end])
+                    out.write("\\")
+                    out.write(b[s2_start..s2_end])
+                } else {
+                    mut q := p
+                    for q < b.len && is_sep(b[q]) {
+                        q += 1
+                    }
+                    if q >= b.len {
+                        out.write("\\\\")
+                        out.write(b[s1_start..s1_end])
+                        return out.finish()
+                    }
+                }
+            } else {
+                out.write("\\\\")
+                out.write(b[s1_start..s1_end])
+                return out.finish()
+            }
+        }
+    }
+    if !is_unc {
+        has_drive = has_drive_prefix(b)
+        if has_drive {
+            if b.len >= 3 && is_sep(b[2]) {
+                rooted = true
+                pos = 3
+            } else {
+                pos = 2
+            }
+        } else if b.len >= 1 && is_sep(b[0]) {
+            rooted = true
+            pos = 1
+        }
+        if has_drive && b.len >= 2 {
+            out.write(b[0..2])
+        }
+        if rooted {
+            out.write("\\")
+        }
+    }
+
+    segs := walk_clean_segs(s, pos, rooted, true)
+    write_clean_segs(mut out, segs[..], 92, is_unc, !is_unc && !rooted)
+    return out.finish()
+}
+
+fn join_posix(a: string, b: string) -> string {
+    if b.len == 0 {
+        return a.clone()
+    }
+    bb := []u8(b)
+    if (bb.len >= 1 && bb[0] == 47) || a.len == 0 {
+        return b.clone()
+    }
+    mut out := strings.Builder{}
+    out.write(a)
+    ab := []u8(a)
+    if ab.len > 0 && ab[ab.len - 1] != 47 {
+        out.write("/")
+    }
+    out.write(b)
+    return out.finish()
+}
+
+fn clean_posix(s: string) -> string {
+    b := []u8(s)
+    mut rooted := false
+    mut pos := 0
+    if b.len >= 1 && b[0] == 47 {
+        rooted = true
+        pos = 1
+    }
+
+    segs := walk_clean_segs(s, pos, rooted, false)
+    mut out := strings.Builder{}
+    if rooted {
+        out.write("/")
+    }
+    write_clean_segs(mut out, segs[..], 47, false, !rooted)
+    return out.finish()
+}
+
+pub fn join_for(system: os.Kind, a: string, b: string) -> string {
+    switch system {
+        case os.Kind.Windows:
+            return join_windows(a, b)
+        case os.Kind.MacOs, os.Kind.Linux:
+            return join_posix(a, b)
+    }
+}
+
+pub fn clean_for(system: os.Kind, s: string) -> string {
+    switch system {
+        case os.Kind.Windows:
+            return clean_windows(s)
+        case os.Kind.MacOs, os.Kind.Linux:
+            return clean_posix(s)
+    }
 }

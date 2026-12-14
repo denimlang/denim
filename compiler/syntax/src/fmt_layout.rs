@@ -309,6 +309,17 @@ fn needs_space_between(
     if no_space_after(&prev.kind, prev_prev.map(|t| &t.kind)) || no_space_before(&cur.kind) {
         return false;
     }
+    if cur.kind == TokenKind::Dot {
+        return !matches!(
+            prev.kind,
+            TokenKind::Ident(_)
+                | TokenKind::RParen
+                | TokenKind::RBracket
+                | TokenKind::RBrace
+                | TokenKind::SelfKw
+                | TokenKind::Question
+        );
+    }
     if cur.kind == TokenKind::LParen {
         return space_before_lparen(&prev.kind);
     }
@@ -400,7 +411,6 @@ fn no_space_before(cur: &TokenKind) -> bool {
             | TokenKind::RBracket
             | TokenKind::Comma
             | TokenKind::Colon
-            | TokenKind::Dot
             | TokenKind::DotDot
             | TokenKind::DotDotEq
             | TokenKind::Question
@@ -600,6 +610,13 @@ fn collect_expr_braces(source: &str, expr: &Expr, info: &mut BraceInfo) {
         ExprKind::GenericCall(gc) => {
             for a in &gc.args {
                 collect_expr_braces(source, &a.value, info);
+            }
+        }
+        ExprKind::ContextVariant { args, .. } => {
+            if let Some(args) = args {
+                for a in args {
+                    collect_expr_braces(source, &a.value, info);
+                }
             }
         }
         _ => collect_compound_expr_braces(source, expr, info),

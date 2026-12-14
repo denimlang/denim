@@ -20,7 +20,7 @@ fn shift_right_and_pack(a: u8, b: u8, x: int in 0..=100, shift: int in 0..=4) ->
 }
 
 fn main() {
-    b1 := extract_bits(w32(0x15), 3)
+    b1 := extract_bits(0x15, 3)
     b2 := mask_signed(-9, 15)
     b3 := shift_right_and_pack(1, 2, 40, 2)
     print("{b1} {b2} {b3} {40 >> 2}")

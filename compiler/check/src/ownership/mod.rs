@@ -778,6 +778,7 @@ fn record_rvalue_moves(
         | Rvalue::RefTryNew { value: op, .. }
         | Rvalue::LockNew { value: op, .. }
         | Rvalue::LockReplace { value: op, .. }
+        | Rvalue::Replace { value: op, .. }
         | Rvalue::ListTryPush { value: op, .. }
         | Rvalue::ListTryInsert { value: op, .. } => {
             record_operand_move(mir, func, op, pos, span, line, state);

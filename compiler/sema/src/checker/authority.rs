@@ -393,11 +393,25 @@ fn infer_fn_caps(hir_fns: &[HirFn]) -> HashMap<FnId, InferredCaps> {
 fn intrinsic_caps(kind: StdIntrinsic) -> InferredCaps {
     let mut c = InferredCaps::default();
     match kind {
-        StdIntrinsic::FsRead
+        StdIntrinsic::FsExists
+        | StdIntrinsic::FsStat
+        | StdIntrinsic::FsRead
         | StdIntrinsic::FsList
         | StdIntrinsic::FsOpen
         | StdIntrinsic::FsDir => c.fs_read = true,
-        StdIntrinsic::FsWrite | StdIntrinsic::FsCreate | StdIntrinsic::FsOpenAppend => {
+        StdIntrinsic::FsWrite
+        | StdIntrinsic::FsCreate
+        | StdIntrinsic::FsOpenAppend
+        | StdIntrinsic::FsMkdir
+        | StdIntrinsic::FsMkdirAll
+        | StdIntrinsic::FsRemove
+        | StdIntrinsic::FsRemoveAll
+        | StdIntrinsic::FsRename
+        | StdIntrinsic::FsLink => {
+            c.fs_write = true;
+        }
+        StdIntrinsic::FsCopy | StdIntrinsic::FsCopyAll => {
+            c.fs_read = true;
             c.fs_write = true;
         }
         StdIntrinsic::ProcRun | StdIntrinsic::OsExit => c.proc = true,
@@ -411,6 +425,7 @@ fn intrinsic_caps(kind: StdIntrinsic) -> InferredCaps {
         | StdIntrinsic::FsDirNext
         | StdIntrinsic::FsDirClose
         | StdIntrinsic::OsArgs
+        | StdIntrinsic::TargetOs
         | StdIntrinsic::SimDiskNew
         | StdIntrinsic::SimDiskAdd
         | StdIntrinsic::SimDiskFs
@@ -448,6 +463,7 @@ fn intrinsic_caps(kind: StdIntrinsic) -> InferredCaps {
         | StdIntrinsic::FloatToBits
         | StdIntrinsic::FloatFromBits
         | StdIntrinsic::FloatCheckedInt
+        | StdIntrinsic::FloatTotalLt
         | StdIntrinsic::IntToFloat
         | StdIntrinsic::FloatToFloat
         | StdIntrinsic::FloatInIntRange

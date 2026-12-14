@@ -1,9 +1,41 @@
+use std.fmt
 use std.io
 
 pub enum Error {
     NotFound(path: string)
     PermissionDenied(path: string)
     Io(path: string)
+    Exists(path: string)
+}
+
+impl Error {
+    pub fn format(self, mut w: fmt.Writer) {
+        switch self {
+            case Error.NotFound(path):
+                w.write("not found: ")
+                w.write(path)
+            case Error.PermissionDenied(path):
+                w.write("permission denied: ")
+                w.write(path)
+            case Error.Io(path):
+                w.write("i/o error: ")
+                w.write(path)
+            case Error.Exists(path):
+                w.write("already exists: ")
+                w.write(path)
+        }
+    }
+}
+
+pub enum Kind {
+    File
+    Folder
+    Link
+}
+
+pub struct Info {
+    pub kind: Kind
+    pub size: i64
 }
 
 pub struct DirEntry {
@@ -27,6 +59,14 @@ impl Dir {
     pub fn close(own self) -> Result[void, Error] {
         return __rt_fs_dir_close(own self)
     }
+}
+
+pub fn exists(path: string) -> bool {
+    return __rt_fs_exists(path)
+}
+
+pub fn stat(path: string) -> Result[Info, Error] {
+    return __rt_fs_stat(path)
 }
 
 pub fn read(path: string) -> Result[string, Error] {
@@ -55,4 +95,36 @@ pub fn open_append(path: string) -> Result[io.Stream, Error] {
 
 pub fn dir(path: string) -> Result[Dir, Error] {
     return __rt_fs_dir(path)
+}
+
+pub fn mkdir(path: string) -> Result[void, Error] {
+    return __rt_fs_mkdir(path)
+}
+
+pub fn mkdir_all(path: string) -> Result[void, Error] {
+    return __rt_fs_mkdir_all(path)
+}
+
+pub fn remove(path: string) -> Result[void, Error] {
+    return __rt_fs_remove(path)
+}
+
+pub fn remove_all(path: string) -> Result[void, Error] {
+    return __rt_fs_remove_all(path)
+}
+
+pub fn rename(from: string, to: string) -> Result[void, Error] {
+    return __rt_fs_rename(from, to)
+}
+
+pub fn copy(from: string, to: string) -> Result[void, Error] {
+    return __rt_fs_copy(from, to)
+}
+
+pub fn copy_all(from: string, to: string) -> Result[void, Error] {
+    return __rt_fs_copy_all(from, to)
+}
+
+pub fn link(target: string, at: string) -> Result[void, Error] {
+    return __rt_fs_link(target, at)
 }

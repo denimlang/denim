@@ -720,6 +720,8 @@ impl FnBuilder<'_, '_> {
                     | HirMethod::ListAppend
                     | HirMethod::ListTryAppend
                     | HirMethod::ListPop
+                    | HirMethod::Take
+                    | HirMethod::MemReplace
                     | HirMethod::ListClear
                     | HirMethod::ListTruncate
                     | HirMethod::ListReserve

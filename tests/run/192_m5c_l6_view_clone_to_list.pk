@@ -18,10 +18,10 @@ fn main() {
     v := arr[0..2]
     cloned := v.clone()
     total := keep(arr[0..2].clone())
-    tried := try_copy(arr[..]) or [..]int{}
+    tried := try_copy(arr[..]) or list()
 
     arena := mem.Arena.new(4096)
-    mut escaped := [..]string{}
+    mut escaped := list()
     with Alloc = arena {
         words := list("hi", "world")
         wv := words[..]

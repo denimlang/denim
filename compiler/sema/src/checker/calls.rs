@@ -163,10 +163,10 @@ impl<'a> Checker<'a> {
     ) -> Option<HirExpr> {
         // Explicit checked/wrapping integer or float conversion: `u16(x)`, `f32(x)`, ...
         if let Some(target_k) = IntKind::from_name(&ident.name) {
-            return Some(self.check_int_conversion(target_k, args, span, ctx, true));
+            return Some(self.check_int_conversion(target_k, args, span, expected, ctx, true));
         }
         if let Some(target_f) = FloatKind::from_name(&ident.name) {
-            return Some(self.check_float_conversion(target_f, args, span, ctx, true));
+            return Some(self.check_float_conversion(target_f, args, span, expected, ctx, true));
         }
 
         let is_local =
@@ -314,6 +314,7 @@ impl<'a> Checker<'a> {
         target: IntKind,
         args: &[CallArg],
         span: Span,
+        expected: Option<&Type>,
         ctx: &mut FnContext,
         allow_same_type_hint: bool,
     ) -> HirExpr {
@@ -322,7 +323,16 @@ impl<'a> Checker<'a> {
             return hir_error(span);
         };
         if is_untyped_int_expr(&arg.value) {
-            return self.check_expr(&arg.value, Some(&Type::Int(target)), ctx);
+            let lit = self.check_expr(&arg.value, Some(&Type::Int(target)), ctx);
+            if allow_same_type_hint
+                && self.checking_std_pkg.is_none()
+                && self.errors.len() == err_before
+                && !lit.ty.is_error()
+                && expected.map(|t| peel_lift_target(t).peel_alias()) == Some(&Type::Int(target))
+            {
+                self.emit_same_type_conversion_hint(target.name(), &arg.value, span);
+            }
+            return lit;
         }
 
         let hir_arg = self.check_expr(&arg.value, None, ctx);
@@ -439,6 +449,7 @@ impl<'a> Checker<'a> {
         target: FloatKind,
         args: &[CallArg],
         span: Span,
+        expected: Option<&Type>,
         ctx: &mut FnContext,
         allow_same_type_hint: bool,
     ) -> HirExpr {
@@ -477,7 +488,16 @@ impl<'a> Checker<'a> {
         }
 
         if is_untyped_float_expr(&arg.value) {
-            return self.check_expr(&arg.value, Some(&Type::Float(target)), ctx);
+            let lit = self.check_expr(&arg.value, Some(&Type::Float(target)), ctx);
+            if allow_same_type_hint
+                && self.checking_std_pkg.is_none()
+                && self.errors.len() == err_before
+                && !lit.ty.is_error()
+                && expected.map(|t| peel_lift_target(t).peel_alias()) == Some(&Type::Float(target))
+            {
+                self.emit_same_type_conversion_hint(target.name(), &arg.value, span);
+            }
+            return lit;
         }
 
         let hir_arg = self.check_expr(&arg.value, None, ctx);
@@ -574,7 +594,7 @@ impl<'a> Checker<'a> {
                 return self
                     .check_subset_conversion(type_name, target, result_ty, rule, args, span, ctx);
             }
-            let mut conv = self.check_int_conversion(target, args, span, ctx, false);
+            let mut conv = self.check_int_conversion(target, args, span, None, ctx, false);
             if !conv.ty.is_error() {
                 conv.ty = result_ty;
                 conv.span = span;
@@ -946,6 +966,21 @@ impl<'a> Checker<'a> {
         };
 
         if args.is_empty() {
+            if !fallible
+                && let Some(el_ty) = expected_elem
+            {
+                if !self.validate_list_elem_type(&el_ty, span) {
+                    return hir_error(span);
+                }
+                return HirExpr {
+                    kind: HirExprKind::ListZero {
+                        elem: el_ty.clone(),
+                        elem_rule: None,
+                    },
+                    ty: Type::List(Box::new(el_ty)),
+                    span,
+                };
+            }
             let err = SemaError::new(format!("`{name}()` takes at least one element"), span);
             let err = if let Some(el_ty) = expected_elem.as_ref() {
                 err.with_code_fix(span, format!("[..]{}{{}}", self.type_name(el_ty)))
@@ -994,7 +1029,28 @@ impl<'a> Checker<'a> {
     ) -> Option<(Vec<HirExpr>, Type)> {
         let mut hir_elems = Vec::with_capacity(args.len());
         let mut had_error = false;
-        for arg in args {
+        let mut anchor_idx: Option<usize> = None;
+        if elem_ty.is_none()
+            && args
+                .iter()
+                .any(|a| super::expr::expr_is_context_variant(&a.value))
+        {
+            for (idx, arg) in args.iter().enumerate() {
+                if !super::expr::needs_expected_type_hint(&arg.value) {
+                    let saved_errs = self.errors.len();
+                    let saved_hints = self.hints.len();
+                    let probe = self.check_expr(&arg.value, None, ctx);
+                    self.errors.truncate(saved_errs);
+                    self.hints.truncate(saved_hints);
+                    if !probe.ty.is_error() && !probe.ty.is_never() {
+                        elem_ty = Some(probe.ty);
+                        anchor_idx = Some(idx);
+                        break;
+                    }
+                }
+            }
+        }
+        for (idx, arg) in args.iter().enumerate() {
             let arg_text = self.slice(arg.value.span).to_string();
             if arg.mutable {
                 let mut err = SemaError::new(
@@ -1010,7 +1066,12 @@ impl<'a> Checker<'a> {
             }
             let prev_own = ctx.needs_own_on_unwrap;
             ctx.needs_own_on_unwrap = arg.mode != ParamMode::Own;
-            let checked = self.check_expr(&arg.value, elem_ty.as_ref(), ctx);
+            let elem_exp = if anchor_idx == Some(idx) {
+                None
+            } else {
+                elem_ty.as_ref()
+            };
+            let checked = self.check_expr(&arg.value, elem_exp, ctx);
             ctx.needs_own_on_unwrap = prev_own;
             if checked.ty.is_error() {
                 had_error = true;
@@ -1536,6 +1597,9 @@ impl<'a> Checker<'a> {
 
             let checked = if param.mode == ParamMode::Mut {
                 let raw = self.check_expr(&arg.value, None, ctx);
+                if let HirExprKind::Local(lid) = raw.kind {
+                    self.note_local_use_expected(lid, &param.ty, arg.value.span, false, ctx);
+                }
                 let is_string_to_mut_u8_view = raw.ty == Type::String
                     && matches!(param.ty.peel_alias(), Type::View(el) if **el == Type::Int(IntKind::U8));
                 if !is_string_to_mut_u8_view {

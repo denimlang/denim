@@ -4,7 +4,7 @@ struct Boxed {
 }
 
 fn main() {
-    mut xs := [..]int{}
+    mut xs := list()
     xs.push(10)
     orig := ref Boxed{xs: xs}
     mut shared := orig.clone()

@@ -204,6 +204,7 @@ fn find_mutated_locals(func: &MirFn, blocks: &BTreeSet<BlockId>) -> LoopMutation
                         }
                     }
                     if let Rvalue::ListPop { place: lp, .. }
+                    | Rvalue::Replace { place: lp, .. }
                     | Rvalue::ListTryPush { place: lp, .. }
                     | Rvalue::ListTryInsert { place: lp, .. } = rvalue.as_ref()
                         && let PlaceBase::Local(id) | PlaceBase::Deref(id) = lp.base

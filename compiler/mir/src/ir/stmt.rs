@@ -223,6 +223,12 @@ pub enum Rvalue {
         place: Place,
         elem_ty: MirType,
     },
+    /// Atomic exchange: `place.take()` or `mem.replace(mut place, value)` -> `T`.
+    Replace {
+        place: Place,
+        value: Operand,
+        ty: MirType,
+    },
     /// `xs.clone()` -> `[..]T` (traps on OOM).
     ListClone {
         place: Place,
@@ -451,7 +457,8 @@ impl Rvalue {
             | Self::AtomicNew { value: op, .. }
             | Self::AtomicAdd { delta: op, .. }
             | Self::LockNew { value: op, .. }
-            | Self::LockReplace { value: op, .. } => visit(op),
+            | Self::LockReplace { value: op, .. }
+            | Self::Replace { value: op, .. } => visit(op),
             Self::Binary { lhs, rhs, .. } | Self::RefSame { lhs, rhs, .. } => {
                 visit(lhs);
                 visit(rhs);
@@ -556,6 +563,7 @@ impl Rvalue {
             | Self::RefTryMakeMut { place, .. }
             | Self::LockGet { place, .. }
             | Self::LockReplace { place, .. }
+            | Self::Replace { place, .. }
             | Self::WeakNew { place, .. }
             | Self::WeakUpgrade { place, .. }
             | Self::WeakClone { place, .. } => visit_place(place, &mut f),

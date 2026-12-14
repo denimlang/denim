@@ -413,7 +413,6 @@ fn m4c_manifest_rejects_unknown_keys_and_missing_dep_path() {
 }
 
 #[test]
-#[allow(clippy::too_many_lines)]
 fn m4fix_manifest_errors_use_standard_diagnostic_layout() {
     let dir = temp_dir("manifest-diag");
     let app_dir = dir.join("app");
@@ -1036,7 +1035,6 @@ fn m4c_authority_transitive_grant_rejected_unless_parent_holds_kind() {
 }
 
 #[test]
-#[allow(clippy::too_many_lines)]
 fn m4c_exit_test_pkg_allow_under_sanitizers() {
     if !clang_available() {
         return;

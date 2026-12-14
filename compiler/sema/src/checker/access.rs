@@ -18,13 +18,19 @@ impl<'a> Checker<'a> {
         object: &Expr,
         field: &Ident,
         span: Span,
+        expected: Option<&Type>,
         ctx: &mut FnContext,
     ) -> HirExpr {
-        if let Some(variant_expr) = self.try_check_enum_unit_variant(object, field, span, ctx) {
+        if let Some(variant_expr) =
+            self.try_check_enum_unit_variant(object, field, span, expected, ctx)
+        {
             return variant_expr;
         }
         if let Some(flt_const) = self.try_check_float_const(object, field, span, ctx) {
             return flt_const;
+        }
+        if let Some(target_expr) = self.try_check_target_field(object, field, span, ctx) {
+            return target_expr;
         }
         if let Some(pkg_expr) = self.try_check_pkg_field_access(object, field, span, ctx) {
             return pkg_expr;
@@ -159,6 +165,51 @@ impl<'a> Checker<'a> {
         })
     }
 
+    /// Resolves built-in `target.os` of type `os.Kind` without requiring `use std.os`.
+    fn try_check_target_field(
+        &mut self,
+        object: &Expr,
+        field: &Ident,
+        span: Span,
+        ctx: &FnContext,
+    ) -> Option<HirExpr> {
+        let ExprKind::Ident(ident) = &object.kind else {
+            return None;
+        };
+        if ident.name != "target" {
+            return None;
+        }
+        if ctx.lookup("target").is_some()
+            || ctx.outer_locals.contains_key("target")
+            || self.const_map.contains_key("target")
+            || self.global_map.contains_key("target")
+            || self.pkg_exports.contains_key("target")
+        {
+            return None;
+        }
+        if field.name == "os" {
+            let Some(eid) = self.ensure_os_kind_enum() else {
+                return Some(hir_error(span));
+            };
+            return Some(HirExpr {
+                kind: HirExprKind::StdIntrinsic {
+                    kind: crate::types::StdIntrinsic::TargetOs,
+                    args: Vec::new(),
+                },
+                ty: Type::Enum(eid),
+                span,
+            });
+        }
+        self.errors.push(
+            SemaError::new(
+                format!("`target` has no field `{}`", field.name),
+                field.span,
+            )
+            .with_fix("available field on `target` is `os`"),
+        );
+        Some(hir_error(span))
+    }
+
     /// Resolves `pkg.item` accesses such as `mem.heap` or `helper.MAX`.
     fn try_check_pkg_field_access(
         &mut self,
@@ -263,7 +314,8 @@ impl<'a> Checker<'a> {
         object: &Expr,
         field: &Ident,
         span: Span,
-        ctx: &FnContext,
+        expected: Option<&Type>,
+        ctx: &mut FnContext,
     ) -> Option<HirExpr> {
         let (eid, display_name) = if let ExprKind::Ident(type_ident) = &object.kind {
             if ctx.lookup(&type_ident.name).is_some()
@@ -326,7 +378,143 @@ impl<'a> Checker<'a> {
             return None;
         };
 
-        Some(self.resolve_enum_unit_variant(eid, &display_name, field, span))
+        let res = self.resolve_enum_unit_variant(eid, &display_name, field, span);
+        if !res.ty.is_error() {
+            self.maybe_hint_redundant_enum_name(eid, object.span, field, expected);
+        }
+        Some(res)
+    }
+
+    pub(super) fn check_context_variant_expr(
+        &mut self,
+        variant: &Ident,
+        args: Option<&[proto_syntax::ast::CallArg]>,
+        span: Span,
+        expected: Option<&Type>,
+        ctx: &mut FnContext,
+    ) -> HirExpr {
+        let target_eid = expected.and_then(|t| {
+            match self.peel_distinct(super::lift::peel_lift_target(t)) {
+                Type::Enum(eid) if !self.is_error_set_enum(*eid) => Some(*eid),
+                _ => None,
+            }
+        });
+        let Some(eid) = target_eid else {
+            if let Some(call_args) = args {
+                self.mark_call_args_used(call_args, ctx);
+            }
+            let candidates = self.find_enums_with_variant(&variant.name);
+            let mut err = SemaError::new(
+                format!("cannot tell which enum `.{}` belongs to here", variant.name),
+                span,
+            );
+            if candidates.len() == 1 {
+                let ename = &candidates[0];
+                let src = self.slice(span);
+                if !src.contains(['\n', '\r']) {
+                    err = err.with_code_fix(span, format!("{ename}{src}"));
+                } else {
+                    err = err.with_fix(format!("write `{ename}.{}`", variant.name));
+                }
+            } else {
+                err = err.with_fix(format!(
+                    "write the enum name before the dot, e.g. `EnumName.{}`",
+                    variant.name
+                ));
+            }
+            self.errors.push(err);
+            return hir_error(span);
+        };
+        let ename = self.enum_names[eid.0].clone();
+        if let Some(call_args) = args {
+            let Some(v_idx) = self.enum_defs[eid.0]
+                .variants
+                .iter()
+                .position(|v| v.name == variant.name)
+            else {
+                self.mark_call_args_used(call_args, ctx);
+                self.errors.push(
+                    SemaError::new(
+                        format!("enum `{ename}` has no variant `{}`", variant.name),
+                        variant.span,
+                    )
+                    .with_fix(format!("check the variants defined in `enum {ename}`")),
+                );
+                return hir_error(span);
+            };
+            let vspan = self.enum_defs[eid.0].variants[v_idx].span;
+            self.record_def(variant.span, vspan);
+            return self.check_enum_variant_ctor(eid, v_idx, call_args, span, ctx);
+        }
+        self.resolve_enum_unit_variant(eid, &ename, variant, span)
+    }
+
+    pub(super) fn find_enums_with_variant(&self, variant_name: &str) -> Vec<String> {
+        let mut found = Vec::new();
+        for (ename, &eid) in &self.enum_map {
+            if !self.is_error_set_enum(eid)
+                && self.enum_defs[eid.0]
+                    .variants
+                    .iter()
+                    .any(|v| v.name == variant_name)
+            {
+                found.push(ename.clone());
+            }
+        }
+        for (pkg, exports) in &self.pkg_exports {
+            for (ename, &eid) in &exports.enums {
+                if !self.is_error_set_enum(eid)
+                    && self.enum_defs[eid.0]
+                        .variants
+                        .iter()
+                        .any(|v| v.name == variant_name)
+                {
+                    found.push(format!("{pkg}.{ename}"));
+                }
+            }
+        }
+        found.sort();
+        found.dedup();
+        found
+    }
+
+    pub(super) fn maybe_hint_redundant_enum_name(
+        &mut self,
+        eid: EnumId,
+        qualifier_span: Span,
+        variant: &Ident,
+        expected: Option<&Type>,
+    ) {
+        if self.checking_std_pkg.is_some() || self.is_error_set_enum(eid) {
+            return;
+        }
+        let Some(exp_ty) = expected else {
+            return;
+        };
+        let Type::Enum(exp_eid) = self.peel_distinct(super::lift::peel_lift_target(exp_ty)) else {
+            return;
+        };
+        if *exp_eid != eid {
+            return;
+        }
+        let qual_text = self.slice(qualifier_span).trim();
+        if qual_text.is_empty() || qual_text.contains(['\n', '\r']) {
+            return;
+        }
+        self.hints.push(
+            SemaError::hint(
+                format!(
+                    "`{qual_text}` is not needed here; write `.{}`",
+                    variant.name
+                ),
+                qualifier_span,
+            )
+            .with_safe_fix(
+                qualifier_span,
+                "",
+                format!("removed redundant `{qual_text}`"),
+            ),
+        );
     }
 
     fn resolve_enum_unit_variant(

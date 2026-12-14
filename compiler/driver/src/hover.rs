@@ -1483,10 +1483,14 @@ fn hover_innermost_expr(
 }
 
 fn parse_std_ast_for_span(target: &LoadedTarget, span: Span) -> Option<(StdPkg, SourceFile)> {
+    let mut idx_by_pkg: HashMap<StdPkg, usize> = HashMap::new();
     for &(pkg, offset) in &target.std_offsets {
-        let end = offset + pkg.source().len();
+        let idx = idx_by_pkg.entry(pkg).or_insert(0);
+        let src = pkg.sources().get(*idx).map_or(pkg.source(), |(_, s)| *s);
+        *idx += 1;
+        let end = offset + src.len();
         if offset <= span.start && span.start < end {
-            let parsed = proto_syntax::parse_with_offset(pkg.source(), offset);
+            let parsed = proto_syntax::parse_with_offset(src, offset);
             return Some((pkg, parsed.file));
         }
     }

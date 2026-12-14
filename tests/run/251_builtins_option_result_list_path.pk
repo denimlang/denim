@@ -59,13 +59,13 @@ fn main() {
     tr := xs.try_append([60])
     print("try_ints={tr.is_ok()}:{xs.len}:{xs[5]}")
 
-    mut ss := [..]string{}
+    mut ss := list()
     ss.push("a".clone())
     more := list("b".clone(), "c".clone())
     ss.append(more)
     print("strs={ss.len}:{ss[0]},{ss[1]},{ss[2]}")
 
-    mut bs := [..]u8{}
+    mut bs := list()
     bs.append("hello")
     bs.append([33])
     print("bytes={bs.raw_str()}")

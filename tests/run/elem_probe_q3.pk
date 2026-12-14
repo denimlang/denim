@@ -1,7 +1,7 @@
 // expect: 1
 type Nib = u8 in 0..=15
 fn main() {
-    mut g := [..][..]Nib{}
+    mut g := list()
     g.push(list(Nib(1), Nib(2)))
     print("{g.len}")
 }

@@ -143,10 +143,13 @@ pub(crate) struct LoadedTarget {
 }
 
 fn append_std_files(source_map: &mut SourceMap) -> Vec<(StdPkg, usize)> {
-    StdPkg::ALL
-        .into_iter()
-        .map(|pkg| (pkg, source_map.push_file(pkg.file_name(), pkg.source())))
-        .collect()
+    let mut out = Vec::new();
+    for pkg in StdPkg::ALL {
+        for &(file_name, src) in pkg.sources() {
+            out.push((pkg, source_map.push_file(file_name, src)));
+        }
+    }
+    out
 }
 
 /// Lexically normalizes `path` for diagnostics: strips `./`, resolves `a/..` pairs,

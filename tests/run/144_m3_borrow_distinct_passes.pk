@@ -20,15 +20,15 @@ fn do_swap_list(mut xs: [..][..]int, i: int, j: int) {
 }
 
 fn main() {
-    mut xs := [..]int{}
+    mut xs := list()
     xs.push(10)
     xs.push(20)
     do_swap_int(mut xs, 0, 1)
 
-    mut nested := [..][..]int{}
-    mut a := [..]int{}
+    mut nested := list()
+    mut a := list()
     a.push(1)
-    mut b := [..]int{}
+    mut b := list()
     b.push(2)
     b.push(3)
     nested.push(own a)

@@ -400,6 +400,7 @@ fn stmt_clobbers(stmt: &MirStmt, tracked_operand: Option<&Operand>, rule: &MirEl
                 rvalue.as_ref(),
                 Rvalue::ListTryPush { place: collection, .. }
                     | Rvalue::ListTryInsert { place: collection, .. }
+                    | Rvalue::Replace { place: collection, .. }
                     if writes(collection)
             ) || writes(place)
         }
@@ -1604,6 +1605,32 @@ impl<'a> ElemRuleChecker<'a> {
         {
             self.transfer_list_append_like(pos, collection, value, facts);
         }
+        if let Rvalue::Replace {
+            place: target,
+            value,
+            ..
+        } = rvalue
+        {
+            let val_rv = Rvalue::Use(value.clone());
+            let computed_target = if self.direct_collection_local(target, pos).is_some() {
+                self.facts_for_rvalue(pos, &val_rv, facts)
+            } else {
+                None
+            };
+            kill_clobbered_rules(facts, target);
+            if let Some(id) = self.direct_collection_local(target, pos) {
+                match computed_target {
+                    Some(entry) => {
+                        facts.insert(id, entry);
+                    }
+                    None => {
+                        facts.remove(&id);
+                    }
+                }
+            } else {
+                self.transfer_projected_write(pos, target, &val_rv, facts);
+            }
+        }
         let computed = if self.direct_collection_local(place, pos).is_some() {
             self.facts_for_rvalue(pos, rvalue, facts)
         } else {
@@ -2393,6 +2420,34 @@ impl<'a> ElemRuleChecker<'a> {
         } = rvalue
         {
             self.verify_list_push(loc, collection, value, facts, errors);
+        }
+        if let Rvalue::Replace {
+            place: target,
+            value,
+            ..
+        } = rvalue
+        {
+            let val_rv = Rvalue::Use(value.clone());
+            match self.classify_place(target, loc.pos) {
+                PlaceRole::Collection {
+                    rule,
+                    readonly_loan,
+                } if readonly_loan
+                    || (!self.rvalue_satisfies_rule(loc.pos, &val_rv, facts, &rule)
+                        && !self.has_coll_check_call_after(loc.pos, target, &rule)) =>
+                {
+                    self.emit_missing_check(errors, loc.span, loc.line);
+                }
+                PlaceRole::Element {
+                    rule,
+                    readonly_loan,
+                } if readonly_loan
+                    || !self.has_preceding_check_call(loc.pos, Some(value), &rule) =>
+                {
+                    self.emit_missing_check(errors, loc.span, loc.line);
+                }
+                _ => {}
+            }
         }
         if let Rvalue::StructLit { struct_id, fields } = rvalue {
             self.verify_struct_lit_elem_rules(loc, struct_id.0, fields, facts, errors);

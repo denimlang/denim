@@ -9,7 +9,7 @@ fn f(b: []u8, a: int, off: int) -> int {
 }
 
 fn main() {
-    data := [u8(10), u8(20)]
+    data := [u8(10), 20]
     a := os.args().len - 1
     bad := os.args().len * 5
     v := f(data, a, bad)

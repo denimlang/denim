@@ -15,7 +15,7 @@ fn make_reader(buf: []u8) -> Reader {
 }
 
 fn main() {
-    arr := [u8(6), u8(7), u8(8), u8(9)]
+    arr := [u8(6), 7, 8, 9]
     r := make_reader(arr)
     sub := r.next_two()
     print("{sub.buf[0]}:{sub.buf[1]}:{sub.buf.len}")

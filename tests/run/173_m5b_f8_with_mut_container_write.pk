@@ -13,7 +13,7 @@ fn test_array() {
 }
 
 fn test_list() {
-    mut ws := [..]Win{}
+    mut ws := list()
     ws.push(Win{n: 1})
     ws.push(Win{n: 2})
     with mut q := ws[1] {

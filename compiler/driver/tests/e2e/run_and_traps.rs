@@ -3808,3 +3808,1166 @@ fn written_panic_still_builds() {
         String::from_utf8_lossy(&out.stderr)
     );
 }
+
+#[test]
+fn os_target_and_home_under_san_and_mem_none() {
+    if !clang_available() {
+        return;
+    }
+    let dir = TempDir::new("os_target_home");
+    let pk = dir.0.join("target_home.pk");
+    fs::write(
+        &pk,
+        "\
+use std.mem
+use std.os
+
+fn main() {
+    with Alloc = mem.none {
+        t := switch target.os {
+            case os.Kind.MacOs: \"macos\"
+            case os.Kind.Linux: \"linux\"
+            case os.Kind.Windows: \"windows\"
+        }
+        h := os.home() or \"<unset>\"
+        print(\"{t}|{h}\")
+    }
+}
+",
+    )
+    .unwrap();
+    let san_bin = build_r14_san_binary(&pk, &dir.0, "target_home");
+
+    let expected_os = if cfg!(target_os = "macos") {
+        "macos"
+    } else if cfg!(target_os = "windows") {
+        "windows"
+    } else {
+        "linux"
+    };
+    let home_var = if cfg!(target_os = "windows") {
+        "USERPROFILE"
+    } else {
+        "HOME"
+    };
+
+    // 1. HOME set (under mem.none + ASan/UBSan)
+    let r_set = Command::new(&san_bin)
+        .env(home_var, "/tmp/proto-home-test")
+        .output()
+        .unwrap();
+    assert!(
+        r_set.status.success(),
+        "{}",
+        String::from_utf8_lossy(&r_set.stderr)
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&r_set.stdout),
+        format!("{expected_os}|/tmp/proto-home-test\n")
+    );
+
+    // 2. HOME unset
+    let r_unset = Command::new(&san_bin)
+        .env_remove(home_var)
+        .output()
+        .unwrap();
+    assert!(
+        r_unset.status.success(),
+        "{}",
+        String::from_utf8_lossy(&r_unset.stderr)
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&r_unset.stdout),
+        format!("{expected_os}|<unset>\n")
+    );
+
+    // 3. HOME set to empty string returns None
+    let r_empty = Command::new(&san_bin).env(home_var, "").output().unwrap();
+    assert!(
+        r_empty.status.success(),
+        "{}",
+        String::from_utf8_lossy(&r_empty.stderr)
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&r_empty.stdout),
+        format!("{expected_os}|<unset>\n")
+    );
+
+    // 4. Dead OS branch is dropped from emitted C after proving.
+    let c_text = fs::read_to_string(dir.0.join("target_home.c")).unwrap();
+    if cfg!(target_os = "macos") {
+        assert!(
+            !c_text.contains("\"windows\""),
+            "dead windows branch leaked into C"
+        );
+        assert!(
+            !c_text.contains("\"linux\""),
+            "dead linux branch leaked into C"
+        );
+    } else if cfg!(target_os = "windows") {
+        assert!(
+            !c_text.contains("\"macos\""),
+            "dead macos branch leaked into C"
+        );
+        assert!(
+            !c_text.contains("\"linux\""),
+            "dead linux branch leaked into C"
+        );
+    } else {
+        assert!(
+            !c_text.contains("\"windows\""),
+            "dead windows branch leaked into C"
+        );
+        assert!(
+            !c_text.contains("\"macos\""),
+            "dead macos branch leaked into C"
+        );
+    }
+
+    // 5. Capability gating: target.os needs no capability, os.home() requires `vars`.
+    let app = dir.0.join("vars_gate_app");
+    let dep = dir.0.join("vars_gate_dep");
+    fs::create_dir_all(app.join("src")).unwrap();
+    fs::create_dir_all(dep.join("src")).unwrap();
+    fs::write(
+        dep.join("package.toml"),
+        "[package]\nname = \"vars_gate_dep\"\nversion = \"0.1.0\"\n",
+    )
+    .unwrap();
+    fs::write(
+        dep.join("src/lib.pk"),
+        "use std.os\npub fn is_win() -> bool {\n    return target.os == os.Kind.Windows\n}\n",
+    )
+    .unwrap();
+    fs::write(
+        app.join("package.toml"),
+        format!(
+            "[package]\nname = \"vars_gate_app\"\nversion = \"0.1.0\"\n\n[deps]\nvars_gate_dep = {{ path = \"{}\" }}\n",
+            dep.display()
+        ),
+    )
+    .unwrap();
+    fs::write(
+        app.join("src/main.pk"),
+        "use vars_gate_dep\nfn main() {\n    print(\"{vars_gate_dep.is_win()}\")\n}\n",
+    )
+    .unwrap();
+    let pure_ok = crate::common::proto_cmd()
+        .current_dir(&app)
+        .args(["check"])
+        .output()
+        .unwrap();
+    assert!(
+        pure_ok.status.success(),
+        "target.os must not require capabilities:\n{}",
+        String::from_utf8_lossy(&pure_ok.stderr)
+    );
+
+    fs::write(
+        dep.join("src/lib.pk"),
+        "use std.os\npub fn get_home() -> Option[string] {\n    return os.home()\n}\n",
+    )
+    .unwrap();
+    fs::write(
+        app.join("src/main.pk"),
+        "use vars_gate_dep\nfn main() {\n    _ := vars_gate_dep.get_home()\n}\n",
+    )
+    .unwrap();
+    let denied = crate::common::proto_cmd()
+        .current_dir(&app)
+        .args(["check"])
+        .output()
+        .unwrap();
+    assert!(
+        !denied.status.success(),
+        "os.home() in dep without allow = [\"vars\"] must be rejected"
+    );
+}
+
+#[test]
+fn target_os_proves_inactive_branches_and_rejects_impossible_branches() {
+    let dir = TempDir::new("target_os_rules");
+
+    // 1. Impossible branch in `if` / `else if` / `else` is a compile error.
+    for (name, src) in [
+        (
+            "nested_conflict",
+            "use std.os\nfn main() {\n    if target.os == os.Kind.Windows {\n        if target.os == os.Kind.Linux {\n            print(\"bad\")\n        }\n    }\n}\n",
+        ),
+        (
+            "impossible_else",
+            "use std.os\nfn main() {\n    if target.os == os.Kind.Windows {\n        print(\"w\")\n    } else if target.os == os.Kind.MacOs {\n        print(\"m\")\n    } else if target.os == os.Kind.Linux {\n        print(\"l\")\n    } else {\n        print(\"never\")\n    }\n}\n",
+        ),
+        (
+            "impossible_and",
+            "use std.os\nfn main() {\n    if target.os == os.Kind.Windows && target.os == os.Kind.MacOs {\n        print(\"never\")\n    }\n}\n",
+        ),
+    ] {
+        let pk = dir.0.join(format!("{name}.pk"));
+        fs::write(&pk, src).unwrap();
+        let chk = crate::common::proto_cmd()
+            .args(["check", pk.to_str().unwrap()])
+            .output()
+            .unwrap();
+        assert!(
+            !chk.status.success(),
+            "expected impossible target.os branch `{name}` to fail check"
+        );
+        let err = String::from_utf8_lossy(&chk.stderr);
+        assert!(
+            err.contains("never be true"),
+            "expected impossible-branch message for `{name}`, got:\n{err}"
+        );
+    }
+
+    // 2. Inactive OS branch is still type-checked and proved under unproved = "error".
+    let other_os = if cfg!(target_os = "windows") {
+        "Linux"
+    } else {
+        "Windows"
+    };
+    let pkg = dir.0.join("prove_inactive");
+    fs::create_dir_all(pkg.join("src")).unwrap();
+    fs::write(
+        pkg.join("package.toml"),
+        "[package]\nname = \"prove_inactive\"\nversion = \"0.1.0\"\n\n[checks]\nunproved = \"error\"\n",
+    )
+    .unwrap();
+    fs::write(
+        pkg.join("src/main.pk"),
+        format!(
+            "use std.os\nfn bad(xs: []int, i: int) -> int {{\n    if target.os == os.Kind.{other_os} {{\n        return xs[i]\n    }}\n    return 0\n}}\nfn main() {{\n    arr := [1, 2]\n    print(\"{{bad(arr[..], 0)}}\")\n}}\n"
+        ),
+    )
+    .unwrap();
+    let chk = crate::common::proto_cmd()
+        .current_dir(&pkg)
+        .args(["check"])
+        .output()
+        .unwrap();
+    assert!(
+        !chk.status.success(),
+        "unproved bounds check in inactive OS branch must fail under unproved = \"error\""
+    );
+}
+
+#[test]
+fn fs_exists_and_stat_disk_sim_san_and_gating() {
+    if !clang_available() {
+        return;
+    }
+    let dir = TempDir::new("fs_exists_stat");
+    let work = dir.0.join("work");
+    let sub = work.join("sub_dir");
+    fs::create_dir_all(&sub).unwrap();
+    let empty_file = work.join("empty.txt");
+    let hello_file = work.join("hello.txt");
+    fs::write(&empty_file, "").unwrap();
+    fs::write(&hello_file, "hello world").unwrap();
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(&hello_file, work.join("link_ok")).unwrap();
+        std::os::unix::fs::symlink(work.join("does_not_exist"), work.join("link_dangling"))
+            .unwrap();
+    }
+
+    let pk = dir.0.join("stat_test.pk");
+    fs::write(
+        &pk,
+        "\
+use std.fs
+use std.mem
+use std.os
+use std.sim
+
+fn kind_name(k: fs.Kind) -> string {
+    return switch k {
+        case fs.Kind.File: \"file\"
+        case fs.Kind.Folder: \"folder\"
+        case fs.Kind.Link: \"link\"
+    }
+}
+
+fn main() -> Result[void, _] {
+    args := os.args()
+    assert(args.len >= 2)
+    root := args[1].clone()
+    f_empty := \"{root}/empty.txt\"
+    f_hello := \"{root}/hello.txt\"
+    f_dir := \"{root}/sub_dir\"
+    f_link := \"{root}/link_ok\"
+    f_dangle := \"{root}/link_dangling\"
+    f_miss := \"{root}/missing.txt\"
+
+    with Alloc = mem.none {
+        if !fs.exists(f_empty) { panic(\"missing f_empty\") }
+        if !fs.exists(f_hello) { panic(\"missing f_hello\") }
+        if !fs.exists(f_dir) { panic(\"missing f_dir\") }
+        if !fs.exists(f_link) { panic(\"missing f_link\") }
+        if !fs.exists(f_dangle) { panic(\"missing f_dangle\") }
+        if fs.exists(f_miss) { panic(\"unexpected f_miss\") }
+    }
+
+    st_empty := fs.stat(f_empty)?
+    if kind_name(st_empty.kind) != \"file\" || st_empty.size != 0 { panic(\"bad st_empty\") }
+
+    st_hello := fs.stat(f_hello)?
+    if kind_name(st_hello.kind) != \"file\" || st_hello.size != 11 { panic(\"bad st_hello\") }
+
+    st_dir := fs.stat(f_dir)?
+    if kind_name(st_dir.kind) != \"folder\" { panic(\"bad st_dir\") }
+
+    st_link := fs.stat(f_link)?
+    if kind_name(st_link.kind) != \"link\" { panic(\"bad st_link\") }
+
+    st_dangle := fs.stat(f_dangle)?
+    if kind_name(st_dangle.kind) != \"link\" { panic(\"bad st_dangle\") }
+
+    switch fs.stat(f_miss) {
+        case Err(fs.Error.NotFound(p)):
+            if p != f_miss { panic(\"bad missing path\") }
+        default:
+            panic(\"expected NotFound for missing path\")
+    }
+
+    // sim.Disk checks
+    mut disk := sim.Disk.new()
+    disk.add(\"a/b.txt\", \"hello\")
+    disk.add(\"empty.txt\", \"\")
+    with Fs = disk.fs() {
+        with Alloc = mem.none {
+            if !fs.exists(\"a/b.txt\") { panic(\"sim missing a/b.txt\") }
+            if !fs.exists(\"empty.txt\") { panic(\"sim missing empty.txt\") }
+            if !fs.exists(\"a\") { panic(\"sim missing a\") }
+            if !fs.exists(\"a/\") { panic(\"sim missing a/\") }
+            if fs.exists(\"nope\") { panic(\"sim unexpected nope\") }
+        }
+        s1 := fs.stat(\"a/b.txt\")?
+        if kind_name(s1.kind) != \"file\" || s1.size != 5 { panic(\"bad sim s1\") }
+        s2 := fs.stat(\"empty.txt\")?
+        if kind_name(s2.kind) != \"file\" || s2.size != 0 { panic(\"bad sim s2\") }
+        s3 := fs.stat(\"a\")?
+        if kind_name(s3.kind) != \"folder\" || s3.size != 0 { panic(\"bad sim s3\") }
+        s4 := fs.stat(\"a/\")?
+        if kind_name(s4.kind) != \"folder\" || s4.size != 0 { panic(\"bad sim s4\") }
+        switch fs.stat(\"nope\") {
+            case Err(fs.Error.NotFound(p)):
+                if p != \"nope\" { panic(\"bad sim missing path\") }
+            default:
+                panic(\"expected NotFound on sim.Disk\")
+        }
+    }
+
+    print(\"stat-ok\")
+    return
+}
+",
+    )
+    .unwrap();
+
+    let san_bin = build_r14_san_binary(&pk, &dir.0, "stat_test");
+    let run = Command::new(&san_bin).arg(&work).output().unwrap();
+    assert!(
+        run.status.success(),
+        "stat_test_san failed:\nstdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&run.stdout),
+        String::from_utf8_lossy(&run.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&run.stdout), "stat-ok\n");
+
+    // fs.stat under `with Alloc = mem.none` must be rejected at compile time.
+    let none_pk = dir.0.join("stat_mem_none.pk");
+    fs::write(
+        &none_pk,
+        "\
+use std.fs
+use std.mem
+
+fn main() {
+    with Alloc = mem.none {
+        _ := fs.stat(\"a.txt\")
+    }
+}
+",
+    )
+    .unwrap();
+    let chk_none = crate::common::proto_cmd()
+        .args(["check", none_pk.to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert!(
+        !chk_none.status.success(),
+        "expected fs.stat under mem.none to be rejected"
+    );
+    let none_err = String::from_utf8_lossy(&chk_none.stderr);
+    assert!(
+        none_err.contains("alloc") || none_err.contains("mem.none"),
+        "{none_err}"
+    );
+
+    // Capability gating: dep calling fs.exists or fs.stat without allow = ["fs"] is rejected.
+    let app = dir.0.join("fs_stat_gate_app");
+    let dep = dir.0.join("fs_stat_gate_dep");
+    fs::create_dir_all(app.join("src")).unwrap();
+    fs::create_dir_all(dep.join("src")).unwrap();
+    fs::write(
+        dep.join("package.toml"),
+        "[package]\nname = \"fs_stat_gate_dep\"\nversion = \"0.1.0\"\n",
+    )
+    .unwrap();
+    fs::write(
+        app.join("package.toml"),
+        format!(
+            "[package]\nname = \"fs_stat_gate_app\"\nversion = \"0.1.0\"\n\n[deps]\nfs_stat_gate_dep = {{ path = \"{}\" }}\n",
+            dep.display()
+        ),
+    )
+    .unwrap();
+    for (name, body) in [
+        (
+            "exists",
+            "use std.fs\npub fn probe(p: string) -> bool {\n    return fs.exists(p)\n}\n",
+        ),
+        (
+            "stat",
+            "use std.fs\npub fn probe(p: string) -> Result[fs.Info, fs.Error] {\n    return fs.stat(p)\n}\n",
+        ),
+    ] {
+        fs::write(dep.join("src/lib.pk"), body).unwrap();
+        fs::write(
+            app.join("src/main.pk"),
+            "use fs_stat_gate_dep\nfn main() {\n    _ := fs_stat_gate_dep.probe(\"a\")\n}\n",
+        )
+        .unwrap();
+        let denied = crate::common::proto_cmd()
+            .current_dir(&app)
+            .args(["check"])
+            .output()
+            .unwrap();
+        assert!(
+            !denied.status.success(),
+            "fs.{name} in dep without allow = [\"fs\"] must be rejected"
+        );
+    }
+}
+
+#[test]
+fn strings_case_and_equal_fold_under_san_mem_none_and_oom() {
+    if !clang_available() {
+        return;
+    }
+    let dir = TempDir::new("strings_case_fold");
+    let pk = dir.0.join("case_fold.pk");
+    fs::write(
+        &pk,
+        "\
+use std.mem
+use std.strings
+
+fn main() -> Result[void, _] {
+    // to_lower / to_upper happy path + boundary bytes + non-ASCII unchanged
+    if strings.to_lower(\"\") != \"\" { panic(\"l0\") }
+    if strings.to_upper(\"\") != \"\" { panic(\"u0\") }
+    if strings.to_lower(\"Hello, World! 123 _-AzZa\") != \"hello, world! 123 _-azza\" { panic(\"l1\") }
+    if strings.to_upper(\"Hello, World! 123 _-AzZa\") != \"HELLO, WORLD! 123 _-AZZA\" { panic(\"u1\") }
+    if strings.to_lower(\"@AZ[\") != \"@az[\" { panic(\"l2\") }
+    low_arr := [u8(96), u8(97), u8(122), u8(123)]
+    up_arr := [u8(96), u8(65), u8(90), u8(123)]
+    if strings.to_upper(low_arr.raw_str()) != up_arr.raw_str() { panic(\"u2\") }
+    if strings.to_lower(\"CAFÉ\") != \"cafÉ\" { panic(\"l3\") }
+    if strings.to_upper(\"café\") != \"CAFé\" { panic(\"u3\") }
+
+    // try_ forms happy path + empty string
+    if strings.try_to_lower(\"\")? != \"\" { panic(\"tl0\") }
+    if strings.try_to_upper(\"\")? != \"\" { panic(\"tu0\") }
+    if strings.try_to_lower(\"AbC_9\")? != \"abc_9\" { panic(\"tl1\") }
+    if strings.try_to_upper(\"AbC_9\")? != \"ABC_9\" { panic(\"tu1\") }
+
+    // try_ forms OOM under tight mem.Limit
+    mut lim := mem.Limit.new(4)
+    with Alloc = lim.alloc() {
+        switch strings.try_to_lower(\"too long for four bytes\") {
+            case Err(AllocError.OutOfMemory):
+            default:
+                panic(\"expected OutOfMemory from try_to_lower\")
+        }
+        switch strings.try_to_upper(\"too long for four bytes\") {
+            case Err(AllocError.OutOfMemory):
+            default:
+                panic(\"expected OutOfMemory from try_to_upper\")
+        }
+    }
+    if lim.used() != 0 { panic(\"leak under limit\") }
+
+    // equal_fold runs with zero allocation under mem.none
+    bt_arr := [u8(96)]
+    lb_arr := [u8(123)]
+    backtick := bt_arr.raw_str()
+    lbrace := lb_arr.raw_str()
+    with Alloc = mem.none {
+        if !strings.equal_fold(\"\", \"\") { panic(\"ef0\") }
+        if strings.equal_fold(\"\", \"a\") { panic(\"ef1\") }
+        if strings.equal_fold(\"a\", \"\") { panic(\"ef2\") }
+        if strings.equal_fold(\"abc\", \"abcd\") { panic(\"ef3\") }
+        if !strings.equal_fold(\"Hello-123_AZ\", \"hELLO-123_az\") { panic(\"ef4\") }
+        if strings.equal_fold(\"@\", backtick) { panic(\"ef5\") }
+        if strings.equal_fold(\"[\", lbrace) { panic(\"ef6\") }
+        if !strings.equal_fold(\"café\", \"CAFé\") { panic(\"ef7\") }
+        if strings.equal_fold(\"café\", \"CAFÉ\") { panic(\"ef8\") }
+    }
+
+    print(\"strings-case-ok\")
+    return
+}
+",
+    )
+    .unwrap();
+
+    let san_bin = build_r14_san_binary(&pk, &dir.0, "case_fold");
+    let run = Command::new(&san_bin).output().unwrap();
+    assert!(
+        run.status.success(),
+        "case_fold_san failed:\nstdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&run.stdout),
+        String::from_utf8_lossy(&run.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&run.stdout), "strings-case-ok\n");
+
+    // Allocating forms must be rejected inside `with Alloc = mem.none`.
+    for (name, call) in [
+        ("to_lower", "strings.to_lower(\"A\")"),
+        ("to_upper", "strings.to_upper(\"a\")"),
+    ] {
+        let none_pk = dir.0.join(format!("{name}_mem_none.pk"));
+        fs::write(
+            &none_pk,
+            format!(
+                "use std.mem\nuse std.strings\nfn main() {{\n    with Alloc = mem.none {{\n        _ := {call}\n    }}\n}}\n"
+            ),
+        )
+        .unwrap();
+        let chk = crate::common::proto_cmd()
+            .args(["check", none_pk.to_str().unwrap()])
+            .output()
+            .unwrap();
+        assert!(
+            !chk.status.success(),
+            "expected {name} under mem.none to be rejected"
+        );
+    }
+
+    // `try_to_lower`, `try_to_upper`, and `equal_fold` pass under `oom = "error"`.
+    let oom_pkg = dir.0.join("oom_pkg");
+    fs::create_dir_all(oom_pkg.join("src")).unwrap();
+    fs::write(
+        oom_pkg.join("package.toml"),
+        "[package]\nname = \"oom_pkg\"\nversion = \"0.1.0\"\n\n[checks]\noom = \"error\"\n",
+    )
+    .unwrap();
+    fs::write(
+        oom_pkg.join("src/main.pk"),
+        "\
+use std.strings
+
+fn main() -> Result[void, AllocError] {
+    a := strings.try_to_lower(\"Hello\")?
+    b := strings.try_to_upper(\"hello\")?
+    if !strings.equal_fold(a, b) {
+        panic(\"mismatch\")
+    }
+    return
+}
+",
+    )
+    .unwrap();
+    let chk_oom = crate::common::proto_cmd()
+        .current_dir(&oom_pkg)
+        .args(["check"])
+        .output()
+        .unwrap();
+    assert!(
+        chk_oom.status.success(),
+        "try_to_lower/try_to_upper/equal_fold should pass under oom = \"error\":\n{}",
+        String::from_utf8_lossy(&chk_oom.stderr)
+    );
+}
+
+#[test]
+fn path_join_for_and_clean_for_under_san() {
+    if !clang_available() {
+        return;
+    }
+    let dir = TempDir::new("path_win_posix");
+    let pk = dir.0.join("path_os.pk");
+    fs::write(
+        &pk,
+        r#"use std.os
+use std.path
+
+fn check_eq(got: string, want: string, label: string) {
+    if got != want {
+        panic("mismatch {label}: got `{got}` want `{want}`")
+    }
+}
+
+fn main() {
+    win := os.Kind.Windows
+    lin := os.Kind.Linux
+    mac := os.Kind.MacOs
+
+    // path.join_for(Windows, ...)
+    check_eq(path.join_for(win, "a", "b"), "a\\b", "wj1")
+    check_eq(path.join_for(win, "C:\\Users\\alice", ".vscode"), "C:\\Users\\alice\\.vscode", "wj2")
+    check_eq(path.join_for(win, "C:\\Users\\alice\\", ".vscode"), "C:\\Users\\alice\\.vscode", "wj3")
+    check_eq(path.join_for(win, "C:/a/", "b"), "C:/a/b", "wj4")
+    check_eq(path.join_for(win, "C:\\", "foo"), "C:\\foo", "wj5")
+    check_eq(path.join_for(win, "C:", "foo"), "C:foo", "wj6")
+    check_eq(path.join_for(win, "c:", "bar"), "c:bar", "wj7")
+    check_eq(path.join_for(win, "C:\\a", "D:\\b"), "D:\\b", "wj8")
+    check_eq(path.join_for(win, "C:\\a", "D:b"), "D:b", "wj9")
+    check_eq(path.join_for(win, "C:\\a", "\\b"), "C:\\b", "wj10")
+    check_eq(path.join_for(win, "C:\\a", "\\root"), "C:\\root", "wj10b")
+    check_eq(path.join_for(win, "C:\\a", "/root"), "C:/root", "wj11")
+    check_eq(path.join_for(win, "a", "\\b"), "\\b", "wj11b")
+    check_eq(path.join_for(win, "C:\\a", "\\\\srv\\share\\x"), "\\\\srv\\share\\x", "wj12")
+    check_eq(path.join_for(win, "", "b"), "b", "wj13")
+    check_eq(path.join_for(win, "a", ""), "a", "wj14")
+
+    // path.clean_for(Windows, ...)
+    check_eq(path.clean_for(win, ""), ".", "wc1")
+    check_eq(path.clean_for(win, "a/b/../c"), "a\\c", "wc2")
+    check_eq(path.clean_for(win, "C:/a/./b/../c/"), "C:\\a\\c", "wc3")
+    check_eq(path.clean_for(win, "C:\\a\\.."), "C:\\", "wc4")
+    check_eq(path.clean_for(win, "C:\\.."), "C:\\", "wc5")
+    check_eq(path.clean_for(win, "C:"), "C:.", "wc6")
+    check_eq(path.clean_for(win, "C:a/../b"), "C:b", "wc7")
+    check_eq(path.clean_for(win, "C:a/../../b"), "C:..\\b", "wc8")
+    check_eq(path.clean_for(win, "\\a\\..\\b"), "\\b", "wc9")
+    check_eq(path.clean_for(win, "\\\\server"), "\\\\server", "wc10")
+    check_eq(path.clean_for(win, "\\\\server\\"), "\\\\server", "wc10b")
+    check_eq(path.clean_for(win, "//server"), "\\\\server", "wc10c")
+    check_eq(path.clean_for(win, "\\\\"), "\\", "wc10d")
+    check_eq(path.clean_for(win, "\\\\server\\share\\a\\..\\b"), "\\\\server\\share\\b", "wc11")
+    check_eq(path.clean_for(win, "//server/share/a/.."), "\\\\server\\share", "wc12")
+    check_eq(path.clean_for(win, "\\\\server\\share\\..\\.."), "\\\\server\\share", "wc13")
+    check_eq(path.clean_for(win, "\\\\?\\C:\\a\\..\\b"), "\\\\?\\C:\\a\\..\\b", "wc14")
+    check_eq(path.clean_for(win, "\\\\?\\UNC\\srv\\share\\a\\..\\b"), "\\\\?\\UNC\\srv\\share\\a\\..\\b", "wc15")
+
+    // path.join_for(Linux/MacOs, ...)
+    check_eq(path.join_for(lin, "a", "b"), "a/b", "pj1")
+    check_eq(path.join_for(mac, "/Users/alice", ".vscode"), "/Users/alice/.vscode", "pj2")
+    check_eq(path.join_for(lin, "/Users/alice/", ".vscode"), "/Users/alice/.vscode", "pj3")
+    check_eq(path.join_for(lin, "/", "foo"), "/foo", "pj4")
+    check_eq(path.join_for(lin, "a\\b", "c"), "a\\b/c", "pj5")
+    check_eq(path.join_for(lin, "a", "C:\\foo"), "a/C:\\foo", "pj6")
+    check_eq(path.join_for(lin, "a/b", "/abs"), "/abs", "pj7")
+    check_eq(path.join_for(lin, "", "b"), "b", "pj8")
+    check_eq(path.join_for(lin, "a", ""), "a", "pj9")
+
+    // path.clean_for(Linux/MacOs, ...)
+    check_eq(path.clean_for(lin, ""), ".", "pc1")
+    check_eq(path.clean_for(mac, "/"), "/", "pc2")
+    check_eq(path.clean_for(lin, "///a//b/../c/"), "/a/c", "pc3")
+    check_eq(path.clean_for(lin, "/../a/./b"), "/a/b", "pc4")
+    check_eq(path.clean_for(lin, "a/../../b"), "../b", "pc5")
+    check_eq(path.clean_for(lin, "a\\b"), "a\\b", "pc6")
+    check_eq(path.clean_for(lin, "C:/a/../b"), "C:/b", "pc7")
+
+    print("path-os-ok")
+}
+"#,
+    )
+    .unwrap();
+
+    let san_bin = build_r14_san_binary(&pk, &dir.0, "path_os");
+    let run = Command::new(&san_bin).output().unwrap();
+    assert!(
+        run.status.success(),
+        "path_os_san failed:\nstdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&run.stdout),
+        String::from_utf8_lossy(&run.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&run.stdout), "path-os-ok\n");
+
+    // Allocating path.join_for / path.clean_for functions must be rejected inside `with Alloc = mem.none`.
+    for (name, call) in [
+        ("win_join", "path.join_for(os.Kind.Windows, \"a\", \"b\")"),
+        ("win_clean", "path.clean_for(os.Kind.Windows, \"a/b\")"),
+        ("posix_join", "path.join_for(os.Kind.Linux, \"a\", \"b\")"),
+        ("posix_clean", "path.clean_for(os.Kind.MacOs, \"a/b\")"),
+    ] {
+        let none_pk = dir.0.join(format!("{name}_mem_none.pk"));
+        fs::write(
+            &none_pk,
+            format!(
+                "use std.mem\nuse std.os\nuse std.path\nfn main() {{\n    with Alloc = mem.none {{\n        _ := {call}\n    }}\n}}\n"
+            ),
+        )
+        .unwrap();
+        let chk = crate::common::proto_cmd()
+            .args(["check", none_pk.to_str().unwrap()])
+            .output()
+            .unwrap();
+        assert!(
+            !chk.status.success(),
+            "expected {name} under mem.none to be rejected"
+        );
+    }
+}
+
+#[test]
+fn fs_mkdir_remove_rename_copy_link_under_san_and_gating() {
+    if !clang_available() {
+        return;
+    }
+    let dir = TempDir::new("fs_ops_e2e");
+    let work = dir.0.join("work");
+    fs::create_dir_all(&work).unwrap();
+
+    let pk = dir.0.join("fs_ops.pk");
+    fs::write(
+        &pk,
+        r#"use std.fs
+use std.os
+
+fn kind_name(k: fs.Kind) -> string {
+    return switch k {
+        case fs.Kind.File: "file"
+        case fs.Kind.Folder: "folder"
+        case fs.Kind.Link: "link"
+    }
+}
+
+fn main() -> Result[void, _] {
+    args := os.args()
+    assert(args.len >= 2)
+    root := args[1].clone()
+
+    // mkdir and mkdir_all
+    d1 := "{root}/d1"
+    fs.mkdir(d1)?
+    st1 := fs.stat(d1)?
+    if kind_name(st1.kind) != "folder" { panic("mkdir kind") }
+    switch fs.mkdir(d1) {
+        case Err(e):
+            switch e {
+                case fs.Error.Exists(p):
+                    if p != d1 { panic("bad mkdir exists path") }
+                default:
+                    panic("expected Exists from mkdir on existing folder")
+            }
+            if "{e}" != "already exists: {d1}" { panic("bad mkdir exists fmt") }
+        case Ok():
+            panic("expected Err from mkdir on existing folder")
+    }
+
+    deep := "{root}/tree/a/b/c"
+    fs.mkdir_all(deep)?
+    fs.mkdir_all(deep)?
+    st_deep := fs.stat(deep)?
+    if kind_name(st_deep.kind) != "folder" { panic("mkdir_all kind") }
+
+    // write, copy, rename
+    src_file := "{root}/tree/a/hello.txt"
+    fs.write(src_file, "hello fs")?
+    switch fs.mkdir(src_file) {
+        case Err(fs.Error.Exists(p)):
+            if p != src_file { panic("bad mkdir existing file path") }
+        default:
+            panic("expected Exists from mkdir on existing file")
+    }
+    switch fs.copy(src_file, d1) {
+        case Err(e):
+            switch e {
+                case fs.Error.Exists(p):
+                    if p != d1 { panic("bad copy onto folder path") }
+                default:
+                    panic("expected Exists from copy onto folder")
+            }
+            if "{e}" != "already exists: {d1}" { panic("bad copy onto folder fmt") }
+        case Ok():
+            panic("expected Err from copy onto folder")
+    }
+    copied := "{root}/copied.txt"
+    fs.copy(src_file, copied)?
+    if fs.read(copied)? != "hello fs" { panic("copy content") }
+
+    moved := "{root}/moved.txt"
+    fs.rename(copied, moved)?
+    if fs.exists(copied) { panic("rename old still exists") }
+    if fs.read(moved)? != "hello fs" { panic("rename content") }
+
+    // link (file and folder)
+    file_link := "{root}/file_link"
+    fs.link(moved, file_link)?
+    st_fl := fs.stat(file_link)?
+    if kind_name(st_fl.kind) != "link" { panic("file link kind") }
+    if fs.read(file_link)? != "hello fs" { panic("file link read") }
+
+    dir_link := "{root}/dir_link"
+    fs.link(d1, dir_link)?
+    st_dl := fs.stat(dir_link)?
+    if kind_name(st_dl.kind) != "link" { panic("dir link kind") }
+
+    // copy_all (recursive tree including nested file and symlink)
+    fs.link(src_file, "{root}/tree/a/sub_link")?
+    tree_copy := "{root}/tree_copy"
+    fs.copy_all("{root}/tree", tree_copy)?
+    if fs.read("{tree_copy}/a/hello.txt")? != "hello fs" { panic("copy_all file") }
+    st_cl := fs.stat("{tree_copy}/a/sub_link")?
+    if kind_name(st_cl.kind) != "link" { panic("copy_all link") }
+    st_cd := fs.stat("{tree_copy}/a/b/c")?
+    if kind_name(st_cd.kind) != "folder" { panic("copy_all dir") }
+
+    // remove (file, link, empty dir)
+    fs.remove(file_link)?
+    if fs.exists(file_link) { panic("remove file_link") }
+    fs.remove(dir_link)?
+    if fs.exists(dir_link) { panic("remove dir_link") }
+    fs.remove(d1)?
+    if fs.exists(d1) { panic("remove empty dir") }
+    fs.remove(moved)?
+    if fs.exists(moved) { panic("remove file") }
+
+    // remove_all (directory tree and nonexistent path)
+    fs.remove_all("{root}/tree")?
+    if fs.exists("{root}/tree") { panic("remove_all tree") }
+    fs.remove_all(tree_copy)?
+    if fs.exists(tree_copy) { panic("remove_all tree_copy") }
+    fs.remove_all("{root}/does_not_exist")?
+
+    // Error paths
+    switch fs.remove("{root}/missing_rm") {
+        case Err(fs.Error.NotFound(p)):
+            if p != "{root}/missing_rm" { panic("bad rm path") }
+        default:
+            panic("expected NotFound from remove")
+    }
+    switch fs.rename("{root}/missing_src", "{root}/dst") {
+        case Err(fs.Error.NotFound(p)):
+            if p != "{root}/missing_src" { panic("bad rename path") }
+        default:
+            panic("expected NotFound from rename")
+    }
+    switch fs.copy("{root}/missing_cp", "{root}/dst") {
+        case Err(fs.Error.NotFound(p)):
+            if p != "{root}/missing_cp" { panic("bad copy path") }
+        default:
+            panic("expected NotFound from copy")
+    }
+
+    print("fs-ops-ok")
+    return
+}
+"#,
+    )
+    .unwrap();
+
+    let san_bin = build_r14_san_binary(&pk, &dir.0, "fs_ops");
+    let run = Command::new(&san_bin).arg(&work).output().unwrap();
+    assert!(
+        run.status.success(),
+        "fs_ops_san failed:\nstdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&run.stdout),
+        String::from_utf8_lossy(&run.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&run.stdout), "fs-ops-ok\n");
+
+    // Capability gating: dep calling any of the 8 without allow = ["fs"] is rejected.
+    let app = dir.0.join("fs_ops_gate_app");
+    let dep = dir.0.join("fs_ops_gate_dep");
+    fs::create_dir_all(app.join("src")).unwrap();
+    fs::create_dir_all(dep.join("src")).unwrap();
+    fs::write(
+        dep.join("package.toml"),
+        "[package]\nname = \"fs_ops_gate_dep\"\nversion = \"0.1.0\"\n",
+    )
+    .unwrap();
+    fs::write(
+        app.join("package.toml"),
+        format!(
+            "[package]\nname = \"fs_ops_gate_app\"\nversion = \"0.1.0\"\n\n[deps]\nfs_ops_gate_dep = {{ path = \"{}\" }}\n",
+            dep.display()
+        ),
+    )
+    .unwrap();
+    for (name, call) in [
+        ("mkdir", "fs.mkdir(\"a\")"),
+        ("mkdir_all", "fs.mkdir_all(\"a/b\")"),
+        ("remove", "fs.remove(\"a\")"),
+        ("remove_all", "fs.remove_all(\"a\")"),
+        ("rename", "fs.rename(\"a\", \"b\")"),
+        ("copy", "fs.copy(\"a\", \"b\")"),
+        ("copy_all", "fs.copy_all(\"a\", \"b\")"),
+        ("link", "fs.link(\"a\", \"b\")"),
+    ] {
+        fs::write(
+            dep.join("src/lib.pk"),
+            format!(
+                "use std.fs\npub fn act() -> Result[void, fs.Error] {{\n    return {call}\n}}\n"
+            ),
+        )
+        .unwrap();
+        fs::write(
+            app.join("src/main.pk"),
+            "use fs_ops_gate_dep\nfn main() {\n    _ := fs_ops_gate_dep.act()\n}\n",
+        )
+        .unwrap();
+        let denied = crate::common::proto_cmd()
+            .current_dir(&app)
+            .args(["check"])
+            .output()
+            .unwrap();
+        assert!(
+            !denied.status.success(),
+            "fs.{name} in dep without allow = [\"fs\"] must be rejected"
+        );
+    }
+}
+
+#[test]
+fn proc_cmd_quote_for_and_std_errors_format_under_san() {
+    if !clang_available() {
+        return;
+    }
+    let dir = TempDir::new("proc_fmt_quote");
+    let pk = dir.0.join("fmt_quote.pk");
+    fs::write(
+        &pk,
+        r#"use std.fs
+use std.io
+use std.mem
+use std.os
+use std.proc
+
+fn check_eq(got: string, want: string, label: string) {
+    if got != want {
+        panic("mismatch {label}: got `{got}` want `{want}`")
+    }
+}
+
+fn main() {
+    cmd := proc.Cmd{
+        bin: "git",
+        args: list(
+            "hello world",
+            "a\"b",
+            "it's",
+            "",
+            "C:\\dir\\",
+            "C:\\my dir\\",
+            "plain_1@%+=:,./-",
+        ),
+        dir: Some("/ignored/dir"),
+        env: Some(list(os.Var{ name: "IGNORED", value: "1" })),
+        input: "ignored input",
+    }
+
+    want_posix := "git 'hello world' 'a\"b' 'it'\\''s' '' 'C:\\dir\\' 'C:\\my dir\\' plain_1@%+=:,./-"
+    want_win := "git \"hello world\" \"a\\\"b\" it's \"\" C:\\dir\\ \"C:\\my dir\\\\\" plain_1@%+=:,./-"
+
+    check_eq(proc.quote_for(os.Kind.Linux, cmd), want_posix, "quote_linux")
+    check_eq(proc.quote_for(os.Kind.MacOs, cmd), want_posix, "quote_macos")
+    check_eq(proc.quote_for(os.Kind.Windows, cmd), want_win, "quote_windows")
+
+    want_host := switch target.os {
+        case os.Kind.Windows: want_win
+        case os.Kind.MacOs, os.Kind.Linux: want_posix
+    }
+    check_eq("{cmd}", want_host, "fmt_cmd")
+
+    e_nf := fs.Error.NotFound("a/b.txt")
+    e_pd := fs.Error.PermissionDenied("/etc/shadow")
+    e_io := fs.Error.Io("disk.img")
+    e_p_nf := proc.Error.NotFound("rustc")
+    e_p_dir := proc.Error.BadDir("/nope")
+    e_p_perm := proc.Error.NotPermitted
+    e_p_start := proc.Error.FailedToStart
+    e_p_oom := proc.Error.OutOfMemory
+    e_io_closed := io.Error.Closed
+
+    with Alloc = mem.none {
+        print("CMD={cmd}")
+        print("FS1={e_nf}")
+        print("FS2={e_pd}")
+        print("FS3={e_io}")
+        print("IO1={e_io_closed}")
+        print("P1={e_p_nf}")
+        print("P2={e_p_dir}")
+        print("P3={e_p_perm}")
+        print("P4={e_p_start}")
+        print("P5={e_p_oom}")
+    }
+}
+"#,
+    )
+    .unwrap();
+
+    let san_bin = build_r14_san_binary(&pk, &dir.0, "fmt_quote");
+    let run = Command::new(&san_bin).output().unwrap();
+    assert!(
+        run.status.success(),
+        "fmt_quote_san failed:\nstdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&run.stdout),
+        String::from_utf8_lossy(&run.stderr)
+    );
+    let expected_cmd = if cfg!(target_os = "windows") {
+        "git \"hello world\" \"a\\\"b\" it's \"\" C:\\dir\\ \"C:\\my dir\\\\\" plain_1@%+=:,./-"
+    } else {
+        "git 'hello world' 'a\"b' 'it'\\''s' '' 'C:\\dir\\' 'C:\\my dir\\' plain_1@%+=:,./-"
+    };
+    let expected = format!(
+        "\
+CMD={expected_cmd}
+FS1=not found: a/b.txt
+FS2=permission denied: /etc/shadow
+FS3=i/o error: disk.img
+IO1=stream closed
+P1=rustc: program not found
+P2=no such folder: /nope
+P3=not permitted to run programs
+P4=failed to start
+P5=out of memory
+"
+    );
+    assert_eq!(String::from_utf8_lossy(&run.stdout), expected);
+}
+
+#[test]
+fn take_mem_replace_and_ring_buffer_under_san_and_reject() {
+    if !clang_available() {
+        return;
+    }
+    let dir = TempDir::new("take_mem_replace_ring");
+    let pk = dir.0.join("ring_buf.pk");
+    fs::write(
+        &pk,
+        r#"use std.mem
+
+struct Ring[T] {
+    slots: [64]Option[T]
+    head: int in 0..64
+    len: int in 0..=64
+}
+
+impl Ring[T] {
+    fn new() -> Ring[T] {
+        return Ring[T]{ slots: [64]Option[T]{}, head: 0, len: 0 }
+    }
+
+    fn push(mut self, own val: T) -> bool {
+        if self.len == 64 {
+            return false
+        }
+        idx := (self.head + self.len) % 64
+        self.slots[idx] = Some(val)
+        self.len += 1
+        return true
+    }
+
+    fn pop(mut self) -> Option[T] {
+        if self.len == 0 {
+            return None
+        }
+        item := self.slots[self.head].take()
+        self.head = (self.head + 1) % 64
+        self.len -= 1
+        return item
+    }
+}
+
+fn main() {
+    mut ring := Ring[string].new()
+    for i in 0..80 {
+        if !ring.push(own "item-{i}") {
+            got := ring.pop() or "none"
+            assert(got == "item-{i - 64}")
+            assert(ring.push(own "item-{i}"))
+        }
+    }
+    mut count := 0
+    for {
+        switch ring.pop() {
+            case Some(s):
+                assert(s == "item-{16 + count}")
+                count += 1
+            case None:
+                break
+        }
+    }
+    assert(count == 64)
+
+    mut xs := list("a", "b", "c")
+    taken_xs := xs.take()
+    assert(xs.len == 0)
+    assert(taken_xs.len == 3 && taken_xs[1] == "b")
+
+    mut s := "hello world"
+    taken_s := s.take()
+    assert(s == "")
+    assert(taken_s == "hello world")
+
+    mut cur := "old-val"
+    prev := mem.replace(mut cur, "new-val")
+    assert(prev == "old-val" && cur == "new-val")
+
+    print("ring-ok")
+}
+"#,
+    )
+    .unwrap();
+
+    let san_bin = build_r14_san_binary(&pk, &dir.0, "ring_buf");
+    let run = Command::new(&san_bin).output().unwrap();
+    assert!(
+        run.status.success(),
+        "ring_buf_san failed:\nstdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&run.stdout),
+        String::from_utf8_lossy(&run.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&run.stdout), "ring-ok\n");
+
+    // Reject test: `own` on a borrowed place gets `.take()` or `mem.replace` fix, never `.replace(...)`.
+    let bad_pk = dir.0.join("ring_bad.pk");
+    fs::write(
+        &bad_pk,
+        r#"struct Ring[T] {
+    slots: [64]Option[T]
+    head: int in 0..64
+}
+
+fn consume[T](own x: Option[T]) -> Option[T] {
+    return x
+}
+
+impl Ring[T] {
+    fn bad_pop(mut self) -> Option[T] {
+        return consume(own self.slots[self.head])
+    }
+}
+
+fn main() {
+    mut r := Ring[string]{ slots: [64]Option[string]{}, head: 0 }
+    _ := r.bad_pop()
+}
+"#,
+    )
+    .unwrap();
+    let chk = crate::common::proto_cmd()
+        .args(["check", bad_pk.to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert!(
+        !chk.status.success(),
+        "expected moving out of borrowed slot to be rejected"
+    );
+    let err = String::from_utf8_lossy(&chk.stderr);
+    assert!(
+        err.contains(".take()") || err.contains("mem.replace"),
+        "expected `.take()` or `mem.replace` fix, got:\n{err}"
+    );
+    assert!(
+        !err.contains(".replace("),
+        "old `.replace(...)` hint should be gone, got:\n{err}"
+    );
+}

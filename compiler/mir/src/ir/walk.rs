@@ -60,6 +60,7 @@ impl Rvalue {
             | Self::AtomicAdd { place, .. }
             | Self::LockGet { place, .. }
             | Self::LockReplace { place, .. }
+            | Self::Replace { place, .. }
             | Self::ReadString(place) => f(place),
             Self::Use(_)
             | Self::Binary { .. }

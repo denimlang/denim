@@ -18,6 +18,7 @@ mod decls;
 mod error_sets;
 mod exhaustiveness;
 mod expr;
+mod first_use;
 mod fns;
 mod format_check;
 mod generics;
@@ -35,6 +36,7 @@ mod purity;
 mod std_pkgs;
 mod stmt;
 mod switch;
+mod target_os;
 mod types;
 mod unused;
 
@@ -197,9 +199,10 @@ struct Checker<'a> {
     inferred_err_fns: HashMap<FnId, InferredErrInfo>,
     alloc_error_enum: Option<EnumId>,
     std_cache: HashMap<StdPkg, PkgExports>,
-    std_offsets: HashMap<StdPkg, usize>,
+    std_offsets: HashMap<StdPkg, Vec<usize>>,
     std_sources: HashMap<StdPkg, Vec<(usize, String)>>,
     deferred_std_fns: Vec<crate::hir::HirFn>,
+    deferred_std_consts: Vec<crate::hir::HirConst>,
     compiled_pkg_exports: HashMap<String, PkgExports>,
     pkg_exports: HashMap<String, PkgExports>,
     checking_std_pkg: Option<StdPkg>,
@@ -250,6 +253,7 @@ impl<'a> Checker<'a> {
             std_offsets: HashMap::new(),
             std_sources: HashMap::new(),
             deferred_std_fns: Vec::new(),
+            deferred_std_consts: Vec::new(),
             compiled_pkg_exports: HashMap::new(),
             pkg_exports: HashMap::new(),
             checking_std_pkg: None,

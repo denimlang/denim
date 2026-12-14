@@ -25,6 +25,7 @@ fn is_bytes_view_method(ty: &Type, name: &str) -> bool {
 }
 
 impl<'a> Checker<'a> {
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn check_method_call(
         &mut self,
         receiver: &Expr,
@@ -32,15 +33,17 @@ impl<'a> Checker<'a> {
         type_args: &[TypeExpr],
         args: &[CallArg],
         span: Span,
+        expected: Option<&Type>,
         ctx: &mut FnContext,
     ) -> HirExpr {
-        if let Some(pkg_res) = self.try_check_pkg_call(receiver, method, type_args, args, span, ctx)
+        if let Some(pkg_res) =
+            self.try_check_pkg_call(receiver, method, type_args, args, span, expected, ctx)
         {
             return pkg_res;
         }
-        if let Some(static_res) =
-            self.try_check_static_method_call(receiver, method, type_args, args, span, ctx)
-        {
+        if let Some(static_res) = self.try_check_static_method_call(
+            receiver, method, type_args, args, span, expected, ctx,
+        ) {
             return static_res;
         }
 
@@ -73,8 +76,24 @@ impl<'a> Checker<'a> {
             Type::List(elem) => {
                 self.check_list_method_call(hir_recv, *elem, method, args, span, ctx)
             }
-            Type::View(elem) if method.name == "swap" => {
+            Type::View(elem)
+                if matches!(
+                    method.name.as_str(),
+                    "swap"
+                        | "sort"
+                        | "sort_by"
+                        | "try_sort"
+                        | "try_sort_by"
+                        | "sort_unstable"
+                        | "sort_unstable_by"
+                ) =>
+            {
                 self.check_list_mut_method(hir_recv, *elem, method, args, span, ctx)
+            }
+            Type::View(elem) | Type::Array { elem, .. }
+                if matches!(method.name.as_str(), "binary_search" | "lower_bound") =>
+            {
+                self.check_seq_search_method(hir_recv, *elem, method, args, span, ctx)
             }
             Type::Option(_) => self.check_option_method_call(hir_recv, method, args, span, ctx),
             Type::Result { .. } => self.check_result_method_call(hir_recv, method, args, span, ctx),
@@ -434,6 +453,7 @@ impl<'a> Checker<'a> {
         })
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn try_check_pkg_call(
         &mut self,
         receiver: &Expr,
@@ -441,6 +461,7 @@ impl<'a> Checker<'a> {
         type_args: &[TypeExpr],
         args: &[CallArg],
         span: Span,
+        expected: Option<&Type>,
         ctx: &mut FnContext,
     ) -> Option<HirExpr> {
         match &receiver.kind {
@@ -451,7 +472,7 @@ impl<'a> Checker<'a> {
                 let ExprKind::Ident(pkg_ident) = &object.kind else {
                     return None;
                 };
-                self.try_check_pkg_type_call(pkg_ident, field, method, args, span, ctx)
+                self.try_check_pkg_type_call(pkg_ident, field, method, args, span, expected, ctx)
             }
             _ => None,
         }
@@ -478,6 +499,9 @@ impl<'a> Checker<'a> {
                 return Some(hir_error(span));
             }
             self.mark_pkg_used_at(&pkg_ident.name, pkg_ident.span);
+            if exports.is_std && pkg_ident.name == "mem" && method.name == "replace" {
+                return Some(self.check_mem_replace_call(args, span, ctx));
+            }
             if !exports.fns.contains_key(&method.name)
                 && let Some(td) = exports.types.get(&method.name)
             {
@@ -543,6 +567,7 @@ impl<'a> Checker<'a> {
         None
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn try_check_pkg_type_call(
         &mut self,
         pkg_ident: &Ident,
@@ -550,6 +575,7 @@ impl<'a> Checker<'a> {
         method: &Ident,
         args: &[CallArg],
         span: Span,
+        expected: Option<&Type>,
         ctx: &mut FnContext,
     ) -> Option<HirExpr> {
         if ctx.lookup(&pkg_ident.name).is_some() || ctx.outer_locals.contains_key(&pkg_ident.name) {
@@ -560,6 +586,7 @@ impl<'a> Checker<'a> {
                 return Some(hir_error(span));
             }
             self.mark_pkg_used_at(&pkg_ident.name, pkg_ident.span);
+            let qual_span = pkg_ident.span.merge(type_ident.span);
             if let Some(&eid) = exports.enums.get(&type_ident.name) {
                 self.record_def(type_ident.span, self.enum_defs[eid.0].span);
                 if let Some(v_idx) = self.enum_defs[eid.0]
@@ -569,7 +596,11 @@ impl<'a> Checker<'a> {
                 {
                     let vspan = self.enum_defs[eid.0].variants[v_idx].span;
                     self.record_def(method.span, vspan);
-                    return Some(self.check_enum_variant_ctor(eid, v_idx, args, span, ctx));
+                    let res = self.check_enum_variant_ctor(eid, v_idx, args, span, ctx);
+                    if !res.ty.is_error() {
+                        self.maybe_hint_redundant_enum_name(eid, qual_span, method, expected);
+                    }
+                    return Some(res);
                 }
                 if let Some(&fid) = self
                     .method_map
@@ -620,7 +651,11 @@ impl<'a> Checker<'a> {
                 {
                     let vspan = self.enum_defs[eid.0].variants[v_idx].span;
                     self.record_def(method.span, vspan);
-                    return Some(self.check_enum_variant_ctor(eid, v_idx, args, span, ctx));
+                    let res = self.check_enum_variant_ctor(eid, v_idx, args, span, ctx);
+                    if !res.ty.is_error() {
+                        self.maybe_hint_redundant_enum_name(eid, qual_span, method, expected);
+                    }
+                    return Some(res);
                 }
                 if let Some(owner) = target_owner
                     && let Some(&fid) = self.method_map.get(&(owner, method.name.clone()))
@@ -677,6 +712,7 @@ impl<'a> Checker<'a> {
         )
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn try_check_static_method_call(
         &mut self,
         receiver: &Expr,
@@ -684,6 +720,7 @@ impl<'a> Checker<'a> {
         type_args: &[TypeExpr],
         args: &[CallArg],
         span: Span,
+        expected: Option<&Type>,
         ctx: &mut FnContext,
     ) -> Option<HirExpr> {
         if let ExprKind::GenericTypeRef(ty_expr) = &receiver.kind {
@@ -693,9 +730,16 @@ impl<'a> Checker<'a> {
             {
                 return None;
             }
-            return Some(
-                self.check_generic_type_ref_call(ty_expr, method, type_args, args, span, ctx),
-            );
+            return Some(self.check_generic_type_ref_call(
+                ty_expr,
+                receiver.span,
+                method,
+                type_args,
+                args,
+                span,
+                expected,
+                ctx,
+            ));
         }
         let ExprKind::Ident(type_ident) = &receiver.kind else {
             return None;
@@ -722,7 +766,11 @@ impl<'a> Checker<'a> {
             {
                 let vspan = self.enum_defs[eid.0].variants[v_idx].span;
                 self.record_def(method.span, vspan);
-                return Some(self.check_enum_variant_ctor(eid, v_idx, args, span, ctx));
+                let res = self.check_enum_variant_ctor(eid, v_idx, args, span, ctx);
+                if !res.ty.is_error() {
+                    self.maybe_hint_redundant_enum_name(eid, type_ident.span, method, expected);
+                }
+                return Some(res);
             }
             if let Some(&fid) = self
                 .method_map
@@ -759,10 +807,12 @@ impl<'a> Checker<'a> {
             self.record_def(type_ident.span, td.span);
             return self.try_check_type_def_static_call(
                 &type_ident.name,
+                type_ident.span,
                 &td,
                 method,
                 args,
                 span,
+                expected,
                 ctx,
             );
         }
@@ -793,13 +843,16 @@ impl<'a> Checker<'a> {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn try_check_type_def_static_call(
         &mut self,
         type_name: &str,
+        qual_span: Span,
         td: &super::context::TypeDefInfo,
         method: &Ident,
         args: &[CallArg],
         span: Span,
+        expected: Option<&Type>,
         ctx: &mut FnContext,
     ) -> Option<HirExpr> {
         let target_owner = if let Some(did) = td.distinct_id {
@@ -820,7 +873,11 @@ impl<'a> Checker<'a> {
         {
             let vspan = self.enum_defs[eid.0].variants[v_idx].span;
             self.record_def(method.span, vspan);
-            return Some(self.check_enum_variant_ctor(eid, v_idx, args, span, ctx));
+            let res = self.check_enum_variant_ctor(eid, v_idx, args, span, ctx);
+            if !res.ty.is_error() {
+                self.maybe_hint_redundant_enum_name(eid, qual_span, method, expected);
+            }
+            return Some(res);
         }
         let owner = target_owner?;
         let Some(&fid) = self.method_map.get(&(owner, method.name.clone())) else {
@@ -925,13 +982,16 @@ impl<'a> Checker<'a> {
         self.check_associated_fn_call(&type_ident.name, method, fid, args, span, ctx)
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn check_generic_type_ref_call(
         &mut self,
         ty_expr: &TypeExpr,
+        qual_span: Span,
         method: &Ident,
         fn_type_args: &[TypeExpr],
         args: &[CallArg],
         span: Span,
+        expected: Option<&Type>,
         ctx: &mut FnContext,
     ) -> HirExpr {
         let resolved = self.resolve_type(ty_expr);
@@ -949,7 +1009,11 @@ impl<'a> Checker<'a> {
                 {
                     let vspan = self.enum_defs[eid.0].variants[v_idx].span;
                     self.record_def(method.span, vspan);
-                    return self.check_enum_variant_ctor(eid, v_idx, args, span, ctx);
+                    let res = self.check_enum_variant_ctor(eid, v_idx, args, span, ctx);
+                    if !res.ty.is_error() {
+                        self.maybe_hint_redundant_enum_name(eid, qual_span, method, expected);
+                    }
+                    return res;
                 }
                 let owner = TypeOwner::Enum(eid);
                 if let Some((tmpl_owner, owner_bindings)) = self.owner_type_bindings(owner)

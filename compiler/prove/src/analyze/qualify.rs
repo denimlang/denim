@@ -503,6 +503,8 @@ fn intrinsic_is_output_or_cap(kind: StdIntrinsic) -> bool {
             | StdIntrinsic::OsVar
             | StdIntrinsic::OsVars
             | StdIntrinsic::OsExit
+            | StdIntrinsic::FsExists
+            | StdIntrinsic::FsStat
             | StdIntrinsic::FsRead
             | StdIntrinsic::FsWrite
             | StdIntrinsic::FsList
@@ -512,6 +514,14 @@ fn intrinsic_is_output_or_cap(kind: StdIntrinsic) -> bool {
             | StdIntrinsic::FsDir
             | StdIntrinsic::FsDirNext
             | StdIntrinsic::FsDirClose
+            | StdIntrinsic::FsMkdir
+            | StdIntrinsic::FsMkdirAll
+            | StdIntrinsic::FsRemove
+            | StdIntrinsic::FsRemoveAll
+            | StdIntrinsic::FsRename
+            | StdIntrinsic::FsCopy
+            | StdIntrinsic::FsCopyAll
+            | StdIntrinsic::FsLink
             | StdIntrinsic::ProcRun
             | StdIntrinsic::SimDiskNew
             | StdIntrinsic::SimDiskAdd
@@ -846,6 +856,7 @@ fn record_stmt_mutations(stmt: &MirStmt, mutated: &mut HashSet<MirLocalId>) {
             });
             match rvalue.as_ref() {
                 Rvalue::ListPop { place: lp, .. }
+                | Rvalue::Replace { place: lp, .. }
                 | Rvalue::ListTryPush { place: lp, .. }
                 | Rvalue::ListTryInsert { place: lp, .. }
                 | Rvalue::ListTryReserve { place: lp, .. }

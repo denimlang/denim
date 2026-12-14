@@ -241,6 +241,8 @@ impl MirModule {
                             | super::Rvalue::RefTryNew { value: op, .. }
                             | super::Rvalue::LockNew { value: op, .. }
                             | super::Rvalue::LockReplace { value: op, .. }
+                            | super::Rvalue::Replace { value: op, .. }
+                            | super::Rvalue::TrySort { less: Some(op), .. }
                             | super::Rvalue::ListTryPush { value: op, .. }
                             | super::Rvalue::ListTryInsert { value: op, .. } => {
                                 push_op(op, &mut stack, &reachable);
@@ -269,6 +271,10 @@ impl MirModule {
                         }
                         super::MirStmt::ListPush { value, .. }
                         | super::MirStmt::ListInsert { value, .. }
+                        | super::MirStmt::Sort {
+                            less: Some(value),
+                            ..
+                        }
                         | super::MirStmt::LockSet { value, .. } => {
                             push_op(value, &mut stack, &reachable);
                         }

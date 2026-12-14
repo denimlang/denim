@@ -16,7 +16,7 @@ fn main() {
     print("eq={eq} same_diff={same_diff} same_clone={same_clone}")
 
     // Shared ref (strong == 2): `make_mut()` copies once, leaving `orig` untouched.
-    mut list0 := [..]int{}
+    mut list0 := list()
     list0.push(10)
     orig := ref Boxed{x: 10, xs: list0}
     mut shared := orig.clone()
@@ -28,7 +28,7 @@ fn main() {
     print("cow_orig={orig.x} cow_mut={shared.x} cow_same={cow_same}")
 
     // Unique ref (strong == 1): `make_mut()` mutates in place (no reallocation).
-    mut uniq := ref Boxed{x: 100, xs: [..]int{}}
+    mut uniq := ref Boxed{x: 100, xs: list()}
     w := weak uniq
     with mut u := uniq.make_mut() {
         u.x = 200

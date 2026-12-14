@@ -53,6 +53,33 @@ impl<'a> Checker<'a> {
         ) {
             return self.check_generic_clone_method(hir_recv, method, args, span, ctx);
         }
+        if method.name == "total_lt" {
+            let params = vec![ParamSig::plain(
+                ParamMode::Read,
+                "other",
+                Type::Float(kind),
+                span,
+            )];
+            let name = format!("{}.total_lt", kind.name());
+            let mut hir_args = self.check_call_args(&name, &params, args, span, ctx);
+            let recv_span = hir_recv.span;
+            let mut all_args = Vec::with_capacity(1 + hir_args.len());
+            all_args.push(HirCallArg {
+                mutable: false,
+                mode: ParamMode::Read,
+                value: hir_recv,
+                span: recv_span,
+            });
+            all_args.append(&mut hir_args);
+            return HirExpr {
+                kind: HirExprKind::StdIntrinsic {
+                    kind: StdIntrinsic::FloatTotalLt,
+                    args: all_args,
+                },
+                ty: Type::Bool,
+                span,
+            };
+        }
         let (intrinsic, ret_ty) = match method.name.as_str() {
             "sqrt" => (StdIntrinsic::FloatSqrt, Type::Float(kind)),
             "abs" => (StdIntrinsic::FloatAbs, Type::Float(kind)),
@@ -75,7 +102,7 @@ impl<'a> Checker<'a> {
                         method.span,
                     )
                     .with_fix(
-                        "available float methods: `sqrt`, `abs`, `floor`, `ceil`, `trunc`, `round`, `is_nan`, `is_finite`, `to_bits`, `checked_int`",
+                        "available float methods: `sqrt`, `abs`, `floor`, `ceil`, `trunc`, `round`, `is_nan`, `is_finite`, `to_bits`, `checked_int`, `total_lt`",
                     ),
                 );
                 return hir_error(span);
@@ -128,9 +155,14 @@ impl<'a> Checker<'a> {
             "clone_in" | "try_clone_in" => {
                 self.check_generic_clone_method(hir_recv, method, args, span, ctx)
             }
+            "take" => self.check_take_method(hir_recv, args, span, ctx),
             "push" | "try_push" | "insert" | "try_insert" | "append" | "try_append" | "pop"
-            | "clear" | "truncate" | "reserve" | "try_reserve" | "swap" => {
+            | "clear" | "truncate" | "reserve" | "try_reserve" | "swap" | "sort" | "sort_by"
+            | "try_sort" | "try_sort_by" | "sort_unstable" | "sort_unstable_by" => {
                 self.check_list_mut_method(hir_recv, elem_ty, method, args, span, ctx)
+            }
+            "binary_search" | "lower_bound" => {
+                self.check_seq_search_method(hir_recv, elem_ty, method, args, span, ctx)
             }
             "utf8" | "raw_str" if *elem_ty.peel_alias() == Type::Int(IntKind::U8) => {
                 self.check_bytes_method_call(hir_recv, method, args, span, ctx)
@@ -150,6 +182,9 @@ impl<'a> Checker<'a> {
         span: Span,
         ctx: &mut FnContext,
     ) -> HirExpr {
+        if method.name == "take" {
+            return self.check_take_method(hir_recv, args, span, ctx);
+        }
         if matches!(
             method.name.as_str(),
             "clone" | "try_clone" | "clone_in" | "try_clone_in"
@@ -233,6 +268,9 @@ impl<'a> Checker<'a> {
         span: Span,
         ctx: &mut FnContext,
     ) -> HirExpr {
+        if method.name == "take" {
+            return self.check_take_method(hir_recv, args, span, ctx);
+        }
         if matches!(
             method.name.as_str(),
             "clone" | "try_clone" | "clone_in" | "try_clone_in"
@@ -664,6 +702,33 @@ impl<'a> Checker<'a> {
                 vec![read_int("cap")],
                 alloc_result(self),
             ),
+            "sort" => {
+                self.check_concept_bound(crate::types::ConceptBound::Ordered, &elem_ty, method.span);
+                (HirMethod::Sort, Vec::new(), Type::Void)
+            }
+            "try_sort" => {
+                self.check_concept_bound(crate::types::ConceptBound::Ordered, &elem_ty, method.span);
+                (HirMethod::TrySort, Vec::new(), alloc_result(self))
+            }
+            "sort_unstable" => {
+                self.check_concept_bound(crate::types::ConceptBound::Ordered, &elem_ty, method.span);
+                (HirMethod::SortUnstable, Vec::new(), Type::Void)
+            }
+            "sort_by" => (
+                HirMethod::SortBy,
+                vec![sort_less_param(elem_ty, method.span)],
+                Type::Void,
+            ),
+            "try_sort_by" => (
+                HirMethod::TrySortBy,
+                vec![sort_less_param(elem_ty, method.span)],
+                alloc_result(self),
+            ),
+            "sort_unstable_by" => (
+                HirMethod::SortUnstableBy,
+                vec![sort_less_param(elem_ty, method.span)],
+                Type::Void,
+            ),
             _ => unreachable!(),
         }
     }
@@ -681,6 +746,41 @@ impl<'a> Checker<'a> {
             self.errors.push(*err);
         }
         self.mark_capture_mutated(&hir_recv, ctx);
+        if let HirExprKind::Local(lid) = hir_recv.kind
+            && (ctx.pending_locals.contains_key(&lid)
+                || ctx.redundant_decl_candidates.contains_key(&lid))
+        {
+            let elem_arg_idx = match method.name.as_str() {
+                "push" | "try_push" if args.len() == 1 => Some((0, false)),
+                "insert" | "try_insert" if args.len() == 2 => Some((1, false)),
+                "append" | "try_append" if args.len() == 1 => Some((0, true)),
+                _ => None,
+            };
+            if let Some((idx, is_seq)) = elem_arg_idx
+                && !super::first_use::is_undecided_or_literal_expr(&args[idx].value, ctx)
+            {
+                let probe = self.check_expr(&args[idx].value, None, ctx);
+                if !probe.ty.is_error() && !probe.ty.is_never() {
+                    let elem = if is_seq {
+                        match probe.ty.peel_alias() {
+                            Type::Array { elem, .. } | Type::View(elem) | Type::List(elem) => {
+                                Some((**elem).clone())
+                            }
+                            Type::String => Some(Type::Int(IntKind::U8)),
+                            _ => None,
+                        }
+                    } else {
+                        Some(probe.ty.clone())
+                    };
+                    if let Some(el) = elem {
+                        self.note_list_local_elem_use(lid, &el, args[idx].span, ctx);
+                    }
+                }
+                if elem_ty.is_error() {
+                    return hir_error(span);
+                }
+            }
+        }
         let (hir_method, params, ret_ty) = self.list_mut_method_signature(elem_ty, method, span);
 
         let err_before = self.errors.len();
@@ -1159,6 +1259,147 @@ impl<'a> Checker<'a> {
             }
         }
     }
+    pub(super) fn check_take_method(
+        &mut self,
+        hir_recv: HirExpr,
+        args: &[CallArg],
+        span: Span,
+        ctx: &mut FnContext,
+    ) -> HirExpr {
+        let hir_args = self.check_call_args("take", &[], args, span, ctx);
+        if let Err(err) = self.check_place_mutability(&hir_recv, ctx) {
+            self.errors.push(*err);
+        }
+        self.mark_capture_mutated(&hir_recv, ctx);
+        let ty = hir_recv.ty.clone();
+        HirExpr {
+            kind: HirExprKind::MethodCall {
+                receiver: Box::new(hir_recv),
+                method: HirMethod::Take,
+                args: hir_args,
+            },
+            ty,
+            span,
+        }
+    }
+
+    pub(super) fn check_mem_replace_call(
+        &mut self,
+        args: &[CallArg],
+        span: Span,
+        ctx: &mut FnContext,
+    ) -> HirExpr {
+        if args.len() != 2 {
+            self.mark_call_args_used(args, ctx);
+            self.errors.push(
+                SemaError::new(
+                    format!("`mem.replace` takes 2 arguments, but got {}", args.len()),
+                    span,
+                )
+                .with_fix("write `mem.replace(mut place, value)`"),
+            );
+            return hir_error(span);
+        }
+        if args[0].mode != ParamMode::Mut {
+            self.errors.push(
+                SemaError::new(
+                    "first argument of `mem.replace` must be marked `mut`",
+                    args[0].span,
+                )
+                .with_safe_fix(
+                    Span::new(args[0].span.start, args[0].span.start),
+                    "mut ",
+                    "added `mut` to `mem.replace` place",
+                ),
+            );
+        }
+        let hir_place = self.check_expr(&args[0].value, None, ctx);
+        if hir_place.ty.is_error() {
+            self.mark_call_args_used(&args[1..], ctx);
+            return hir_error(span);
+        }
+        if let Err(err) = self.check_place_mutability(&hir_place, ctx) {
+            self.errors.push(*err);
+        }
+        self.mark_capture_mutated(&hir_place, ctx);
+        let place_ty = hir_place.ty.clone();
+        if crate::hir::is_view_type(
+            &place_ty,
+            &self.struct_defs,
+            &self.enum_defs,
+            &self.distinct_defs,
+        ) {
+            let ty_name = self.type_name(&place_ty);
+            self.mark_call_args_used(&args[1..], ctx);
+            self.errors.push(
+                SemaError::new(
+                    format!("`mem.replace` cannot take view type `{ty_name}`"),
+                    args[0].span,
+                )
+                .with_fix("assign the view directly instead"),
+            );
+            return hir_error(span);
+        }
+        let val_param = ParamSig::plain(ParamMode::Own, "value", place_ty.clone(), span);
+        let hir_args = self.check_call_args("mem.replace", &[val_param], &args[1..2], span, ctx);
+        HirExpr {
+            kind: HirExprKind::MethodCall {
+                receiver: Box::new(hir_place),
+                method: HirMethod::MemReplace,
+                args: hir_args,
+            },
+            ty: place_ty,
+            span,
+        }
+    }
+    pub(super) fn check_seq_search_method(
+        &mut self,
+        hir_recv: HirExpr,
+        elem_ty: Type,
+        method: &Ident,
+        args: &[CallArg],
+        span: Span,
+        ctx: &mut FnContext,
+    ) -> HirExpr {
+        self.check_concept_bound(crate::types::ConceptBound::Ordered, &elem_ty, method.span);
+        let params = vec![ParamSig::plain(ParamMode::Read, "target", elem_ty, method.span)];
+        let hir_args = self.check_call_args(&method.name, &params, args, span, ctx);
+        let (hir_method, ty) = match method.name.as_str() {
+            "binary_search" => (
+                HirMethod::BinarySearch,
+                Type::Option(Box::new(Type::Int(IntKind::Int))),
+            ),
+            "lower_bound" => (HirMethod::LowerBound, Type::Int(IntKind::Int)),
+            _ => unreachable!(),
+        };
+        HirExpr {
+            kind: HirExprKind::MethodCall {
+                receiver: Box::new(hir_recv),
+                method: hir_method,
+                args: hir_args,
+            },
+            ty,
+            span,
+        }
+    }
+}
+
+fn sort_less_param(elem_ty: Type, span: Span) -> ParamSig {
+    let less_ty = Type::Fn {
+        is_mut: false,
+        params: vec![
+            crate::types::FnParamType {
+                mode: ParamMode::Read,
+                ty: elem_ty.clone(),
+            },
+            crate::types::FnParamType {
+                mode: ParamMode::Read,
+                ty: elem_ty,
+            },
+        ],
+        ret: Box::new(Type::Bool),
+    };
+    ParamSig::plain(ParamMode::Read, "less", less_ty, span)
 }
 
 /// `swap(mut self, i: int, j: int)` on a list or a mutable view.

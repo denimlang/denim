@@ -58,5 +58,5 @@ fn main() {
     mut out := [8]u8{}
     s := []u8("xyz")
     fc := fill_chunk(mut out, 2, 3)
-    print("{scan_len(s)} {read_four(r, 0)} {fc} {mask_bits(w32(0xFF), 3)}")
+    print("{scan_len(s)} {read_four(r, 0)} {fc} {mask_bits(0xFF, 3)}")
 }

@@ -277,6 +277,18 @@ fn specialize_stmt(stmt: &mut MirStmt, mapping: &[(TypeParamId, IntKind)]) {
             subst_place(b, mapping);
             subst_mir_type(ty, mapping);
         }
+        MirStmt::Sort {
+            place,
+            elem_ty,
+            less,
+            ..
+        } => {
+            subst_place(place, mapping);
+            subst_mir_type(elem_ty, mapping);
+            if let Some(op) = less {
+                subst_operand(op, mapping);
+            }
+        }
         MirStmt::AtomicStore { place, value, .. } => {
             subst_place(place, mapping);
             subst_operand(value, mapping);
@@ -434,6 +446,11 @@ fn specialize_rvalue_tail(rv: &mut Rvalue, mapping: &[(TypeParamId, IntKind)]) {
             place,
             inner_ty: elem_ty,
             value,
+        }
+        | Rvalue::Replace {
+            place,
+            ty: elem_ty,
+            value,
         } => {
             subst_place(place, mapping);
             subst_mir_type(elem_ty, mapping);
@@ -441,6 +458,34 @@ fn specialize_rvalue_tail(rv: &mut Rvalue, mapping: &[(TypeParamId, IntKind)]) {
             if let Rvalue::ListTryInsert { index, .. } = rv {
                 subst_operand(index, mapping);
             }
+        }
+        Rvalue::TrySort {
+            place,
+            elem_ty,
+            less,
+            ..
+        } => {
+            subst_place(place, mapping);
+            subst_mir_type(elem_ty, mapping);
+            if let Some(op) = less {
+                subst_operand(op, mapping);
+            }
+        }
+        Rvalue::BinarySearch {
+            place,
+            elem_ty,
+            target,
+            ..
+        }
+        | Rvalue::LowerBound {
+            place,
+            elem_ty,
+            target,
+            ..
+        } => {
+            subst_place(place, mapping);
+            subst_mir_type(elem_ty, mapping);
+            subst_operand(target, mapping);
         }
         Rvalue::AtomicLoad { place, .. } => subst_place(place, mapping),
         Rvalue::AtomicAdd { place, delta, .. } => {

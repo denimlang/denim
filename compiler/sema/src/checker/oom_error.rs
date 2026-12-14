@@ -228,6 +228,8 @@ impl<'a> Checker<'a> {
                 HirMethod::ListPush
                 | HirMethod::ListInsert
                 | HirMethod::ListReserve
+                | HirMethod::Sort
+                | HirMethod::SortBy
                 | HirMethod::ListClone
                 | HirMethod::RefMakeMut => true,
                 HirMethod::ValueClone | HirMethod::CloneIn => {
@@ -493,6 +495,14 @@ impl<'a> Checker<'a> {
             HirMethod::ListReserve => Some((
                 "`.reserve(...)` stops on out-of-memory (`[checks] oom = \"error\"`)",
                 "use `.try_reserve(...)?` instead",
+            )),
+            HirMethod::Sort => Some((
+                "`.sort()` stops on out-of-memory (`[checks] oom = \"error\"`)",
+                "use `.try_sort()?` instead",
+            )),
+            HirMethod::SortBy => Some((
+                "`.sort_by(...)` stops on out-of-memory (`[checks] oom = \"error\"`)",
+                "use `.try_sort_by(...)?` instead",
             )),
             HirMethod::ListClone => Some((
                 "`.clone()` stops on out-of-memory (`[checks] oom = \"error\"`)",

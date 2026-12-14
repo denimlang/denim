@@ -97,6 +97,11 @@ impl Parser<'_> {
                         }
                     }
                 }
+                ExprKind::ContextVariant { args, .. } => {
+                    if let Some(args) = args {
+                        stack.extend(args.iter().rev().map(|a| &a.value));
+                    }
+                }
                 ExprKind::IntLit(_)
                 | ExprKind::FloatLit(_)
                 | ExprKind::BoolLit(_)

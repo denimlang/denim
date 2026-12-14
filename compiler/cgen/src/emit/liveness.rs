@@ -13,6 +13,7 @@ pub(super) fn rvalue_has_side_effect(rv: &Rvalue) -> bool {
         Rvalue::ListLit { .. }
         | Rvalue::TryListLit { .. }
         | Rvalue::ListPop { .. }
+        | Rvalue::Replace { .. }
         | Rvalue::ListTryPush { .. }
         | Rvalue::ListTryInsert { .. }
         | Rvalue::ListTryReserve { .. }
@@ -76,6 +77,7 @@ pub(super) fn rvalue_indexes_zero_array(rv: &Rvalue) -> bool {
         | Rvalue::ReadPayload { place, .. }
         | Rvalue::AddrOfPayload { place, .. }
         | Rvalue::ListPop { place, .. }
+        | Rvalue::Replace { place, .. }
         | Rvalue::ListClone { place, .. }
         | Rvalue::ListTryClone { place, .. }
         | Rvalue::ValueClone { place, .. }

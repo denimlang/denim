@@ -434,6 +434,7 @@ fn step_stmt(
                 report_dirty(mir, sid, &mut ctx);
             }
             if let Rvalue::ListPop { place: lp, .. }
+            | Rvalue::Replace { place: lp, .. }
             | Rvalue::ListTryPush { place: lp, .. }
             | Rvalue::ListTryInsert { place: lp, .. }
             | Rvalue::ListTryReserve { place: lp, .. } = rvalue.as_ref()

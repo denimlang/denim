@@ -7,12 +7,12 @@ struct U128 {
 
 fn u128_add(a: U128, b: U128) -> U128 {
     lo := a.lo + b.lo
-    carry := if lo < a.lo then w64(1) else w64(0)
+    carry := if lo < a.lo then w64(1) else 0
     return U128{hi: a.hi + b.hi + carry, lo: lo}
 }
 
 fn mul64_wide(a: w64, b: w64) -> U128 {
-    mask := w64(4294967295)
+    mask := 4294967295
     a0 := a & mask
     a1 := a >> w64(32)
     b0 := b & mask
@@ -45,8 +45,8 @@ fn rotr64(v: w64, rot: w64) -> w64 {
 fn pcg_step(state: U128, inc: U128) -> U128 {
     // PCG-XSL-RR-128/64 multiplier: 0x2360ed051fc65da4_4385df649fccf645.
     mult := U128{
-        hi: w64(2549297995355413924),
-        lo: w64(4865540595714422341),
+        hi: 2549297995355413924,
+        lo: 4865540595714422341,
     }
     return u128_add(u128_mul(state, mult), inc)
 }
@@ -56,13 +56,13 @@ pub struct Pcg64 {
     state_lo: w64
     inc_hi: w64
     inc_lo: w64
-    seeded: u8 > u8(0)
+    seeded: u8 > 0
 }
 
 // Add an unsigned offset to `base` in 30-bit chunks so every intermediate
 // addition stays within `int` on both 32-bit and 64-bit targets.
 fn add_u64_to_int(base: int, delta: u64) -> int {
-    mask30 := u64(1073741823)
+    mask30 := 1073741823
     c0_u := delta & mask30
     c1_u := (delta >> u64(30)) & mask30
     c2_u := (delta >> u64(60)) & u64(15)
@@ -100,23 +100,23 @@ impl Pcg64 {
     pub fn with_stream(seed: u64, stream: u64) -> Pcg64 {
         inc := U128{
             hi: w64(stream >> u64(63)),
-            lo: (w64(stream) << w64(1)) | w64(1),
+            lo: (w64(stream) << w64(1)) | 1,
         }
-        s0 := pcg_step(U128{hi: w64(0), lo: w64(0)}, inc)
-        s1 := u128_add(s0, U128{hi: w64(0), lo: w64(seed)})
+        s0 := pcg_step(U128{hi: 0, lo: 0}, inc)
+        s1 := u128_add(s0, U128{hi: 0, lo: w64(seed)})
         s2 := pcg_step(s1, inc)
         return Pcg64{
             state_hi: s2.hi,
             state_lo: s2.lo,
             inc_hi: inc.hi,
             inc_lo: inc.lo,
-            seeded: u8(1),
+            seeded: 1,
         }
     }
 
     pub fn new(seed: u64) -> Pcg64 {
         // Default stream constant from PCG64 (0x14057b7ef767814f / Knuth MMIX).
-        return Pcg64.with_stream(seed, u64(1442695040888963407))
+        return Pcg64.with_stream(seed, 1442695040888963407)
     }
 
     pub fn next_u64(mut self) -> u64 {
@@ -130,7 +130,7 @@ impl Pcg64 {
         return u64(rotr64(xorshifted, rot))
     }
 
-    fn next_below(mut self, span: u64 > u64(0)) -> u64 in u64(0)..span {
+    fn next_below(mut self, span: u64 > 0) -> u64 in 0..span {
         // Unbiased rejection sampling: threshold = (2^64 - span) % span.
         // Each draw is accepted with probability > 1/2. After 256 rejected
         // tries (probability < 2^-256), fall back to `self.next_u64() % span`

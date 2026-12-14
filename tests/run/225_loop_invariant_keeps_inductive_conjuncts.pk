@@ -38,7 +38,7 @@ fn walk(xs: []u8, mut extra: int) -> int {
 }
 
 fn main() {
-    xs := [u8(1), u8(1), u8(2)]
+    xs := [u8(1), 1, 2]
     mut extra := 0
     n := walk(xs, mut extra)
     print("{n} 1")

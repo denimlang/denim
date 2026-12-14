@@ -14,7 +14,7 @@ fn work_view(mut xs: []int, i: int, j: int) {
 }
 
 fn main() {
-    mut xs := [..]int{}
+    mut xs := list()
     xs.push(10)
     xs.push(20)
     work_list(mut xs, 0, 1)

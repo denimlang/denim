@@ -135,7 +135,7 @@ impl Runes {
                 return d.code
             case None:
                 self.pos += 1
-                return u32(0xFFFD)
+                return 0xFFFD
         }
     }
 }

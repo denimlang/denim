@@ -68,13 +68,25 @@ impl<'a> Checker<'a> {
         } else {
             Some(Type::Void)
         };
+        let anchor_case_idx = if join_unhinted
+            && sw.cases.iter().any(|c| match &c.body {
+                SwitchCaseBody::Expr(e) => super::expr::expr_is_context_variant(e),
+                SwitchCaseBody::Stmts(_) => false,
+            })
+        {
+            let (probed, idx) = self.probe_switch_sibling_hint(sw, ctx);
+            inferred_res_ty = probed;
+            idx
+        } else {
+            None
+        };
         let mut hir_cases = Vec::with_capacity(sw.cases.len());
         let mut pending_arms: Vec<Option<(PendingArm, Span)>> = Vec::new();
         let is_plain_int =
             scrut_rule.is_none() && matches!(self.peel_distinct(&scrut_ty), Type::Int(_));
         let mut state = SwitchCheckState::new(is_plain_int);
 
-        for case in &sw.cases {
+        for (case_idx, case) in sw.cases.iter().enumerate() {
             ctx.push_scope();
             let hir_pats = match &case.header {
                 SwitchCaseHeader::Default(def_span) => self.check_switch_default_header(
@@ -97,12 +109,21 @@ impl<'a> Checker<'a> {
             };
 
             let (hir_body, case_val) = if join_unhinted {
-                self.check_unhinted_switch_case_body(
+                let mut arm_hint = if anchor_case_idx == Some(case_idx) {
+                    None
+                } else {
+                    inferred_res_ty.clone()
+                };
+                let res = self.check_unhinted_switch_case_body(
                     &case.body,
-                    &mut inferred_res_ty,
+                    &mut arm_hint,
                     &mut pending_arms,
                     ctx,
-                )
+                );
+                if inferred_res_ty.is_none() {
+                    inferred_res_ty = arm_hint;
+                }
+                res
             } else {
                 self.check_switch_case_body(&case.body, &mut inferred_res_ty, ctx)
             };
@@ -865,6 +886,7 @@ impl<'a> Checker<'a> {
             qualifier,
             name,
             args,
+            leading_dot: _,
         } = &pat.kind
         {
             if let Some(sub_pats) = args {
@@ -880,6 +902,28 @@ impl<'a> Checker<'a> {
                 ctx.mark_used(lid);
             }
         }
+    }
+
+    fn probe_switch_sibling_hint(
+        &mut self,
+        sw: &SwitchExpr,
+        ctx: &mut FnContext,
+    ) -> (Option<Type>, Option<usize>) {
+        for (idx, case) in sw.cases.iter().enumerate() {
+            if let SwitchCaseBody::Expr(expr) = &case.body
+                && !super::expr::needs_expected_type_hint(expr)
+            {
+                let saved_errs = self.errors.len();
+                let saved_hints = self.hints.len();
+                let probe = self.check_expr(expr, None, ctx);
+                self.errors.truncate(saved_errs);
+                self.hints.truncate(saved_hints);
+                if !probe.ty.is_error() && !probe.ty.is_never() {
+                    return (Some(probe.ty), Some(idx));
+                }
+            }
+        }
+        (None, None)
     }
 }
 

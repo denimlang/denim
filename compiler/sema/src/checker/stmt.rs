@@ -141,7 +141,47 @@ impl<'a> Checker<'a> {
             );
         }
 
-        let hir_val = self.check_expr(value, None, ctx);
+        let predecided = if name.name != "_" {
+            ctx.predecided_locals.get(&name.span).cloned()
+        } else {
+            None
+        };
+        let pending_kind = if predecided.is_none() && name.name != "_" {
+            super::first_use::classify_pending_init(value, ctx)
+        } else {
+            None
+        };
+        let hir_val = if let Some((decided_ty, decide_span)) = &predecided {
+            let err_before = self.errors.len();
+            let v = self.check_expr(value, Some(decided_ty), ctx);
+            if self.errors.len() > err_before {
+                let ty_name = self.type_name(decided_ty);
+                for err in &mut self.errors[err_before..] {
+                    *err = err.clone().with_secondary(
+                        *decide_span,
+                        format!("type `{ty_name}` decided from first use here"),
+                    );
+                }
+            }
+            v
+        } else {
+            match pending_kind {
+                Some(super::first_use::PendingKind::NoneLit) => HirExpr {
+                    kind: HirExprKind::OptionNone,
+                    ty: Type::Option(Box::new(Type::Error)),
+                    span: value.span,
+                },
+                Some(super::first_use::PendingKind::EmptyList) => HirExpr {
+                    kind: HirExprKind::ListZero {
+                        elem: Type::Error,
+                        elem_rule: None,
+                    },
+                    ty: Type::List(Box::new(Type::Error)),
+                    span: value.span,
+                },
+                _ => self.check_expr(value, None, ctx),
+            }
+        };
         let ty = if hir_val.ty == Type::Void {
             if name.name != "_" {
                 let val_text = self.slice(value.span).to_string();
@@ -185,6 +225,11 @@ impl<'a> Checker<'a> {
         let (inferred_elem_rule, elem_rule_inferred) =
             self.binding_elem_rule_from_init(&hir_val, &ty, mutable, ctx);
         let is_str_read = self.is_string_place_read(&ty, &hir_val);
+        let redundant_cand = if predecided.is_none() && pending_kind.is_none() && name.name != "_" {
+            self.detect_redundant_decl_candidate(value, &ty, inferred_elem_rule.is_some())
+        } else {
+            None
+        };
         let local = ctx.declare_with_origin(
             name.name.clone(),
             mutable,
@@ -192,6 +237,21 @@ impl<'a> Checker<'a> {
             name.span,
             LocalOrigin::LocalDecl,
         );
+        if let Some((decided_ty, decide_span)) = predecided {
+            ctx.decided_from_use.insert(local, (decided_ty, decide_span));
+        } else if let Some(kind) = pending_kind {
+            ctx.pending_locals.insert(
+                local,
+                super::first_use::PendingLocal {
+                    kind,
+                    decl_span: name.span,
+                    init_span: value.span,
+                    decided: None,
+                },
+            );
+        } else if let Some(cand) = redundant_cand {
+            ctx.redundant_decl_candidates.insert(local, cand);
+        }
         if is_str_read {
             ctx.string_read_locals.insert(local);
         }
@@ -260,6 +320,18 @@ impl<'a> Checker<'a> {
         }
         self.mark_capture_mutated(&hir_target, ctx);
 
+        if let HirExprKind::Local(lid) = hir_target.kind
+            && (ctx.pending_locals.contains_key(&lid)
+                || ctx.redundant_decl_candidates.contains_key(&lid))
+            && let Some(hir_val) = self.try_decide_pending_assign_lhs(lid, op, value, ctx)
+        {
+            return HirStmtKind::Assign {
+                target: hir_target,
+                op,
+                value: hir_val,
+            };
+        }
+
         let target_ty = hir_target.ty.clone();
         let target_wants_writable_view = self.type_is_or_opt_view(&target_ty)
             && self.expr_is_writable_view_source(&hir_target, ctx);
@@ -291,6 +363,60 @@ impl<'a> Checker<'a> {
             op,
             value: hir_val,
         }
+    }
+
+    fn try_decide_pending_assign_lhs(
+        &mut self,
+        lid: crate::types::LocalId,
+        op: AssignOp,
+        value: &Expr,
+        ctx: &mut FnContext,
+    ) -> Option<HirExpr> {
+        if matches!(op, AssignOp::ShlAssign | AssignOp::ShrAssign) {
+            return None;
+        }
+        let is_pending = ctx.pending_locals.contains_key(&lid);
+        let is_pending_none = ctx
+            .pending_locals
+            .get(&lid)
+            .is_some_and(|p| p.kind == super::first_use::PendingKind::NoneLit);
+        if is_pending_none && op == AssignOp::Assign {
+            let stripped = super::first_use::strip_parens(value);
+            if let ExprKind::Call { callee, args } = &stripped.kind
+                && matches!(&callee.kind, ExprKind::Ident(id) if id.name == "Some")
+                && args.len() == 1
+            {
+                if !super::first_use::is_undecided_or_literal_expr(&args[0].value, ctx) {
+                    let inner = self.check_expr(&args[0].value, None, ctx);
+                    if !inner.ty.is_error() && !inner.ty.is_never() {
+                        let opt_ty = Type::Option(Box::new(super::first_use::unruled_base(&inner.ty)));
+                        self.note_local_use_expected(lid, &opt_ty, value.span, false, ctx);
+                    }
+                }
+                return Some(hir_error(value.span));
+            }
+            if !super::first_use::is_undecided_or_literal_expr(value, ctx) {
+                let rhs = self.check_expr(value, None, ctx);
+                if !rhs.ty.is_error() && !rhs.ty.is_never() {
+                    let opt_ty = match rhs.ty.peel_alias() {
+                        Type::Option(_) => super::first_use::unruled_base(&rhs.ty),
+                        _ => Type::Option(Box::new(super::first_use::unruled_base(&rhs.ty))),
+                    };
+                    self.note_local_use_expected(lid, &opt_ty, value.span, false, ctx);
+                }
+            }
+            return Some(hir_error(value.span));
+        }
+        if !super::first_use::is_undecided_or_literal_expr(value, ctx) {
+            let rhs = self.check_expr(value, None, ctx);
+            if !rhs.ty.is_error() && !rhs.ty.is_never() {
+                self.note_local_use_expected(lid, &rhs.ty, value.span, false, ctx);
+            }
+            if is_pending {
+                return Some(rhs);
+            }
+        }
+        None
     }
 
     fn check_float_compound_assign(

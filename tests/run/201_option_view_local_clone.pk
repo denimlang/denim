@@ -9,7 +9,7 @@ fn copy_top_view() -> [..]int {
 
 fn copy_top_view_heap() -> [..]int {
     mut arena := mem.Arena.new(4096)
-    mut out := [..]int{}
+    mut out := list()
     with Alloc = arena {
         xs := list(10, 20)
         v := xs[..]

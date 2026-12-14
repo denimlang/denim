@@ -293,6 +293,7 @@ fn describe(kind: int) -> string {
         case Err(fs.Error.NotFound(p)): \"notfound:{p}\"
         case Err(fs.Error.PermissionDenied(_)): \"denied\"
         case Err(fs.Error.Io(_)): \"io\"
+        case Err(fs.Error.Exists(_)): \"exists\"
     }
 }
 

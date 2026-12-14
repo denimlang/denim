@@ -8,7 +8,7 @@ fn take(need: int in 0..=16) -> int {
 }
 
 fn bump_ruled(mut s: []ExtraBits) {
-    if s.len > 0 { s[0] = u8(7) }
+    if s.len > 0 { s[0] = 7 }
 }
 
 fn main() {
@@ -19,10 +19,10 @@ fn main() {
     xs.push(ExtraBits(1))
     xs.push(ExtraBits(2))
     for mut x in xs {
-        x = u8(5)
+        x = 5
     }
     with mut x := xs[0] {
-        x = u8(6)
+        x = 6
     }
     b := take(int(xs[0]))
     bump_ruled(mut xs)
