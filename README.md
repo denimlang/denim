@@ -21,7 +21,7 @@ This is **a contracts language with systems programming**: the compiler **proves
 
 ## What it looks like
 
-*Illustrative examples; syntax lives in [spec/](https://github.com/Lauel09/proto-notes/blob/main/spec/README.md).*
+*Illustrative examples; syntax lives in [spec/](https://github.com/Lauel09/denim-notes/blob/main/spec/README.md).*
 
 ```rust
 struct Counter {
@@ -106,7 +106,7 @@ Rules live in types (`..=` inclusive, `..` exclusive) and struct `assert`s. The 
 
 ## Next
 
-Read [principles.md](https://github.com/Lauel09/proto-notes/blob/main/principles.md) for the identity, constitution, and prover philosophy, or [spec/README.md](https://github.com/Lauel09/proto-notes/blob/main/spec/README.md) for the language specification.
+Read [principles.md](https://github.com/Lauel09/denim-notes/blob/main/principles.md) for the identity, constitution, and prover philosophy, or [spec/README.md](https://github.com/Lauel09/denim-notes/blob/main/spec/README.md) for the language specification.
 
 ## Build and run
 
@@ -115,4 +115,4 @@ cargo build --release
 ./target/release/denim run hello.den
 ```
 
-Status: early. Milestones M1–M3 are done (syntax, types, enums, the memory model, the first prover); see [plan.md](https://github.com/Lauel09/proto-notes/blob/main/plan.md).
+Status: early. Milestones M1–M3 are done (syntax, types, enums, the memory model, the first prover); see [plan.md](https://github.com/Lauel09/denim-notes/blob/main/plan.md).
