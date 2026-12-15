@@ -336,7 +336,7 @@ fn certify_group<'a>(
     let mut verdicts: Vec<(usize, FnVerdict)> = Vec::with_capacity(members.len());
     let mut all_summaries_ok = !group_sums.is_empty();
     for &fn_idx in members {
-        if fns[fn_idx].instantiated_from.is_some() {
+        if fns[fn_idx].instantiated_from.is_some() && !has_non_template_checks(&fns[fn_idx], fns) {
             continue;
         }
         let verdict = verify_member_fn(mir, &fns[fn_idx], fn_idx, cert, &lookup);
@@ -354,7 +354,9 @@ fn certify_group<'a>(
         };
         verdicts.clear();
         for &fn_idx in members {
-            if fns[fn_idx].instantiated_from.is_some() {
+            if fns[fn_idx].instantiated_from.is_some()
+                && !has_non_template_checks(&fns[fn_idx], fns)
+            {
                 continue;
             }
             let verdict = verify_member_fn(mir, &fns[fn_idx], fn_idx, cert, &fallback);
@@ -436,8 +438,10 @@ fn verify_int_template_fn(
 }
 
 fn propagate_template_certs(fns: &mut [MirFn]) {
+    let mut all_by_template: HashMap<usize, HashSet<TemplateCheckKey>> = HashMap::new();
     let mut verified_by_template: HashMap<usize, HashSet<TemplateCheckKey>> = HashMap::new();
     for tpl in fns.iter().filter(|f| f.is_generic_template) {
+        let mut all_keys = HashSet::new();
         let mut keys = HashSet::new();
         for (bi, si, key) in collect_template_check_keys(tpl) {
             if matches!(
@@ -449,7 +453,9 @@ fn propagate_template_certs(fns: &mut [MirFn]) {
             ) {
                 keys.insert(key);
             }
+            all_keys.insert(key);
         }
+        all_by_template.insert(tpl.id.0, all_keys);
         verified_by_template.insert(tpl.id.0, keys);
     }
 
@@ -457,28 +463,61 @@ fn propagate_template_certs(fns: &mut [MirFn]) {
         let Some(inst) = &copy.instantiated_from else {
             continue;
         };
-        for bb in &mut copy.blocks {
-            for stmt in &mut bb.stmts {
-                if let MirStmt::Check { certified, .. } = stmt {
-                    *certified = false;
-                }
-            }
-        }
-        let Some(verified) = verified_by_template.get(&inst.template_fn.0) else {
-            continue;
-        };
+        let all_tpl = all_by_template.get(&inst.template_fn.0);
+        let verified = verified_by_template.get(&inst.template_fn.0);
         let keys = collect_template_check_keys(copy);
         for (bi, si, key) in keys {
-            if verified.contains(&key)
+            if all_tpl.is_some_and(|set| set.contains(&key))
                 && let MirStmt::Check {
                     proved, certified, ..
                 } = &mut copy.blocks[bi].stmts[si]
             {
-                *proved = true;
-                *certified = true;
+                if verified.is_some_and(|set| set.contains(&key)) {
+                    *proved = true;
+                    *certified = true;
+                } else {
+                    *certified = false;
+                }
             }
         }
     }
+}
+
+fn has_non_template_checks(func: &MirFn, fns: &[MirFn]) -> bool {
+    let tpl_keys: HashSet<TemplateCheckKey> = func
+        .instantiated_from
+        .as_ref()
+        .and_then(|inst| fns.get(inst.template_fn.0))
+        .map(|tpl| {
+            collect_template_check_keys(tpl)
+                .into_iter()
+                .map(|(_, _, k)| k)
+                .collect()
+        })
+        .unwrap_or_default();
+    let copy_keys: HashMap<(usize, usize), TemplateCheckKey> = collect_template_check_keys(func)
+        .into_iter()
+        .map(|(bi, si, k)| ((bi, si), k))
+        .collect();
+    for (bi, bb) in func.blocks.iter().enumerate() {
+        for (si, stmt) in bb.stmts.iter().enumerate() {
+            if let MirStmt::Check { fact, .. } = stmt
+                && !matches!(
+                    fact.as_ref(),
+                    CheckFact::Assert {
+                        origin: AssertOrigin::EntryAssume,
+                        ..
+                    }
+                )
+                && !copy_keys
+                    .get(&(bi, si))
+                    .is_some_and(|k| tpl_keys.contains(k))
+            {
+                return true;
+            }
+        }
+    }
+    false
 }
 
 fn verify_fn(

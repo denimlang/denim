@@ -102,13 +102,14 @@ impl FnBuilder<'_, '_> {
         self.check_hover_probe(info.span);
         if self.is_view_or_opt_view(&ty) {
             let borrowed = self.extract_view_borrow_places(value, hir_fn);
+            let loan_mutable = info.mutable && !matches!(ty, MirType::Struct(_));
             for bp in borrowed {
                 let loan_id = self.fresh_loan_id();
                 self.emit(MirStmt::LoanStart {
                     loan_id,
                     holder: mir_id,
                     target: bp,
-                    mutable: info.mutable,
+                    mutable: loan_mutable,
                     kind: LoanKind::View,
                     span: value.span,
                     line: self.current_line,
@@ -511,13 +512,14 @@ impl FnBuilder<'_, '_> {
         self.check_hover_probe(info.span);
         if self.is_view_or_opt_view(&ty) {
             let borrowed = self.extract_view_borrow_places(opt_expr, hir_fn);
+            let loan_mutable = info.mutable && !matches!(ty, MirType::Struct(_));
             for bp in borrowed {
                 let loan_id = self.fresh_loan_id();
                 self.emit(MirStmt::LoanStart {
                     loan_id,
                     holder: mir_id,
                     target: bp,
-                    mutable: info.mutable,
+                    mutable: loan_mutable,
                     kind: LoanKind::View,
                     span: opt_expr.span,
                     line: self.current_line,

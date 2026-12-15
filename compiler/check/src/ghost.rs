@@ -336,7 +336,7 @@ fn classify_stmt_uses(
 ) {
     match stmt {
         MirStmt::Check {
-            kind: CheckKind::Assert | CheckKind::TestAssert,
+            kind: CheckKind::Assert,
             fact,
             ..
         } => collect_fact_locals(fact, assert_seeds),

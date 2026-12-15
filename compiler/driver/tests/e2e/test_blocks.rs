@@ -367,3 +367,65 @@ test \"nine digits\" {
     );
     assert!(String::from_utf8_lossy(&ok_out.stdout).contains("1 passed, 0 failed"));
 }
+
+#[test]
+fn test_assert_reads_do_not_make_local_a_ghost() {
+    let dir = temp_dir("test_assert_non_ghost");
+    let pkg = dir.join("vm_pkg");
+    fs::create_dir_all(pkg.join("src")).expect("mkdir src");
+    fs::write(
+        pkg.join("package.toml"),
+        "[package]\nname = \"vm_pkg\"\nversion = \"0.1.0\"\n",
+    )
+    .expect("write package.toml");
+    fs::write(
+        pkg.join("src/main.den"),
+        r#"enum VmErr {
+    BadOp
+}
+
+struct Vm {
+    steps: int
+}
+
+impl Vm {
+    fn exec(mut self, code: int) -> Result[int, VmErr] {
+        self.steps += 1
+        if code < 0 {
+            return Err(VmErr.BadOp)
+        }
+        return code + self.steps
+    }
+}
+
+fn main() {
+    mut vm := Vm{steps: 0}
+    r := vm.exec(1) or 0
+    print("{r}")
+}
+
+test "impure call result read only by test assert" {
+    mut vm := Vm{steps: 0}
+    r := vm.exec(-1)
+    test assert(r.is_err())
+}
+"#,
+    )
+    .expect("write main.den");
+
+    let out = crate::common::denim_cmd()
+        .args(["test", pkg.to_str().unwrap()])
+        .output()
+        .expect("denim test vm_pkg");
+    assert!(
+        out.status.success(),
+        "expected test assert local not to be rejected as an impure ghost:\nstdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(
+        String::from_utf8_lossy(&out.stdout).contains("1 passed, 0 failed"),
+        "unexpected test output:\n{}",
+        String::from_utf8_lossy(&out.stdout)
+    );
+}

@@ -2040,3 +2040,88 @@ fn main() {
         "expected try_sort fix under oom = error:\n{stderr}"
     );
 }
+
+#[test]
+fn generic_struct_field_rules_prove_for_every_type() {
+    let dir = temp_dir("generic_struct_field_rules_prove");
+    let pkg = dir.join("ring_pkg");
+    fs::create_dir_all(pkg.join("src")).expect("mkdir src");
+    fs::write(
+        pkg.join("package.toml"),
+        "[package]\nname = \"ring_pkg\"\nversion = \"0.1.0\"\n\n[checks]\nunproved = \"error\"\n",
+    )
+    .expect("write package.toml");
+    fs::write(
+        pkg.join("src/main.den"),
+        r#"struct Ring64[T: Int] {
+    slots: [64]Option[T]
+    head: int in 0..64
+    len: int in 0..=64
+}
+
+impl Ring64[T] {
+    fn new() -> Ring64[T] {
+        return Ring64[T]{slots: [64]Option[T]{}, head: 0, len: 0}
+    }
+
+    fn push_back(mut self, item: T) -> bool {
+        if self.len >= 64 {
+            return false
+        }
+        idx := (self.head + self.len) & 63
+        self.slots[idx] = item
+        self.len = self.len + 1
+        return true
+    }
+
+    fn pop_front(mut self) -> Option[T] {
+        if self.len == 0 {
+            return None
+        }
+        h := self.head
+        out := self.slots[h]
+        self.slots[h] = None
+        self.head = (h + 1) & 63
+        self.len = self.len - 1
+        return out
+    }
+}
+
+fn main() {
+    mut ri := Ring64[int].new()
+    mut ru := Ring64[u16].new()
+    _ := ri.push_back(42)
+    _ := ru.push_back(u16(7))
+    ai := ri.pop_front() or 0
+    au := ru.pop_front() or u16(0)
+    print("{ai}:{au}")
+}
+"#,
+    )
+    .expect("write main.den");
+
+    let check = denim_cmd()
+        .args(["check", pkg.to_str().unwrap()])
+        .output()
+        .expect("denim check ring_pkg");
+    assert!(
+        check.status.success(),
+        "expected Ring64[int] and Ring64[u16] to prove cleanly:\n{}",
+        String::from_utf8_lossy(&check.stderr)
+    );
+
+    let (_, run, san_run) =
+        crate::common::build_emit_and_run_san(&pkg.join("src/main.den"), dir.path(), "ring64_both");
+    assert!(
+        run.status.success(),
+        "run failed:\n{}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&run.stdout).trim(), "42:7");
+    assert!(
+        san_run.status.success(),
+        "san run failed:\n{}",
+        String::from_utf8_lossy(&san_run.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&san_run.stdout).trim(), "42:7");
+}

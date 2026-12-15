@@ -245,8 +245,9 @@ fn main() {
         "ghost local should be erased once assert is proved"
     );
 
-    // Ghost used only by `test assert`: erased in non-test build, kept in test build.
-    let src_test_ghost = "\
+    // Local read by `test assert` is not a ghost: outside `denim test` only the `test assert`
+    // is left out, and the local itself stays.
+    let src_test_local = "\
 fn f(x: int) -> int {
     snap := x
     test assert(snap >= 0)
@@ -258,19 +259,28 @@ fn main() {
 }
 ";
     let non_test = compile_and_lower(
-        src_test_ghost,
+        src_test_local,
         false,
         LowerOptions {
             is_test_build: false,
         },
     );
+    let snap_local = non_test.functions[0]
+        .locals
+        .iter()
+        .find(|l| l.name == "snap")
+        .expect("snap local");
     assert!(
-        !has_assign_to_local(&non_test, "snap"),
-        "ghost feeding only erased test assert should be erased"
+        !snap_local.is_ghost,
+        "local read by test assert must not be classified as a ghost"
+    );
+    assert!(
+        has_assign_to_local(&non_test, "snap"),
+        "non-ghost local read by test assert must not be erased"
     );
 
     let test_b = compile_and_lower(
-        src_test_ghost,
+        src_test_local,
         false,
         LowerOptions {
             is_test_build: true,
@@ -278,7 +288,7 @@ fn main() {
     );
     assert!(
         has_assign_to_local(&test_b, "snap"),
-        "ghost feeding unproved test assert in test build must stay"
+        "local read by test assert in test build must stay"
     );
 }
 

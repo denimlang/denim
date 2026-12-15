@@ -1,6 +1,6 @@
 //! Allocation and arenas: `with Alloc`, `Alloc.none`, arena escape diagnostics.
 
-use crate::common::{TempDir, temp_dir};
+use crate::common::{TempDir, denim_cmd, temp_dir};
 use std::fs;
 use std::process::Command;
 
@@ -2130,5 +2130,134 @@ fn std_non_allocating_strings_path_utf8_in_alloc_none_package() {
     assert_eq!(
         String::from_utf8_lossy(&san_run.stdout).trim(),
         "non-alloc-ok"
+    );
+}
+
+#[test]
+fn view_struct_mut_binding_lends_origin_readonly() {
+    let dir = temp_dir("view_struct_mut_readonly");
+    let ok_path = dir.join("ok.den");
+    fs::write(
+        &ok_path,
+        r#"struct Lexer {
+    src: []u8
+    pos: int in 0..=src.len
+}
+
+impl Lexer {
+    fn new(src: []u8) -> Lexer {
+        return Lexer{src: src, pos: 0}
+    }
+
+    fn bump(mut self) -> u8 {
+        if self.pos >= self.src.len {
+            return 0
+        }
+        b := self.src[self.pos]
+        self.pos = self.pos + 1
+        return b
+    }
+}
+
+fn scan(src: []u8) -> int {
+    mut lx := Lexer.new(src)
+    mut sum := 0
+    for lx.pos < src.len {
+        sum += int(lx.bump())
+    }
+    return sum
+}
+
+fn main() {
+    data := [u8(10), 20, 30]
+    print("{scan(data)}")
+}
+"#,
+    )
+    .expect("write ok.den");
+
+    let (_, run, san_run) =
+        crate::common::build_emit_and_run_san(&ok_path, dir.path(), "view_struct_mut_ok");
+    assert!(
+        run.status.success(),
+        "run failed:\n{}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&run.stdout).trim(), "60");
+    assert!(
+        san_run.status.success(),
+        "san run failed:\n{}",
+        String::from_utf8_lossy(&san_run.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&san_run.stdout).trim(), "60");
+
+    // Mutating the origin while the view struct is still live must still be rejected.
+    let bad_mutate_origin = dir.join("bad_mutate_origin.den");
+    fs::write(
+        &bad_mutate_origin,
+        r#"struct Lexer {
+    src: []u8
+    pos: int in 0..=src.len
+}
+
+impl Lexer {
+    fn new(src: []u8) -> Lexer {
+        return Lexer{src: src, pos: 0}
+    }
+
+    fn bump(mut self) -> u8 {
+        if self.pos >= self.src.len {
+            return 0
+        }
+        b := self.src[self.pos]
+        self.pos = self.pos + 1
+        return b
+    }
+}
+
+fn main() {
+    mut data := list(u8(10), 20)
+    mut lx := Lexer.new(data)
+    data.push(30)
+    print("{lx.bump()}")
+}
+"#,
+    )
+    .expect("write bad_mutate_origin.den");
+    let out1 = denim_cmd()
+        .args(["check", bad_mutate_origin.to_str().unwrap()])
+        .output()
+        .expect("check bad_mutate_origin");
+    assert!(
+        !out1.status.success(),
+        "expected mutating origin while view struct lives to be rejected"
+    );
+
+    // Writing through a view struct's read-only view field must be rejected even on a `mut` binding.
+    let bad_write_field = dir.join("bad_write_field.den");
+    fs::write(
+        &bad_write_field,
+        r#"struct Lexer {
+    src: []u8
+    pos: int in 0..=src.len
+}
+
+fn main() {
+    mut data := [u8(10), 20]
+    mut lx := Lexer{src: data[..], pos: 0}
+    lx.src[0] = 99
+    print("{lx.src[0]}")
+}
+"#,
+    )
+    .expect("write bad_write_field.den");
+    let out2 = denim_cmd()
+        .args(["check", bad_write_field.to_str().unwrap()])
+        .output()
+        .expect("check bad_write_field");
+    let stderr2 = String::from_utf8_lossy(&out2.stderr);
+    assert!(
+        !out2.status.success() && stderr2.contains("cannot write through a read-only view"),
+        "expected read-only view write error, got:\n{stderr2}"
     );
 }

@@ -681,7 +681,9 @@ fn prove_single_scc(
     mut store: Option<&mut ProofStore>,
 ) -> Option<std::time::Duration> {
     let idx = ps.sccs[scc_i].members[0];
-    if functions[idx].instantiated_from.is_some() {
+    if functions[idx].instantiated_from.is_some()
+        && !has_non_template_checks(&functions[idx], functions)
+    {
         ps.analyzed_sccs[scc_i] = true;
         return Some(std::time::Duration::ZERO);
     }
@@ -852,7 +854,9 @@ fn prove_int_template_scc(
     let start = std::time::Instant::now();
     ensure_prereq_summaries(ps, functions, scc_i);
     for &idx in members {
-        if functions[idx].instantiated_from.is_some() {
+        if functions[idx].instantiated_from.is_some()
+            && !has_non_template_checks(&functions[idx], functions)
+        {
             continue;
         }
         let int_params = int_bound_type_params(&functions[idx]);
@@ -903,10 +907,10 @@ fn prove_cyclic_scc_with_store(
     mut store: Option<&mut ProofStore>,
 ) -> Option<std::time::Duration> {
     let members = ps.sccs[scc_i].members.clone();
-    if members
-        .iter()
-        .all(|&idx| functions[idx].instantiated_from.is_some())
-    {
+    if members.iter().all(|&idx| {
+        functions[idx].instantiated_from.is_some()
+            && !has_non_template_checks(&functions[idx], functions)
+    }) {
         ps.analyzed_sccs[scc_i] = true;
         return Some(std::time::Duration::ZERO);
     }
@@ -1423,6 +1427,37 @@ fn format_int_mapping(
     format!("when {}", parts.join(", "))
 }
 
+fn has_non_template_checks(func: &denim_mir::MirFn, functions: &[denim_mir::MirFn]) -> bool {
+    let tpl_keys: HashSet<TemplateCheckKey> = func
+        .instantiated_from
+        .as_ref()
+        .and_then(|inst| functions.get(inst.template_fn.0))
+        .map(|tpl| {
+            collect_template_check_keys(tpl)
+                .into_iter()
+                .map(|(_, _, k)| k)
+                .collect()
+        })
+        .unwrap_or_default();
+    let copy_keys: BTreeMap<(usize, usize), TemplateCheckKey> = collect_template_check_keys(func)
+        .into_iter()
+        .map(|(bi, si, k)| ((bi, si), k))
+        .collect();
+    for (bi, bb) in func.blocks.iter().enumerate() {
+        for (si, stmt) in bb.stmts.iter().enumerate() {
+            if let MirStmt::Check { fact, .. } = stmt
+                && !is_entry_assume(fact)
+                && !copy_keys
+                    .get(&(bi, si))
+                    .is_some_and(|k| tpl_keys.contains(k))
+            {
+                return true;
+            }
+        }
+    }
+    false
+}
+
 fn populate_copy_check_entries(
     functions: &mut [denim_mir::MirFn],
     fn_names: &[String],
@@ -1447,6 +1482,7 @@ fn populate_copy_check_entries(
                 .into_iter()
                 .map(|(bi, si, k)| ((bi, si), k))
                 .collect();
+        let mut existing = std::mem::take(&mut entries_by_fn[idx]).into_iter();
         let mut entries = Vec::new();
         for (bi, bb) in func.blocks.iter_mut().enumerate() {
             for (si, stmt) in bb.stmts.iter_mut().enumerate() {
@@ -1465,10 +1501,23 @@ fn populate_copy_check_entries(
                     *proved = true;
                     continue;
                 }
-                *proved = false;
                 let from_template = copy_keys
                     .get(&(bi, si))
                     .is_some_and(|k| tpl_keys.is_some_and(|set| set.contains(k)));
+                if let Some(mut entry) = existing.next() {
+                    if from_template {
+                        *proved = false;
+                        entry.proved = false;
+                        entry.report_hidden = true;
+                    } else {
+                        entry.span = inst.call_span;
+                        entry.line = inst.call_line;
+                        entry.report_hidden = false;
+                    }
+                    entries.push(entry);
+                    continue;
+                }
+                *proved = false;
                 let walks_list = matches!(
                     fact.as_ref(),
                     CheckFact::Assert {

@@ -33,12 +33,11 @@ impl<'a> Checker<'a> {
                 ctx.locals[lid.0].mutable && !ctx.readonly_view_locals.contains(lid)
             }
             HirExprKind::SelfRef => ctx.receiver.is_some_and(|r| r.mutable),
-            HirExprKind::Index { object, .. } => {
+            HirExprKind::Index { object, .. } | HirExprKind::Field { object, .. } => {
                 !self.type_is_or_opt_view(&expr.ty)
                     && self.expr_is_writable_view_source(object, ctx)
             }
-            HirExprKind::Field { object, .. }
-            | HirExprKind::Slice { object, .. }
+            HirExprKind::Slice { object, .. }
             | HirExprKind::ArrayToView(object)
             | HirExprKind::OptionSome(object) => self.expr_is_writable_view_source(object, ctx),
             HirExprKind::ListToView(object) => {

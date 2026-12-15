@@ -3319,13 +3319,13 @@ struct Ring64[T: Int] {
 }
 
 impl Ring64[T] {
-    fn new() -> Ring64[T] {
-        return Ring64[T]{slots: [64]Option[T]{}, head: 0, len: 0}
+    fn new(h: int) -> Ring64[T] {
+        return Ring64[T]{slots: [64]Option[T]{}, head: h, len: 0}
     }
 }
 
 fn main() {
-    r := Ring64[u16].new()
+    r := Ring64[u16].new(unguarded())
     print(\"{unguarded()} {r.len}\")
 }
 ",
