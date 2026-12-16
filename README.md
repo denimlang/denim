@@ -18,7 +18,6 @@ pub struct Brew {
     pub notes: []u8 // borrows order zero-copy with zero <'a> lifetimes harmed!
 }
 
-// Written at 3:14 AM by an AI intern. Safe to ship at 3:15 AM.
 pub fn pour(order: []u8) -> Option[Brew] {
     with Alloc = mem.none { // YOU touch malloc() and the compiler calls security to BEAT you up!
         if order.len < 2 {
