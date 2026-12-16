@@ -12,7 +12,8 @@ use crate::lock;
 use crate::target::{LoadedTarget, find_current_package_root, load_target_for_tests};
 use crate::verbose::{self, StageLog};
 use crate::{
-    ProvedModule, compile_c_with_clang, has_help_flag, line_col_of, prepare_out_dir, trap,
+    BuildMode, ProvedModule, apply_mode_flag, compile_c_with_clang, has_help_flag, line_col_of,
+    prepare_out_dir, trap,
 };
 
 struct TestArgs {
@@ -21,6 +22,7 @@ struct TestArgs {
     short_mode: bool,
     verbose: bool,
     profile: bool,
+    mode: BuildMode,
 }
 
 struct TestBuildPaths {
@@ -29,11 +31,15 @@ struct TestBuildPaths {
     bin_path: PathBuf,
 }
 
-fn prepare_test_build_paths(path: &Path, target: &LoadedTarget) -> Result<TestBuildPaths, String> {
+fn prepare_test_build_paths(
+    path: &Path,
+    target: &LoadedTarget,
+    mode: BuildMode,
+) -> Result<TestBuildPaths, String> {
     if let Some(ref root_dir) = target.root_dir {
         let stem = target.display_name.as_str();
         let out_dir = root_dir.join("out");
-        let build_dir = out_dir.join("build");
+        let build_dir = out_dir.join(mode.dir_name()).join("build");
         prepare_out_dir(&out_dir)
             .map_err(|e| format!("cannot prepare `{}`: {e}", out_dir.display()))?;
         fs::create_dir_all(&build_dir)
@@ -53,6 +59,7 @@ fn prepare_test_build_paths(path: &Path, target: &LoadedTarget) -> Result<TestBu
         path,
         &format!("{}-tests", target.display_name),
         &target.cache_fingerprint,
+        mode,
     )
     .map_err(|e| format!("cannot prepare build directory: {e}"))?;
     Ok(TestBuildPaths {
@@ -128,7 +135,7 @@ pub(crate) fn cmd_test(args: &[String]) -> ExitCode {
         return ExitCode::SUCCESS;
     }
 
-    let build = match prepare_test_build_paths(&path, &target) {
+    let build = match prepare_test_build_paths(&path, &target, parsed.mode) {
         Ok(b) => b,
         Err(msg) => {
             stages.print_only();
@@ -145,6 +152,7 @@ pub(crate) fn cmd_test(args: &[String]) -> ExitCode {
     stages.record_wrote(&build.c_path, lower_dur + write_dur);
     match compile_c_with_clang(
         "denim test",
+        parsed.mode,
         &build.c_path,
         &build.obj_path,
         &build.bin_path,
@@ -169,12 +177,19 @@ fn parse_test_args(args: &[String]) -> Result<TestArgs, ExitCode> {
     let mut short_mode = false;
     let mut verbose = false;
     let mut profile = false;
+    let mut mode_opt: Option<BuildMode> = None;
     let mut positionals: Vec<&str> = Vec::new();
     for arg in args {
         match arg.as_str() {
             "--short" => short_mode = true,
             "-v" | "--verbose" => verbose = true,
             "--profile" => profile = true,
+            "--debug" => {
+                apply_mode_flag("denim test", "test", &mut mode_opt, BuildMode::Debug)?;
+            }
+            "--release" => {
+                apply_mode_flag("denim test", "test", &mut mode_opt, BuildMode::Release)?;
+            }
             a if a.starts_with('-') => {
                 eprintln!("denim test: unknown flag `{a}`\n\n  hint: run `denim help test`");
                 return Err(ExitCode::from(2));
@@ -203,6 +218,7 @@ fn parse_test_args(args: &[String]) -> Result<TestArgs, ExitCode> {
         short_mode,
         verbose,
         profile,
+        mode: mode_opt.unwrap_or(BuildMode::Debug),
     })
 }
 

@@ -141,6 +141,11 @@ fn command_help_page(cmd: &str) -> Option<HelpPage> {
             summary: "Build and run a package or source file.",
             usage: &["denim run [flags] [path] [-- <args...>]"],
             flags: &[
+                (
+                    "--debug",
+                    "build in debug mode with -O0 and UBSan traps (default)",
+                ),
+                ("--release", "build in release mode with -O2"),
                 ("--short", "print compact one-line diagnostics"),
                 ("-v, --verbose", "print each compiler stage to stderr"),
                 ("--profile", "print time per compiler stage to stderr"),
@@ -151,6 +156,8 @@ fn command_help_page(cmd: &str) -> Option<HelpPage> {
             summary: "Compile a package or source file into out/.",
             usage: &["denim build [flags] [path]"],
             flags: &[
+                ("--release", "build in release mode with -O2 (default)"),
+                ("--debug", "build in debug mode with -O0 and UBSan traps"),
                 ("-o <path>", "write the binary to <path> instead of out/"),
                 ("--emit-c <path>", "also write the emitted C file to <path>"),
                 ("--short", "print compact one-line diagnostics"),
@@ -163,6 +170,11 @@ fn command_help_page(cmd: &str) -> Option<HelpPage> {
             summary: "Compile and run test blocks.",
             usage: &["denim test [flags] [path] [filter]"],
             flags: &[
+                (
+                    "--debug",
+                    "build in debug mode with -O0 and UBSan traps (default)",
+                ),
+                ("--release", "build in release mode with -O2"),
                 ("--short", "print compact one-line diagnostics"),
                 ("-v, --verbose", "print each compiler stage to stderr"),
                 ("--profile", "print time per compiler stage to stderr"),

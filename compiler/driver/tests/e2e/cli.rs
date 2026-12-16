@@ -271,18 +271,76 @@ test "compute sum" {
         );
     }
 
+    let debug_bin = dir.join("app-debug");
+    let build_debug = crate::common::denim_cmd()
+        .args([
+            "build",
+            "--debug",
+            src.to_str().unwrap(),
+            "-o",
+            debug_bin.to_str().unwrap(),
+        ])
+        .output()
+        .expect("denim build --debug");
+    assert!(
+        build_debug.status.success(),
+        "denim build --debug failed:\n{}",
+        String::from_utf8_lossy(&build_debug.stderr)
+    );
+    let run_debug = Command::new(&debug_bin).output().expect("run debug binary");
+    assert!(run_debug.status.success(), "debug binary failed");
+    assert_eq!(String::from_utf8_lossy(&run_debug.stdout), "45\n");
+    if cfg!(target_os = "macos") {
+        let otool = Command::new("otool")
+            .args(["-L", debug_bin.to_str().unwrap()])
+            .output()
+            .expect("otool -L");
+        assert!(otool.status.success(), "otool failed");
+        let linked = String::from_utf8_lossy(&otool.stdout);
+        assert!(
+            !linked.contains("ubsan") && !linked.contains("asan"),
+            "debug binary must not link a sanitizer runtime:\n{linked}"
+        );
+    }
+
     let test_out = crate::common::denim_cmd()
         .args(["test", src.to_str().unwrap()])
         .output()
         .expect("denim test");
     assert!(test_out.status.success(), "denim test failed");
 
-    for flag in ["--release", "--debug"] {
-        let rejected = crate::common::denim_cmd()
-            .args(["build", flag, src.to_str().unwrap()])
+    let test_rel = crate::common::denim_cmd()
+        .args(["test", "--release", src.to_str().unwrap()])
+        .output()
+        .expect("denim test --release");
+    assert!(test_rel.status.success(), "denim test --release failed");
+
+    // Passing both --debug and --release fails with exit 2.
+    for sub in ["build", "run", "test"] {
+        let both = crate::common::denim_cmd()
+            .args([sub, "--debug", "--release", src.to_str().unwrap()])
             .output()
-            .expect("denim build unknown flag");
-        assert!(!rejected.status.success(), "expected `{flag}` rejected");
+            .expect("both mode flags");
+        assert_eq!(
+            both.status.code(),
+            Some(2),
+            "expected exit 2 for `{sub} --debug --release`"
+        );
+    }
+
+    // Non-build/run/test commands reject --debug and --release with exit 2.
+    for sub in ["check", "report", "fmt", "fix", "new", "update"] {
+        for flag in ["--debug", "--release"] {
+            let rejected = crate::common::denim_cmd()
+                .args([sub, flag, src.to_str().unwrap()])
+                .output()
+                .expect("mode flag on non-build command");
+            assert_eq!(
+                rejected.status.code(),
+                Some(2),
+                "expected exit 2 for `{sub} {flag}`"
+            );
+        }
     }
 }
 
@@ -567,10 +625,14 @@ fn denim_run_caches_one_binary_per_file_and_rebuilds_only_on_change() {
         let src = format!("fn main() {{\n    print(\"{tag}\")\n}}\n");
         fs::write(&src_path, src).expect("write app.den");
     };
-    let count_cached_binaries = || -> (usize, usize) {
+    let count_cached_in = |sub: &str| -> (usize, usize) {
+        let dir = cache_dir.join(sub);
+        if !dir.is_dir() {
+            return (0, 0);
+        }
         let mut bins = 0usize;
         let mut stamps = 0usize;
-        for entry in fs::read_dir(&cache_dir).expect("read cache dir") {
+        for entry in fs::read_dir(&dir).expect("read mode cache dir") {
             let path = entry.expect("dir entry").path();
             if path.extension().and_then(|s| s.to_str()) == Some("hash") {
                 stamps += 1;
@@ -585,6 +647,7 @@ fn denim_run_caches_one_binary_per_file_and_rebuilds_only_on_change() {
         }
         (bins, stamps)
     };
+    let count_cached_binaries = || count_cached_in("debug");
 
     // Run 1: builds binary and caches it.
     write_ver("v0");
@@ -639,6 +702,22 @@ fn denim_run_caches_one_binary_per_file_and_rebuilds_only_on_change() {
             "cache must keep at most one binary per source file after edit `{tag}`"
         );
     }
+
+    // Release mode caches independently under `release/` without disturbing `debug/`.
+    let rel = crate::common::denim_cmd()
+        .env("DENIM_CACHE_DIR", &cache_dir)
+        .args(["run", "--release"])
+        .arg(&src_path)
+        .output()
+        .expect("run --release");
+    assert!(
+        rel.status.success(),
+        "run --release failed: {}",
+        String::from_utf8_lossy(&rel.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&rel.stdout), "v3\n");
+    assert_eq!(count_cached_in("debug"), (1, 1));
+    assert_eq!(count_cached_in("release"), (1, 1));
 }
 
 #[test]
@@ -3789,10 +3868,10 @@ fn verbose_flag_on_check_report_and_build_preserves_stdout_and_help() {
     let bld_err = String::from_utf8_lossy(&bld_v.stderr);
     assert_verbose_common(&bld_err, "build");
     assert!(
-        bld_err.contains("  wrote     out/build/hello.c\n"),
+        bld_err.contains("  wrote     out/release/build/hello.c\n"),
         "got:\n{bld_err}"
     );
-    assert!(pkg.join("out/build/hello.c").is_file());
+    assert!(pkg.join("out/release/build/hello.c").is_file());
     assert!(bld_err.contains("  compiled  clang ") && !bld_err.contains(" && "));
     assert!(
         !bld_err.contains("hello: built "),
@@ -3880,10 +3959,10 @@ fn verbose_flag_on_run_and_test_preserves_stdout_and_shows_cache_reuse() {
     let tst_err = String::from_utf8_lossy(&tst_v.stderr);
     assert_verbose_common(&tst_err, "test");
     assert!(
-        tst_err.contains("  wrote     out/build/hello-tests.c\n"),
+        tst_err.contains("  wrote     out/debug/build/hello-tests.c\n"),
         "got:\n{tst_err}"
     );
-    assert!(pkg.join("out/build/hello-tests.c").is_file());
+    assert!(pkg.join("out/debug/build/hello-tests.c").is_file());
     assert!(tst_err.contains("  compiled  clang ") && !tst_err.contains(" && "));
     assert!(
         tst_err.contains("  ran       2 tests, 2 passed\n"),
@@ -3909,9 +3988,9 @@ fn verbose_compiled_commands_reproduce_identical_binary_from_package_dir() {
         String::from_utf8_lossy(&built.stderr)
     );
     let bin_path = pkg.join(if cfg!(windows) {
-        "out/hello.exe"
+        "out/release/hello.exe"
     } else {
-        "out/hello"
+        "out/release/hello"
     });
     let original_bytes = fs::read(&bin_path).expect("read original binary");
 
@@ -3929,7 +4008,7 @@ fn verbose_compiled_commands_reproduce_identical_binary_from_package_dir() {
     }
 
     fs::remove_file(&bin_path).unwrap();
-    let _ = fs::remove_file(pkg.join("out/build/hello.o"));
+    let _ = fs::remove_file(pkg.join("out/release/build/hello.o"));
     for cmd in &cmds {
         let status = if cfg!(windows) {
             Command::new("cmd")
@@ -4113,7 +4192,7 @@ fn profile_flag_on_check_report_and_build_preserves_stdout_and_combines_with_ver
         &["parse", "check", "lower", "lend", "prove", "clang"],
         &["report"],
     );
-    let wrote_pos = bld_err.find("  wrote     out/build/hello.c\n");
+    let wrote_pos = bld_err.find("  wrote     out/release/build/hello.c\n");
     let prof_pos = bld_err.find(" compiling\n");
     assert!(
         wrote_pos.is_some() && prof_pos.is_some() && wrote_pos < prof_pos,

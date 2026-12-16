@@ -509,6 +509,102 @@ fn parse_target_suffix(stem: &str) -> (Option<&'static str>, Option<StdArch>) {
     (os, arch)
 }
 
+#[test]
+fn tidy_build_modes_match() {
+    if !common::clang_runs() {
+        eprintln!("skipping tidy_build_modes_match: clang not available");
+        return;
+    }
+
+    let run_dir = workspace_root().join("tests").join("run");
+    let mut files: Vec<PathBuf> = fs::read_dir(&run_dir)
+        .expect("read tests/run")
+        .filter_map(|entry| {
+            let path = entry.expect("dir entry").path();
+            (path.extension().and_then(|s| s.to_str()) == Some("den")).then_some(path)
+        })
+        .collect();
+    files.sort();
+    assert!(
+        !files.is_empty(),
+        "expected tests/run/*.den files under {}",
+        run_dir.display()
+    );
+
+    let cache = common::TestDir::new("tidy", "build-modes");
+    let cache_dir = cache.path().to_path_buf();
+    let workers = std::thread::available_parallelism()
+        .map(|n| n.get())
+        .unwrap_or(4)
+        .min(files.len());
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let failures: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+
+    std::thread::scope(|scope| {
+        for _ in 0..workers {
+            scope.spawn(|| {
+                loop {
+                    let idx = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    if idx >= files.len() {
+                        break;
+                    }
+                    let path = &files[idx];
+                    let debug = common::denim_cmd()
+                        .env("DENIM_CACHE_DIR", &cache_dir)
+                        .args(["run", "--debug"])
+                        .arg(path)
+                        .output()
+                        .expect("denim run --debug");
+                    let release = common::denim_cmd()
+                        .env("DENIM_CACHE_DIR", &cache_dir)
+                        .args(["run", "--release"])
+                        .arg(path)
+                        .output()
+                        .expect("denim run --release");
+
+                    if status_key(&debug.status) != status_key(&release.status)
+                        || debug.stdout != release.stdout
+                        || debug.stderr != release.stderr
+                    {
+                        let name = path
+                            .file_name()
+                            .and_then(|s| s.to_str())
+                            .unwrap_or("<unknown>");
+                        failures.lock().unwrap().push(format!(
+                            "{name}:\n  debug   exit={:?} stdout={:?} stderr={:?}\n  release exit={:?} stdout={:?} stderr={:?}",
+                            status_key(&debug.status),
+                            String::from_utf8_lossy(&debug.stdout),
+                            String::from_utf8_lossy(&debug.stderr),
+                            status_key(&release.status),
+                            String::from_utf8_lossy(&release.stdout),
+                            String::from_utf8_lossy(&release.stderr),
+                        ));
+                    }
+                }
+            });
+        }
+    });
+
+    let failures = failures.into_inner().unwrap();
+    assert!(
+        failures.is_empty(),
+        "debug and release modes diverged on {} e2e test(s):\n{}",
+        failures.len(),
+        failures.join("\n")
+    );
+}
+
+#[cfg(unix)]
+fn status_key(status: &std::process::ExitStatus) -> (Option<i32>, Option<i32>) {
+    use std::os::unix::process::ExitStatusExt;
+    (status.code(), status.signal())
+}
+
+#[cfg(not(unix))]
+fn status_key(status: &std::process::ExitStatus) -> (Option<i32>, Option<i32>) {
+    (status.code(), None)
+}
+
 fn file_matches_target(path: &Path, target: StdTarget) -> bool {
     let stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or("");
     let (os_tag, arch_tag) = parse_target_suffix(stem);

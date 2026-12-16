@@ -215,6 +215,9 @@ pub(crate) fn cmd_update(args: &[String]) -> ExitCode {
 fn parse_new_args(args: &[String]) -> Result<&str, ExitCode> {
     let mut dir: Option<&str> = None;
     for arg in args {
+        if crate::is_mode_flag(arg) {
+            return Err(crate::reject_mode_flag("denim new", arg));
+        }
         if arg.starts_with('-') {
             eprintln!("denim new: unknown flag `{arg}`\n\n  hint: run `denim help new`");
             return Err(ExitCode::from(2));
@@ -238,6 +241,9 @@ fn parse_update_args(args: &[String]) -> Result<(Option<&str>, bool), ExitCode> 
     for arg in args {
         match arg.as_str() {
             "--short" => short_mode = true,
+            a if crate::is_mode_flag(a) => {
+                return Err(crate::reject_mode_flag("denim update", a));
+            }
             a if a.starts_with('-') => {
                 eprintln!("denim update: unknown flag `{a}`\n\n  hint: run `denim help update`");
                 return Err(ExitCode::from(2));

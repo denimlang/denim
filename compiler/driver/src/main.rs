@@ -59,10 +59,7 @@ fn main() -> ExitCode {
             help::print_command_help("version");
             ExitCode::SUCCESS
         }
-        "version" | "--version" | "-V" => {
-            help::print_version();
-            ExitCode::SUCCESS
-        }
+        "version" | "--version" | "-V" => cmd_version(&args),
         "new" => pkg_cmds::cmd_new(&args),
         "build" => cmd_build(&args),
         "test" => test_runner::cmd_test(&args),
@@ -78,8 +75,23 @@ fn main() -> ExitCode {
     }
 }
 
+fn cmd_version(args: &[String]) -> ExitCode {
+    for arg in args {
+        if is_mode_flag(arg) {
+            return reject_mode_flag("denim version", arg);
+        }
+    }
+    help::print_version();
+    ExitCode::SUCCESS
+}
+
 /// `denim help [command]`: shows help, argument and details of that particular command
 fn cmd_help(args: &[String]) -> ExitCode {
+    for arg in args {
+        if is_mode_flag(arg) {
+            return reject_mode_flag("denim help", arg);
+        }
+    }
     match args {
         [] => {
             help::print_overview();
@@ -540,6 +552,7 @@ struct OptionalFileArgs<'a> {
     short_mode: bool,
     verbose: bool,
     profile: bool,
+    mode: BuildMode,
 }
 
 fn parse_optional_file_args<'a>(
@@ -547,16 +560,29 @@ fn parse_optional_file_args<'a>(
     help_cmd: &str,
     args: &'a [String],
     extra_arg_hint: Option<&str>,
+    default_mode: Option<BuildMode>,
 ) -> Result<OptionalFileArgs<'a>, ExitCode> {
     let mut short_mode = false;
     let mut verbose = false;
     let mut profile = false;
+    let mut mode_opt: Option<BuildMode> = None;
     let mut file_arg: Option<&'a str> = None;
     for arg in args {
         match arg.as_str() {
             "--short" => short_mode = true,
             "-v" | "--verbose" => verbose = true,
             "--profile" => profile = true,
+            "--debug" | "--release" => {
+                if default_mode.is_none() {
+                    return Err(reject_mode_flag(cmd, arg));
+                }
+                let next = if arg == "--debug" {
+                    BuildMode::Debug
+                } else {
+                    BuildMode::Release
+                };
+                apply_mode_flag(cmd, help_cmd, &mut mode_opt, next)?;
+            }
             a if a.starts_with('-') => {
                 eprintln!("{cmd}: unknown flag `{a}`\n\n  hint: run `denim help {help_cmd}`");
                 return Err(ExitCode::from(2));
@@ -579,6 +605,7 @@ fn parse_optional_file_args<'a>(
         short_mode,
         verbose,
         profile,
+        mode: mode_opt.or(default_mode).unwrap_or(BuildMode::Debug),
     })
 }
 
@@ -654,6 +681,9 @@ fn parse_check_args<'a>(args: &'a [String]) -> Result<CheckArgs<'a>, ExitCode> {
                     return Err(ExitCode::from(2));
                 };
                 hover_pos = Some(pos);
+            }
+            a if is_mode_flag(a) => {
+                return Err(reject_mode_flag("denim check", a));
             }
             a if a.starts_with('-') => {
                 eprintln!("denim check: unknown flag `{a}`\n\n  hint: run `denim help check`");
@@ -1037,7 +1067,7 @@ fn cmd_report(args: &[String]) -> ExitCode {
         help::print_command_help("report");
         return ExitCode::SUCCESS;
     }
-    let parsed = match parse_optional_file_args("denim report", "report", args, None) {
+    let parsed = match parse_optional_file_args("denim report", "report", args, None, None) {
         Ok(v) => v,
         Err(code) => return code,
     };
@@ -1190,6 +1220,7 @@ struct BuildArgs<'a> {
     short_mode: bool,
     verbose: bool,
     profile: bool,
+    mode: BuildMode,
     src_arg: Option<&'a str>,
     out_arg: Option<PathBuf>,
     emit_c_arg: Option<PathBuf>,
@@ -1199,6 +1230,7 @@ fn parse_build_args<'a>(args: &'a [String]) -> Result<BuildArgs<'a>, ExitCode> {
     let mut short_mode = false;
     let mut verbose = false;
     let mut profile = false;
+    let mut mode_opt: Option<BuildMode> = None;
     let mut src_arg: Option<&'a str> = None;
     let mut out_arg: Option<PathBuf> = None;
     let mut emit_c_arg: Option<PathBuf> = None;
@@ -1215,6 +1247,14 @@ fn parse_build_args<'a>(args: &'a [String]) -> Result<BuildArgs<'a>, ExitCode> {
             }
             "--profile" => {
                 profile = true;
+                i += 1;
+            }
+            "--debug" => {
+                apply_mode_flag("denim build", "build", &mut mode_opt, BuildMode::Debug)?;
+                i += 1;
+            }
+            "--release" => {
+                apply_mode_flag("denim build", "build", &mut mode_opt, BuildMode::Release)?;
                 i += 1;
             }
             "-o" => {
@@ -1257,6 +1297,7 @@ fn parse_build_args<'a>(args: &'a [String]) -> Result<BuildArgs<'a>, ExitCode> {
         short_mode,
         verbose,
         profile,
+        mode: mode_opt.unwrap_or(BuildMode::Release),
         src_arg,
         out_arg,
         emit_c_arg,
@@ -1290,7 +1331,7 @@ fn cmd_build(args: &[String]) -> ExitCode {
     };
     let mut stages = verbose::StageLog::new(parsed.verbose, parsed.profile);
     stages.record_read(target.user_file_count, target.packages.len(), read_dur);
-    let build_paths = resolve_build_paths(&path, &target, parsed.out_arg);
+    let build_paths = resolve_build_paths(&path, &target, parsed.mode, parsed.out_arg);
     let file_name = target.display_name.clone();
     let compiled = match compile_target_to_c(&target, parsed.short_mode, &mut stages) {
         Ok(res) => res,
@@ -1340,6 +1381,7 @@ fn cmd_build(args: &[String]) -> ExitCode {
     stages.record_wrote(&build_paths.c_path, compiled.lower_dur + write_dur);
     match compile_c_with_clang(
         "denim build",
+        parsed.mode,
         &build_paths.c_path,
         &build_paths.obj_path,
         &build_paths.out_path,
@@ -1381,6 +1423,7 @@ fn cmd_run(args: &[std::ffi::OsString]) -> ExitCode {
         "run",
         &cli_args,
         Some("put program arguments after `--`"),
+        Some(BuildMode::Debug),
     ) {
         Ok(v) => v,
         Err(code) => return code,
@@ -1421,7 +1464,12 @@ fn cmd_run(args: &[std::ffi::OsString]) -> ExitCode {
     } else {
         target.cache_fingerprint.clone()
     };
-    let cache = match run_cache::RunCacheEntry::for_source(&path, &target.display_name, &cache_fp) {
+    let cache = match run_cache::RunCacheEntry::for_source(
+        &path,
+        &target.display_name,
+        &cache_fp,
+        parsed.mode,
+    ) {
         Ok(entry) => entry,
         Err(e) => {
             stages.print_only();
@@ -1441,6 +1489,7 @@ fn cmd_run(args: &[std::ffi::OsString]) -> ExitCode {
         };
         if let Err(code) = build_into_run_cache(
             &cache,
+            parsed.mode,
             &compiled.c_source,
             compiled.lower_dur,
             compiled.hints.as_deref(),
@@ -1539,7 +1588,12 @@ struct BuildPaths {
     obj_path: PathBuf,
 }
 
-fn resolve_build_paths(path: &Path, target: &LoadedTarget, out_arg: Option<PathBuf>) -> BuildPaths {
+fn resolve_build_paths(
+    path: &Path,
+    target: &LoadedTarget,
+    mode: BuildMode,
+    out_arg: Option<PathBuf>,
+) -> BuildPaths {
     let (root, stem) = if let Some(ref root_dir) = target.root_dir {
         (root_dir.as_path(), target.display_name.as_str())
     } else {
@@ -1552,7 +1606,8 @@ fn resolve_build_paths(path: &Path, target: &LoadedTarget, out_arg: Option<PathB
     };
     let create_out = target.root_dir.is_some() || out_arg.is_none();
     let out_dir = create_out.then(|| root.join("out"));
-    let build_dir = out_dir.as_ref().map(|d| d.join("build"));
+    let mode_dir = out_dir.as_ref().map(|d| d.join(mode.dir_name()));
+    let build_dir = mode_dir.as_ref().map(|d| d.join("build"));
     let out_path = if let Some(explicit) = out_arg {
         explicit
     } else {
@@ -1561,10 +1616,17 @@ fn resolve_build_paths(path: &Path, target: &LoadedTarget, out_arg: Option<PathB
         } else {
             stem.to_string()
         };
-        root.join("out").join(bin_name)
+        root.join("out").join(mode.dir_name()).join(bin_name)
     };
     let (c_path, obj_path) = if let Some(ref bd) = build_dir {
         (bd.join(format!("{stem}.c")), bd.join(format!("{stem}.o")))
+    } else if let Ok(cache) = run_cache::RunCacheEntry::for_source(
+        path,
+        &target.display_name,
+        &target.cache_fingerprint,
+        mode,
+    ) {
+        (cache.c_path(), cache.obj_path())
     } else {
         (out_path.with_extension("c"), out_path.with_extension("o"))
     };
@@ -1637,6 +1699,7 @@ fn signal_name(sig: i32) -> &'static str {
 
 fn build_into_run_cache(
     cache: &run_cache::RunCacheEntry,
+    mode: BuildMode,
     c_source: &str,
     lower_dur: std::time::Duration,
     hints: Option<&str>,
@@ -1650,7 +1713,7 @@ fn build_into_run_cache(
         return Err(ExitCode::from(1));
     }
     stages.record_wrote(&c_path, lower_dur + write_dur);
-    let cmds = compile_c_with_clang("denim run", &c_path, &obj_path, &cache.bin_path)?;
+    let cmds = compile_c_with_clang("denim run", mode, &c_path, &obj_path, &cache.bin_path)?;
     stages.record_compiled_all(cmds);
     if let Err(e) = cache.write_stamp(hints) {
         eprintln!("denim run: cannot update cached binary: {e}");
@@ -1675,6 +1738,9 @@ fn cmd_fmt(args: &[String]) -> ExitCode {
         match arg.as_str() {
             "--check" => check_mode = true,
             "--stdin" => stdin_mode = true,
+            a if is_mode_flag(a) => {
+                return reject_mode_flag("denim fmt", a);
+            }
             a if a.starts_with('-') => {
                 eprintln!("denim fmt: unknown flag `{a}`\n\n  hint: run `denim help fmt`");
                 return ExitCode::from(2);
@@ -1836,6 +1902,9 @@ fn cmd_fix(args: &[String]) -> ExitCode {
         return ExitCode::SUCCESS;
     }
     for arg in args {
+        if is_mode_flag(arg) {
+            return reject_mode_flag("denim fix", arg);
+        }
         if arg.starts_with('-') {
             eprintln!("denim fix: unknown flag `{arg}`\n\n  hint: run `denim help fix`");
             return ExitCode::from(2);
@@ -2133,9 +2202,82 @@ fn apply_non_overlapping_fixes(
     (updated, applied_lines)
 }
 
-/// Shared C compiler flags for `denim build`, `denim run`, and `denim test`
-/// (one build mode: always `-O2 -g`, unproved checks kept).
-pub(crate) const CLANG_BUILD_FLAGS: &[&str] = &[
+/// Build mode for `denim build` (default `Release`), `denim run` (default `Debug`),
+/// and `denim test` (default `Debug`), per `spec/checks.md`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum BuildMode {
+    Debug,
+    Release,
+}
+
+impl BuildMode {
+    pub(crate) fn dir_name(self) -> &'static str {
+        match self {
+            Self::Debug => "debug",
+            Self::Release => "release",
+        }
+    }
+
+    pub(crate) fn opt_flag(self) -> &'static str {
+        match self {
+            Self::Debug => "-O0",
+            Self::Release => "-O2",
+        }
+    }
+
+    pub(crate) fn clang_c_flags(self) -> &'static [&'static str] {
+        match self {
+            Self::Debug => CLANG_DEBUG_FLAGS,
+            Self::Release => CLANG_RELEASE_FLAGS,
+        }
+    }
+}
+
+pub(crate) fn is_mode_flag(arg: &str) -> bool {
+    matches!(arg, "--debug" | "--release")
+}
+
+pub(crate) fn reject_mode_flag(cmd: &str, flag: &str) -> ExitCode {
+    eprintln!(
+        "{cmd}: `{flag}` is only valid on `build`, `run` and `test`; checks do not depend on the mode"
+    );
+    ExitCode::from(2)
+}
+
+pub(crate) fn apply_mode_flag(
+    cmd: &str,
+    help_cmd: &str,
+    slot: &mut Option<BuildMode>,
+    next: BuildMode,
+) -> Result<(), ExitCode> {
+    if let Some(prev) = *slot
+        && prev != next
+    {
+        eprintln!(
+            "{cmd}: cannot pass both `--debug` and `--release`\n\n  hint: run `denim help {help_cmd}`"
+        );
+        return Err(ExitCode::from(2));
+    }
+    *slot = Some(next);
+    Ok(())
+}
+
+pub(crate) const CLANG_DEBUG_FLAGS: &[&str] = &[
+    "-std=c11",
+    "-O0",
+    "-g",
+    "-Wall",
+    "-Wextra",
+    "-Werror",
+    "-pedantic",
+    "-fno-strict-aliasing",
+    "-ffp-contract=off",
+    "-fno-math-errno",
+    "-fsanitize=undefined",
+    "-fsanitize-trap=undefined",
+];
+
+pub(crate) const CLANG_RELEASE_FLAGS: &[&str] = &[
     "-std=c11",
     "-O2",
     "-g",
@@ -2150,16 +2292,21 @@ pub(crate) const CLANG_BUILD_FLAGS: &[&str] = &[
 
 pub(crate) fn compile_c_with_clang(
     cmd_name: &str,
+    mode: BuildMode,
     c_path: &Path,
     obj_path: &Path,
     bin_path: &Path,
 ) -> Result<Vec<(String, std::time::Duration)>, ExitCode> {
     if cfg!(target_os = "macos") {
-        return compile_c_with_clang_macos_repro(cmd_name, c_path, obj_path, bin_path);
+        return compile_c_with_clang_macos_repro(cmd_name, mode, c_path, obj_path, bin_path);
     }
     let c_arg = target::normalize_display_path(c_path);
     let bin_arg = target::normalize_display_path(bin_path);
-    let mut args: Vec<String> = CLANG_BUILD_FLAGS.iter().map(|s| (*s).to_string()).collect();
+    let mut args: Vec<String> = mode
+        .clang_c_flags()
+        .iter()
+        .map(|s| (*s).to_string())
+        .collect();
     args.push(c_arg);
     args.push("-o".to_string());
     args.push(bin_arg);
@@ -2179,6 +2326,7 @@ fn push_unique_prefix_map(args: &mut Vec<String>, dir: &Path) {
 
 fn compile_c_with_clang_macos_repro(
     cmd_name: &str,
+    mode: BuildMode,
     c_path: &Path,
     obj_path: &Path,
     bin_path: &Path,
@@ -2197,7 +2345,11 @@ fn compile_c_with_clang_macos_repro(
         .unwrap_or_else(|| Path::new("."));
     let canon_c_dir = fs::canonicalize(c_dir).unwrap_or_else(|_| c_dir.to_path_buf());
 
-    let mut cc_args: Vec<String> = CLANG_BUILD_FLAGS.iter().map(|s| (*s).to_string()).collect();
+    let mut cc_args: Vec<String> = mode
+        .clang_c_flags()
+        .iter()
+        .map(|s| (*s).to_string())
+        .collect();
     if let Ok(cwd) = std::env::current_dir() {
         let canon_cwd = fs::canonicalize(&cwd).unwrap_or_else(|_| cwd.clone());
         push_unique_prefix_map(&mut cc_args, &cwd);
@@ -2211,7 +2363,7 @@ fn compile_c_with_clang_macos_repro(
     check_clang_output(cmd_name, c_path, cc_out)?;
 
     let link_args = vec![
-        "-O2".to_string(),
+        mode.opt_flag().to_string(),
         "-g".to_string(),
         "-Wl,-reproducible".to_string(),
         format!("-Wl,-oso_prefix,{}/", canon_obj_dir.display()),
@@ -2289,7 +2441,7 @@ mod clang_failure_tests {
         )
         .unwrap();
         let out = Command::new("clang")
-            .args(CLANG_BUILD_FLAGS)
+            .args(CLANG_RELEASE_FLAGS)
             .arg("-c")
             .arg(&c_path)
             .arg("-o")

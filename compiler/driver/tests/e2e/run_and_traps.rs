@@ -305,7 +305,11 @@ fn denim_run_reports_signal_crash_and_exits_128_plus_sig() {
     assert!(cc.success());
 
     let mut replaced = false;
-    for entry in fs::read_dir(&cache_dir).expect("read cache dir").flatten() {
+    let debug_cache = cache_dir.join("debug");
+    for entry in fs::read_dir(&debug_cache)
+        .expect("read debug cache dir")
+        .flatten()
+    {
         let path = entry.path();
         if path.extension().is_none() && path.is_file() {
             fs::copy(&crash_bin, &path).expect("overwrite cached binary");
@@ -3069,7 +3073,7 @@ fn main() -> Result[int, _] {
         "strict proved Result[int, _] failed:\n{}",
         String::from_utf8_lossy(&b.stderr)
     );
-    let strict_bin = pkg_dir.join("out/strict_pkg");
+    let strict_bin = pkg_dir.join("out/release/strict_pkg");
     assert_eq!(
         Command::new(&strict_bin).output().unwrap().status.code(),
         Some(33)
@@ -3101,7 +3105,7 @@ fn main_result_int_unproved_rejected_or_runtime_trapped() {
     }
     let dir = TempDir::new("main_result_int_unproved");
     let pkg_dir = dir.0.join("strict_pkg");
-    let strict_bin = pkg_dir.join("out/strict_pkg");
+    let strict_bin = pkg_dir.join("out/release/strict_pkg");
     fs::create_dir_all(pkg_dir.join("src")).unwrap();
     fs::write(
         pkg_dir.join("package.toml"),

@@ -22,8 +22,9 @@ impl RunCacheEntry {
         source_path: &Path,
         file_name: &str,
         source: &str,
+        mode: crate::BuildMode,
     ) -> std::io::Result<Self> {
-        let dir = resolve_cache_dir()?;
+        let dir = resolve_cache_dir(mode)?;
         let abs = fs::canonicalize(source_path).unwrap_or_else(|_| {
             if source_path.is_absolute() {
                 source_path.to_path_buf()
@@ -48,7 +49,7 @@ impl RunCacheEntry {
             exe_stamp.as_bytes(),
             b"\0",
         ];
-        for flag in crate::CLANG_BUILD_FLAGS {
+        for flag in mode.clang_c_flags() {
             chunks.push(flag.as_bytes());
             chunks.push(b"\0");
         }
@@ -108,22 +109,25 @@ impl RunCacheEntry {
     }
 }
 
-fn resolve_cache_dir() -> std::io::Result<PathBuf> {
+fn resolve_cache_dir(mode: crate::BuildMode) -> std::io::Result<PathBuf> {
     if let Ok(override_dir) = env::var("DENIM_CACHE_DIR")
         && !override_dir.is_empty()
     {
-        let dir = PathBuf::from(override_dir);
+        let dir = PathBuf::from(override_dir).join(mode.dir_name());
         fs::create_dir_all(&dir)?;
         return Ok(dir);
     }
 
-    if let Some(primary) = default_platform_cache_dir()
+    if let Some(primary) = default_platform_cache_dir().map(|p| p.join(mode.dir_name()))
         && fs::create_dir_all(&primary).is_ok()
     {
         return Ok(primary);
     }
 
-    let fallback = env::temp_dir().join("denim-cache").join("run");
+    let fallback = env::temp_dir()
+        .join("denim-cache")
+        .join("run")
+        .join(mode.dir_name());
     fs::create_dir_all(&fallback)?;
     Ok(fallback)
 }

@@ -1561,7 +1561,7 @@ fn build_output_out_dir_gitignore_and_explicit_o() {
     )
     .expect("main");
 
-    // `denim run` never creates `out/`; `denim test` writes its build artifacts under `out/build/`.
+    // `denim run` never creates `out/`; `denim test` defaults to debug (`out/debug/build/`).
     let run = crate::common::denim_cmd()
         .args(["run", pkg.to_str().unwrap()])
         .env("DENIM_CACHE_DIR", dir.join("cache"))
@@ -1574,9 +1574,9 @@ fn build_output_out_dir_gitignore_and_explicit_o() {
         .output()
         .expect("denim test");
     assert!(tst.status.success());
-    assert!(pkg.join("out/build/myapp-tests.c").is_file());
+    assert!(pkg.join("out/debug/build/myapp-tests.c").is_file());
 
-    // `denim build` writes `out/myapp` and `out/.gitignore` containing `*`.
+    // `denim build` defaults to release (`out/release/myapp`) and `out/.gitignore` containing `*`.
     let b1 = crate::common::denim_cmd()
         .args(["build", pkg.to_str().unwrap()])
         .output()
@@ -1586,15 +1586,29 @@ fn build_output_out_dir_gitignore_and_explicit_o() {
         "{}",
         String::from_utf8_lossy(&b1.stderr)
     );
-    let bin = pkg.join("out/myapp");
+    let bin = pkg.join("out/release/myapp");
     assert!(bin.is_file(), "expected {}", bin.display());
+    assert!(pkg.join("out/release/build/myapp.c").is_file());
     assert_eq!(
         fs::read_to_string(pkg.join("out/.gitignore")).expect("gitignore"),
         "*\n"
     );
-    let exec = Command::new(&bin).output().expect("exec out/myapp");
+    let exec = Command::new(&bin).output().expect("exec out/release/myapp");
     assert!(exec.status.success());
     assert_eq!(String::from_utf8_lossy(&exec.stdout).trim(), "from-out");
+
+    // `denim build --debug` writes `out/debug/myapp` and `out/debug/build/myapp.c`.
+    let b_dbg = crate::common::denim_cmd()
+        .args(["build", "--debug", pkg.to_str().unwrap()])
+        .output()
+        .expect("denim build --debug pkg");
+    assert!(
+        b_dbg.status.success(),
+        "{}",
+        String::from_utf8_lossy(&b_dbg.stderr)
+    );
+    assert!(pkg.join("out/debug/myapp").is_file());
+    assert!(pkg.join("out/debug/build/myapp.c").is_file());
 
     // Deleting `out/.gitignore` and rebuilding restores it.
     fs::remove_file(pkg.join("out/.gitignore")).expect("rm gitignore");
@@ -1608,8 +1622,8 @@ fn build_output_out_dir_gitignore_and_explicit_o() {
         "*\n"
     );
 
-    // Single file without `package.toml` writes `<parent>/out/<stem>` and `out/.gitignore`;
-    // `-o` writes directly and creates no `out/`.
+    // Single file without `package.toml` writes `<parent>/out/release/<stem>` and `out/.gitignore`;
+    // `-o` writes directly, uses user cache for `.c`/`.o`, and creates no `out/`.
     let single_dir = dir.join("single");
     fs::create_dir_all(&single_dir).expect("mkdir single");
     let solo = single_dir.join("solo.den");
@@ -1617,6 +1631,7 @@ fn build_output_out_dir_gitignore_and_explicit_o() {
 
     let custom_bin = dir.join("custom_solo");
     let b_o = crate::common::denim_cmd()
+        .env("DENIM_CACHE_DIR", dir.join("cache"))
         .args([
             "build",
             solo.to_str().unwrap(),
@@ -1642,7 +1657,7 @@ fn build_output_out_dir_gitignore_and_explicit_o() {
         "{}",
         String::from_utf8_lossy(&b_s.stderr)
     );
-    assert!(single_dir.join("out/solo").is_file());
+    assert!(single_dir.join("out/release/solo").is_file());
     assert_eq!(
         fs::read_to_string(single_dir.join("out/.gitignore")).expect("single gitignore"),
         "*\n"
@@ -1927,7 +1942,7 @@ fn pathless_commands_use_nearest_package_from_root_and_subfolder() {
         assert!(run_denim_in_dir(cwd, &["check"], None).contains("checked my_app:"));
         assert!(run_denim_in_dir(cwd, &["report", "--short"], None).contains("my_app:"));
         run_denim_in_dir(cwd, &["build"], None);
-        assert!(pkg.join("out/my_app").is_file());
+        assert!(pkg.join("out/release/my_app").is_file());
         assert_eq!(
             run_denim_in_dir(cwd, &["run", "--", "hi"], Some(&cache)).trim(),
             "2:2"
