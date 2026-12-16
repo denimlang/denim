@@ -603,10 +603,10 @@ fn refusal_hints_and_with_issues() {
     let move_elem = check_err_in(
         &dir,
         "move_elem.den",
-        "fn main() {\n    ds := list(list(1))\n    d := ds[0]\n    _ := d\n}\n",
+        "fn main() {\n    ds := list(list(1))\n    mut d := ds[0]\n    _ := d\n}\n",
     );
     assert!(
-        move_elem.contains("fix │ with d := ds[0] { ... }"),
+        move_elem.contains("with mut d := ds[0] { ... }"),
         "{move_elem}"
     );
 

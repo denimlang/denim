@@ -527,6 +527,7 @@ fn intrinsic_is_output_or_cap(kind: StdIntrinsic) -> bool {
             | StdIntrinsic::FsLink
             | StdIntrinsic::FsReadLink
             | StdIntrinsic::FsSetMode
+            | StdIntrinsic::FsSetLen
             | StdIntrinsic::FsRealPath
             | StdIntrinsic::FsTempDir
             | StdIntrinsic::FsMakeTempDir

@@ -199,9 +199,9 @@ fn subst_mir_type(ty: &mut MirType, mapping: &[(TypeParamId, IntKind)]) {
         | MirType::Option(elem)
         | MirType::Ptr(elem)
         | MirType::ViewPtr { inner: elem, .. } => subst_mir_type(elem, mapping),
-        MirType::Result { ok, err } => {
-            subst_mir_type(ok, mapping);
-            subst_mir_type(err, mapping);
+        MirType::Result { ok: a, err: b } => {
+            subst_mir_type(a, mapping);
+            subst_mir_type(b, mapping);
         }
         MirType::Fn { params, ret, .. } => {
             for p in params {

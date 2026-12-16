@@ -76,6 +76,7 @@ pub enum StdRuntimeHelper {
     FsLink,
     FsReadLink,
     FsSetMode,
+    FsSetLen,
     FsRealPath,
     FsTempDir,
     FsMakeTempDir,
@@ -125,6 +126,7 @@ pub enum StdRuntimeHelper {
     SortStable,
     SortUnstable,
     SeqSearch,
+    HashSip13,
 }
 
 /// On-demand `static inline void` runtime check helpers emitted only when referenced.

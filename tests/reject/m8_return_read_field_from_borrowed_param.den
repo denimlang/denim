@@ -1,0 +1,16 @@
+// error-line: 9
+// error-contains: cannot move
+struct Holder {
+    items: [..]int
+}
+
+fn bad(h: Holder) -> [..]int {
+    xs := h.items
+    return xs
+}
+
+fn main() {
+    h := Holder{items: list(1, 2)}
+    out := bad(h)
+    print("{out.len}")
+}

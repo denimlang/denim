@@ -97,7 +97,7 @@ fn main() {
     with Alloc = arena {
         mut xs := [..]int{}
         xs.push(1)
-        kept = xs
+        kept = own xs
     }
     _ := kept
 }

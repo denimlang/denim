@@ -34,8 +34,10 @@ impl FnBuilder<'_, '_> {
         hir_fn: &HirFn,
     ) {
         let scrut_place = self.lower_as_addressable_place(&sw.scrutinee, hir_fn);
-        let scrut_is_temp =
-            matches!(scrut_place.base, PlaceBase::Local(id) if self.locals[id.0].is_temp);
+        let scrut_is_temp = matches!(
+            scrut_place.base,
+            PlaceBase::Local(id) if self.locals[id.0].is_temp && !self.locals[id.0].is_borrowed
+        );
         let scrut_is_mut = sw.scrutinee_is_mut && !scrut_is_temp;
         let join_bb = if tail_continue {
             BlockId(0)

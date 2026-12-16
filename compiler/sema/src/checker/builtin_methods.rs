@@ -589,6 +589,11 @@ impl<'a> Checker<'a> {
         if inner.ty.is_error() {
             return hir_error(span);
         }
+        if arg.mode == ParamMode::Own {
+            self.maybe_hint_redundant_own(&inner.ty, arg.value.span, arg.span);
+        } else {
+            self.check_non_string_move_place(&format!("`{name}`"), &inner, arg.span, ctx);
+        }
         let inner_ty = inner.ty.clone();
         if crate::hir::is_view_type(
             &inner_ty,

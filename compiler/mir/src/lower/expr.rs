@@ -56,8 +56,8 @@ impl FnBuilder<'_, '_> {
         }
     }
 
-    pub(super) fn is_owned_return_string_place(&self, expr: &HirExpr, hir_fn: &HirFn) -> bool {
-        if self.lower_ty(&expr.ty) != MirType::String {
+    pub(super) fn is_owned_return_place(&self, expr: &HirExpr, hir_fn: &HirFn) -> bool {
+        if self.lower_ty(&expr.ty).is_copy(self.structs, self.enums) {
             return false;
         }
         let mut cur = expr;
@@ -99,13 +99,25 @@ impl FnBuilder<'_, '_> {
         }
     }
 
+    fn contains_owned_return_place(&self, expr: &HirExpr, hir_fn: &HirFn) -> bool {
+        if self.is_owned_return_place(expr, hir_fn) {
+            return true;
+        }
+        match &expr.kind {
+            HirExprKind::OptionSome(inner)
+            | HirExprKind::ResultOk(Some(inner))
+            | HirExprKind::ResultErr(inner) => self.contains_owned_return_place(inner, hir_fn),
+            _ => false,
+        }
+    }
+
     pub(super) fn lower_return_expr_move(&mut self, expr: &HirExpr, hir_fn: &HirFn) -> Operand {
-        if self.is_owned_return_string_place(expr, hir_fn) {
+        if self.is_owned_return_place(expr, hir_fn) {
             return self.lower_expr_move_explicit(expr, hir_fn);
         }
         match &expr.kind {
-            HirExprKind::OptionSome(inner) if self.is_owned_return_string_place(inner, hir_fn) => {
-                let val = self.lower_expr_move_explicit(inner, hir_fn);
+            HirExprKind::OptionSome(inner) if self.contains_owned_return_place(inner, hir_fn) => {
+                let val = self.lower_return_expr_move(inner, hir_fn);
                 let ty = self.lower_ty(&expr.ty);
                 let tmp = self.alloc_temp(ty.clone());
                 let dest = Place::local(tmp, ty);
@@ -113,13 +125,21 @@ impl FnBuilder<'_, '_> {
                 return self.operand_for_move(dest);
             }
             HirExprKind::ResultOk(Some(inner))
-                if self.is_owned_return_string_place(inner, hir_fn) =>
+                if self.contains_owned_return_place(inner, hir_fn) =>
             {
-                let val = self.lower_expr_move_explicit(inner, hir_fn);
+                let val = self.lower_return_expr_move(inner, hir_fn);
                 let ty = self.lower_ty(&expr.ty);
                 let tmp = self.alloc_temp(ty.clone());
                 let dest = Place::local(tmp, ty);
                 self.emit_assign(dest.clone(), Rvalue::ResultOk(Some(val)));
+                return self.operand_for_move(dest);
+            }
+            HirExprKind::ResultErr(inner) if self.contains_owned_return_place(inner, hir_fn) => {
+                let val = self.lower_return_expr_move(inner, hir_fn);
+                let ty = self.lower_ty(&expr.ty);
+                let tmp = self.alloc_temp(ty.clone());
+                let dest = Place::local(tmp, ty);
+                self.emit_assign(dest.clone(), Rvalue::ResultErr(val));
                 return self.operand_for_move(dest);
             }
             _ => {}
@@ -1519,26 +1539,84 @@ impl FnBuilder<'_, '_> {
             };
             lowered.push((*idx, op));
         }
-        let omitted_lists: Vec<(usize, MirType, MirType)> = self.structs[struct_id.0]
+        let omitted_fields: Vec<(usize, MirType)> = self.structs[struct_id.0]
             .fields
             .iter()
             .enumerate()
-            .filter_map(|(fidx, f)| {
-                if fields.iter().any(|(i, _)| *i == fidx) {
-                    return None;
-                }
-                if let MirType::List { elem } = &f.ty {
-                    Some((fidx, f.ty.clone(), (**elem).clone()))
-                } else {
-                    None
-                }
-            })
+            .filter(|&(fidx, _)| !fields.iter().any(|(i, _)| *i == fidx))
+            .map(|(fidx, f)| (fidx, f.ty.clone()))
             .collect();
-        for (fidx, list_ty, elem_ty) in omitted_lists {
-            let tmp = self.alloc_temp(list_ty.clone());
-            let tmp_place = Place::local(tmp, list_ty);
-            self.emit_assign(tmp_place.clone(), Rvalue::ListZero { elem_ty });
-            lowered.push((fidx, Operand::Move(tmp_place)));
+        for (fidx, field_ty) in omitted_fields {
+            let zero_op = match &field_ty {
+                MirType::Int(k) => Some(Operand::ConstInt(0, *k)),
+                MirType::Bool => Some(Operand::ConstBool(false)),
+                MirType::String => Some(Operand::ConstString(String::new())),
+                MirType::List { elem } => {
+                    let elem_ty = (**elem).clone();
+                    let tmp = self.alloc_temp(field_ty.clone());
+                    let tmp_place = Place::local(tmp, field_ty);
+                    self.emit_assign(tmp_place.clone(), Rvalue::ListZero { elem_ty });
+                    Some(self.operand_for_move(tmp_place))
+                }
+                MirType::Option(_) => {
+                    let tmp = self.alloc_temp(field_ty.clone());
+                    let tmp_place = Place::local(tmp, field_ty);
+                    self.emit_assign(tmp_place.clone(), Rvalue::OptionNone);
+                    Some(self.operand_for_move(tmp_place))
+                }
+                MirType::Array { len, elem }
+                    if self.structs[struct_id.0].fields[fidx].elem_rule.is_some() =>
+                {
+                    let len = *len;
+                    let elem_ty = (**elem).clone();
+                    let field_hir_rule = self
+                        .hir_mod
+                        .structs
+                        .get(struct_id.0)
+                        .and_then(|s| s.fields.get(fidx))
+                        .and_then(|f| {
+                            self.resolve_collection_hir_rule(f.elem_rule.as_ref(), &f.ty)
+                        });
+                    if let (Some(erule), Some(k)) =
+                        (field_hir_rule, non_empty_array_leaf_int(&field_ty))
+                    {
+                        self.emit_elem_rule_check_single(
+                            &Operand::ConstInt(0, k),
+                            &MirType::Int(k),
+                            &erule,
+                            self.current_span,
+                            hir_fn,
+                        );
+                        if self.terminated {
+                            return;
+                        }
+                    }
+                    let tmp = self.alloc_temp(field_ty.clone());
+                    let tmp_place = Place::local(tmp, field_ty);
+                    self.emit_assign(tmp_place.clone(), Rvalue::ArrayZero { len, elem_ty });
+                    Some(self.operand_for_move(tmp_place))
+                }
+                MirType::Struct(inner_sid) => {
+                    let inner_sid = *inner_sid;
+                    let tmp = self.alloc_temp(field_ty.clone());
+                    let tmp_place = Place::local(tmp, field_ty);
+                    self.lower_struct_lit(
+                        inner_sid,
+                        &[],
+                        tmp_place.clone(),
+                        self.current_span,
+                        hir_fn,
+                    );
+                    if self.terminated {
+                        return;
+                    }
+                    Some(self.operand_for_move(tmp_place))
+                }
+                _ => None,
+            };
+            if let Some(op) = zero_op {
+                lowered.push((fidx, op));
+            }
         }
         self.emit_assign(
             dest,
@@ -1806,4 +1884,15 @@ fn adapt_const_range_rule(rule: &HirRule, from: IntKind, consts: &[HirConst]) ->
         text: rule.text.clone(),
         span: rule.span,
     })
+}
+
+fn non_empty_array_leaf_int(mut ty: &MirType) -> Option<IntKind> {
+    loop {
+        match ty {
+            MirType::Array { len: 0, .. } => return None,
+            MirType::Array { elem, .. } => ty = elem,
+            MirType::Int(k) => return Some(*k),
+            _ => return None,
+        }
+    }
 }

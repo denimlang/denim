@@ -1202,7 +1202,7 @@ impl<'a> KeyBuilder<'a> {
                 self.hash_operand(lhs);
                 self.hash_operand(rhs);
             }
-            _ => unreachable!("handled in hash_rvalue / hash_rvalue_rest"),
+            _ => unreachable!("handled in hash_rvalue"),
         }
     }
 

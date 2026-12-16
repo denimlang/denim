@@ -31,7 +31,7 @@ fn main() {
     for i in 0..4 {
         mut next := list()
         next.push(i)
-        cur = next
+        cur = own next
     }
 
     print("len={xs.len} last={xs[2]} ref={r.get()} loop_len={cur.len}")

@@ -140,10 +140,12 @@ pub(super) struct FnContext {
     /// Mutable locals holding a view stored in a container (`for mut`, `switch` on `Result`/`enum`):
     /// the slot may be rebound, but elements behind the view stay read-only.
     pub(super) readonly_view_locals: HashSet<LocalId>,
-    /// Locals initialized from a `string` place read (`r := place` without `own`).
-    pub(super) string_read_locals: HashSet<LocalId>,
+    /// Locals initialized from a place read (`r := place` without `own`).
+    pub(super) read_locals: HashSet<LocalId>,
     /// True when checking the direct value of an `own` argument that did not already write `own`.
     pub(super) needs_own_on_unwrap: bool,
+    /// True when checking the top-level expression of a `return` statement.
+    pub(super) in_return_expr: bool,
     /// Span of the current direct call argument or struct field initializer where `mut <expr>` syntax is valid.
     pub(super) mut_prefix_allowed_span: Option<Span>,
     /// Undecided locals initialized from a bare literal, `None`, or `list()`.
@@ -190,8 +192,9 @@ impl FnContext {
             allowing_make_mut_span: None,
             in_scoped_alloc: false,
             readonly_view_locals: HashSet::new(),
-            string_read_locals: HashSet::new(),
+            read_locals: HashSet::new(),
             needs_own_on_unwrap: false,
+            in_return_expr: false,
             mut_prefix_allowed_span: None,
             pending_locals: HashMap::new(),
             predecided_locals: HashMap::new(),

@@ -6,7 +6,7 @@ use std.mem
 fn refill(mut dst: [..]int) {
     mut xs := [..]int{}
     xs.push(99)
-    dst = xs
+    dst = own xs
 }
 
 fn main() {

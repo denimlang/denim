@@ -184,10 +184,31 @@ pub fn transfer_stmt(
             set_cur_line(state, *line);
             invalidate_opaque_call(state, dest.as_ref(), None, args, arg_modes, env);
         }
-        MirStmt::ListPush { place, line, .. }
-        | MirStmt::ListInsert { place, line, .. }
-        | MirStmt::ListClear { place, line, .. }
-        | MirStmt::ListTruncate { place, line, .. } => {
+        MirStmt::ListPush { place, line, .. } | MirStmt::ListInsert { place, line, .. } => {
+            set_cur_line(state, *line);
+            if let Some(pk) = PlaceKey::from_place(place) {
+                invalidate_aliases_only(state, &pk, env);
+                let len_sym = Sym::Len(pk);
+                if let AbsState::Live {
+                    core,
+                    bools,
+                    variants,
+                } = state
+                {
+                    for bf in bools.values_mut() {
+                        bf.forget_matching(&|s| s == &len_sym);
+                    }
+                    for vf in variants.values_mut() {
+                        vf.forget_matching(&|s| s == &len_sym);
+                    }
+                    variants.retain(|_, vf| !vf.is_empty());
+                    core.shift_sym_in_place(&len_sym, 1, env);
+                }
+            } else {
+                invalidate_write(state, place, env);
+            }
+        }
+        MirStmt::ListClear { place, line, .. } | MirStmt::ListTruncate { place, line, .. } => {
             set_cur_line(state, *line);
             invalidate_write(state, place, env);
         }

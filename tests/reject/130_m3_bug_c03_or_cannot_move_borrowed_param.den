@@ -6,6 +6,6 @@ fn steal(opt: Option[[..]int]) -> [..]int {
 fn main() {
     mut xs := [..]int{}
     xs.push(7)
-    opt := Some(xs)
+    opt := Some(own xs)
     _ := steal(opt)
 }

@@ -143,6 +143,10 @@ pub fn set_mode(path: string, mode: u32 <= 0o7777) -> Result[void, Error] {
     return __rt_fs_set_mode(path, mode)
 }
 
+pub fn set_len(path: string, len: i64 >= 0) -> Result[void, Error] {
+    return __rt_fs_set_len(path, len)
+}
+
 pub fn real_path(path: string) -> Result[string, Error] {
     return __rt_fs_real_path(path)
 }

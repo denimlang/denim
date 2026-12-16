@@ -413,6 +413,7 @@ fn intrinsic_caps(kind: StdIntrinsic) -> InferredCaps {
         | StdIntrinsic::FsRename
         | StdIntrinsic::FsLink
         | StdIntrinsic::FsSetMode
+        | StdIntrinsic::FsSetLen
         | StdIntrinsic::FsMakeTempDir => {
             c.fs_write = true;
         }

@@ -1947,4 +1947,69 @@ mod tests {
         assert_eq!(out.len(), 1);
         assert_eq!(out[0].text, "i + 1 >= 0");
     }
+
+    #[test]
+    fn lower_and_upper_bounds_merge_into_single_range() {
+        let excl = finalize_known_facts(vec![
+            RawKnownFact {
+                fact: KnownFact {
+                    text: "nl >= 0".to_string(),
+                    line: Some(7),
+                },
+                bound: FactBound::Lower {
+                    name: "nl".to_string(),
+                    lo: 0,
+                },
+            },
+            RawKnownFact {
+                fact: KnownFact {
+                    text: "nl < self.buf.len".to_string(),
+                    line: Some(7),
+                },
+                bound: FactBound::Upper {
+                    name: "nl".to_string(),
+                    hi: "self.buf.len".to_string(),
+                    inclusive: false,
+                },
+            },
+        ]);
+        assert_eq!(
+            excl,
+            vec![KnownFact {
+                text: "nl in 0..self.buf.len".to_string(),
+                line: Some(7),
+            }]
+        );
+
+        let incl = finalize_known_facts(vec![
+            RawKnownFact {
+                fact: KnownFact {
+                    text: "nl <= self.buf.len".to_string(),
+                    line: Some(15),
+                },
+                bound: FactBound::Upper {
+                    name: "nl".to_string(),
+                    hi: "self.buf.len".to_string(),
+                    inclusive: true,
+                },
+            },
+            RawKnownFact {
+                fact: KnownFact {
+                    text: "nl >= 0".to_string(),
+                    line: Some(12),
+                },
+                bound: FactBound::Lower {
+                    name: "nl".to_string(),
+                    lo: 0,
+                },
+            },
+        ]);
+        assert_eq!(
+            incl,
+            vec![KnownFact {
+                text: "nl in 0..=self.buf.len".to_string(),
+                line: Some(15),
+            }]
+        );
+    }
 }

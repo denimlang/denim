@@ -462,7 +462,7 @@ fn main() {
     bag.push(2)
     bag.push(3)
     mut items := [..]OwnedItem{}
-    items.push(OwnedItem.Bag(bag))
+    items.push(OwnedItem.Bag(own bag))
     items.push(OwnedItem.Empty)
     mut items_copy := items.clone()
     pop1 := try_owned_item(own items.pop()) or -1

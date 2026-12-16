@@ -106,6 +106,7 @@ impl Emitter<'_> {
             | StdIntrinsic::FsLink
             | StdIntrinsic::FsReadLink
             | StdIntrinsic::FsSetMode
+            | StdIntrinsic::FsSetLen
             | StdIntrinsic::FsRealPath
             | StdIntrinsic::FsTempDir
             | StdIntrinsic::FsMakeTempDir
@@ -402,6 +403,7 @@ impl Emitter<'_> {
             | StdIntrinsic::FsLink
             | StdIntrinsic::FsReadLink
             | StdIntrinsic::FsSetMode
+            | StdIntrinsic::FsSetLen
             | StdIntrinsic::FsRealPath
             | StdIntrinsic::FsTempDir
             | StdIntrinsic::FsMakeTempDir => self.emit_fs_mut_intrinsic_callee(kind, ret_ty),
@@ -476,6 +478,10 @@ impl Emitter<'_> {
             StdIntrinsic::FsSetMode => {
                 self.std_helpers.insert(StdRuntimeHelper::FsSetMode);
                 self.ensure_fs_set_mode_wrapper(ret_ty)
+            }
+            StdIntrinsic::FsSetLen => {
+                self.std_helpers.insert(StdRuntimeHelper::FsSetLen);
+                self.ensure_fs_set_len_wrapper(ret_ty)
             }
             StdIntrinsic::FsRealPath => {
                 self.needs_alloc_fn = true;
@@ -2155,6 +2161,58 @@ impl Emitter<'_> {
             params: vec![
                 ("path".to_string(), str_ty.clone()),
                 ("mode".to_string(), CType::Int(IntKind::U32)),
+            ],
+            ret: res_ty.clone(),
+            locals: vec![
+                ("err_path".to_string(), str_ty),
+                ("rc".to_string(), CType::CInt),
+                ("res".to_string(), res_ty),
+            ],
+            unused_params: Vec::new(),
+            body,
+        });
+        fn_name
+    }
+
+    fn ensure_fs_set_len_wrapper(&mut self, ret_ty: &MirType) -> String {
+        let fn_name = format!("denim_rt_wrap_fs_set_len_{}", self.type_mangle(ret_ty));
+        if !self.declared_rt_helpers.insert(fn_name.clone()) {
+            return fn_name;
+        }
+        let res_ty = self.lower_type(ret_ty);
+        let str_ty = self.lower_type(&MirType::String);
+        let res_id = CExpr::Ident("res".to_string());
+        let rc_id = CExpr::Ident("rc".to_string());
+        let path_id = CExpr::Ident("path".to_string());
+        let body = vec![
+            CStmt::Assign {
+                lhs: rc_id.clone(),
+                rhs: CExpr::Call {
+                    callee: "denim_rt_fs_set_len_raw".to_string(),
+                    args: vec![path_id.clone(), CExpr::Ident("len".to_string())],
+                },
+            },
+            CStmt::If {
+                cond: CExpr::Cmp {
+                    op: CCmpOp::Eq,
+                    lhs: Box::new(rc_id.clone()),
+                    rhs: Box::new(CExpr::IntLit(0, IntKind::I32)),
+                },
+                then_body: vec![CStmt::Assign {
+                    lhs: field_access(res_id.clone(), "tag"),
+                    rhs: CExpr::IntLit(0, IntKind::U8),
+                }],
+                else_body: build_fs_err_stmts(&res_id, &rc_id, &path_id),
+            },
+            CStmt::Return(Some(res_id)),
+        ];
+        self.push_rt_helper(CFn {
+            is_static: true,
+            is_inline: true,
+            name: fn_name.clone(),
+            params: vec![
+                ("path".to_string(), str_ty.clone()),
+                ("len".to_string(), CType::Int(IntKind::I64)),
             ],
             ret: res_ty.clone(),
             locals: vec![

@@ -99,6 +99,7 @@ impl<'a> Checker<'a> {
                     pats,
                     switchable,
                     scrutinee_is_mut,
+                    Self::is_place_expr_kind(&scrutinee),
                     mut_reaches_view,
                     &scrut_ty,
                     scrut_rule.as_ref(),
@@ -563,11 +564,13 @@ impl<'a> Checker<'a> {
     }
 
     #[allow(clippy::too_many_arguments)]
+    #[allow(clippy::too_many_arguments)]
     fn check_switch_pattern_list(
         &mut self,
         pats: &[Pattern],
         switchable: bool,
         scrutinee_is_mut: bool,
+        scrutinee_is_place: bool,
         mut_reaches_view: bool,
         scrut_ty: &Type,
         scrut_rule: Option<&HirRule>,
@@ -598,6 +601,10 @@ impl<'a> Checker<'a> {
                             {
                                 ctx.readonly_view_locals.insert(LocalId(lid));
                             }
+                        }
+                    } else if !scrutinee_is_place {
+                        for lid in locals_before..ctx.locals.len() {
+                            ctx.local_origins[lid] = LocalOrigin::LocalDecl;
                         }
                     }
                     if pats.len() > 1 {

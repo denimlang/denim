@@ -329,7 +329,7 @@ fn make[T]() -> Box[T] {
         "double_move_t_at_def",
         r#"
 fn pair[T](own x: T) -> [2]T {
-    return [x, x]
+    return [own x, own x]
 }
 "#,
         "moved",
@@ -2227,8 +2227,8 @@ fn generic_struct_rule_check_template_proves_once_and_traps_on_violation() {
     let dir = temp_dir("generic_struct_rule_check_template");
 
     // 1. Cross-field rule (`pos in 0..=items.len`) flushed via __check_rule reports once at
-    //    `Cursor.push` (never duplicated for `Cursor[int]` and `Cursor[string]`), while
-    //    `Cursor.step` proves cleanly for both.
+    //    `Cursor.pop_drop` (never duplicated for `Cursor[int]` and `Cursor[string]`), while
+    //    `Cursor.push` and `Cursor.step` prove cleanly for both.
     let cursor_path = dir.join("cursor_rule.den");
     fs::write(
         &cursor_path,
@@ -2244,6 +2244,9 @@ impl Cursor[T] {
     fn push(mut self, own x: T) {
         self.items.push(own x)
     }
+    fn pop_drop(mut self) {
+        _ := self.items.pop()
+    }
     fn step(mut self) -> Option[int] {
         if self.pos < self.items.len {
             self.pos = self.pos + 1
@@ -2258,6 +2261,8 @@ fn main() {
     mut c2 := Cursor[string].new()
     c1.push(1)
     c2.push("hi".clone())
+    c1.pop_drop()
+    c2.pop_drop()
     print("{c1.step() or 0}:{c2.step() or 0}")
 }
 "#,
@@ -2280,10 +2285,10 @@ fn main() {
         "expected cross-field rule failure reported once at generic template, got:\n{cursor_out}"
     );
     assert!(
-        cursor_out.contains("in Cursor.push")
+        cursor_out.contains("in Cursor.pop_drop")
             && !cursor_out.contains("in Cursor[int]")
             && !cursor_out.contains("in Cursor[string]"),
-        "expected template-only report for Cursor.push, got:\n{cursor_out}"
+        "expected template-only report for Cursor.pop_drop, got:\n{cursor_out}"
     );
 
     // 2. Non-inferrable generic struct invariant (`a == 0 || b == 0`) reports once on the
@@ -2447,4 +2452,49 @@ fn main() {
             && !free_out.contains("in bad_ring[u16]"),
         "expected single template report for bad_ring, got:\n{free_out}"
     );
+}
+
+#[test]
+fn generic_method_calls_sibling_method() {
+    let dir = temp_dir("generic_sibling_method");
+    let (_, stdout) = run_san(
+        &dir,
+        "bag",
+        r#"struct Bag[T: Key] {
+    items: [..]T
+}
+
+impl Bag[T] {
+    fn find(self, k: T) -> Option[int] {
+        for i in 0..self.items.len {
+            if self.items[i] == k {
+                return i
+            }
+        }
+        return None
+    }
+
+    fn has(self, k: T) -> bool {
+        return self.find(k) != None
+    }
+
+    fn add_if_missing(mut self, own k: T) -> bool {
+        if self.has(k) {
+            return false
+        }
+        self.items.push(own k)
+        return true
+    }
+}
+
+fn main() {
+    mut b := Bag[string]{items: list("a-{1}", "b-{2}")}
+    a1 := b.add_if_missing("a-{1}")
+    a2 := b.add_if_missing("c-{3}")
+    has_b := b.has("b-2")
+    print("{has_b}:{a1}:{a2}:{b.items.len}")
+}
+"#,
+    );
+    assert_eq!(stdout.trim(), "true:false:true:3");
 }

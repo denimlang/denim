@@ -2,7 +2,10 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use denim_mir::{MirConstInit, MirFn, MirLocalId, MirType, Operand, PlaceBase, Terminator};
+use denim_mir::{
+    AssertOrigin, BinaryOp, CheckFact, MirConstInit, MirFn, MirLocalId, MirStmt, MirType, Operand,
+    PlaceBase, Rvalue, Terminator,
+};
 
 use crate::analyze::transfer_stmt;
 use crate::check::eval_operand;
@@ -14,7 +17,8 @@ use crate::domain::{
 use super::effects::{compute_mut_writes, find_mutated_value_params};
 use super::{
     BoolSummary, FnSummary, InferredNeed, MAX_SUMMARY_DIFFS, ParamWriteEffect, ReachableSummary,
-    SumSym, SummaryFacts, VariantSummary, collect_type_leaves, sum_sym_type_bounds,
+    SumSym, SummaryFacts, VariantSummary, collect_type_leaves, sum_sym_mir_type,
+    sum_sym_type_bounds,
 };
 
 struct ReturnExtractCtx<'a> {
@@ -68,7 +72,25 @@ pub fn extract_fn_summary(
         if state.is_bottom() {
             continue;
         }
-        for stmt in &bb.stmts {
+        let mut promised_list_diffs: BTreeMap<(SumSym, SumSym), i128> = BTreeMap::new();
+        for (stmt_idx, stmt) in bb.stmts.iter().enumerate() {
+            if func.vis_pub
+                && let AbsState::Live { core, .. } = &state
+                && let MirStmt::Check { fact, .. } = stmt
+                && let CheckFact::Assert {
+                    cond,
+                    origin: AssertOrigin::CalleePromise { .. },
+                    ..
+                } = fact.as_ref()
+            {
+                record_promised_list_diffs(
+                    &ctx,
+                    &bb.stmts[..stmt_idx],
+                    cond,
+                    core,
+                    &mut promised_list_diffs,
+                );
+            }
             transfer_stmt(&mut state, stmt, env, summaries);
             if state.is_bottom() {
                 break;
@@ -83,8 +105,14 @@ pub fn extract_fn_summary(
             continue;
         };
 
-        let path_sum =
-            extract_return_path_summary(&ctx, opt_ret.as_ref(), &core, &bools, &variants);
+        let path_sum = extract_return_path_summary(
+            &ctx,
+            opt_ret.as_ref(),
+            &core,
+            &bools,
+            &variants,
+            &promised_list_diffs,
+        );
         combined = Some(match combined {
             None => path_sum,
             Some(prev) => prev.join(&path_sum, func, env.module),
@@ -100,6 +128,7 @@ fn extract_return_path_summary(
     core: &CoreState,
     bools: &BTreeMap<MirLocalId, BoolFacts>,
     variants: &BTreeMap<PlaceKey, VariantFacts>,
+    promised_list_diffs: &BTreeMap<(SumSym, SumSym), i128>,
 ) -> FnSummary {
     let base_map = build_param_sym_map(ctx);
     let mut out = ReturnPathOut {
@@ -116,6 +145,9 @@ fn extract_return_path_summary(
     let mut post_facts = extract_facts_from_core(core, &out.post_map, ctx.func, ctx.env);
     if let Some((ret_sum, iv)) = out.const_ret_iv {
         materialize_const_ret_facts(ctx, core, &base_map, ret_sum, iv, &mut post_facts);
+    }
+    if ctx.func.vis_pub {
+        restrict_pub_list_post_facts(ctx, &mut post_facts, promised_list_diffs);
     }
 
     FnSummary::Reachable(Box::new(ReachableSummary {
@@ -151,7 +183,7 @@ fn map_return_operand(
                 out.const_ret_iv = Some((ret_sum, v.iv));
             }
         }
-        MirType::View { .. } | MirType::String => {
+        MirType::View { .. } | MirType::List { .. } | MirType::String => {
             let ret_sum = SumSym::Ret {
                 fields: Vec::new(),
                 leaf: SymLeaf::Len,
@@ -670,4 +702,178 @@ fn extract_bool_summary(
             }
         }
     }
+}
+
+fn sym_offset_from(core: &CoreState, sym: &Sym, target: &Sym, env: &FnEnv<'_>) -> Option<i128> {
+    if sym == target {
+        return Some(0);
+    }
+    let hi = core.diff_bound(sym, target, env)?;
+    let lo = core.diff_bound(target, sym, env)?;
+    (hi.checked_add(lo) == Some(0)).then_some(hi)
+}
+
+fn record_tighter_promised(
+    out: &mut BTreeMap<(SumSym, SumSym), i128>,
+    lhs: SumSym,
+    rhs: SumSym,
+    bound: i128,
+) {
+    out.entry((lhs, rhs))
+        .and_modify(|cur| *cur = (*cur).min(bound))
+        .or_insert(bound);
+}
+
+fn record_promised_list_diffs(
+    ctx: &ReturnExtractCtx<'_>,
+    prior_stmts: &[MirStmt],
+    cond: &Operand,
+    core: &CoreState,
+    out: &mut BTreeMap<(SumSym, SumSym), i128>,
+) {
+    let (Operand::Copy(p) | Operand::Move(p)) = cond else {
+        return;
+    };
+    if !p.projections.is_empty() {
+        return;
+    }
+    let PlaceBase::Local(cond_lid) = p.base else {
+        return;
+    };
+    let Some((op, lhs, rhs)) = prior_stmts.iter().rev().find_map(|s| {
+        if let MirStmt::Assign { place, rvalue, .. } = s
+            && place.projections.is_empty()
+            && place.base == PlaceBase::Local(cond_lid)
+            && let Rvalue::Binary { op, lhs, rhs, .. } = rvalue.as_ref()
+        {
+            Some((*op, lhs, rhs))
+        } else {
+            None
+        }
+    }) else {
+        return;
+    };
+    let Some(lhs_sym) = eval_operand(core, lhs, ctx.env).sym else {
+        return;
+    };
+    let Some(rhs_sym) = eval_operand(core, rhs, ctx.env).sym else {
+        return;
+    };
+
+    for (pidx, &pid) in ctx.func.params.iter().enumerate() {
+        if !ctx.param_is_mut[pidx] || ctx.mut_writes[pidx] == ParamWriteEffect::Unchanged {
+            continue;
+        }
+        let MirType::Ptr(pointee_ty) = &ctx.func.locals[pid.0].ty else {
+            continue;
+        };
+        let mut leaves = Vec::new();
+        let mut prefix = Vec::new();
+        collect_type_leaves(pointee_ty, ctx.env.module, &mut prefix, 0, &mut leaves);
+        for (fields, leaf) in leaves {
+            if leaf != SymLeaf::Len {
+                continue;
+            }
+            let pre_sum = SumSym::ParamPre {
+                param_idx: pidx,
+                fields: fields.clone(),
+                leaf,
+            };
+            let post_sum = SumSym::ParamPost {
+                param_idx: pidx,
+                fields: fields.clone(),
+                leaf,
+            };
+            if !matches!(
+                sum_sym_mir_type(&post_sum, ctx.func, ctx.env.module),
+                Some(MirType::List { .. })
+            ) {
+                continue;
+            }
+            let entry_sym = Sym::EntryParam {
+                param_idx: pidx,
+                fields: fields.clone(),
+                leaf,
+            };
+            let post_sym = Sym::Len(PlaceKey {
+                base: PlaceBaseKey::Deref(pid.0),
+                fields,
+            });
+            let record_le =
+                |a_sym: &Sym,
+                 b_sym: &Sym,
+                 bias: i128,
+                 out: &mut BTreeMap<(SumSym, SumSym), i128>| {
+                    if let (Some(ca), Some(cb)) = (
+                        sym_offset_from(core, a_sym, &entry_sym, ctx.env),
+                        sym_offset_from(core, b_sym, &post_sym, ctx.env),
+                    ) && let Some(bound) = cb.checked_add(bias).and_then(|v| v.checked_sub(ca))
+                    {
+                        record_tighter_promised(out, pre_sum.clone(), post_sum.clone(), bound);
+                    }
+                    if let (Some(ca), Some(cb)) = (
+                        sym_offset_from(core, a_sym, &post_sym, ctx.env),
+                        sym_offset_from(core, b_sym, &entry_sym, ctx.env),
+                    ) && let Some(bound) = cb.checked_add(bias).and_then(|v| v.checked_sub(ca))
+                    {
+                        record_tighter_promised(out, post_sum.clone(), pre_sum.clone(), bound);
+                    }
+                };
+            match op {
+                BinaryOp::GtEq => record_le(&rhs_sym, &lhs_sym, 0, out),
+                BinaryOp::Gt => record_le(&rhs_sym, &lhs_sym, -1, out),
+                BinaryOp::LtEq => record_le(&lhs_sym, &rhs_sym, 0, out),
+                BinaryOp::Lt => record_le(&lhs_sym, &rhs_sym, -1, out),
+                BinaryOp::Eq => {
+                    record_le(&lhs_sym, &rhs_sym, 0, out);
+                    record_le(&rhs_sym, &lhs_sym, 0, out);
+                }
+                _ => {}
+            }
+        }
+    }
+}
+
+fn is_list_param_post(sym: &SumSym, func: &MirFn, module: &denim_mir::MirModule) -> bool {
+    matches!(
+        sym,
+        SumSym::ParamPost {
+            leaf: SymLeaf::Len,
+            ..
+        }
+    ) && matches!(
+        sum_sym_mir_type(sym, func, module),
+        Some(MirType::List { .. })
+    )
+}
+
+fn restrict_pub_list_post_facts(
+    ctx: &ReturnExtractCtx<'_>,
+    post_facts: &mut SummaryFacts,
+    promised_list_diffs: &BTreeMap<(SumSym, SumSym), i128>,
+) {
+    let func = ctx.func;
+    let module = ctx.env.module;
+    post_facts
+        .intervals
+        .retain(|s, _| !is_list_param_post(s, func, module));
+    post_facts
+        .diseqs_const
+        .retain(|(s, _)| !is_list_param_post(s, func, module));
+    post_facts.lin_bounds.retain(|terms, _| {
+        !terms
+            .iter()
+            .any(|(s, _)| is_list_param_post(s, func, module))
+    });
+    let mut kept_diffs = BTreeMap::new();
+    for ((u, v), bound) in std::mem::take(&mut post_facts.diffs) {
+        if is_list_param_post(&u, func, module) || is_list_param_post(&v, func, module) {
+            if let Some(&p_bound) = promised_list_diffs.get(&(u.clone(), v.clone())) {
+                kept_diffs.insert((u, v), bound.max(p_bound));
+            }
+        } else {
+            kept_diffs.insert((u, v), bound);
+        }
+    }
+    post_facts.diffs = kept_diffs;
 }

@@ -10,7 +10,7 @@ fn main() {
     with Alloc = arena {
         mut xs := [..]int{}
         xs.push(1)
-        outer = xs
+        outer = own xs
     }
     _ := outer
 }

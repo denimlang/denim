@@ -188,7 +188,7 @@ fn bad_return(k: int) -> fn(int) -> int {
 
 fn bad_store(k: int) -> Boxed {
     f := (x: int) => x + k
-    return Boxed{cb: f}
+    return Boxed{cb: own f}
 }
 
 fn good_own(k: int) -> fn(int) -> int {
@@ -956,7 +956,7 @@ fn main() {
     let opt_closure = "\
 fn bad(k: int) -> int {
     f := (x: int) => x + k
-    mut opt := Some(f)
+    mut opt := Some(own f)
     _ := opt
     return 0
 }
@@ -1668,7 +1668,7 @@ fn r11_part2_summaries_closures_locks_and_adversarial_cases() {
         ),
         (
             "captured_closure_mut_arg_local_then_outer_assign",
-            "use std.mem\nfn main() {\n    mut saved := list(\"start\")\n    arena := mem.Arena.new(4096)\n    with Alloc = arena {\n        mut tmp := list(\"a\").clone_in(mem.heap)\n        inner := (mut xs: [..]string) => { xs.push(\"v{1}\") }\n        mut call_inner := mut () => { inner(mut tmp) }\n        call_inner()\n        saved = tmp\n    }\n    print(saved[1])\n}\n",
+            "use std.mem\nfn main() {\n    mut saved := list(\"start\")\n    arena := mem.Arena.new(4096)\n    with Alloc = arena {\n        mut tmp := list(\"a\").clone_in(mem.heap)\n        inner := (mut xs: [..]string) => { xs.push(\"v{1}\") }\n        mut call_inner := mut () => { inner(mut tmp) }\n        call_inner()\n        saved = own tmp\n    }\n    print(saved[1])\n}\n",
             "value cannot leave the arena block",
         ),
     ];
@@ -2148,7 +2148,7 @@ fn elem_rule_tampered_mir_missing_coll_check_call_rejected() {
     let src = "\
 type Small = u8 in 0..=13
 fn f(mut xs: [..]Small, own raw: [..]u8) {
-    xs = raw
+    xs = own raw
 }
 ";
     let sema = denim_sema::check(src);
@@ -2188,7 +2188,7 @@ fn check_fn_tampered_coll_only_checks_first_elem_rejected() {
     let src = "\
 type Small = u8 in 0..=13
 fn f(mut xs: [..]Small, own raw: [..]u8) {
-    xs = raw
+    xs = own raw
 }
 ";
     let sema = denim_sema::check(src);
@@ -2219,7 +2219,7 @@ fn check_fn_tampered_coll_starts_at_one_rejected() {
     let src = "\
 type Small = u8 in 0..=13
 fn f(mut xs: [..]Small, own raw: [..]u8) {
-    xs = raw
+    xs = own raw
 }
 ";
     let sema = denim_sema::check(src);
@@ -2252,7 +2252,7 @@ fn check_fn_tampered_coll_stops_one_early_rejected() {
     let src = "\
 type Small = u8 in 0..=13
 fn f(mut xs: [..]Small, own raw: [..]u8) {
-    xs = raw
+    xs = own raw
 }
 ";
     let sema = denim_sema::check(src);

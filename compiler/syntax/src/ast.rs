@@ -476,10 +476,11 @@ pub enum ForKind {
     Infinite,
     /// `for cond { ... }`
     While(Expr),
-    /// `for [mut] binding in iter { ... }`
+    /// `for [mut] binding[, value_binding] in iter { ... }`
     ForIn {
         mutable: bool,
         binding: Ident,
+        value_binding: Option<Ident>,
         iter: Expr,
     },
     /// `for [mut] binding := expr { ... }`

@@ -8,7 +8,7 @@ fn swap_int(mut a: int, mut b: int) {
 fn swap_list(mut a: [..]int, mut b: [..]int) {
     t := a.clone()
     a = b.clone()
-    b = t
+    b = own t
 }
 
 fn do_swap_int(mut xs: [..]int, i: int, j: int) {

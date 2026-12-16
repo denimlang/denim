@@ -46,7 +46,9 @@ impl FnBuilder<'_, '_> {
                 }
                 self.switch_to(next_bb);
                 self.dirty_structs = pre_branch_dirty;
-                if let Some(tid) = src_temp {
+                if let Some(tid) = src_temp
+                    && !self.locals[tid.0].is_borrowed
+                {
                     self.emit(crate::ir::MirStmt::LiveEnd { local: tid });
                 }
                 continue;

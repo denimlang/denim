@@ -1,5 +1,6 @@
 use std.fmt
 use std.os
+use std.strings
 
 pub struct Cmd {
     pub bin: string
@@ -57,11 +58,35 @@ fn is_posix_safe(b: u8) -> bool {
     return b == 37 || b == 58 || b == 61 || b == 64 || b == 95
 }
 
-fn write_arg_posix(s: string, mut w: fmt.Writer) {
+concept QuoteSink {
+    fn try_write_byte(mut self, b: u8) -> Result[void, AllocError]
+}
+
+struct FmtSink {
+    w: fmt.Writer
+}
+
+impl FmtSink {
+    fn try_write_byte(mut self, b: u8) -> Result[void, AllocError] {
+        self.w.write_byte(b)
+        return
+    }
+}
+
+fn emit_str[S: QuoteSink](mut sink: S, s: string) -> Result[void, AllocError] {
+    b := []u8(s)
+    mut i := 0
+    for i < b.len {
+        sink.try_write_byte(b[i])?
+        i += 1
+    }
+    return
+}
+
+fn emit_arg_posix[S: QuoteSink](s: string, mut sink: S) -> Result[void, AllocError] {
     b := []u8(s)
     if b.len == 0 {
-        w.write("''")
-        return
+        return emit_str(mut sink, "''")
     }
     mut safe := true
     mut i := 0
@@ -73,20 +98,19 @@ fn write_arg_posix(s: string, mut w: fmt.Writer) {
         i += 1
     }
     if safe {
-        w.write(s)
-        return
+        return emit_str(mut sink, s)
     }
-    w.write_byte(39)
+    sink.try_write_byte(39)?
     mut j := 0
     for j < b.len {
         if b[j] == 39 {
-            w.write("'\\''")
+            emit_str(mut sink, "'\\''")?
         } else {
-            w.write_byte(b[j])
+            sink.try_write_byte(b[j])?
         }
         j += 1
     }
-    w.write_byte(39)
+    return sink.try_write_byte(39)
 }
 
 fn needs_windows_quotes(b: []u8) -> bool {
@@ -104,21 +128,21 @@ fn needs_windows_quotes(b: []u8) -> bool {
     return false
 }
 
-fn write_backslashes(mut w: fmt.Writer, n: int >= 0) {
+fn emit_backslashes[S: QuoteSink](mut sink: S, n: int >= 0) -> Result[void, AllocError] {
     mut i := 0
     for i < n {
-        w.write_byte(92)
+        sink.try_write_byte(92)?
         i += 1
     }
+    return
 }
 
-fn write_arg_windows(s: string, mut w: fmt.Writer) {
+fn emit_arg_windows[S: QuoteSink](s: string, mut sink: S) -> Result[void, AllocError] {
     b := []u8(s)
     if !needs_windows_quotes(b) {
-        w.write(s)
-        return
+        return emit_str(mut sink, s)
     }
-    w.write_byte(34)
+    sink.try_write_byte(34)?
     mut i := 0
     for i < b.len {
         bs_start := i
@@ -127,40 +151,41 @@ fn write_arg_windows(s: string, mut w: fmt.Writer) {
         }
         bs := i - bs_start
         if i >= b.len {
-            write_backslashes(mut w, bs)
-            write_backslashes(mut w, bs)
+            emit_backslashes(mut sink, bs)?
+            emit_backslashes(mut sink, bs)?
         } else if b[i] == 34 {
-            write_backslashes(mut w, bs)
-            write_backslashes(mut w, bs)
-            w.write_byte(92)
-            w.write_byte(34)
+            emit_backslashes(mut sink, bs)?
+            emit_backslashes(mut sink, bs)?
+            sink.try_write_byte(92)?
+            sink.try_write_byte(34)?
             i += 1
         } else {
-            write_backslashes(mut w, bs)
-            w.write_byte(b[i])
+            emit_backslashes(mut sink, bs)?
+            sink.try_write_byte(b[i])?
             i += 1
         }
     }
-    w.write_byte(34)
+    return sink.try_write_byte(34)
 }
 
-fn write_arg_for(system: os.Kind, s: string, mut w: fmt.Writer) {
+fn emit_arg_for[S: QuoteSink](system: os.Kind, s: string, mut sink: S) -> Result[void, AllocError] {
     switch system {
         case .Windows:
-            write_arg_windows(s, mut w)
+            return emit_arg_windows(s, mut sink)
         case .MacOs, .Linux:
-            write_arg_posix(s, mut w)
+            return emit_arg_posix(s, mut sink)
     }
 }
 
-fn write_cmd_for(system: os.Kind, bin: string, args: []string, mut w: fmt.Writer) {
-    write_arg_for(system, bin, mut w)
+fn emit_cmd_for[S: QuoteSink](system: os.Kind, bin: string, args: []string, mut sink: S) -> Result[void, AllocError] {
+    emit_arg_for(system, bin, mut sink)?
     mut i := 0
     for i < args.len {
-        w.write_byte(32)
-        write_arg_for(system, args[i], mut w)
+        sink.try_write_byte(32)?
+        emit_arg_for(system, args[i], mut sink)?
         i += 1
     }
+    return
 }
 
 struct QuotedCmd {
@@ -171,14 +196,22 @@ struct QuotedCmd {
 
 impl QuotedCmd {
     fn format(self, mut w: fmt.Writer) {
-        write_cmd_for(self.system, self.bin, self.args, mut w)
+        mut sink := FmtSink{w: w}
+        emit_cmd_for(self.system, self.bin, self.args, mut sink) or { return }
     }
 }
 
 impl Cmd {
     pub fn format(self, mut w: fmt.Writer) {
-        write_cmd_for(target.os, self.bin, self.args[..], mut w)
+        mut sink := FmtSink{w: w}
+        emit_cmd_for(target.os, self.bin, self.args[..], mut sink) or { return }
     }
+}
+
+pub fn try_quote_for(system: os.Kind, cmd: Cmd) -> Result[string, AllocError] {
+    mut out := strings.Builder{}
+    emit_cmd_for(system, cmd.bin, cmd.args[..], mut out)?
+    return out.finish()
 }
 
 pub fn quote_for(system: os.Kind, cmd: Cmd) -> string {

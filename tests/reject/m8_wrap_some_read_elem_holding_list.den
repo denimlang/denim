@@ -1,0 +1,14 @@
+// error-line: 10
+// error-contains: borrowed
+struct Row {
+    vals: [..]int
+}
+
+fn main() {
+    rows := list(Row{vals: list(1, 2)})
+    e := rows[0]
+    opt := Some(e)
+    if v := opt {
+        print("{v.vals.len}")
+    }
+}

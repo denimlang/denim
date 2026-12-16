@@ -14,7 +14,7 @@ struct KV[T] {
 
 impl KV[T] {
     fn make(own v: T) -> KV[T] {
-        return KV[T]{val: v}
+        return KV[T]{val: own v}
     }
 }
 

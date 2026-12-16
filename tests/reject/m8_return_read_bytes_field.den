@@ -1,0 +1,16 @@
+// error-line: 10
+// error-contains: cannot move
+struct Packet {
+    buf: [..]u8
+}
+
+fn bad() -> [..]u8 {
+    p := Packet{buf: list(1, 2, 3)}
+    b := p.buf
+    return b
+}
+
+fn main() {
+    out := bad()
+    print("{out.len}")
+}

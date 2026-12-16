@@ -4,7 +4,7 @@ fn drop_list(own v: [..]int) { _ := v.len }
 fn main() {
     mut xs := [..]int{}
     xs.push(42)
-    opt := Some(xs)
+    opt := Some(own xs)
     switch opt {
         case Some(v):
             drop_list(own v)

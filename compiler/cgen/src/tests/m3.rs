@@ -238,7 +238,7 @@ fn main() {
     mut xs := [..]int{}
     xs.push(10)
     xs.push(32)
-    b := Bag{ items: [Some(xs), None] }
+    b := Bag{ items: [Some(own xs), None] }
     got := consume(own b)
     print(\"{got}\")
 }

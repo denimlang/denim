@@ -725,6 +725,7 @@ fn std_intrinsic_alloc_label(kind: StdIntrinsic) -> Option<&'static str> {
         StdIntrinsic::FsLink => Some("`fs.link` allocation"),
         StdIntrinsic::FsReadLink => Some("`fs.read_link` allocation"),
         StdIntrinsic::FsSetMode => Some("`fs.set_mode` allocation"),
+        StdIntrinsic::FsSetLen => Some("`fs.set_len` allocation"),
         StdIntrinsic::FsRealPath => Some("`fs.real_path` allocation"),
         StdIntrinsic::FsTempDir => Some("`fs.temp_dir` allocation"),
         StdIntrinsic::FsMakeTempDir => Some("`fs.make_temp_dir` allocation"),

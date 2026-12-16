@@ -98,6 +98,53 @@ impl FnBuilder<'_, '_> {
         }
         self.hir_local_map.insert(local, (mir_id, false));
         let dest = Place::local(mir_id, ty.clone());
+        let is_place = matches!(
+            value.kind,
+            HirExprKind::Local(_)
+                | HirExprKind::SelfRef
+                | HirExprKind::Global(_)
+                | HirExprKind::RefDeref(_)
+                | HirExprKind::Deref(_)
+                | HirExprKind::Index { .. }
+                | HirExprKind::Field {
+                    field: denim_sema::hir::HirField::StructField(_),
+                    ..
+                }
+        );
+        let is_owning_read = !info.mutable
+            && is_place
+            && !ty.is_copy(self.structs, self.enums)
+            && !self.is_view_or_opt_view(&ty)
+            && ty != MirType::String;
+        if is_owning_read {
+            self.locals[mir_id.0].is_borrowed = true;
+            let src = self.lower_place(value, hir_fn);
+            if !self.terminated {
+                self.emit_dirty_struct_checks_for_place(&src, value.span, hir_fn);
+                self.emit_assign(dest.clone(), Rvalue::Use(Operand::Copy(src.clone())));
+                let loan_id = self.fresh_loan_id();
+                self.emit(MirStmt::LoanStart {
+                    loan_id,
+                    holder: mir_id,
+                    target: src.clone(),
+                    mutable: false,
+                    kind: LoanKind::View,
+                    span: value.span,
+                    line: self.current_line,
+                });
+                self.push_loan_end(loan_id);
+                if let HirExprKind::Index { object, .. } = &value.kind
+                    && !self.place_touches_dirty(&src)
+                    && let Some(erule) = self.expr_elem_rule(object, hir_fn)
+                {
+                    let dty = dest.ty.clone();
+                    self.emit_elem_rule_assume(Operand::Copy(dest.clone()), &dty, &erule, hir_fn);
+                }
+                self.note_imm_index_read_and_instantiate(&src, &dest, value.span);
+            }
+            self.check_hover_probe(info.span);
+            return;
+        }
         self.lower_into_collection_dest(value, dest, dst_hir_rule.as_ref(), value.span, hir_fn);
         self.check_hover_probe(info.span);
         if self.is_view_or_opt_view(&ty) {
@@ -117,7 +164,7 @@ impl FnBuilder<'_, '_> {
                 self.push_loan_end(loan_id);
             }
         }
-        if ty.needs_drop(self.structs, self.enums) {
+        if !self.locals[mir_id.0].is_borrowed && ty.needs_drop(self.structs, self.enums) {
             self.push_live_end(mir_id);
         }
     }
@@ -342,7 +389,9 @@ impl FnBuilder<'_, '_> {
 
                 self.switch_to(next_bb);
                 self.dirty_structs = pre_branch_dirty.clone();
-                if let Some(tid) = src_temp {
+                if let Some(tid) = src_temp
+                    && !self.locals[tid.0].is_borrowed
+                {
                     self.emit(MirStmt::LiveEnd { local: tid });
                 }
                 if is_last && else_block.is_none() {
@@ -495,8 +544,20 @@ impl FnBuilder<'_, '_> {
             self.hir_local_map.insert(binding, (id, false));
             id
         };
-        let move_out = !ty.is_copy(self.structs, self.enums)
+        let src_is_borrowed = matches!(
+            src_place.base,
+            crate::ir::PlaceBase::Local(id) if self.locals[id.0].is_borrowed
+        );
+        let is_borrowed_read = (src_temp.is_none() || src_is_borrowed)
+            && !info.mutable
+            && !ty.is_copy(self.structs, self.enums)
+            && !self.is_view_or_opt_view(&ty);
+        let move_out = !is_borrowed_read
+            && !ty.is_copy(self.structs, self.enums)
             && !matches!(ty, MirType::ViewPtr { mutable: true, .. });
+        if is_borrowed_read {
+            self.locals[mir_id.0].is_borrowed = true;
+        }
         let dest_place = Place::local(mir_id, ty.clone());
         self.emit_assign(
             dest_place.clone(),
@@ -507,6 +568,19 @@ impl FnBuilder<'_, '_> {
                 move_out,
             },
         );
+        if is_borrowed_read {
+            let loan_id = self.fresh_loan_id();
+            self.emit(MirStmt::LoanStart {
+                loan_id,
+                holder: mir_id,
+                target: src_place.clone(),
+                mutable: false,
+                kind: LoanKind::View,
+                span: opt_expr.span,
+                line: self.current_line,
+            });
+            self.push_loan_end(loan_id);
+        }
         if let Some(ref erule) = payload_erule {
             self.emit_collection_elem_rule_loop(&dest_place, erule, opt_expr.span, hir_fn);
         }
@@ -529,10 +603,12 @@ impl FnBuilder<'_, '_> {
                 self.push_loan_end(loan_id);
             }
             self.push_live_end(mir_id);
-        } else if ty.needs_drop(self.structs, self.enums) {
+        } else if !is_borrowed_read && ty.needs_drop(self.structs, self.enums) {
             self.push_live_end(mir_id);
         }
-        if let Some(tid) = src_temp {
+        if let Some(tid) = src_temp
+            && !self.locals[tid.0].is_borrowed
+        {
             self.emit(MirStmt::LiveEnd { local: tid });
         }
     }

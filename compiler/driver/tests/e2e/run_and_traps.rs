@@ -773,7 +773,7 @@ fn r7_refuted_split_req_and_struct_double_move_diagnostics() {
          }\n\
          fn main() {\n\
              a := list(1, 2)\n\
-             p := P{a: a, b: a}\n\
+             p := P{a: own a, b: own a}\n\
              print(\"{p.a.len}\")\n\
          }\n",
     )
@@ -4954,7 +4954,7 @@ impl Ring[T] {
             return false
         }
         idx := (self.head + self.len) % 64
-        self.slots[idx] = Some(val)
+        self.slots[idx] = Some(own val)
         self.len += 1
         return true
     }
@@ -5689,4 +5689,328 @@ fn main() {
         stderr.contains("child-err\n"),
         "missing inherited stderr:\n{stderr}"
     );
+}
+
+#[test]
+fn fs_info_set_len_symlink_mtime_and_sim_disk_under_san() {
+    if !clang_available() {
+        return;
+    }
+    let dir = TempDir::new("fs_info_set_len_sim");
+    let work = dir.0.join("work");
+    fs::create_dir_all(&work).unwrap();
+    let stamp_path = work.join("stamp.txt");
+    {
+        let f = fs::File::create(&stamp_path).unwrap();
+        let target_time =
+            std::time::UNIX_EPOCH + std::time::Duration::new(1_700_000_000, 123_456_789);
+        f.set_modified(target_time).unwrap();
+    }
+    let actual_mtime = fs::metadata(&stamp_path).unwrap().modified().unwrap();
+    let expected_ns = actual_mtime
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_nanos() as i64;
+    let work_str = work.to_string_lossy().replace('\\', "/");
+    let stamp_str = stamp_path.to_string_lossy().replace('\\', "/");
+
+    let pk = dir.0.join("fs_set_len_sim.den");
+    fs::write(
+        &pk,
+        format!(
+            r##"use std.fs
+use std.sim
+
+fn run_disk() -> Result[void, fs.Error] {{
+    st := fs.stat("{stamp_str}")?
+    if st.modified_ns != {expected_ns} {{
+        panic("mtime mismatch before set_mode")
+    }}
+    fs.set_mode("{stamp_str}", 0o640)?
+    st2 := fs.stat("{stamp_str}")?
+    if st2.mode != 0o640 {{
+        panic("mode mismatch after set_mode")
+    }}
+    if st2.modified_ns != {expected_ns} {{
+        panic("mtime changed across set_mode")
+    }}
+
+    ln := "{work_str}/stamp.link"
+    fs.link("{stamp_str}", ln)?
+    if fs.read_link(ln)? != "{stamp_str}" {{
+        panic("read_link mismatch")
+    }}
+    st_ln := fs.stat(ln)?
+    switch st_ln.kind {{
+        case .Link:
+            _ := 0
+        default: panic("stat followed symlink")
+    }}
+    switch fs.read_link("{stamp_str}") {{
+        case Err(.Io(_)):
+            _ := 0
+        default: panic("read_link on regular file should be Io")
+    }}
+
+    sp := "{work_str}/sparse.bin"
+    fs.write(sp, "abcd")?
+    fs.set_len(sp, 4096)?
+    st_sp := fs.stat(sp)?
+    if st_sp.size != 4096 {{
+        panic("sparse grow size mismatch")
+    }}
+    grown := fs.read(sp)?
+    gb := []u8(grown)
+    if gb.len != 4096 || gb[0] != 97 || gb[3] != 100 || gb[4] != 0 || gb[4095] != 0 {{
+        panic("sparse grow bytes mismatch")
+    }}
+    fs.set_len(sp, 2)?
+    st_tr := fs.stat(sp)?
+    if st_tr.size != 2 {{
+        panic("truncate size mismatch")
+    }}
+    if fs.read(sp)? != "ab" {{
+        panic("truncate bytes mismatch")
+    }}
+
+    sp_ln := "{work_str}/sparse.link"
+    fs.link(sp, sp_ln)?
+    fs.set_len(sp_ln, 1)?
+    if fs.read(sp)? != "a" {{
+        panic("set_len through symlink failed")
+    }}
+    switch fs.set_len("{work_str}/missing", 8) {{
+        case Err(.NotFound(_)):
+            _ := 0
+        default: panic("set_len on missing should be NotFound")
+    }}
+    return
+}}
+
+fn run_sim() -> Result[void, fs.Error] {{
+    mut d := sim.Disk.new()
+    d.add("a.txt", "hello")
+    with Fs = d.fs() {{
+        s1 := fs.stat("a.txt")?
+        if s1.size != 5 || s1.mode != 0o644 || s1.modified_ns <= 0 {{
+            panic("sim initial stat mismatch")
+        }}
+        fs.set_mode("a.txt", 0o600)?
+        s2 := fs.stat("a.txt")?
+        if s2.mode != 0o600 || s2.modified_ns != s1.modified_ns {{
+            panic("sim set_mode mismatch")
+        }}
+        fs.link("a.txt", "a.link")?
+        sl := fs.stat("a.link")?
+        switch sl.kind {{
+            case .Link:
+                _ := 0
+            default: panic("sim stat followed link")
+        }}
+        if fs.read_link("a.link")? != "a.txt" {{
+            panic("sim read_link mismatch")
+        }}
+        switch fs.read_link("a.txt") {{
+            case Err(.Io(_)):
+                _ := 0
+            default: panic("sim read_link non-link should be Io")
+        }}
+        fs.set_mode("a.link", 0o755)?
+        s3 := fs.stat("a.txt")?
+        if s3.mode != 0o755 || s3.modified_ns != s1.modified_ns {{
+            panic("sim set_mode via link mismatch")
+        }}
+        fs.set_len("a.link", 8)?
+        s4 := fs.stat("a.txt")?
+        if s4.size != 8 || s4.modified_ns <= s3.modified_ns {{
+            panic("sim set_len grow mismatch")
+        }}
+        sim_data := fs.read("a.txt")?
+        b := []u8(sim_data)
+        if b.len != 8 || b[0] != 104 || b[5] != 0 || b[7] != 0 {{
+            panic("sim set_len zero fill mismatch")
+        }}
+        fs.set_len("a.txt", 3)?
+        if fs.read("a.txt")? != "hel" {{
+            panic("sim set_len truncate mismatch")
+        }}
+    }}
+    return
+}}
+
+fn main() {{
+    run_disk() or e {{ panic("disk failed: {{e}}") }}
+    run_sim() or e {{ panic("sim failed: {{e}}") }}
+    print("fs-info-set-len-sim-ok")
+}}
+"##
+        ),
+    )
+    .unwrap();
+
+    let san_bin = build_r14_san_binary(&pk, &dir.0, "fs_info_set_len_sim");
+    let run = Command::new(&san_bin).output().unwrap();
+    assert!(
+        run.status.success(),
+        "fs_info_set_len_sim failed:\nstdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&run.stdout),
+        String::from_utf8_lossy(&run.stderr)
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&run.stdout),
+        "fs-info-set-len-sim-ok\n"
+    );
+}
+
+#[test]
+fn proc_try_quote_for_and_oom_error_under_san() {
+    if !clang_available() {
+        return;
+    }
+    let dir = TempDir::new("proc_try_quote");
+    let oom_pkg = dir.0.join("oom_pkg");
+    fs::create_dir_all(oom_pkg.join("src")).unwrap();
+    fs::write(
+        oom_pkg.join("package.toml"),
+        "[package]\nname = \"oom_pkg\"\nversion = \"0.1.0\"\n\n[checks]\noom = \"error\"\n",
+    )
+    .unwrap();
+    fs::write(
+        oom_pkg.join("src/main.den"),
+        r##"use std.os
+use std.proc
+
+fn run() -> Result[void, AllocError] {
+    mut args := list()
+    args.try_push("hello world")?
+    args.try_push("a\"b")?
+    args.try_push("it's")?
+    args.try_push("")?
+    args.try_push("C:\\dir\\")?
+    args.try_push("C:\\my dir\\")?
+    args.try_push("plain_1@%+=:,./-")?
+    cmd := proc.Cmd{
+        bin: "git",
+        args: own args,
+        dir: None,
+        env: None,
+        input: "",
+    }
+    want_posix := "git 'hello world' 'a\"b' 'it'\\''s' '' 'C:\\dir\\' 'C:\\my dir\\' plain_1@%+=:,./-"
+    want_win := "git \"hello world\" \"a\\\"b\" it's \"\" C:\\dir\\ \"C:\\my dir\\\\\" plain_1@%+=:,./-"
+    if proc.try_quote_for(os.Kind.Linux, cmd)? != want_posix {
+        panic("linux mismatch")
+    }
+    if proc.try_quote_for(os.Kind.MacOs, cmd)? != want_posix {
+        panic("macos mismatch")
+    }
+    if proc.try_quote_for(os.Kind.Windows, cmd)? != want_win {
+        panic("windows mismatch")
+    }
+    print("proc-try-quote-ok")
+    return
+}
+
+fn main() {
+    run() or { panic("oom") }
+}
+"##,
+    )
+    .unwrap();
+    let chk_oom = crate::common::denim_cmd()
+        .current_dir(&oom_pkg)
+        .args(["check"])
+        .output()
+        .unwrap();
+    assert!(
+        chk_oom.status.success(),
+        "proc.try_quote_for should pass under oom = \"error\":\n{}",
+        String::from_utf8_lossy(&chk_oom.stderr)
+    );
+    let san_bin = build_r14_san_binary(&oom_pkg.join("src/main.den"), &dir.0, "proc_try_quote");
+    let run = Command::new(&san_bin).output().unwrap();
+    assert!(
+        run.status.success(),
+        "proc_try_quote failed:\nstdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&run.stdout),
+        String::from_utf8_lossy(&run.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&run.stdout), "proc-try-quote-ok\n");
+
+    let bad_pkg = dir.0.join("bad_oom_pkg");
+    fs::create_dir_all(bad_pkg.join("src")).unwrap();
+    fs::write(
+        bad_pkg.join("package.toml"),
+        "[package]\nname = \"bad_oom_pkg\"\nversion = \"0.1.0\"\n\n[checks]\noom = \"error\"\n",
+    )
+    .unwrap();
+    fs::write(
+        bad_pkg.join("src/main.den"),
+        r##"use std.os
+use std.proc
+
+fn main() {
+    cmd := proc.Cmd{ bin: "git", args: list(), dir: None, env: None, input: "" }
+    _ := proc.quote_for(os.Kind.Linux, cmd)
+}
+"##,
+    )
+    .unwrap();
+    let chk_bad = crate::common::denim_cmd()
+        .current_dir(&bad_pkg)
+        .args(["check"])
+        .output()
+        .unwrap();
+    assert!(
+        !chk_bad.status.success(),
+        "proc.quote_for should be rejected under oom = \"error\""
+    );
+}
+
+#[test]
+fn fs_read_link_set_mode_set_len_without_runtime_check_compiles_cleanly() {
+    if !clang_available() {
+        return;
+    }
+    let dir = TempDir::new("fs_meta_no_trap");
+    let pk = dir.0.join("pkg");
+    fs::create_dir_all(pk.join("src")).unwrap();
+    fs::write(
+        pk.join("package.toml"),
+        "[package]\nname = \"app\"\nversion = \"0.1.0\"\n",
+    )
+    .unwrap();
+    fs::write(
+        pk.join("src/main.den"),
+        r##"use std.fs
+
+fn main() -> Result[void, fs.Error] {
+    tmp := fs.make_temp_dir("denim-notrap-")?
+    f := "{tmp}/a.bin"
+    ln := "{tmp}/a.ln"
+    fs.write(f, "hello")?
+    fs.set_mode(f, 0o644)?
+    fs.set_len(f, 16)?
+    fs.link(f, ln)?
+    tgt := fs.read_link(ln)?
+    st := fs.stat(ln)?
+    fs.remove_all(tmp)?
+    if tgt == f && st.kind == .Link {
+        print("no-trap-ok")
+    }
+    return
+}
+"##,
+    )
+    .unwrap();
+
+    let san_bin = build_r14_san_binary(&pk, &dir.0, "fs_meta_no_trap");
+    let run = Command::new(&san_bin).output().unwrap();
+    assert!(
+        run.status.success(),
+        "fs_meta_no_trap failed:\nstdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&run.stdout),
+        String::from_utf8_lossy(&run.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&run.stdout), "no-trap-ok\n");
 }

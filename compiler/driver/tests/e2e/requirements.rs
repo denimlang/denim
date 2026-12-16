@@ -1217,3 +1217,149 @@ fn main() {
         "warm cached report must keep b[off] inside g, got:\n{rep_text}"
     );
 }
+
+#[test]
+fn list_len_preserved_across_mut_call_and_recursion() {
+    let dir = temp_dir("list_len_ge_old");
+
+    let write_pkg = |name: &str, src: &str| {
+        let pkg = dir.join(name);
+        fs::create_dir_all(pkg.join("src")).expect("mkdir pkg/src");
+        fs::write(
+            pkg.join("package.toml"),
+            format!("[package]\nname = \"{name}\"\nversion = \"0.1.0\"\n[checks]\nunproved = \"error\"\n"),
+        )
+        .expect("write package.toml");
+        fs::write(pkg.join("src/main.den"), src).expect("write src/main.den");
+        pkg
+    };
+
+    // 1. Run + prove: acyclic growth, direct recursive growth, mutual recursive growth
+    //    (exercising `<= -1` -> `<= 0` widening relaxation), and `pub fn` with a written promise.
+    let ok_pkg = write_pkg(
+        "grow_ok",
+        "\
+fn grow(mut xs: [..]int) {
+    xs.push(42)
+}
+
+fn grow_rec(mut xs: [..]int, n: int) {
+    if n <= 0 {
+        return
+    }
+    xs.push(n)
+    grow_rec(mut xs, n - 1)
+}
+
+fn grow_a(mut xs: [..]int, n: int) {
+    if n <= 0 {
+        xs.push(100)
+        return
+    }
+    grow_b(mut xs, n - 1)
+}
+
+fn grow_b(mut xs: [..]int, n: int) {
+    if n <= 0 {
+        return
+    }
+    grow_a(mut xs, n - 1)
+}
+
+pub fn grow_pub(mut xs: [..]int) {
+    old := xs.len
+    defer assert(xs.len >= old)
+    xs.push(7)
+}
+
+fn main() {
+    mut xs := [..]int{}
+    xs.push(10)
+    i := xs.len - 1
+    grow(mut xs)
+    a := xs[i]
+    j := xs.len - 1
+    grow_rec(mut xs, 3)
+    b := xs[j]
+    k := xs.len - 1
+    grow_a(mut xs, 2)
+    c := xs[k]
+    m := xs.len - 1
+    grow_pub(mut xs)
+    d := xs[m]
+    print(\"{a},{b},{c},{d},{xs.len}\")
+}
+",
+    );
+    let chk = denim_cmd()
+        .args(["check", ok_pkg.to_str().unwrap()])
+        .output()
+        .expect("denim check grow_ok");
+    assert!(
+        chk.status.success(),
+        "grow_ok must prove and certify under unproved = \"error\":\n{}",
+        String::from_utf8_lossy(&chk.stderr)
+    );
+    let run = denim_cmd()
+        .args(["run", ok_pkg.to_str().unwrap()])
+        .output()
+        .expect("denim run grow_ok");
+    assert!(
+        run.status.success(),
+        "grow_ok run failed:\n{}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&run.stdout).trim(), "10,42,1,100,7");
+
+    // 2. Reject under `unproved = "error"` when a callee may shrink the list.
+    let shrink_pkg = write_pkg(
+        "shrink_reject",
+        "\
+fn shrink(mut xs: [..]int) {
+    _ := xs.pop()
+}
+
+fn main() {
+    mut xs := [..]int{}
+    xs.push(10)
+    i := xs.len - 1
+    shrink(mut xs)
+    print(\"{xs[i]}\")
+}
+",
+    );
+    let shrink_chk = denim_cmd()
+        .args(["check", shrink_pkg.to_str().unwrap()])
+        .output()
+        .expect("denim check shrink_reject");
+    assert!(
+        !shrink_chk.status.success(),
+        "shrinking callee must be rejected under unproved = \"error\""
+    );
+
+    // 3. Reject under `unproved = "error"` across a `pub fn` without a written promise.
+    let pub_unpromised_pkg = write_pkg(
+        "pub_unpromised",
+        "\
+pub fn grow_pub_no_promise(mut xs: [..]int) {
+    xs.push(1)
+}
+
+fn main() {
+    mut xs := [..]int{}
+    xs.push(10)
+    i := xs.len - 1
+    grow_pub_no_promise(mut xs)
+    print(\"{xs[i]}\")
+}
+",
+    );
+    let pub_chk = denim_cmd()
+        .args(["check", pub_unpromised_pkg.to_str().unwrap()])
+        .output()
+        .expect("denim check pub_unpromised");
+    assert!(
+        !pub_chk.status.success(),
+        "pub fn without written len >= old promise must not preserve len across call"
+    );
+}

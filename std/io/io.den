@@ -238,8 +238,8 @@ pub fn reader(own stream: Stream, cap: int) -> Reader {
         }
     }
     return Reader{
-        stream: stream,
-        buf: buf,
+        stream: own stream,
+        buf: own buf,
         pos: 0,
         filled: 0,
         eof: false,
@@ -257,8 +257,8 @@ pub fn try_reader(own stream: Stream, cap: int) -> Result[Reader, AllocError] {
         }
     }
     return Reader{
-        stream: stream,
-        buf: buf,
+        stream: own stream,
+        buf: own buf,
         pos: 0,
         filled: 0,
         eof: false,

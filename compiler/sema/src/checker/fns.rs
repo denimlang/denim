@@ -334,6 +334,7 @@ impl<'a> Checker<'a> {
             self.report_unused_locals(&ctx);
             self.check_fn_body_return(&sig, decl, &mut body);
         }
+        self.check_return_field_vs_defer(&body, &ctx);
 
         if !sig.type_params.is_empty() {
             self.pop_type_params();
@@ -362,6 +363,115 @@ impl<'a> Checker<'a> {
             body,
             int_width: self.active_int_width,
             span: decl.span,
+        }
+    }
+
+    fn check_return_field_vs_defer(&mut self, body: &crate::hir::HirBlock, ctx: &FnContext) {
+        let mut active_defers: Vec<(crate::types::LocalId, Span)> = Vec::new();
+        self.check_return_field_vs_defer_block(body, ctx, &mut active_defers);
+    }
+
+    fn check_return_field_vs_defer_block(
+        &mut self,
+        block: &crate::hir::HirBlock,
+        ctx: &FnContext,
+        active_defers: &mut Vec<(crate::types::LocalId, Span)>,
+    ) {
+        let saved = active_defers.len();
+        for stmt in &block.stmts {
+            match &stmt.kind {
+                HirStmtKind::Defer(defer_blk) => {
+                    let defer_span = stmt.span;
+                    crate::hir_walk::walk_block_exprs(defer_blk, &mut |e| {
+                        if let HirExprKind::Local(lid) = e.kind {
+                            active_defers.push((lid, defer_span));
+                        }
+                    });
+                }
+                HirStmtKind::Return(Some(expr)) => {
+                    self.check_return_field_against_defers(expr, ctx, active_defers);
+                }
+                HirStmtKind::If {
+                    branches,
+                    else_block,
+                } => {
+                    for br in branches {
+                        self.check_return_field_vs_defer_block(&br.body, ctx, active_defers);
+                    }
+                    if let Some(eb) = else_block {
+                        self.check_return_field_vs_defer_block(eb, ctx, active_defers);
+                    }
+                }
+                HirStmtKind::For { body, .. }
+                | HirStmtKind::With { body, .. }
+                | HirStmtKind::WithContext { body, .. } => {
+                    self.check_return_field_vs_defer_block(body, ctx, active_defers);
+                }
+                HirStmtKind::Switch(sw) => {
+                    for arm in &sw.cases {
+                        self.check_return_field_vs_defer_block(&arm.body, ctx, active_defers);
+                    }
+                }
+                _ => {}
+            }
+        }
+        active_defers.truncate(saved);
+    }
+
+    fn check_return_field_against_defers(
+        &mut self,
+        expr: &HirExpr,
+        ctx: &FnContext,
+        active_defers: &[(crate::types::LocalId, Span)],
+    ) {
+        if active_defers.is_empty() {
+            return;
+        }
+        let mut val = expr;
+        while let HirExprKind::OptionSome(inner)
+        | HirExprKind::ResultOk(Some(inner))
+        | HirExprKind::ResultErr(inner) = &val.kind
+        {
+            val = inner;
+        }
+        if !self.is_owning_type(&val.ty) {
+            return;
+        }
+        let mut cur = val;
+        let mut saw_field = false;
+        while let HirExprKind::Field {
+            object,
+            field: crate::hir::HirField::StructField(_),
+        } = &cur.kind
+        {
+            saw_field = true;
+            cur = object;
+        }
+        if !saw_field {
+            return;
+        }
+        let HirExprKind::Local(lid) = cur.kind else {
+            return;
+        };
+        let is_owned_local = !(ctx.local_origins[lid.0] == LocalOrigin::Param
+            && ctx.locals[lid.0].mode != denim_syntax::ast::ParamMode::Own)
+            && !ctx.read_locals.contains(&lid);
+        if !is_owned_local {
+            return;
+        }
+        if let Some(&(_, defer_span)) = active_defers.iter().find(|(id, _)| *id == lid) {
+            let name = &ctx.locals[lid.0].name;
+            let ret_text = self.slice(val.span).trim();
+            self.errors.push(
+                SemaError::new(
+                    format!("cannot return `{ret_text}` while a `defer` still reads `{name}`"),
+                    val.span,
+                )
+                .with_secondary(defer_span, format!("`defer` reads `{name}` here"))
+                .with_hint(format!(
+                    "call `{ret_text}.clone()` or finish reading `{name}` before returning"
+                )),
+            );
         }
     }
 

@@ -413,7 +413,7 @@ impl<'a> Checker<'a> {
         }
     }
 
-    fn check_key_bound(&mut self, arg: &Type, span: Span) -> bool {
+    pub(super) fn check_key_bound(&mut self, arg: &Type, span: Span) -> bool {
         if let Some(reason) =
             self.find_non_key_reason(arg, &mut HashSet::new(), &mut HashSet::new())
         {
@@ -1622,23 +1622,70 @@ impl<'a> Checker<'a> {
         }
     }
 
-    /// Returns the struct/enum template's type parameter bindings if `owner` is a concrete instantiation.
+    /// Returns the struct/enum template and its type parameter bindings for an
+    /// instantiation or for the generic template itself (identity bindings).
     pub(super) fn owner_type_bindings(
         &self,
         owner: TypeOwner,
     ) -> Option<(TypeOwner, Vec<(TypeParamId, Type)>)> {
         match owner {
             TypeOwner::Struct(sid) => {
-                let (tmpl_sid, args) = self.struct_defs[sid.0].template.clone()?;
-                let tps = &self.struct_defs[tmpl_sid.0].type_params;
-                let pairs = tps.iter().copied().zip(args).collect();
-                Some((TypeOwner::Struct(tmpl_sid), pairs))
+                if let Some((tmpl_sid, args)) = self.struct_defs[sid.0].template.clone() {
+                    let tps = &self.struct_defs[tmpl_sid.0].type_params;
+                    let pairs = tps.iter().copied().zip(args).collect();
+                    return Some((TypeOwner::Struct(tmpl_sid), pairs));
+                }
+                let tps = &self.struct_defs[sid.0].type_params;
+                if !tps.is_empty() {
+                    let pairs = tps
+                        .iter()
+                        .copied()
+                        .map(|id| {
+                            (
+                                id,
+                                Type::TypeParam {
+                                    id,
+                                    name: self.type_params[id.0].name.clone(),
+                                    is_copy: matches!(
+                                        self.type_params[id.0].bound,
+                                        Some(ConceptBound::Int)
+                                    ),
+                                },
+                            )
+                        })
+                        .collect();
+                    return Some((TypeOwner::Struct(sid), pairs));
+                }
+                None
             }
             TypeOwner::Enum(eid) => {
-                let (tmpl_eid, args) = self.enum_defs[eid.0].template.clone()?;
-                let tps = &self.enum_defs[tmpl_eid.0].type_params;
-                let pairs = tps.iter().copied().zip(args).collect();
-                Some((TypeOwner::Enum(tmpl_eid), pairs))
+                if let Some((tmpl_eid, args)) = self.enum_defs[eid.0].template.clone() {
+                    let tps = &self.enum_defs[tmpl_eid.0].type_params;
+                    let pairs = tps.iter().copied().zip(args).collect();
+                    return Some((TypeOwner::Enum(tmpl_eid), pairs));
+                }
+                let tps = &self.enum_defs[eid.0].type_params;
+                if !tps.is_empty() {
+                    let pairs = tps
+                        .iter()
+                        .copied()
+                        .map(|id| {
+                            (
+                                id,
+                                Type::TypeParam {
+                                    id,
+                                    name: self.type_params[id.0].name.clone(),
+                                    is_copy: matches!(
+                                        self.type_params[id.0].bound,
+                                        Some(ConceptBound::Int)
+                                    ),
+                                },
+                            )
+                        })
+                        .collect();
+                    return Some((TypeOwner::Enum(eid), pairs));
+                }
+                None
             }
             _ => None,
         }

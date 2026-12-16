@@ -83,7 +83,7 @@ impl<'a> Checker<'a> {
                 ctx.loop_depth = saved_loop;
                 HirStmtKind::Defer(hir_blk)
             }
-            StmtKind::With(w) => self.check_with_stmt(w, ctx),
+            StmtKind::With(w) => self.check_with_stmt(w, stmt.span, ctx),
             StmtKind::WithContext(w) => self.check_with_context_stmt(w, ctx),
             StmtKind::Assert { is_test, cond } => {
                 let hir_cond = self.check_bool_condition(cond, "assert", ctx);
@@ -223,9 +223,31 @@ impl<'a> Checker<'a> {
             );
         }
 
+        let is_owning_place = self.is_owning_type(&ty) && Self::is_place_expr_kind(&hir_val);
+        if mutable && is_owning_place {
+            let val_text = self.slice(value.span).trim();
+            let mut err = SemaError::new(
+                format!(
+                    "`mut {} := {val_text}` reads `{val_text}`, which is read-only",
+                    name.name
+                ),
+                stmt_span,
+            );
+            if val_text.contains('\n') {
+                err = err.with_hint(
+                    "use `with mut` to change in place, `own` to move, or `.clone()` to copy",
+                );
+            } else {
+                err = err.with_hint(format!(
+                    "use `with mut {} := {val_text} {{ ... }}` to change in place, `mut {} := own {val_text}` to move, or `mut {} := {val_text}.clone()` to copy",
+                    name.name, name.name, name.name
+                ));
+            }
+            self.errors.push(err);
+        }
+
         let (inferred_elem_rule, elem_rule_inferred) =
             self.binding_elem_rule_from_init(&hir_val, &ty, mutable, ctx);
-        let is_str_read = self.is_string_place_read(&ty, &hir_val);
         let redundant_cand = if predecided.is_none() && pending_kind.is_none() && name.name != "_" {
             self.detect_redundant_decl_candidate(value, &ty, inferred_elem_rule.is_some())
         } else {
@@ -254,8 +276,8 @@ impl<'a> Checker<'a> {
         } else if let Some(cand) = redundant_cand {
             ctx.redundant_decl_candidates.insert(local, cand);
         }
-        if is_str_read {
-            ctx.string_read_locals.insert(local);
+        if !mutable && is_owning_place {
+            ctx.read_locals.insert(local);
         }
         self.record_def(name.span, name.span);
         ctx.locals[local.0].elem_rule = inferred_elem_rule;
@@ -273,20 +295,110 @@ impl<'a> Checker<'a> {
         }
     }
 
-    fn is_string_place_read(&self, ty: &Type, hir_val: &HirExpr) -> bool {
-        *self.peel_distinct(ty) == Type::String
-            && matches!(
-                hir_val.kind,
-                HirExprKind::Local(_)
-                    | HirExprKind::SelfRef
-                    | HirExprKind::Global(_)
-                    | HirExprKind::RefDeref(_)
-                    | HirExprKind::Index { .. }
-                    | HirExprKind::Field {
-                        field: HirField::StructField(_),
-                        ..
-                    }
+    pub(super) fn is_place_expr_kind(hir_val: &HirExpr) -> bool {
+        matches!(
+            hir_val.kind,
+            HirExprKind::Local(_)
+                | HirExprKind::SelfRef
+                | HirExprKind::Global(_)
+                | HirExprKind::RefDeref(_)
+                | HirExprKind::Deref(_)
+                | HirExprKind::Index { .. }
+                | HirExprKind::Field {
+                    field: HirField::StructField(_),
+                    ..
+                }
+        )
+    }
+
+    pub(super) fn is_owning_type(&self, ty: &Type) -> bool {
+        !ty.is_error()
+            && !ty.is_never()
+            && !crate::hir::is_copy_type(
+                ty,
+                &self.struct_defs,
+                &self.enum_defs,
+                &self.distinct_defs,
             )
+            && !crate::hir::is_view_type(
+                ty,
+                &self.struct_defs,
+                &self.enum_defs,
+                &self.distinct_defs,
+            )
+    }
+
+    pub(super) fn is_non_string_owning_type(&self, ty: &Type) -> bool {
+        self.is_owning_type(ty) && *self.peel_distinct(ty) != Type::String
+    }
+
+    pub(super) fn maybe_hint_redundant_own(
+        &mut self,
+        ty: &Type,
+        inner_span: Span,
+        full_span: Span,
+    ) {
+        if !self.active_type_params.is_empty()
+            || ty.is_error()
+            || ty.is_never()
+            || !crate::hir::is_copy_type(
+                ty,
+                &self.struct_defs,
+                &self.enum_defs,
+                &self.distinct_defs,
+            )
+        {
+            return;
+        }
+        let inner_text = self.slice(inner_span).trim().to_string();
+        let ty_name = self.type_name(ty);
+        let mut hint = SemaError::hint(
+            format!("`own` is not needed here; `{ty_name}` owns nothing"),
+            full_span,
+        );
+        hint = if inner_text.contains('\n') {
+            hint.with_hint(format!("remove `own` and write `{inner_text}`"))
+        } else {
+            hint.with_safe_fix(full_span, inner_text, "removed unnecessary `own`")
+        };
+        self.hints.push(hint);
+    }
+
+    pub(super) fn check_non_string_move_place(
+        &mut self,
+        context_desc: &str,
+        expr: &HirExpr,
+        arg_span: Span,
+        ctx: &FnContext,
+    ) {
+        if !self.is_non_string_owning_type(&expr.ty) || !Self::is_place_expr_kind(expr) {
+            return;
+        }
+        let text = self.slice(arg_span).trim().to_string();
+        let can_own =
+            super::calls::is_named_place_for_own(expr) && !self.expr_is_borrowed_place(expr, ctx);
+        let mut err = SemaError::new(
+            if can_own {
+                format!("{context_desc} moves `{text}`, so mark it `own` here")
+            } else {
+                format!("{context_desc} moves `{text}`, which is borrowed")
+            },
+            arg_span,
+        );
+        let repl = if can_own {
+            format!("own {text}")
+        } else {
+            format!("{text}.clone()")
+        };
+        err = if text.contains('\n') {
+            err.with_hint(format!("write `{repl}`"))
+        } else if can_own {
+            err.with_safe_fix(arg_span, repl, "marked move `own`")
+                .with_hint(format!("or call `{text}.clone()` to keep using `{text}`"))
+        } else {
+            err.with_code_fix(arg_span, repl)
+        };
+        self.errors.push(err);
     }
 
     fn check_assign_stmt(
@@ -508,7 +620,11 @@ impl<'a> Checker<'a> {
             } else {
                 v
             };
-            self.coerce_or_error(v, target_ty)
+            let c = self.coerce_or_error(v, target_ty);
+            if !Self::type_expects_ptr(target_ty) {
+                self.check_non_string_move_place("assignment", &c, value.span, ctx);
+            }
+            c
         };
         if target_wants_writable_view && !self.expr_is_writable_view_source(&coerced, ctx) {
             let fix = if let Some(ref_text) = self.hir_expr_ref_deref_target(&coerced) {
@@ -635,12 +751,40 @@ impl<'a> Checker<'a> {
         }
     }
 
-    fn check_with_stmt(&mut self, w: &WithStmt, ctx: &mut FnContext) -> HirStmtKind {
+    fn check_with_stmt(
+        &mut self,
+        w: &WithStmt,
+        stmt_span: Span,
+        ctx: &mut FnContext,
+    ) -> HirStmtKind {
         let prev_allow = ctx.allowing_make_mut_span;
         ctx.allowing_make_mut_span = allowed_make_mut_span(w.mutable, &w.value);
         let hir_val = self.check_expr(&w.value, None, ctx);
         ctx.allowing_make_mut_span = prev_allow;
         let is_make_mut = is_make_mut_hir(&hir_val);
+        if !w.mutable && !hir_val.ty.is_error() && Self::is_place_expr_kind(&hir_val) {
+            let val_text = self.slice(w.value.span).trim().to_string();
+            let mut hint = SemaError::hint(
+                format!(
+                    "`with` is not needed to read a place; write `{} := {val_text}` directly",
+                    w.name.name
+                ),
+                Span::new(stmt_span.start, w.value.span.end),
+            );
+            if ctx.lookup_current_scope(&w.name.name).is_none()
+                && let Some(rewritten) = self.rewrite_readonly_with_place(
+                    stmt_span,
+                    &w.name.name,
+                    &val_text,
+                    w.body.span,
+                )
+            {
+                hint = hint.with_safe_fix(stmt_span, rewritten, "replaced `with` read with `:=`");
+            } else {
+                hint = hint.with_hint(format!("write `{} := {val_text}` instead", w.name.name));
+            }
+            self.hints.push(hint);
+        }
         if w.mutable
             && !hir_val.ty.is_error()
             && !matches!(hir_val.kind, HirExprKind::StructLit { .. })
@@ -688,6 +832,57 @@ impl<'a> Checker<'a> {
             value: hir_val,
             body,
         }
+    }
+
+    fn rewrite_readonly_with_place(
+        &self,
+        stmt_span: Span,
+        name: &str,
+        val_text: &str,
+        body_span: Span,
+    ) -> Option<String> {
+        let src = self.source;
+        let start = stmt_span.start;
+        let line_start = src[..start].rfind('\n').map_or(0, |i| i + 1);
+        let base_indent = &src[line_start..start];
+        if !base_indent.chars().all(|c| c == ' ' || c == '\t') {
+            return None;
+        }
+        let body_src = self.slice(body_span);
+        let inner = body_src.strip_prefix('{')?.strip_suffix('}')?;
+        if !inner.contains('\n') {
+            let trimmed = inner.trim();
+            if trimmed.is_empty() {
+                return Some(format!("{name} := {val_text}"));
+            }
+            return Some(format!("{name} := {val_text}\n{base_indent}{trimmed}"));
+        }
+        let mut lines: Vec<&str> = inner.lines().collect();
+        if lines.first().is_some_and(|l| l.trim().is_empty()) {
+            lines.remove(0);
+        }
+        while lines.last().is_some_and(|l| l.trim().is_empty()) {
+            lines.pop();
+        }
+        if lines.is_empty() {
+            return Some(format!("{name} := {val_text}"));
+        }
+        let min_indent = lines
+            .iter()
+            .filter(|l| !l.trim().is_empty())
+            .map(|l| l.len() - l.trim_start_matches([' ', '\t']).len())
+            .min()
+            .unwrap_or(0);
+        let mut out = format!("{name} := {val_text}");
+        for line in lines {
+            out.push('\n');
+            if line.trim().is_empty() {
+                continue;
+            }
+            out.push_str(base_indent);
+            out.push_str(&line[min_indent..]);
+        }
+        Some(out)
     }
 
     fn check_with_context_stmt(&mut self, w: &WithContextStmt, ctx: &mut FnContext) -> HirStmtKind {
@@ -934,7 +1129,23 @@ impl<'a> Checker<'a> {
         expected_ret: &Type,
         ctx: &mut FnContext,
     ) -> HirStmtKind {
-        let hir_e = self.check_expr(expr, Some(expected_ret), ctx);
+        let check_target = if let ExprKind::Own(inner) = &expr.kind {
+            let inner_text = self.slice(inner.span).trim().to_string();
+            let mut err = SemaError::new("`own` is not written on `return`", expr.span);
+            err = if inner_text.contains('\n') {
+                err.with_hint(format!("write `return {inner_text}`"))
+            } else {
+                err.with_safe_fix(expr.span, inner_text, "removed `own` on `return`")
+            };
+            self.errors.push(err);
+            inner.as_ref()
+        } else {
+            expr
+        };
+        let prev_ret = ctx.in_return_expr;
+        ctx.in_return_expr = true;
+        let hir_e = self.check_expr(check_target, Some(expected_ret), ctx);
+        ctx.in_return_expr = prev_ret;
         if is_result_void(expected_ret)
             && matches!(hir_e.kind, HirExprKind::ResultOk(None))
             && matches!(
@@ -1288,6 +1499,8 @@ impl<'a> Checker<'a> {
             );
         }
         let elem_rule = self.collection_type_elem_rule(&inner_ty);
+        let is_opt_place_read =
+            !bind.mutable && self.is_owning_type(&inner_ty) && Self::is_place_expr_kind(hir_opt);
         let lid = ctx.declare_with_origin(
             bind.name.name.clone(),
             bind.mutable,
@@ -1295,6 +1508,9 @@ impl<'a> Checker<'a> {
             bind.name.span,
             LocalOrigin::LocalDecl,
         );
+        if is_opt_place_read {
+            ctx.read_locals.insert(lid);
+        }
         ctx.locals[lid.0].elem_rule = elem_rule;
         self.record_def(bind.name.span, bind.name.span);
         if bind.mutable {
@@ -1382,6 +1598,7 @@ impl<'a> Checker<'a> {
             ForKind::ForIn {
                 mutable,
                 binding,
+                value_binding,
                 iter,
             } => {
                 if let ExprKind::Range {
@@ -1390,6 +1607,15 @@ impl<'a> Checker<'a> {
                     inclusive,
                 } = &iter.kind
                 {
+                    if let Some(vb) = value_binding {
+                        self.errors.push(
+                            SemaError::new(
+                                "cannot bind two loop variables in a range `for` loop",
+                                vb.span,
+                            )
+                            .with_fix(format!("write `for {} in ...`", binding.name)),
+                        );
+                    }
                     self.check_for_range_stmt(
                         *mutable,
                         binding,
@@ -1401,7 +1627,14 @@ impl<'a> Checker<'a> {
                         ctx,
                     )
                 } else {
-                    self.check_for_each_stmt(*mutable, binding, iter, &for_stmt.body, ctx)
+                    self.check_for_each_stmt(
+                        *mutable,
+                        binding,
+                        value_binding.as_ref(),
+                        iter,
+                        &for_stmt.body,
+                        ctx,
+                    )
                 }
             }
         }
@@ -1612,11 +1845,18 @@ impl<'a> Checker<'a> {
         &mut self,
         mutable: bool,
         binding: &Ident,
+        value_binding: Option<&Ident>,
         iter: &Expr,
         body_ast: &Block,
         ctx: &mut FnContext,
     ) -> HirStmtKind {
         let hir_iter = self.check_expr(iter, None, ctx);
+        if let Some(vb) = value_binding {
+            self.errors.push(
+                SemaError::new("a `for` loop binds one variable", vb.span)
+                    .with_fix(format!("write `for {} in ...`", binding.name)),
+            );
+        }
         if let Type::Struct(sid) = self.peel_distinct(&hir_iter.ty).clone()
             && self.struct_defs[sid.0].is_cursor
         {

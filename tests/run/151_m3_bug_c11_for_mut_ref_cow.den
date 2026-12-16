@@ -6,7 +6,7 @@ struct Boxed {
 fn main() {
     mut xs := list()
     xs.push(10)
-    orig := ref Boxed{xs: xs}
+    orig := ref Boxed{xs: own xs}
     mut shared := orig.clone()
     with mut s := shared.make_mut() {
         for mut x in s.xs {

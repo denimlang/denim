@@ -309,7 +309,7 @@ fn main() {
     mut raw := [..]int{}
     raw.push(1)
     raw.push(5)
-    mut s := SortedList{ items: raw, tag: 0 }
+    mut s := SortedList{ items: own raw, tag: 0 }
     s.set_tag(7)
     n := os.args().len
     s.push_val(10 - n)
@@ -563,7 +563,7 @@ fn main() {
     mut xs := [..]int{}
     xs.push(5)
     xs.push(1)
-    s := FastSorted{ items: xs }
+    s := FastSorted{ items: own xs }
     print(\"{s.items.len}\")
 }
 
@@ -571,7 +571,7 @@ test \"catches unsorted in test\" {
     mut xs := [..]int{}
     xs.push(5)
     xs.push(1)
-    s := FastSorted{ items: xs }
+    s := FastSorted{ items: own xs }
     assert(s.items.len == 2)
 }
 ",
@@ -3757,4 +3757,113 @@ fn main() {
         "expected overflow trap, got:\n{}",
         String::from_utf8_lossy(&bad_san.stderr)
     );
+}
+
+#[test]
+fn omitted_zero_struct_fields_prove_rules_and_reject_certain_traps() {
+    let dir = temp_dir("omitted_zero_struct_fields");
+    let ok_path = dir.path().join("ok_ring.den");
+    fs::write(
+        &ok_path,
+        r#"type CodeLen = u8 in 0..=15
+
+struct Inner {
+    tag: int in 0..=3
+    lens: [4]CodeLen
+}
+
+struct Ring {
+    data: [4]int
+    head: int in 0..4
+    count: int in 0..=4
+    label: string
+    inner: Inner
+    assert(label.len == 0 || count >= 0)
+}
+
+impl Ring {
+    fn new() -> Ring {
+        return Ring{}
+    }
+
+    fn pop(mut self) -> Option[int] {
+        if self.count == 0 {
+            return None
+        }
+        val := self.data[self.head]
+        self.head = (self.head + 1) % 4
+        self.count -= 1
+        return val
+    }
+}
+
+type Quota = int in 1..=64
+struct Limiter {
+    quota: Quota
+}
+
+fn main() {
+    mut r := Ring.new()
+    r.data[0] = 77
+    r.count = 1
+    got := r.pop() or -1
+    lim := Limiter{} else Limiter{quota: Quota(8)}
+    print("got={got} quota={lim.quota} tag={r.inner.tag}")
+}
+"#,
+    )
+    .expect("write ok_ring.den");
+
+    let rep = denim_cmd()
+        .env("DENIM_STRICT_CERTIFY", "1")
+        .args(["report", ok_path.to_str().unwrap()])
+        .output()
+        .expect("denim report ok_ring.den");
+    assert!(
+        rep.status.success(),
+        "denim report failed:\n{}",
+        String::from_utf8_lossy(&rep.stderr)
+    );
+    let rep_out = String::from_utf8_lossy(&rep.stdout);
+    assert!(
+        rep_out.contains("0 run at runtime"),
+        "expected zero runtime checks on omitted zero-value struct fields, got:\n{rep_out}"
+    );
+
+    let (_, run_out, san_out) = build_emit_and_run_san(&ok_path, dir.path(), "ok_ring");
+    assert!(run_out.status.success());
+    assert!(san_out.status.success());
+    assert_eq!(
+        String::from_utf8_lossy(&san_out.stdout).trim(),
+        "got=77 quota=8 tag=0"
+    );
+
+    // Direct and nested omitted zero fields that violate a `1..=64` rule must fail at compile time.
+    for (name, bad_src) in [
+        (
+            "bad_direct.den",
+            "type Quota = int in 1..=64\nstruct Limiter { quota: Quota }\nfn main() {\n    _ := Limiter{}\n}\n",
+        ),
+        (
+            "bad_nested.den",
+            "struct Inner { x: int in 1..=4 }\nstruct Outer { inner: Inner }\nfn main() {\n    _ := Outer{}\n}\n",
+        ),
+        (
+            "bad_elem.den",
+            "type Pos = int in 1..=4\nstruct Arr { xs: [2]Pos }\nfn main() {\n    _ := Arr{}\n}\n",
+        ),
+    ] {
+        let bad_path = dir.path().join(name);
+        fs::write(&bad_path, bad_src).expect("write bad src");
+        let chk = denim_cmd()
+            .args(["check", bad_path.to_str().unwrap()])
+            .output()
+            .expect("denim check bad src");
+        assert!(
+            !chk.status.success(),
+            "expected `{name}` to be rejected at compile time, stdout:\n{}\nstderr:\n{}",
+            String::from_utf8_lossy(&chk.stdout),
+            String::from_utf8_lossy(&chk.stderr)
+        );
+    }
 }

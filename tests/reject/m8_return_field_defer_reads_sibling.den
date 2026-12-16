@@ -1,0 +1,19 @@
+// error-line: 14
+// error-contains: cannot return `o.stdout` while a `defer` still reads `o`
+struct Output {
+    stdout: string
+    stderr: string
+}
+
+fn with_sibling_defer() -> string {
+    o := Output{
+        stdout: "main-{1}",
+        stderr: "defer-{2}",
+    }
+    defer print("defer_ok={o.stderr}")
+    return o.stdout
+}
+
+fn main() {
+    print(with_sibling_defer())
+}

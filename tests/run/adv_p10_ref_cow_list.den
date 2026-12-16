@@ -3,7 +3,7 @@ struct Box { xs: [..]int }
 fn main() {
     mut l := list()
     l.push(1)
-    r := ref Box{xs: l}
+    r := ref Box{xs: own l}
     mut r2 := r.clone()
     with mut s := r2.make_mut() {
         s.xs.push(2)

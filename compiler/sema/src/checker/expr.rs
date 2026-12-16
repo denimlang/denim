@@ -25,6 +25,7 @@ impl<'a> Checker<'a> {
     ) -> HirExpr {
         if !matches!(&expr.kind, ExprKind::Call { .. } | ExprKind::Group(_)) {
             ctx.needs_own_on_unwrap = false;
+            ctx.in_return_expr = false;
         }
         match &expr.kind {
             ExprKind::IntLit(v) => self.check_int_lit(*v, false, expr.span, expected),
@@ -121,6 +122,7 @@ impl<'a> Checker<'a> {
                     );
                     return hir_error(expr.span);
                 }
+                self.maybe_hint_redundant_own(&h_inner.ty, inner.span, expr.span);
                 let ty = h_inner.ty.clone();
                 HirExpr {
                     kind: HirExprKind::Own(Box::new(h_inner)),
@@ -662,6 +664,7 @@ impl<'a> Checker<'a> {
             );
             return hir_error(span);
         }
+        self.check_non_string_move_place("`ref`", &h_inner, inner.span, ctx);
         let inner_ty = h_inner.ty.clone();
         HirExpr {
             kind: HirExprKind::Ref(Box::new(h_inner)),

@@ -120,6 +120,7 @@ fn needs_unistd_hdr(file: &CFile) -> bool {
         || file.std_helpers.contains(&StdRuntimeHelper::FsCopyAll)
         || file.std_helpers.contains(&StdRuntimeHelper::FsLink)
         || file.std_helpers.contains(&StdRuntimeHelper::FsReadLink)
+        || file.std_helpers.contains(&StdRuntimeHelper::FsSetLen)
         || file.std_helpers.contains(&StdRuntimeHelper::FsRealPath)
         || file.std_helpers.contains(&StdRuntimeHelper::FsMakeTempDir)
 }

@@ -702,3 +702,128 @@ fn run_case(input: []u8, cap: int in 1..=256) {{\n\
         report.rejections
     );
 }
+
+#[test]
+fn list_len_ge_old_summaries_and_pub_promises_certified() {
+    let src = "\
+fn grow(mut xs: [..]int) {
+    xs.push(42)
+}
+
+fn grow_rec(mut xs: [..]int, n: int) {
+    if n <= 0 {
+        return
+    }
+    xs.push(n)
+    grow_rec(mut xs, n - 1)
+}
+
+fn grow_a(mut xs: [..]int, n: int) {
+    if n <= 0 {
+        xs.push(100)
+        return
+    }
+    grow_b(mut xs, n - 1)
+}
+
+fn grow_b(mut xs: [..]int, n: int) {
+    if n <= 0 {
+        return
+    }
+    grow_a(mut xs, n - 1)
+}
+
+pub fn grow_pub_promised(mut xs: [..]int) {
+    old := xs.len
+    defer assert(xs.len >= old)
+    xs.push(7)
+}
+
+pub fn grow_pub_unpromised(mut xs: [..]int) {
+    xs.push(7)
+}
+
+fn shrink(mut xs: [..]int) {
+    _ := xs.pop()
+}
+
+fn ok_caller(mut xs: [..]int) -> int {
+    if xs.len == 0 {
+        return 0
+    }
+    i := xs.len - 1
+    grow(mut xs)
+    a := xs[i]
+    j := xs.len - 1
+    grow_rec(mut xs, 3)
+    b := xs[j]
+    k := xs.len - 1
+    grow_a(mut xs, 2)
+    c := xs[k]
+    m := xs.len - 1
+    grow_pub_promised(mut xs)
+    d := xs[m]
+    return a + b + c + d
+}
+
+fn bad_shrink_caller(mut xs: [..]int) -> int {
+    if xs.len == 0 {
+        return 0
+    }
+    i := xs.len - 1
+    shrink(mut xs)
+    return xs[i]
+}
+
+fn bad_pub_caller(mut xs: [..]int) -> int {
+    if xs.len == 0 {
+        return 0
+    }
+    i := xs.len - 1
+    grow_pub_unpromised(mut xs)
+    return xs[i]
+}
+";
+    let checked = denim_sema::check(src);
+    assert!(
+        checked.errors.is_empty(),
+        "sema errors: {:?}",
+        checked.errors
+    );
+    let mut mir = denim_mir::lower("list_len_ge_old.den", src, &checked.module);
+    let (mut summary, cert) = crate::prove_module_with_cert(&mut mir);
+    let report = denim_certify::certify_module(&mut mir, &cert);
+    summary.sync_certified(&mir);
+    assert!(
+        report.rejections.is_empty(),
+        "expected clean certification, got: {:?}",
+        report.rejections
+    );
+
+    let ok_bounds: Vec<_> = checks_in_fn(&summary, "ok_caller")
+        .into_iter()
+        .filter(|e| e.kind == CheckKind::Bounds)
+        .collect();
+    assert_eq!(ok_bounds.len(), 4, "expected 4 bounds checks in ok_caller");
+    assert!(
+        ok_bounds.iter().all(|e| e.proved),
+        "all 4 bounds checks in ok_caller must be proved and certified: {ok_bounds:#?}"
+    );
+
+    let pub_promise_checks = checks_in_fn(&summary, "grow_pub_promised");
+    assert!(
+        pub_promise_checks.iter().all(|e| e.proved),
+        "grow_pub_promised defer assert must be proved and certified: {pub_promise_checks:#?}"
+    );
+
+    for bad_fn in ["bad_shrink_caller", "bad_pub_caller"] {
+        let bad_bounds: Vec<_> = checks_in_fn(&summary, bad_fn)
+            .into_iter()
+            .filter(|e| e.kind == CheckKind::Bounds)
+            .collect();
+        assert!(
+            bad_bounds.iter().any(|e| !e.proved),
+            "expected bounds check in `{bad_fn}` to stay unproved: {bad_bounds:#?}"
+        );
+    }
+}

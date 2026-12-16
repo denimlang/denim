@@ -1,6 +1,6 @@
 //! Compile-time constant dependency resolution, evaluation, and bounds checking.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use denim_syntax::Span;
 use denim_syntax::ast::{
@@ -9,12 +9,11 @@ use denim_syntax::ast::{
 
 use crate::diagnostic::SemaError;
 use crate::hir::{ConstValue, HirConst, HirExpr, HirExprKind};
-use crate::types::{ConstId, FloatKind, IntKind, Type};
+use crate::types::{ConstId, EnumId, FloatKind, IntKind, StructId, Type};
 
 use super::Checker;
 use super::context::{EvalState, FnContext, PendingConsts};
 use super::std_pkgs::PkgExports;
-use super::types::contains_capability;
 
 impl<'a> Checker<'a> {
     fn declared_int_kind(ty: Option<&TypeExpr>) -> Option<IntKind> {
@@ -346,22 +345,10 @@ impl<'a> Checker<'a> {
         decl: &ConstDecl,
         declared_ty: Option<Type>,
     ) -> HirConst {
-        if let Some(ref ty) = declared_ty
-            && contains_capability(ty, &self.struct_defs, &self.enum_defs, &self.distinct_defs)
-        {
-            self.errors.push(
-                SemaError::new(
-                    format!("`{}` cannot be stored in a `const`", self.type_name(ty)),
-                    decl.name.span,
-                )
-                .with_fix("use the runtime context or pass the capability as a parameter"),
-            );
-        }
-
         let errors_before = self.errors.len();
         let mut ctx = FnContext::new(None, None, Type::Void);
         let value = self.check_expr(&decl.value, declared_ty.as_ref(), &mut ctx);
-        let final_ty = match declared_ty {
+        let final_ty = match declared_ty.clone() {
             Some(dt) if !dt.is_error() => {
                 if !value.ty.is_error() && value.ty != dt {
                     self.coerce_or_error(value, &dt)
@@ -373,19 +360,18 @@ impl<'a> Checker<'a> {
         };
 
         let ty = final_ty.ty.clone();
-        if contains_capability(&ty, &self.struct_defs, &self.enum_defs, &self.distinct_defs)
-            && decl.ty.is_none()
-        {
-            self.errors.push(
-                SemaError::new(
-                    format!("`{}` cannot be stored in a `const`", self.type_name(&ty)),
-                    decl.name.span,
-                )
-                .with_fix("use the runtime context or pass the capability as a parameter"),
-            );
-        }
+        let check_ty = if !ty.is_error() {
+            Some((&ty, Some(&final_ty)))
+        } else {
+            declared_ty
+                .as_ref()
+                .filter(|dt| !dt.is_error())
+                .map(|dt| (dt, None))
+        };
+        let type_ok =
+            check_ty.is_none_or(|(ct, val_opt)| self.check_const_value_type(ct, val_opt, decl));
 
-        let is_valid_const = self.validate_const_expr(&final_ty, &decl.name.name);
+        let is_valid_const = type_ok && self.validate_const_expr(&final_ty, &decl.name.name);
         let const_val = if is_valid_const {
             self.eval_hir_const_value(&final_ty)
         } else {
@@ -421,6 +407,243 @@ impl<'a> Checker<'a> {
             value: final_ty,
             const_val,
             span: decl.span,
+        }
+    }
+
+    fn check_const_value_type(
+        &mut self,
+        outer_ty: &Type,
+        value: Option<&HirExpr>,
+        decl: &ConstDecl,
+    ) -> bool {
+        let mut visited_s = HashSet::new();
+        let mut visited_e = HashSet::new();
+        let Some(bad) = self.find_bad_const_type(outer_ty, value, &mut visited_s, &mut visited_e)
+        else {
+            return true;
+        };
+        let outer_name = self.type_name(outer_ty);
+        let leaf_name = self.type_name(&bad.leaf_ty);
+        let path_desc = if bad.field_path.is_empty() {
+            format!(" (`{leaf_name}`)")
+        } else {
+            format!(" (`{}: {leaf_name}`)", bad.field_path.join("."))
+        };
+        let is_nested = bad.is_nested;
+        let err = match bad.kind {
+            ConstTypeReject::Capability => {
+                let msg = if is_nested {
+                    format!(
+                        "`{outer_name}` holds a capability{path_desc} and cannot be stored in a `const`"
+                    )
+                } else {
+                    format!("`{outer_name}` cannot be stored in a `const`")
+                };
+                SemaError::new(msg, decl.name.span)
+                    .with_fix("use the runtime context or pass the capability as a parameter")
+            }
+            ConstTypeReject::View => {
+                let msg = if is_nested {
+                    format!(
+                        "`{outer_name}` holds a view{path_desc} and cannot be stored in a `const`"
+                    )
+                } else {
+                    format!("`{outer_name}` is a view and cannot be stored in a `const`")
+                };
+                SemaError::new(msg, decl.name.span)
+                    .with_fix("use a fixed array `[N]T` or `string` instead of a view")
+            }
+            ConstTypeReject::List { elem, inferred_len } => {
+                let elem_name = self.type_name(&elem);
+                let arr_ty = match inferred_len {
+                    Some(n) => format!("[{n}]{elem_name}"),
+                    None => format!("[N]{elem_name}"),
+                };
+                let msg = if is_nested {
+                    let at = if bad.field_path.is_empty() {
+                        format!("`{leaf_name}`")
+                    } else {
+                        format!("`{}` of type `{leaf_name}`", bad.field_path.join("."))
+                    };
+                    format!(
+                        "`{outer_name}` holds {at}, which owns memory and cannot be stored in a `const`"
+                    )
+                } else {
+                    format!("`{outer_name}` owns memory and cannot be stored in a `const`")
+                };
+                SemaError::new(msg, decl.name.span)
+                    .with_fix(format!("use a fixed array `{arr_ty}`"))
+            }
+            ConstTypeReject::Fn => {
+                let msg = if is_nested {
+                    format!(
+                        "`{outer_name}` holds a function or closure{path_desc} and cannot be stored in a `const`"
+                    )
+                } else {
+                    format!("`{outer_name}` cannot be stored in a `const`")
+                };
+                SemaError::new(msg, decl.name.span).with_fix("declare a top-level `fn` instead")
+            }
+            ConstTypeReject::SyncCell => {
+                let msg = if is_nested {
+                    format!(
+                        "`{outer_name}` holds `{leaf_name}`{path_desc} and cannot be stored in a `const`"
+                    )
+                } else {
+                    format!("`{outer_name}` cannot be stored in a `const`")
+                };
+                SemaError::new(msg, decl.name.span).with_fix(format!(
+                    "declare a mutable global `mut {} := ...` instead",
+                    decl.name.name
+                ))
+            }
+            ConstTypeReject::OwnedResource => {
+                let msg = if is_nested {
+                    format!(
+                        "`{outer_name}` holds `{leaf_name}`{path_desc}, which owns resources and cannot be stored in a `const`"
+                    )
+                } else {
+                    format!("`{outer_name}` owns resources and cannot be stored in a `const`")
+                };
+                SemaError::new(msg, decl.name.span)
+            }
+            ConstTypeReject::NonValue => SemaError::new(
+                format!("`{outer_name}` cannot be stored in a `const`"),
+                decl.name.span,
+            ),
+        };
+        self.errors.push(err);
+        false
+    }
+
+    fn find_bad_const_type(
+        &self,
+        ty: &Type,
+        value: Option<&HirExpr>,
+        visited_s: &mut HashSet<StructId>,
+        visited_e: &mut HashSet<EnumId>,
+    ) -> Option<BadConstType> {
+        let value = peel_const_distinct_expr(value);
+        match ty.peel_alias() {
+            Type::Int(_)
+            | Type::Float(_)
+            | Type::Bool
+            | Type::String
+            | Type::Never
+            | Type::Error => None,
+            Type::Cap(_) => Some(BadConstType::leaf(ty.clone(), ConstTypeReject::Capability)),
+            Type::View(_) | Type::Ptr(_) | Type::MutPtr(_) => {
+                Some(BadConstType::leaf(ty.clone(), ConstTypeReject::View))
+            }
+            Type::List(elem) => {
+                let inferred_len = match value.map(|v| &v.kind) {
+                    Some(HirExprKind::ListLit { elems, .. }) => Some(elems.len()),
+                    Some(HirExprKind::ListZero { .. }) => Some(0),
+                    _ => None,
+                };
+                Some(BadConstType::leaf(
+                    ty.clone(),
+                    ConstTypeReject::List {
+                        elem: (**elem).clone(),
+                        inferred_len,
+                    },
+                ))
+            }
+            Type::Fn { .. } => Some(BadConstType::leaf(ty.clone(), ConstTypeReject::Fn)),
+            Type::Lock(_) | Type::Atomic(_) => {
+                Some(BadConstType::leaf(ty.clone(), ConstTypeReject::SyncCell))
+            }
+            Type::Ref(_) | Type::Weak(_) => Some(BadConstType::leaf(
+                ty.clone(),
+                ConstTypeReject::OwnedResource,
+            )),
+            Type::Void | Type::TypeParam { .. } => {
+                Some(BadConstType::leaf(ty.clone(), ConstTypeReject::NonValue))
+            }
+            Type::Array { elem, .. } => {
+                let elem_expr = match value.map(|v| &v.kind) {
+                    Some(HirExprKind::ArrayLit(elems)) => elems.first(),
+                    _ => None,
+                };
+                self.find_bad_const_type(elem, elem_expr, visited_s, visited_e)
+                    .map(BadConstType::nested)
+            }
+            Type::Option(inner) => {
+                let inner_expr = match value.map(|v| &v.kind) {
+                    Some(HirExprKind::OptionSome(e)) => Some(e.as_ref()),
+                    _ => None,
+                };
+                self.find_bad_const_type(inner, inner_expr, visited_s, visited_e)
+                    .map(BadConstType::nested)
+            }
+            Type::Result { ok, err } => {
+                let (ok_expr, err_expr) = match value.map(|v| &v.kind) {
+                    Some(HirExprKind::ResultOk(Some(e))) => (Some(e.as_ref()), None),
+                    Some(HirExprKind::ResultErr(e)) => (None, Some(e.as_ref())),
+                    _ => (None, None),
+                };
+                if !matches!(ok.peel_alias(), Type::Void) {
+                    let mut s_ok = visited_s.clone();
+                    let mut e_ok = visited_e.clone();
+                    if let Some(b) = self.find_bad_const_type(ok, ok_expr, &mut s_ok, &mut e_ok) {
+                        return Some(b.nested());
+                    }
+                }
+                self.find_bad_const_type(err, err_expr, visited_s, visited_e)
+                    .map(BadConstType::nested)
+            }
+            Type::Distinct(did) => {
+                let d = self.distinct_defs.get(did.0)?;
+                self.find_bad_const_type(&d.repr_ty, value, visited_s, visited_e)
+            }
+            Type::Struct(sid) => {
+                if !visited_s.insert(*sid) {
+                    return None;
+                }
+                let s = self.struct_defs.get(sid.0)?;
+                if s.is_resource {
+                    return Some(BadConstType::leaf(
+                        ty.clone(),
+                        ConstTypeReject::OwnedResource,
+                    ));
+                }
+                let lit_fields = match value.map(|v| &v.kind) {
+                    Some(HirExprKind::StructLit { fields, .. }) => Some(fields.as_slice()),
+                    _ => None,
+                };
+                for (f_idx, f) in s.fields.iter().enumerate() {
+                    let f_expr = lit_fields
+                        .and_then(|fs| fs.iter().find(|(i, _)| *i == f_idx).map(|(_, e)| e));
+                    if let Some(b) = self.find_bad_const_type(&f.ty, f_expr, visited_s, visited_e) {
+                        return Some(b.with_field(f.name.clone()));
+                    }
+                }
+                None
+            }
+            Type::Enum(eid) => {
+                if !visited_e.insert(*eid) {
+                    return None;
+                }
+                let e = self.enum_defs.get(eid.0)?;
+                for (v_idx, v) in e.variants.iter().enumerate() {
+                    let lit_args = match value.map(|val| &val.kind) {
+                        Some(HirExprKind::EnumVariant {
+                            variant_idx, args, ..
+                        }) if *variant_idx == v_idx => Some(args.as_slice()),
+                        _ => None,
+                    };
+                    for (f_idx, f) in v.fields.iter().enumerate() {
+                        let a_expr = lit_args.and_then(|as_| as_.get(f_idx));
+                        if let Some(b) =
+                            self.find_bad_const_type(&f.ty, a_expr, visited_s, visited_e)
+                        {
+                            return Some(b.with_field(format!("{}.{}", v.name, f.name)));
+                        }
+                    }
+                }
+                None
+            }
+            Type::Alias { .. } => unreachable!("peeled above"),
         }
     }
 
@@ -1166,4 +1389,57 @@ fn eval_const_float_arith(op: BinaryOp, a_bits: u64, b_bits: u64, kind: FloatKin
             r.to_bits()
         }
     }
+}
+
+enum ConstTypeReject {
+    Capability,
+    View,
+    List {
+        elem: Type,
+        inferred_len: Option<usize>,
+    },
+    Fn,
+    SyncCell,
+    OwnedResource,
+    NonValue,
+}
+
+struct BadConstType {
+    leaf_ty: Type,
+    kind: ConstTypeReject,
+    field_path: Vec<String>,
+    is_nested: bool,
+}
+
+impl BadConstType {
+    fn leaf(leaf_ty: Type, kind: ConstTypeReject) -> Self {
+        Self {
+            leaf_ty,
+            kind,
+            field_path: Vec::new(),
+            is_nested: false,
+        }
+    }
+
+    fn nested(mut self) -> Self {
+        self.is_nested = true;
+        self
+    }
+
+    fn with_field(mut self, step: String) -> Self {
+        self.is_nested = true;
+        self.field_path.insert(0, step);
+        self
+    }
+}
+
+fn peel_const_distinct_expr(mut expr: Option<&HirExpr>) -> Option<&HirExpr> {
+    while let Some(HirExpr {
+        kind: HirExprKind::DistinctCast(inner),
+        ..
+    }) = expr
+    {
+        expr = Some(inner);
+    }
+    expr
 }

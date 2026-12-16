@@ -384,11 +384,12 @@ impl SummaryFacts {
             }
         }
         for ((x, y), &ca) in &self.diffs {
-            if next
-                .diff_bound(x, y, func, module)
-                .is_some_and(|cb| cb <= ca)
-            {
-                out.diffs.insert((x.clone(), y.clone()), ca);
+            if let Some(cb) = next.diff_bound(x, y, func, module) {
+                if cb <= ca {
+                    out.diffs.insert((x.clone(), y.clone()), ca);
+                } else if ca < 0 && cb <= 0 {
+                    out.diffs.insert((x.clone(), y.clone()), 0);
+                }
             }
         }
         for (s, c) in &self.diseqs_const {
@@ -590,11 +591,58 @@ impl FnSummary {
 
     #[must_use]
     pub fn widen(&self, next: &Self, func: &MirFn, module: &MirModule) -> Self {
-        self.combine(
+        let mut out = self.combine(
             next,
             |fa, fb| fa.widen(fb, func, module),
             |ba, bb| ba.widen(bb, func, module),
-        )
+        );
+        if let (Self::Reachable(a), Self::Reachable(b), Self::Reachable(res)) =
+            (self, next, &mut out)
+        {
+            for ((x, y), &cb) in &b.post_facts.diffs {
+                if cb > 0 {
+                    continue;
+                }
+                let is_newly_written_pair = matches!(
+                    (x, y),
+                    (
+                        SumSym::ParamPre {
+                            param_idx: pa,
+                            fields: fa,
+                            leaf: la,
+                        },
+                        SumSym::ParamPost {
+                            param_idx: pb,
+                            fields: fb,
+                            leaf: lb,
+                        },
+                    ) | (
+                        SumSym::ParamPost {
+                            param_idx: pa,
+                            fields: fa,
+                            leaf: la,
+                        },
+                        SumSym::ParamPre {
+                            param_idx: pb,
+                            fields: fb,
+                            leaf: lb,
+                        },
+                    ) if pa == pb
+                        && fa == fb
+                        && la == lb
+                        && a.mut_writes.get(*pa) == Some(&ParamWriteEffect::Unchanged)
+                        && b.mut_writes.get(*pa) != Some(&ParamWriteEffect::Unchanged)
+                );
+                if is_newly_written_pair {
+                    res.post_facts
+                        .diffs
+                        .entry((x.clone(), y.clone()))
+                        .and_modify(|cur| *cur = (*cur).min(0))
+                        .or_insert(0);
+                }
+            }
+        }
+        out
     }
 
     fn combine(
@@ -711,7 +759,7 @@ fn combine_ret_variants(
     out
 }
 
-fn sum_sym_mir_type<'a>(
+pub(super) fn sum_sym_mir_type<'a>(
     sym: &SumSym,
     func: &'a MirFn,
     module: &'a MirModule,
@@ -767,7 +815,7 @@ pub(super) fn collect_type_leaves(
     }
     match ty {
         MirType::Int(_) => out.push((prefix.clone(), SymLeaf::Value)),
-        MirType::View { .. } | MirType::String | MirType::Array { .. } => {
+        MirType::View { .. } | MirType::List { .. } | MirType::String | MirType::Array { .. } => {
             out.push((prefix.clone(), SymLeaf::Len));
         }
         MirType::Enum(_) | MirType::Option(_) | MirType::Result { .. } => {

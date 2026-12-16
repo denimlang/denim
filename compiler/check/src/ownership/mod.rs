@@ -571,6 +571,7 @@ fn verify_terminator(
         }
         Terminator::Return(Some(op)) => {
             check_operand_use(&mut ctx, op, term_pos, term_span, term_line);
+            verify::check_owning_sink_operand(&mut ctx, op, term_span, term_line);
         }
         Terminator::Goto(_) | Terminator::Return(None) | Terminator::Unreachable => {}
     }

@@ -1103,19 +1103,21 @@ impl<'a> Checker<'a> {
                 had_error = true;
                 continue;
             }
+            if arg.mode == ParamMode::Own {
+                self.maybe_hint_redundant_own(&elem_expr.ty, arg.value.span, arg.span);
+            }
             let is_copy = is_copy_type(
                 &elem_expr.ty,
                 &self.struct_defs,
                 &self.enum_defs,
                 &self.distinct_defs,
             );
-            let is_str_index = matches!(elem_expr.kind, HirExprKind::Index { .. })
-                && *self.peel_distinct(&elem_expr.ty) == Type::String;
+            let is_index = matches!(elem_expr.kind, HirExprKind::Index { .. });
             if !is_copy
                 && arg.mode != ParamMode::Own
-                && (is_named_place_for_own(&elem_expr) || is_str_index)
+                && (is_named_place_for_own(&elem_expr) || is_index)
             {
-                let borrowed = is_str_index || self.expr_is_borrowed_place(&elem_expr, ctx);
+                let borrowed = is_index || self.expr_is_borrowed_place(&elem_expr, ctx);
                 let mut err = SemaError::new(
                     if borrowed {
                         format!("`{name}` moves `{arg_text}`, which is borrowed")
@@ -1131,8 +1133,8 @@ impl<'a> Checker<'a> {
                 };
                 err = if arg_text.contains('\n') {
                     err.with_hint(format!("write `{repl}`"))
-                } else if !borrowed && *self.peel_distinct(&elem_expr.ty) == Type::String {
-                    err.with_safe_fix(arg.span, repl, "marked string move `own`")
+                } else if !borrowed {
+                    err.with_safe_fix(arg.span, repl, "marked move `own`")
                 } else {
                     err.with_code_fix(arg.span, repl)
                 };
@@ -1341,7 +1343,11 @@ impl<'a> Checker<'a> {
                     format!("`{target_name}` moves `{arg_text}`, so write `own`"),
                     arg.span,
                 )
-                .with_code_fix(arg.span, format!("own {arg_text}")),
+                .with_safe_fix(
+                    arg.span,
+                    format!("own {arg_text}"),
+                    "marked move `own`",
+                ),
             );
         }
     }
@@ -1910,9 +1916,11 @@ impl<'a> Checker<'a> {
             );
             return hir_error(arg.span);
         }
+        if arg.mode == ParamMode::Own {
+            self.maybe_hint_redundant_own(&raw.ty, arg.value.span, arg.span);
+        }
         // Named non-copy variables passed to `own` params require call-site `own`.
-        let is_str_index = matches!(raw.kind, HirExprKind::Index { .. })
-            && *self.peel_distinct(&raw.ty) == Type::String;
+        let is_index = matches!(raw.kind, HirExprKind::Index { .. });
         if param.mode == ParamMode::Own
             && !raw.ty.is_error()
             && !is_copy_type(
@@ -1921,10 +1929,10 @@ impl<'a> Checker<'a> {
                 &self.enum_defs,
                 &self.distinct_defs,
             )
-            && (is_named_place_for_own(&raw) || is_str_index)
+            && (is_named_place_for_own(&raw) || is_index)
             && arg.mode != ParamMode::Own
         {
-            let borrowed = is_str_index || self.expr_is_borrowed_place(&raw, ctx);
+            let borrowed = is_index || self.expr_is_borrowed_place(&raw, ctx);
             let mut err = SemaError::new(
                 if borrowed {
                     format!(
@@ -1947,8 +1955,8 @@ impl<'a> Checker<'a> {
             };
             err = if arg_text.contains('\n') {
                 err.with_hint(format!("write `{repl}`"))
-            } else if !borrowed && *self.peel_distinct(&raw.ty) == Type::String {
-                err.with_safe_fix(arg.span, repl, "marked string move `own`")
+            } else if !borrowed {
+                err.with_safe_fix(arg.span, repl, "marked move `own`")
             } else {
                 err.with_code_fix(arg.span, repl)
             };
@@ -2127,6 +2135,11 @@ impl<'a> Checker<'a> {
         if val.ty.is_error() {
             return hir_error(span);
         }
+        if args[0].mode == ParamMode::Own {
+            self.maybe_hint_redundant_own(&val.ty, args[0].value.span, args[0].span);
+        } else {
+            self.check_non_string_move_place("`Lock.new`", &val, args[0].span, ctx);
+        }
         if is_view_type(
             &val.ty,
             &self.struct_defs,
@@ -2213,7 +2226,7 @@ impl Checker<'_> {
         match &expr.kind {
             HirExprKind::SelfRef => ctx.receiver.is_some_and(|r| r.mode != ParamMode::Own),
             HirExprKind::Local(lid) => {
-                if ctx.string_read_locals.contains(lid) {
+                if ctx.read_locals.contains(lid) {
                     return true;
                 }
                 match ctx.local_origins.get(lid.0) {

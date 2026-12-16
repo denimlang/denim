@@ -10,7 +10,7 @@ impl Builder {
         if cap > 0 {
             b.reserve(math.sat_add(cap, 1))
         }
-        return Builder{buf: b}
+        return Builder{buf: own b}
     }
 
     pub fn try_with_cap(cap: int) -> Result[Builder, AllocError] {
@@ -19,7 +19,7 @@ impl Builder {
             need := math.checked_add(cap, 1) or { return Err(.OutOfMemory) }
             b.try_reserve(need)?
         }
-        return Builder{buf: b}
+        return Builder{buf: own b}
     }
 
     pub fn reserve(mut self, cap: int) {
@@ -109,12 +109,17 @@ impl Builder {
         return
     }
 
+    pub fn try_write_byte(mut self, b: u8) -> Result[void, AllocError] {
+        self.try_grow_for(1)?
+        return self.buf.try_push(b)
+    }
+
     pub fn str(self) -> string {
         return self.buf.raw_str()
     }
 
     pub fn finish(own self) -> string {
-        mut b := self
+        mut b := own self
         return __rt_bytes_into_str(mut b.buf)
     }
 }

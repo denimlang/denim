@@ -2,7 +2,7 @@
 fn main() {
     mut xs := [..]int{}
     xs.push(1)
-    mut opt := Some(xs)
+    mut opt := Some(own xs)
     switch opt {
         case Some(v):
             for i in 0..32 {

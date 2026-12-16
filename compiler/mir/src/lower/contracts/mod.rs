@@ -816,7 +816,11 @@ impl FnBuilder<'_, '_> {
         ret_span: Span,
         hir_fn: &HirFn,
     ) -> Option<Operand> {
-        let val_op = self.lower_expr_move(inner, hir_fn);
+        let val_op = if self.is_owned_return_place(inner, hir_fn) {
+            self.lower_expr_move_explicit(inner, hir_fn)
+        } else {
+            self.lower_expr_move(inner, hir_fn)
+        };
         if self.terminated {
             return None;
         }

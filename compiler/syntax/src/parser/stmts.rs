@@ -1106,11 +1106,38 @@ impl Parser<'_> {
         } else if self.at(&TokenKind::Mut) {
             self.advance_span();
             let binding = self.expect_ident("a loop variable name after `mut`")?;
+            let value_binding = if self.eat_span(&TokenKind::Comma).is_some() {
+                let _ = self.eat_span(&TokenKind::Mut);
+                Some(self.expect_ident("a value variable name after `,`")?)
+            } else {
+                None
+            };
             self.expect(&TokenKind::In, "`in`")?;
             let iter = self.parse_expr_checked(false)?;
             ForKind::ForIn {
                 mutable: true,
                 binding,
+                value_binding,
+                iter,
+            }
+        } else if matches!(self.peek_kind(), TokenKind::Ident(_))
+            && matches!(self.peek_kind_at(1), TokenKind::Comma)
+            && ((matches!(self.peek_kind_at(2), TokenKind::Ident(_))
+                && matches!(self.peek_kind_at(3), TokenKind::In))
+                || (matches!(self.peek_kind_at(2), TokenKind::Mut)
+                    && matches!(self.peek_kind_at(3), TokenKind::Ident(_))
+                    && matches!(self.peek_kind_at(4), TokenKind::In)))
+        {
+            let binding = self.expect_ident("a key variable name")?;
+            self.advance_span(); // `,`
+            let mutable = self.eat_span(&TokenKind::Mut).is_some();
+            let value_binding = self.expect_ident("a value variable name after `,`")?;
+            self.advance_span(); // `in`
+            let iter = self.parse_expr_checked(false)?;
+            ForKind::ForIn {
+                mutable,
+                binding,
+                value_binding: Some(value_binding),
                 iter,
             }
         } else if matches!(self.peek_kind(), TokenKind::Ident(_))
@@ -1122,6 +1149,7 @@ impl Parser<'_> {
             ForKind::ForIn {
                 mutable: false,
                 binding,
+                value_binding: None,
                 iter,
             }
         } else {

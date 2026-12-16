@@ -5,5 +5,5 @@ struct Holder {
 }
 fn bad(k: int) -> Holder {
     f := (x: int) => x + k
-    return Holder{cb: f}
+    return Holder{cb: own f}
 }

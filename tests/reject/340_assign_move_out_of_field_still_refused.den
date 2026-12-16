@@ -10,6 +10,6 @@ struct Outer {
 
 fn main() {
     o := Outer{items: list(Inner{ys: list(1, 2)})}
-    x := o.items[0]
+    x := own o.items[0]
     print("{x.ys.len}")
 }

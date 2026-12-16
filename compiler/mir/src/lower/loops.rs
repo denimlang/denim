@@ -91,7 +91,9 @@ impl FnBuilder<'_, '_> {
         }
 
         self.switch_to(exit_bb);
-        if let Some(tid) = src_temp {
+        if let Some(tid) = src_temp
+            && !self.locals[tid.0].is_borrowed
+        {
             self.emit(MirStmt::LiveEnd { local: tid });
         }
     }

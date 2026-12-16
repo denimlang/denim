@@ -4,7 +4,7 @@ fn main() {
     mut xs := [..]int{}
     xs.push(10)
     xs.push(20)
-    a := [xs]
+    a := [own xs]
     _ := xs.len
     _ := a[0].len
 }

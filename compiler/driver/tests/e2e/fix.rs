@@ -376,16 +376,12 @@ fn main() {
 }
 
 #[test]
-fn m5e_24_denim_fix_never_applies_requirements_own_moves_or_param_mut() {
+fn m5e_24_denim_fix_never_applies_requirements_or_param_mut() {
     let dir = common::temp_dir("m5e-24-fix-unsafe");
     let cases = [
         (
             "pub_req.den",
             "pub fn head(xs: []int) -> int { return xs[0] }\nfn main() { print(\"{head([1])}\") }\n",
-        ),
-        (
-            "own_move.den",
-            "fn consume(own xs: [..]int) { print(\"{xs.len}\") }\nfn main() {\n    xs := list(1)\n    consume(xs)\n}\n",
         ),
         (
             "param_mut.den",
@@ -413,6 +409,25 @@ fn m5e_24_denim_fix_never_applies_requirements_own_moves_or_param_mut() {
             "`denim fix` must never modify `{name}`"
         );
     }
+
+    let own_path = dir.join("own_move.den");
+    fs::write(
+        &own_path,
+        "fn consume(own xs: [..]int) { print(\"{xs.len}\") }\nfn main() {\n    xs := list(1)\n    consume(xs)\n}\n",
+    )
+    .expect("write own_move");
+    let out = common::denim_cmd()
+        .current_dir(&dir)
+        .args(["fix", "own_move.den"])
+        .output()
+        .expect("denim fix own_move");
+    assert!(out.status.success());
+    assert!(
+        fs::read_to_string(&own_path)
+            .expect("read own_move")
+            .contains("consume(own xs)"),
+        "expected `denim fix` to add `own`"
+    );
 }
 
 #[test]
@@ -628,5 +643,122 @@ fn main() {
     assert_eq!(
         String::from_utf8_lossy(&run_out.stdout).trim(),
         "v-1:item-2"
+    );
+}
+
+#[test]
+fn m8_owning_reads_with_rewrite_and_own_fixes() {
+    let dir = common::temp_dir("m8-owning-reads-fix");
+    let path = dir.join("owning_reads.den");
+    fs::write(
+        &path,
+        r#"struct SpanView {
+    data: []int
+}
+
+struct Bag {
+    items: [..]int
+}
+
+struct Out {
+    buf: [..]u8
+}
+
+fn take_bag(own b: Bag) -> int {
+    return b.items.len
+}
+
+fn fresh_out() -> Out {
+    return Out{buf: list(1, 2, 3)}
+}
+
+fn ret_field() -> [..]u8 {
+    out := fresh_out()
+    return own out.buf
+}
+
+fn generic_id[T](own x: T) -> T {
+    y := own x
+    return y
+}
+
+fn main() {
+    xs := list(10, 20, 30)
+    mut sum := 0
+    with r := xs {
+        for v in r {
+            sum += v
+        }
+    }
+    with sv := SpanView{data: xs} {
+        sum += sv.data[0]
+    }
+    with fo := fresh_out() {
+        sum += fo.buf.len
+    }
+    n := own 7
+    g := generic_id(own 5)
+    bag := Bag{items: xs}
+    c := take_bag(bag)
+    b := ret_field()
+    print("{sum}:{n}:{g}:{c}:{b.len}")
+}
+"#,
+    )
+    .expect("write owning_reads.den");
+
+    let fix_out = common::denim_cmd()
+        .current_dir(&dir)
+        .args(["fix", "owning_reads.den"])
+        .output()
+        .expect("denim fix owning_reads.den");
+    assert!(
+        fix_out.status.success(),
+        "denim fix failed:\n{}",
+        String::from_utf8_lossy(&fix_out.stderr)
+    );
+    let fixed = fs::read_to_string(&path).expect("read fixed owning_reads.den");
+    assert!(
+        fixed.contains("r := xs\n") && !fixed.contains("with r := xs"),
+        "expected readonly `with r := xs` rewrite:\n{fixed}"
+    );
+    assert!(
+        fixed.contains("with sv := SpanView{data: xs}"),
+        "expected view struct literal `with` to be kept:\n{fixed}"
+    );
+    assert!(
+        fixed.contains("with fo := fresh_out()"),
+        "expected fresh value `with` to be kept:\n{fixed}"
+    );
+    assert!(
+        fixed.contains("return out.buf") && !fixed.contains("return own out.buf"),
+        "expected `return own` removal:\n{fixed}"
+    );
+    assert!(
+        fixed.contains("n := 7") && !fixed.contains("n := own 7"),
+        "expected redundant `own` removal on copy type:\n{fixed}"
+    );
+    assert!(
+        fixed.contains("y := own x"),
+        "expected `own` inside generic body to be kept:\n{fixed}"
+    );
+    assert!(
+        fixed.contains("Bag{items: own xs}") && fixed.contains("take_bag(own bag)"),
+        "expected `denim fix` to add `own` on moves:\n{fixed}"
+    );
+
+    let run_out = common::denim_cmd()
+        .current_dir(&dir)
+        .args(["run", "owning_reads.den"])
+        .output()
+        .expect("denim run owning_reads.den");
+    assert!(
+        run_out.status.success(),
+        "denim run failed:\n{}",
+        String::from_utf8_lossy(&run_out.stderr)
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&run_out.stdout).trim(),
+        "73:7:5:3:3"
     );
 }

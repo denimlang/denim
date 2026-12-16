@@ -140,11 +140,14 @@ impl FnBuilder<'_, '_> {
                 );
             }
             if let Some(ref erule) = fdef.elem_rule {
-                let already_ruled = init_exprs
+                let init_expr = init_exprs
                     .and_then(|inits| inits.iter().find(|(i, _)| *i == f_idx))
-                    .and_then(|(_, e)| self.expr_elem_rule(e, hir_fn))
-                    .as_ref()
-                    == Some(erule);
+                    .map(|(_, e)| e);
+                let already_ruled = (init_exprs.is_some() && init_expr.is_none())
+                    || init_expr
+                        .and_then(|e| self.expr_elem_rule(e, hir_fn))
+                        .as_ref()
+                        == Some(erule);
                 if !already_ruled {
                     self.emit_collection_elem_rule_loop(&f_place, erule, span, hir_fn);
                 }

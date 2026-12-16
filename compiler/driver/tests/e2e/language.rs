@@ -2951,3 +2951,113 @@ fn main() {
         "256 32640 25 60"
     );
 }
+
+#[test]
+fn m8_owning_reads_and_own_moves_under_san() {
+    let dir = temp_dir("m8_owning_reads_san");
+    let src = dir.join("main.den");
+    fs::write(
+        &src,
+        r#"struct Row {
+    name: string
+    vals: [..]int
+    opt: Option[[..]int]
+}
+
+struct Packet {
+    buf: [..]u8
+    tag: int
+}
+
+fn sum_row(r: Row) -> int {
+    v := r.vals
+    mut total := v.len
+    if extra := r.opt {
+        total += extra.len
+    }
+    switch r.opt {
+        case Some(xs):
+            total += xs[0]
+        case None:
+    }
+    return total
+}
+
+fn take_buf(own p: Packet) -> [..]u8 {
+    return p.buf
+}
+
+fn build_buf() -> [..]u8 {
+    p := Packet{buf: list(4, 5, 6), tag: 1}
+    return p.buf
+}
+
+fn main() {
+    rows := list(
+        Row{name: "a", vals: list(1, 2), opt: Some(list(10, 20))},
+        Row{name: "b", vals: list(3), opt: None},
+    )
+    r0 := rows[0]
+    r1 := rows[1]
+    s0 := sum_row(r0)
+    s1 := sum_row(r1)
+    mut p := Packet{buf: list(7, 8), tag: 2}
+    p2 := own p
+    b1 := take_buf(own p2)
+    b2 := build_buf()
+    print("{s0}:{s1}:{b1.len}:{b2.len}")
+}
+"#,
+    )
+    .expect("write main.den");
+
+    let (_, run, san_run) = build_emit_and_run_san(&src, &dir, "m8_owning_reads_san");
+    assert!(
+        run.status.success(),
+        "run failed: {}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+    assert!(
+        san_run.status.success(),
+        "san run failed: {}",
+        String::from_utf8_lossy(&san_run.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&run.stdout).trim(), "14:1:2:3");
+    assert_eq!(String::from_utf8_lossy(&san_run.stdout).trim(), "14:1:2:3");
+
+    let defer_src = dir.join("defer_ret.den");
+    fs::write(
+        &defer_src,
+        "struct Packet { buf: [..]u8, tag: int }\nfn bad() -> [..]u8 {\n    p := Packet{buf: list(1, 2), tag: 9}\n    defer { print(\"{p.tag}\") }\n    return p.buf\n}\nfn main() { _ := bad() }\n",
+    )
+    .expect("write defer_ret.den");
+    let defer_chk = crate::common::denim_cmd()
+        .current_dir(&dir)
+        .args(["check", "defer_ret.den"])
+        .output()
+        .expect("check defer_ret.den");
+    assert!(
+        !defer_chk.status.success(),
+        "expected return of field while defer reads struct to fail"
+    );
+
+    let mut_src = dir.join("mut_place.den");
+    fs::write(
+        &mut_src,
+        "fn main() {\n    xs := list(1, 2)\n    mut y := xs\n    y.push(3)\n}\n",
+    )
+    .expect("write mut_place.den");
+    let mut_chk = crate::common::denim_cmd()
+        .current_dir(&dir)
+        .args(["check", "mut_place.den"])
+        .output()
+        .expect("check mut_place.den");
+    assert!(!mut_chk.status.success());
+    let mut_err = String::from_utf8_lossy(&mut_chk.stderr);
+    assert!(
+        mut_err.contains("with mut y := xs { ... }")
+            && mut_err.contains("mut y := own xs")
+            && mut_err.contains("mut y := xs.clone()"),
+        "expected three fixes for mut place read:\n{mut_err}"
+    );
+}

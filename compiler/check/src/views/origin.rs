@@ -420,8 +420,15 @@ fn step_origin_stmt(
             {
                 changed |= track_fn_targets(ctx.func, dest_id, rvalue, info);
             }
-            let rv_orig =
-                rvalue_origin(ctx.mir, ctx.func, rvalue, &place.ty, cur_arena, *span, info);
+            let rv_orig = if place.projections.is_empty()
+                && matches!(place.base, PlaceBase::Local(id) if ctx.func.locals[id.0].is_borrowed)
+                && !ctx.mir.is_copy_type(&place.ty)
+                && let Rvalue::Use(Operand::Copy(src)) = rvalue.as_ref()
+            {
+                place_borrow_origin(ctx.mir, ctx.func, src, info)
+            } else {
+                rvalue_origin(ctx.mir, ctx.func, rvalue, &place.ty, cur_arena, *span, info)
+            };
             changed |= join_place_write_origin(ctx.mir, ctx.func, place, &rv_orig, info);
 
             if let Rvalue::ListTryPush {
@@ -1487,6 +1494,7 @@ fn std_intrinsic_origin(
         | StdIntrinsic::FsLink
         | StdIntrinsic::FsReadLink
         | StdIntrinsic::FsSetMode
+        | StdIntrinsic::FsSetLen
         | StdIntrinsic::FsRealPath
         | StdIntrinsic::FsTempDir
         | StdIntrinsic::FsMakeTempDir
@@ -1988,6 +1996,9 @@ fn is_own_drop_param(mir: &MirModule, func: &MirFn, id: MirLocalId) -> bool {
 }
 
 pub(crate) fn place_may_own(mir: &MirModule, func: &MirFn, place: &Place, info: &FlowInfo) -> bool {
+    if matches!(place.base, PlaceBase::Local(id) if func.locals[id.0].is_borrowed) {
+        return false;
+    }
     if place_traverses_view(func, place) {
         return false;
     }

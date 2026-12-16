@@ -7,6 +7,6 @@ struct P {
 
 fn main() {
     a := list(1, 2)
-    p := P{a: a, b: a}
+    p := P{a: own a, b: own a}
     print("{p.a.len}")
 }

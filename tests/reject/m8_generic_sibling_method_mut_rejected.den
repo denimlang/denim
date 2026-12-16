@@ -1,0 +1,20 @@
+// error-line: 13
+// error-contains: cannot
+struct Bag[T] {
+    items: [..]T
+}
+
+impl Bag[T] {
+    fn clear_all(mut self) {
+        self.items.clear()
+    }
+
+    fn bad(self) {
+        self.clear_all()
+    }
+}
+
+fn main() {
+    b := Bag[int]{items: list(1, 2)}
+    b.bad()
+}

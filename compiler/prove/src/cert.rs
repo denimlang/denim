@@ -131,6 +131,12 @@ fn append_reachable_summary_facts(
                 let mut g = base_guards.to_vec();
                 g.push(SummaryIneq::new([(ret_val.clone(), -1)], -1));
                 append_summary_facts(sf, &g, post);
+                append_bool_contrapositives(
+                    sf,
+                    base_guards,
+                    SummaryIneq::new([(ret_val.clone(), 1)], 0),
+                    post,
+                );
             }
         }
         match &bs.if_false {
@@ -141,8 +147,14 @@ fn append_reachable_summary_facts(
             }),
             Some(sf) => {
                 let mut g = base_guards.to_vec();
-                g.push(SummaryIneq::new([(ret_val, 1)], 0));
+                g.push(SummaryIneq::new([(ret_val.clone(), 1)], 0));
                 append_summary_facts(sf, &g, post);
+                append_bool_contrapositives(
+                    sf,
+                    base_guards,
+                    SummaryIneq::new([(ret_val, -1)], -1),
+                    post,
+                );
             }
         }
     }
@@ -156,6 +168,43 @@ fn append_reachable_summary_facts(
             } else {
                 post.remove(idx);
             }
+        }
+    }
+}
+
+fn append_bool_contrapositives(
+    sf: &SummaryFacts,
+    base_guards: &[SummaryIneq],
+    conclusion: SummaryIneq,
+    post: &mut Vec<SummaryFact>,
+) {
+    let mut push_contra = |guard: SummaryIneq| {
+        let mut guards = base_guards.to_vec();
+        guards.push(guard);
+        post.push(SummaryFact {
+            guards,
+            body: conclusion.clone(),
+            is_eq: false,
+        });
+    };
+    for (s, &iv) in &sf.intervals {
+        let sv = conv_sum_sym(s);
+        if let Some(lo) = iv.lo
+            && let Some(lo_minus_1) = lo.checked_sub(1)
+        {
+            push_contra(SummaryIneq::new([(sv.clone(), 1)], lo_minus_1));
+        }
+        if let Some(hi) = iv.hi
+            && let Some(neg_hi_plus_1) = hi.checked_add(1).and_then(i128::checked_neg)
+        {
+            push_contra(SummaryIneq::new([(sv, -1)], neg_hi_plus_1));
+        }
+    }
+    for ((u, v), &c) in &sf.diffs {
+        if let Some(neg_c_plus_1) = c.checked_add(1).and_then(i128::checked_neg) {
+            let su = conv_sum_sym(u);
+            let sv = conv_sum_sym(v);
+            push_contra(SummaryIneq::new([(su, -1), (sv, 1)], neg_c_plus_1));
         }
     }
 }

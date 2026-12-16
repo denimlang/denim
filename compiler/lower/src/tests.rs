@@ -308,7 +308,7 @@ fn main() {
     a.push(1)
     mut b := [..]int{}
     b.push(2)
-    o := Outer{ items: Some([S{ xs: a }, S{ xs: b }]) }
+    o := Outer{ items: Some([S{ xs: own a }, S{ xs: own b }]) }
     _ := o
 }
 ";

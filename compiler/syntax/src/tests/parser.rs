@@ -64,6 +64,7 @@ fn assert_m1_for_loop(stmt: &Stmt) {
         ForKind::ForIn {
             mutable,
             binding,
+            value_binding: None,
             iter,
         } => {
             assert!(!*mutable);
@@ -428,6 +429,7 @@ fn parses_three_for_loop_forms_and_jumps() {
         ForKind::ForIn {
             mutable: false,
             binding,
+            value_binding: None,
             iter,
         } if binding.name == "i"
             && matches!(iter.kind, ExprKind::Range { inclusive: true, .. })
@@ -441,6 +443,7 @@ fn parses_three_for_loop_forms_and_jumps() {
         ForKind::ForIn {
             mutable: true,
             binding,
+            value_binding: None,
             iter,
         } if binding.name == "p"
             && matches!(&iter.kind, ExprKind::Ident(id) if id.name == "players")

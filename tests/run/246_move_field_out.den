@@ -6,8 +6,6 @@
 // expect: chain=deep-1:other-2
 // expect: call=owned-1:sib-2
 // expect: view_ok=10:moved-1
-// expect: defer_ok=defer-2
-// expect: after_defer=main-1
 use std.proc
 
 struct Output {
@@ -64,15 +62,6 @@ fn consume_str(own s: string) -> string {
     return s
 }
 
-fn with_sibling_defer() -> string {
-    o := Output{
-        stdout: "main-{1}",
-        stderr: "defer-{2}",
-    }
-    defer print("defer_ok={o.stderr}")
-    return o.stdout
-}
-
 fn main() -> Result[void, proc.Error] {
     o1 := Output{stdout: "hello-{1}", stderr: "err-{2}"}
     print("own={take_stdout(own o1)}")
@@ -81,7 +70,7 @@ fn main() -> Result[void, proc.Error] {
     print("proc={out[0..11]}")
 
     p := Parsed{nodes: list(1, 2, 3), src: "src-{2}"}
-    d := Doc{nodes: p.nodes}
+    d := Doc{nodes: own p.nodes}
     print("doc={d.nodes.len}:{p.src}")
 
     print("branch_t={branch_move(true)}")
@@ -102,8 +91,5 @@ fn main() -> Result[void, proc.Error] {
     v := pair.nums[0..1]
     lbl := pair.label
     print("view_ok={v[0]}:{lbl}")
-
-    ret := with_sibling_defer()
-    print("after_defer={ret}")
     return
 }

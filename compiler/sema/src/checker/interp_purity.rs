@@ -214,6 +214,7 @@ fn is_cap_acting_intrinsic(kind: StdIntrinsic) -> bool {
             | StdIntrinsic::FsLink
             | StdIntrinsic::FsReadLink
             | StdIntrinsic::FsSetMode
+            | StdIntrinsic::FsSetLen
             | StdIntrinsic::FsRealPath
             | StdIntrinsic::FsTempDir
             | StdIntrinsic::FsMakeTempDir

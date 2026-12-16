@@ -18,12 +18,12 @@ fn main() {
     mut src := list(10, 20, 30)
     mut first := 0
     with mut h := Holder{v: base[..]} {
-        h.put(own src[..])
-        h.put(own src[..])
+        h.put(src[..])
+        h.put(src[..])
         first = h.v[0]
         src.push(40)
     }
-    v := pass(own src[..])
+    v := pass(src[..])
     fourth := v[3]
     src.push(50)
     print("{first}:{fourth}:{src[4]}")

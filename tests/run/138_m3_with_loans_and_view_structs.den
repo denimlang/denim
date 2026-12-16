@@ -24,10 +24,9 @@ fn main() {
     xs.push(3)
 
     mut ro_sum := 0
-    with s := xs {
-        for v in s {
-            ro_sum += v
-        }
+    s := xs
+    for v in s {
+        ro_sum += v
     }
 
     mut vs_sum := 0

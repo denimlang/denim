@@ -119,9 +119,14 @@ pub(super) fn verify_and_step_stmt(
                 check_operand_use(ctx, op, pos, span, line);
             }
         }
-        MirStmt::AtomicStore { place, value, .. } | MirStmt::LockSet { place, value, .. } => {
+        MirStmt::AtomicStore { place, value, .. } => {
             check_place_access(ctx, place, false, pos, span, line);
             check_operand_use(ctx, value, pos, span, line);
+        }
+        MirStmt::LockSet { place, value, .. } => {
+            check_place_access(ctx, place, false, pos, span, line);
+            check_operand_use(ctx, value, pos, span, line);
+            check_owning_sink_operand(ctx, value, span, line);
         }
         MirStmt::LoanStart {
             loan_id,
@@ -154,6 +159,7 @@ fn verify_list_stmt(ctx: &mut VerifyCtx<'_>, stmt: &MirStmt, pos: Pos, span: Spa
         MirStmt::ListPush { place, value, .. } => {
             check_place_access(ctx, place, true, pos, span, line);
             check_operand_use(ctx, value, pos, span, line);
+            check_owning_sink_operand(ctx, value, span, line);
         }
         MirStmt::ListInsert {
             place,
@@ -164,6 +170,7 @@ fn verify_list_stmt(ctx: &mut VerifyCtx<'_>, stmt: &MirStmt, pos: Pos, span: Spa
             check_place_access(ctx, place, true, pos, span, line);
             check_operand_use(ctx, index, pos, span, line);
             check_operand_use(ctx, value, pos, span, line);
+            check_owning_sink_operand(ctx, value, span, line);
         }
         MirStmt::ListClear { place, .. } => {
             check_place_access(ctx, place, true, pos, span, line);
@@ -253,6 +260,12 @@ fn verify_assign(
             ctx.allow_view_string_move = true;
         }
         check_rvalue_uses(ctx, rvalue, pos, span, line);
+        if let Rvalue::Use(op) = rvalue
+            && !(place.projections.is_empty()
+                && matches!(place.base, PlaceBase::Local(id) if ctx.func.locals[id.0].is_borrowed || ctx.func.locals[id.0].is_with_loan))
+        {
+            check_owning_sink_operand(ctx, op, span, line);
+        }
         ctx.allow_view_string_move = prev_allow;
     }
     check_aggregate_aliasing(ctx, rvalue, span, line);
@@ -528,6 +541,22 @@ fn verify_call_indirect(
     );
 }
 
+pub(super) fn check_owning_sink_operand(
+    ctx: &mut VerifyCtx<'_>,
+    op: &Operand,
+    span: Span,
+    _line: u32,
+) {
+    if let Operand::Copy(p) = op
+        && !ctx.mir.is_copy_type(&p.ty)
+        && !ctx.mir.is_view_type(&p.ty)
+        && p.ty != MirType::String
+    {
+        ctx.errors
+            .push(CheckError::new("cannot move a borrowed value", span));
+    }
+}
+
 fn check_rvalue_uses(ctx: &mut VerifyCtx<'_>, rv: &Rvalue, pos: Pos, span: Span, line: u32) {
     match rv {
         Rvalue::Use(op)
@@ -535,19 +564,22 @@ fn check_rvalue_uses(ctx: &mut VerifyCtx<'_>, rv: &Rvalue, pos: Pos, span: Span,
         | Rvalue::Widen { operand: op, .. }
         | Rvalue::Convert { operand: op, .. }
         | Rvalue::IntFits { operand: op, .. }
-        | Rvalue::OptionSome(op)
+        | Rvalue::AtomicNew { value: op, .. }
+        | Rvalue::ListTryReserve { cap: op, .. }
+        | Rvalue::TrySort { less: Some(op), .. }
+        | Rvalue::AtomicAdd { delta: op, .. } => check_operand_use(ctx, op, pos, span, line),
+        Rvalue::OptionSome(op)
         | Rvalue::ResultErr(op)
         | Rvalue::ResultOk(Some(op))
         | Rvalue::RefNew { value: op, .. }
         | Rvalue::RefTryNew { value: op, .. }
-        | Rvalue::AtomicNew { value: op, .. }
         | Rvalue::LockNew { value: op, .. }
         | Rvalue::LockReplace { value: op, .. }
         | Rvalue::Replace { value: op, .. }
-        | Rvalue::ListTryPush { value: op, .. }
-        | Rvalue::ListTryReserve { cap: op, .. }
-        | Rvalue::TrySort { less: Some(op), .. }
-        | Rvalue::AtomicAdd { delta: op, .. } => check_operand_use(ctx, op, pos, span, line),
+        | Rvalue::ListTryPush { value: op, .. } => {
+            check_operand_use(ctx, op, pos, span, line);
+            check_owning_sink_operand(ctx, op, span, line);
+        }
         Rvalue::BinarySearch { place, target, .. } | Rvalue::LowerBound { place, target, .. } => {
             check_place_access(ctx, place, false, pos, span, line);
             check_operand_use(ctx, target, pos, span, line);
@@ -555,6 +587,7 @@ fn check_rvalue_uses(ctx: &mut VerifyCtx<'_>, rv: &Rvalue, pos: Pos, span: Span,
         Rvalue::ListTryInsert { index, value, .. } => {
             check_operand_use(ctx, index, pos, span, line);
             check_operand_use(ctx, value, pos, span, line);
+            check_owning_sink_operand(ctx, value, span, line);
         }
         Rvalue::Binary { lhs, rhs, .. }
         | Rvalue::RefSame { lhs, rhs, .. }
@@ -612,13 +645,19 @@ fn check_rvalue_uses(ctx: &mut VerifyCtx<'_>, rv: &Rvalue, pos: Pos, span: Span,
         Rvalue::StructLit { fields, .. } => {
             for (_, op) in fields {
                 check_operand_use(ctx, op, pos, span, line);
+                check_owning_sink_operand(ctx, op, span, line);
             }
         }
         Rvalue::EnumLit { args, .. }
         | Rvalue::ArrayLit { elems: args, .. }
         | Rvalue::ListLit { elems: args, .. }
-        | Rvalue::TryListLit { elems: args, .. }
-        | Rvalue::StdIntrinsic { args, .. } => {
+        | Rvalue::TryListLit { elems: args, .. } => {
+            for op in args {
+                check_operand_use(ctx, op, pos, span, line);
+                check_owning_sink_operand(ctx, op, span, line);
+            }
+        }
+        Rvalue::StdIntrinsic { args, .. } => {
             for op in args {
                 check_operand_use(ctx, op, pos, span, line);
             }

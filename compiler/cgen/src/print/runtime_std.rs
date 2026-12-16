@@ -128,6 +128,7 @@ fn print_cap_vtable_defs(out: &mut String) {
          \x20\x20\x20\x20int (*link)(void *ctx, denim_rt_str target, denim_rt_str at);\n\
          \x20\x20\x20\x20int (*read_link)(void *ctx, denim_rt_str path, denim_rt_str *out_target);\n\
          \x20\x20\x20\x20int (*set_mode)(void *ctx, denim_rt_str path, uint32_t mode);\n\
+         \x20\x20\x20\x20int (*set_len)(void *ctx, denim_rt_str path, int64_t len);\n\
          \x20\x20\x20\x20int (*real_path)(void *ctx, denim_rt_str path, denim_rt_str *out_path);\n\
          \x20\x20\x20\x20denim_rt_str (*temp_dir)(void *ctx);\n\
          \x20\x20\x20\x20int (*make_temp_dir)(void *ctx, denim_rt_str prefix, denim_rt_str *out_path);\n\
@@ -247,10 +248,63 @@ fn print_os_fs_is_dir_impl(out: &mut String) {
 
 fn print_os_fs_stat_impl(out: &mut String) {
     out.push_str(
-        "static int denim_rt_os_fs_stat(void *ctx, denim_rt_str path, uint8_t *out_kind, int64_t *out_size, uint32_t *out_mode, int64_t *out_mtime_ns) {\n\
+        "static int64_t denim_rt_timespec_to_ns_clamped(int64_t sec, int64_t nsec) {\n\
+         #if defined(__SIZEOF_INT128__)\n\
+         \x20\x20\x20\x20__extension__ typedef __int128 denim_i128;\n\
+         \x20\x20\x20\x20denim_i128 total = (denim_i128)sec * (denim_i128)1000000000LL + (denim_i128)nsec;\n\
+         \x20\x20\x20\x20if (total > (denim_i128)INT64_MAX) { return INT64_MAX; }\n\
+         \x20\x20\x20\x20if (total < (denim_i128)INT64_MIN) { return INT64_MIN; }\n\
+         \x20\x20\x20\x20return (int64_t)total;\n\
+         #else\n\
+         \x20\x20\x20\x20const uint64_t bill = 1000000000ULL;\n\
+         \x20\x20\x20\x20bool neg = sec < 0;\n\
+         \x20\x20\x20\x20uint64_t asec = neg ? (uint64_t)(-(sec + 1)) + 1ULL : (uint64_t)sec;\n\
+         \x20\x20\x20\x20uint64_t lo = (asec & 0xFFFFFFFFULL) * bill;\n\
+         \x20\x20\x20\x20uint64_t hi = (asec >> 32) * bill + (lo >> 32);\n\
+         \x20\x20\x20\x20uint64_t res_hi = hi >> 32;\n\
+         \x20\x20\x20\x20uint64_t res_lo = (hi << 32) | (lo & 0xFFFFFFFFULL);\n\
+         \x20\x20\x20\x20uint64_t ns = nsec > 0 ? (uint64_t)nsec : 0ULL;\n\
+         \x20\x20\x20\x20if (!neg) {\n\
+         \x20\x20\x20\x20\x20\x20\x20\x20if (res_lo > UINT64_MAX - ns) { res_hi += 1ULL; }\n\
+         \x20\x20\x20\x20\x20\x20\x20\x20res_lo += ns;\n\
+         \x20\x20\x20\x20\x20\x20\x20\x20if (res_hi != 0ULL || res_lo > (uint64_t)INT64_MAX) { return INT64_MAX; }\n\
+         \x20\x20\x20\x20\x20\x20\x20\x20return (int64_t)res_lo;\n\
+         \x20\x20\x20\x20}\n\
+         \x20\x20\x20\x20if (res_lo < ns) { res_hi -= 1ULL; }\n\
+         \x20\x20\x20\x20res_lo -= ns;\n\
+         \x20\x20\x20\x20uint64_t limit = (uint64_t)INT64_MAX + 1ULL;\n\
+         \x20\x20\x20\x20if (res_hi != 0ULL || res_lo >= limit) { return INT64_MIN; }\n\
+         \x20\x20\x20\x20return -(int64_t)res_lo;\n\
+         #endif\n\
+         }\n\
+         static int denim_rt_os_fs_stat(void *ctx, denim_rt_str path, uint8_t *out_kind, int64_t *out_size, uint32_t *out_mode, int64_t *out_mtime_ns) {\n\
          \x20\x20\x20\x20(void)ctx;\n\
          \x20\x20\x20\x20char *cpath = denim_rt_to_cstr(path);\n\
          \x20\x20\x20\x20if (cpath == NULL) { return 3; }\n\
+         #ifdef _WIN32\n\
+         \x20\x20\x20\x20WIN32_FILE_ATTRIBUTE_DATA fad;\n\
+         \x20\x20\x20\x20if (!GetFileAttributesExA(cpath, GetFileExInfoStandard, &fad)) {\n\
+         \x20\x20\x20\x20\x20\x20\x20\x20DWORD e = GetLastError();\n\
+         \x20\x20\x20\x20\x20\x20\x20\x20free(cpath);\n\
+         \x20\x20\x20\x20\x20\x20\x20\x20if (e == ERROR_FILE_NOT_FOUND || e == ERROR_PATH_NOT_FOUND) { return 1; }\n\
+         \x20\x20\x20\x20\x20\x20\x20\x20if (e == ERROR_ACCESS_DENIED) { return 2; }\n\
+         \x20\x20\x20\x20\x20\x20\x20\x20return 3;\n\
+         \x20\x20\x20\x20}\n\
+         \x20\x20\x20\x20free(cpath);\n\
+         \x20\x20\x20\x20bool is_dir = (fad.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0;\n\
+         \x20\x20\x20\x20bool is_ro = (fad.dwFileAttributes & FILE_ATTRIBUTE_READONLY) != 0;\n\
+         \x20\x20\x20\x20if ((fad.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0) { *out_kind = 3; }\n\
+         \x20\x20\x20\x20else if (is_dir) { *out_kind = 2; }\n\
+         \x20\x20\x20\x20else { *out_kind = 1; }\n\
+         \x20\x20\x20\x20uint64_t fsz = ((uint64_t)fad.nFileSizeHigh << 32) | (uint64_t)fad.nFileSizeLow;\n\
+         \x20\x20\x20\x20*out_size = fsz > (uint64_t)INT64_MAX ? INT64_MAX : (int64_t)fsz;\n\
+         \x20\x20\x20\x20*out_mode = is_ro ? (is_dir ? 0555u : 0444u) : (is_dir ? 0777u : 0666u);\n\
+         \x20\x20\x20\x20uint64_t ft = ((uint64_t)fad.ftLastWriteTime.dwHighDateTime << 32) | (uint64_t)fad.ftLastWriteTime.dwLowDateTime;\n\
+         \x20\x20\x20\x20int64_t m_sec = (int64_t)(ft / 10000000ULL) - 11644473600LL;\n\
+         \x20\x20\x20\x20int64_t m_nsec = (int64_t)(ft % 10000000ULL) * 100LL;\n\
+         \x20\x20\x20\x20*out_mtime_ns = denim_rt_timespec_to_ns_clamped(m_sec, m_nsec);\n\
+         \x20\x20\x20\x20return 0;\n\
+         #else\n\
          \x20\x20\x20\x20struct stat st;\n\
          \x20\x20\x20\x20int rc = lstat(cpath, &st);\n\
          \x20\x20\x20\x20int err = errno;\n\
@@ -268,12 +322,9 @@ fn print_os_fs_stat_impl(out: &mut String) {
          \x20\x20\x20\x20int64_t m_sec = (int64_t)st.st_mtim.tv_sec;\n\
          \x20\x20\x20\x20int64_t m_nsec = (int64_t)st.st_mtim.tv_nsec;\n\
          #endif\n\
-         \x20\x20\x20\x20const int64_t max_s = INT64_MAX / 1000000000LL;\n\
-         \x20\x20\x20\x20const int64_t min_s = INT64_MIN / 1000000000LL;\n\
-         \x20\x20\x20\x20if (m_sec > max_s || (m_sec == max_s && m_nsec > INT64_MAX - max_s * 1000000000LL)) { *out_mtime_ns = INT64_MAX; }\n\
-         \x20\x20\x20\x20else if (m_sec < min_s || (m_sec == min_s && m_nsec < INT64_MIN - min_s * 1000000000LL)) { *out_mtime_ns = INT64_MIN; }\n\
-         \x20\x20\x20\x20else { *out_mtime_ns = m_sec * 1000000000LL + m_nsec; }\n\
+         \x20\x20\x20\x20*out_mtime_ns = denim_rt_timespec_to_ns_clamped(m_sec, m_nsec);\n\
          \x20\x20\x20\x20return 0;\n\
+         #endif\n\
          }\n",
     );
 }
@@ -826,6 +877,9 @@ fn print_os_fs_mut_impls(out: &mut String, file: &CFile) {
     if has(StdRuntimeHelper::FsSetMode) {
         print_os_fs_set_mode_impl(out);
     }
+    if has(StdRuntimeHelper::FsSetLen) {
+        print_os_fs_set_len_impl(out);
+    }
     if has(StdRuntimeHelper::FsRealPath) {
         print_os_fs_real_path_impl(out);
     }
@@ -1135,6 +1189,42 @@ fn print_os_fs_read_link_impl(out: &mut String) {
          \x20\x20\x20\x20(void)ctx;\n\
          \x20\x20\x20\x20char *cpath = denim_rt_to_cstr(path);\n\
          \x20\x20\x20\x20if (cpath == NULL) { return 3; }\n\
+         #ifdef _WIN32\n\
+         \x20\x20\x20\x20HANDLE h = CreateFileA(cpath, 0, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, NULL);\n\
+         \x20\x20\x20\x20if (h == INVALID_HANDLE_VALUE) {\n\
+         \x20\x20\x20\x20\x20\x20\x20\x20DWORD e = GetLastError(); free(cpath);\n\
+         \x20\x20\x20\x20\x20\x20\x20\x20if (e == ERROR_FILE_NOT_FOUND || e == ERROR_PATH_NOT_FOUND) { return 1; }\n\
+         \x20\x20\x20\x20\x20\x20\x20\x20if (e == ERROR_ACCESS_DENIED) { return 2; }\n\
+         \x20\x20\x20\x20\x20\x20\x20\x20return 3;\n\
+         \x20\x20\x20\x20}\n\
+         \x20\x20\x20\x20free(cpath);\n\
+         \x20\x20\x20\x20unsigned char rbuf[16384];\n\
+         \x20\x20\x20\x20DWORD got = 0;\n\
+         \x20\x20\x20\x20BOOL ok = DeviceIoControl(h, 0x000900A8u, NULL, 0, rbuf, (DWORD)sizeof(rbuf), &got, NULL);\n\
+         \x20\x20\x20\x20CloseHandle(h);\n\
+         \x20\x20\x20\x20if (!ok || got < 16) { return 3; }\n\
+         \x20\x20\x20\x20uint32_t tag = 0; memcpy(&tag, rbuf, 4);\n\
+         \x20\x20\x20\x20size_t hdr = (tag == 0xA000000Cu) ? 20u : ((tag == 0xA0000003u) ? 16u : 0u);\n\
+         \x20\x20\x20\x20if (hdr == 0u || got < hdr) { return 3; }\n\
+         \x20\x20\x20\x20uint16_t soff = 0, slen = 0, poff = 0, plen = 0;\n\
+         \x20\x20\x20\x20memcpy(&soff, rbuf + 8, 2); memcpy(&slen, rbuf + 10, 2);\n\
+         \x20\x20\x20\x20memcpy(&poff, rbuf + 12, 2); memcpy(&plen, rbuf + 14, 2);\n\
+         \x20\x20\x20\x20size_t off = plen > 0 ? (size_t)poff : (size_t)soff;\n\
+         \x20\x20\x20\x20size_t blen = plen > 0 ? (size_t)plen : (size_t)slen;\n\
+         \x20\x20\x20\x20if (hdr + off + blen > (size_t)got) { return 3; }\n\
+         \x20\x20\x20\x20const wchar_t *wsrc = (const wchar_t *)(rbuf + hdr + off);\n\
+         \x20\x20\x20\x20int wlen = (int)(blen / sizeof(wchar_t));\n\
+         \x20\x20\x20\x20if (plen == 0 && wlen >= 4 && wsrc[0] == L'\\' && wsrc[1] == L'?' && wsrc[2] == L'?' && wsrc[3] == L'\\') { wsrc += 4; wlen -= 4; }\n\
+         \x20\x20\x20\x20int need = wlen > 0 ? WideCharToMultiByte(CP_UTF8, 0, wsrc, wlen, NULL, 0, NULL, NULL) : 0;\n\
+         \x20\x20\x20\x20if (need < 0) { return 3; }\n\
+         \x20\x20\x20\x20void *al = denim_rt_cur_alloc();\n\
+         \x20\x20\x20\x20char *buf = (char *)denim_rt_a_alloc(al, (size_t)need + 1);\n\
+         \x20\x20\x20\x20if (buf == NULL) { return 3; }\n\
+         \x20\x20\x20\x20if (need > 0) { WideCharToMultiByte(CP_UTF8, 0, wsrc, wlen, buf, need, NULL, NULL); }\n\
+         \x20\x20\x20\x20buf[need] = '\\0';\n\
+         \x20\x20\x20\x20*out_target = (denim_rt_str){ buf, (intptr_t)need, al };\n\
+         \x20\x20\x20\x20return 0;\n\
+         #else\n\
          \x20\x20\x20\x20size_t cap = 256;\n\
          \x20\x20\x20\x20char *tmp = (char *)malloc(cap);\n\
          \x20\x20\x20\x20if (tmp == NULL) { free(cpath); return 3; }\n\
@@ -1161,6 +1251,7 @@ fn print_os_fs_read_link_impl(out: &mut String) {
          \x20\x20\x20\x20\x20\x20\x20\x20if (next == NULL) { free(tmp); free(cpath); return 3; }\n\
          \x20\x20\x20\x20\x20\x20\x20\x20tmp = next;\n\
          \x20\x20\x20\x20}\n\
+         #endif\n\
          }\n",
     );
 }
@@ -1171,10 +1262,57 @@ fn print_os_fs_set_mode_impl(out: &mut String) {
          \x20\x20\x20\x20(void)ctx;\n\
          \x20\x20\x20\x20char *cpath = denim_rt_to_cstr(path);\n\
          \x20\x20\x20\x20if (cpath == NULL) { return 3; }\n\
+         #ifdef _WIN32\n\
+         \x20\x20\x20\x20DWORD attr = GetFileAttributesA(cpath);\n\
+         \x20\x20\x20\x20if (attr == INVALID_FILE_ATTRIBUTES) {\n\
+         \x20\x20\x20\x20\x20\x20\x20\x20DWORD e = GetLastError(); free(cpath);\n\
+         \x20\x20\x20\x20\x20\x20\x20\x20if (e == ERROR_FILE_NOT_FOUND || e == ERROR_PATH_NOT_FOUND) { return 1; }\n\
+         \x20\x20\x20\x20\x20\x20\x20\x20if (e == ERROR_ACCESS_DENIED) { return 2; }\n\
+         \x20\x20\x20\x20\x20\x20\x20\x20return 3;\n\
+         \x20\x20\x20\x20}\n\
+         \x20\x20\x20\x20if ((mode & 0222u) == 0u) { attr |= FILE_ATTRIBUTE_READONLY; }\n\
+         \x20\x20\x20\x20else { attr &= ~FILE_ATTRIBUTE_READONLY; }\n\
+         \x20\x20\x20\x20BOOL ok = SetFileAttributesA(cpath, attr);\n\
+         \x20\x20\x20\x20DWORD e = ok ? 0 : GetLastError();\n\
+         \x20\x20\x20\x20free(cpath);\n\
+         \x20\x20\x20\x20return ok ? 0 : (e == ERROR_ACCESS_DENIED ? 2 : 3);\n\
+         #else\n\
          \x20\x20\x20\x20int rc = chmod(cpath, (mode_t)(mode & 07777u));\n\
          \x20\x20\x20\x20int err = errno;\n\
          \x20\x20\x20\x20free(cpath);\n\
          \x20\x20\x20\x20return rc == 0 ? 0 : denim_rt_errno_to_fs_err(err);\n\
+         #endif\n\
+         }\n",
+    );
+}
+
+fn print_os_fs_set_len_impl(out: &mut String) {
+    out.push_str(
+        "static int denim_rt_os_fs_set_len(void *ctx, denim_rt_str path, int64_t len) {\n\
+         \x20\x20\x20\x20(void)ctx;\n\
+         \x20\x20\x20\x20if (len < 0) { return 3; }\n\
+         \x20\x20\x20\x20char *cpath = denim_rt_to_cstr(path);\n\
+         \x20\x20\x20\x20if (cpath == NULL) { return 3; }\n\
+         #ifdef _WIN32\n\
+         \x20\x20\x20\x20HANDLE h = CreateFileA(cpath, GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);\n\
+         \x20\x20\x20\x20if (h == INVALID_HANDLE_VALUE) {\n\
+         \x20\x20\x20\x20\x20\x20\x20\x20DWORD e = GetLastError(); free(cpath);\n\
+         \x20\x20\x20\x20\x20\x20\x20\x20if (e == ERROR_FILE_NOT_FOUND || e == ERROR_PATH_NOT_FOUND) { return 1; }\n\
+         \x20\x20\x20\x20\x20\x20\x20\x20if (e == ERROR_ACCESS_DENIED) { return 2; }\n\
+         \x20\x20\x20\x20\x20\x20\x20\x20return 3;\n\
+         \x20\x20\x20\x20}\n\
+         \x20\x20\x20\x20LARGE_INTEGER li;\n\
+         \x20\x20\x20\x20li.QuadPart = (LONGLONG)len;\n\
+         \x20\x20\x20\x20BOOL ok = SetFilePointerEx(h, li, NULL, FILE_BEGIN) && SetEndOfFile(h);\n\
+         \x20\x20\x20\x20DWORD e = ok ? 0 : GetLastError();\n\
+         \x20\x20\x20\x20CloseHandle(h); free(cpath);\n\
+         \x20\x20\x20\x20return ok ? 0 : (e == ERROR_ACCESS_DENIED ? 2 : 3);\n\
+         #else\n\
+         \x20\x20\x20\x20int rc = truncate(cpath, (off_t)len);\n\
+         \x20\x20\x20\x20int err = errno;\n\
+         \x20\x20\x20\x20free(cpath);\n\
+         \x20\x20\x20\x20return rc == 0 ? 0 : denim_rt_errno_to_fs_err(err);\n\
+         #endif\n\
          }\n",
     );
 }
@@ -1275,6 +1413,7 @@ fn print_cap_ctx_init(out: &mut String, file: &CFile) {
     let fs_link_fn = slot(StdRuntimeHelper::FsLink, "denim_rt_os_fs_link");
     let fs_read_link_fn = slot(StdRuntimeHelper::FsReadLink, "denim_rt_os_fs_read_link");
     let fs_set_mode_fn = slot(StdRuntimeHelper::FsSetMode, "denim_rt_os_fs_set_mode");
+    let fs_set_len_fn = slot(StdRuntimeHelper::FsSetLen, "denim_rt_os_fs_set_len");
     let fs_real_path_fn = slot(StdRuntimeHelper::FsRealPath, "denim_rt_os_fs_real_path");
     let fs_temp_dir_fn = slot(StdRuntimeHelper::FsTempDir, "denim_rt_os_fs_temp_dir");
     let fs_make_temp_dir_fn = slot(
@@ -1285,7 +1424,7 @@ fn print_cap_ctx_init(out: &mut String, file: &CFile) {
     let proc_run_fn = slot(StdRuntimeHelper::ProcRun, "denim_rt_os_proc_run");
     let proc_status_fn = slot(StdRuntimeHelper::ProcStatus, "denim_rt_os_proc_status");
     out.push_str(&format!(
-        "static const denim_rt_fs_vtable denim_rt_os_fs_vt = {{ NULL, {fs_exists_fn}, {fs_is_dir_fn}, {fs_stat_fn}, denim_rt_os_fs_read, denim_rt_os_fs_write, {fs_list_fn}, {fs_open_fn}, {fs_dir_fn}, {fs_mkdir_fn}, {fs_mkdir_all_fn}, {fs_remove_fn}, {fs_remove_all_fn}, {fs_rename_fn}, {fs_copy_fn}, {fs_copy_all_fn}, {fs_link_fn}, {fs_read_link_fn}, {fs_set_mode_fn}, {fs_real_path_fn}, {fs_temp_dir_fn}, {fs_make_temp_dir_fn} }};\n\
+        "static const denim_rt_fs_vtable denim_rt_os_fs_vt = {{ NULL, {fs_exists_fn}, {fs_is_dir_fn}, {fs_stat_fn}, denim_rt_os_fs_read, denim_rt_os_fs_write, {fs_list_fn}, {fs_open_fn}, {fs_dir_fn}, {fs_mkdir_fn}, {fs_mkdir_all_fn}, {fs_remove_fn}, {fs_remove_all_fn}, {fs_rename_fn}, {fs_copy_fn}, {fs_copy_all_fn}, {fs_link_fn}, {fs_read_link_fn}, {fs_set_mode_fn}, {fs_set_len_fn}, {fs_real_path_fn}, {fs_temp_dir_fn}, {fs_make_temp_dir_fn} }};\n\
          static const denim_rt_vars_vtable denim_rt_os_vars_vt = {{ NULL, denim_rt_os_vars_get, {vars_list_fn} }};\n\
          static const denim_rt_net_vtable denim_rt_os_net_vt = {{ NULL }};\n\
          static const denim_rt_proc_vtable denim_rt_os_proc_vt = {{ NULL, {proc_run_fn}, {proc_status_fn} }};\n\
@@ -1637,6 +1776,14 @@ fn print_std_fs_mut_helpers(out: &mut String, file: &CFile) {
              }\n",
         );
     }
+    if has(StdRuntimeHelper::FsSetLen) {
+        out.push_str(
+            "\nstatic inline int denim_rt_fs_set_len_raw(denim_rt_str path, int64_t len) {\n\
+             \x20\x20\x20\x20if (denim_rt_ctx.fs.vt->set_len == NULL) { return 3; }\n\
+             \x20\x20\x20\x20return denim_rt_ctx.fs.vt->set_len(denim_rt_ctx.fs.ctx, path, len);\n\
+             }\n",
+        );
+    }
     if has(StdRuntimeHelper::FsRealPath) {
         out.push_str(
             "\nstatic inline int denim_rt_fs_real_path_raw(denim_rt_str path, denim_rt_str *out_path) {\n\
@@ -1762,6 +1909,10 @@ fn print_std_sim_disk_helpers(out: &mut String, file: &CFile) {
         "\ntypedef struct {\n\
          \x20\x20\x20\x20denim_rt_str *paths;\n\
          \x20\x20\x20\x20denim_rt_str *vals;\n\
+         \x20\x20\x20\x20uint8_t *kinds;\n\
+         \x20\x20\x20\x20uint32_t *modes;\n\
+         \x20\x20\x20\x20int64_t *mtimes_ns;\n\
+         \x20\x20\x20\x20int64_t next_mtime_ns;\n\
          \x20\x20\x20\x20size_t len;\n\
          \x20\x20\x20\x20size_t cap;\n\
          } denim_rt_sim_fs_state;\n",
@@ -1802,6 +1953,9 @@ fn print_std_sim_disk_helpers(out: &mut String, file: &CFile) {
              \x20\x20\x20\x20}\n\
              \x20\x20\x20\x20free(st->paths);\n\
              \x20\x20\x20\x20free(st->vals);\n\
+             \x20\x20\x20\x20free(st->kinds);\n\
+             \x20\x20\x20\x20free(st->modes);\n\
+             \x20\x20\x20\x20free(st->mtimes_ns);\n\
              \x20\x20\x20\x20free(st);\n\
              }\n",
         );
@@ -1813,13 +1967,14 @@ fn print_sim_disk_stat_helpers(out: &mut String, has_fs_exists: bool, has_fs_is_
         "static int denim_rt_sim_fs_stat(void *ctx, denim_rt_str path, uint8_t *out_kind, int64_t *out_size, uint32_t *out_mode, int64_t *out_mtime_ns) {\n\
          \x20\x20\x20\x20denim_rt_sim_fs_state *st = (denim_rt_sim_fs_state *)ctx;\n\
          \x20\x20\x20\x20if (st == NULL || st->len == 0) { return 1; }\n\
-         \x20\x20\x20\x20for (size_t i = 0; i < st->len; i++) {\n\
-         \x20\x20\x20\x20\x20\x20\x20\x20if (denim_rt_sim_str_eq(st->paths[i], path)) {\n\
-         \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20*out_kind = 1;\n\
-         \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20*out_size = st->vals[i].len > 0 ? (int64_t)st->vals[i].len : 0;\n\
-         \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20*out_mode = 0644u; *out_mtime_ns = 0;\n\
-         \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20return 0;\n\
-         \x20\x20\x20\x20\x20\x20\x20\x20}\n\
+         \x20\x20\x20\x20int idx = denim_rt_sim_find_raw(st, path);\n\
+         \x20\x20\x20\x20if (idx >= 0) {\n\
+         \x20\x20\x20\x20\x20\x20\x20\x20size_t i = (size_t)idx;\n\
+         \x20\x20\x20\x20\x20\x20\x20\x20*out_kind = st->kinds[i];\n\
+         \x20\x20\x20\x20\x20\x20\x20\x20*out_size = st->vals[i].len > 0 ? (int64_t)st->vals[i].len : 0;\n\
+         \x20\x20\x20\x20\x20\x20\x20\x20*out_mode = st->modes[i];\n\
+         \x20\x20\x20\x20\x20\x20\x20\x20*out_mtime_ns = st->mtimes_ns[i];\n\
+         \x20\x20\x20\x20\x20\x20\x20\x20return 0;\n\
          \x20\x20\x20\x20}\n\
          \x20\x20\x20\x20const char *q = path.data != NULL ? path.data : \"\";\n\
          \x20\x20\x20\x20size_t qlen = path.len > 0 ? (size_t)path.len : 0;\n\
@@ -1835,11 +1990,6 @@ fn print_sim_disk_stat_helpers(out: &mut String, has_fs_exists: bool, has_fs_is_
          \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20if (plen > 0 && p[0] != '/') { *out_kind = 2; *out_size = 0; *out_mode = 0755u; *out_mtime_ns = 0; return 0; }\n\
          \x20\x20\x20\x20\x20\x20\x20\x20} else if (is_slash) {\n\
          \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20if (plen > 1 && p[0] == '/') { *out_kind = 2; *out_size = 0; *out_mode = 0755u; *out_mtime_ns = 0; return 0; }\n\
-         \x20\x20\x20\x20\x20\x20\x20\x20} else if (plen == qlen && memcmp(p, q, qlen) == 0) {\n\
-         \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20*out_kind = 1;\n\
-         \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20*out_size = st->vals[i].len > 0 ? (int64_t)st->vals[i].len : 0;\n\
-         \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20*out_mode = 0644u; *out_mtime_ns = 0;\n\
-         \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20return 0;\n\
          \x20\x20\x20\x20\x20\x20\x20\x20} else if (plen > qlen + 1 && memcmp(p, q, qlen) == 0 && p[qlen] == '/') {\n\
          \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20*out_kind = 2; *out_size = 0; *out_mode = 0755u; *out_mtime_ns = 0; return 0;\n\
          \x20\x20\x20\x20\x20\x20\x20\x20}\n\
@@ -1879,6 +2029,10 @@ fn print_sim_disk_fs_vtable(out: &mut String, file: &CFile) {
     let has_fs_list = file.std_helpers.contains(&StdRuntimeHelper::FsList);
     let has_fs_open = file.std_helpers.contains(&StdRuntimeHelper::FsOpen);
     let has_fs_dir = file.std_helpers.contains(&StdRuntimeHelper::FsDir);
+    let has_fs_link = file.std_helpers.contains(&StdRuntimeHelper::FsLink);
+    let has_fs_read_link = file.std_helpers.contains(&StdRuntimeHelper::FsReadLink);
+    let has_fs_set_mode = file.std_helpers.contains(&StdRuntimeHelper::FsSetMode);
+    let has_fs_set_len = file.std_helpers.contains(&StdRuntimeHelper::FsSetLen);
     if has_fs_exists || has_fs_is_dir || has_fs_stat {
         print_sim_disk_stat_helpers(out, has_fs_exists, has_fs_is_dir);
     }
@@ -1894,6 +2048,71 @@ fn print_sim_disk_fs_vtable(out: &mut String, file: &CFile) {
     }
     if has_fs_dir {
         print_sim_dir_open_helper(out);
+    }
+    if has_fs_link {
+        out.push_str(
+            "static int denim_rt_sim_fs_link(void *ctx, denim_rt_str target, denim_rt_str at) {\n\
+             \x20\x20\x20\x20denim_rt_sim_fs_state *st = (denim_rt_sim_fs_state *)ctx;\n\
+             \x20\x20\x20\x20if (st == NULL) { return 3; }\n\
+             \x20\x20\x20\x20if (denim_rt_sim_find_raw(st, at) >= 0) { return 4; }\n\
+             \x20\x20\x20\x20return denim_rt_sim_append(st, at, target, 3, 0777u);\n\
+             }\n",
+        );
+    }
+    if has_fs_read_link {
+        out.push_str(
+            "static int denim_rt_sim_fs_read_link(void *ctx, denim_rt_str path, denim_rt_str *out_target) {\n\
+             \x20\x20\x20\x20denim_rt_sim_fs_state *st = (denim_rt_sim_fs_state *)ctx;\n\
+             \x20\x20\x20\x20if (st == NULL) { return 1; }\n\
+             \x20\x20\x20\x20int idx = denim_rt_sim_find_raw(st, path);\n\
+             \x20\x20\x20\x20if (idx < 0) { return 1; }\n\
+             \x20\x20\x20\x20if (st->kinds[idx] != 3) { return 3; }\n\
+             \x20\x20\x20\x20denim_rt_str v = st->vals[idx];\n\
+             \x20\x20\x20\x20size_t n = v.len > 0 ? (size_t)v.len : 0;\n\
+             \x20\x20\x20\x20void *al = denim_rt_cur_alloc();\n\
+             \x20\x20\x20\x20char *buf = (char *)denim_rt_a_alloc(al, n + 1);\n\
+             \x20\x20\x20\x20if (buf == NULL) { return 3; }\n\
+             \x20\x20\x20\x20if (n > 0 && v.data != NULL) { memcpy(buf, v.data, n); }\n\
+             \x20\x20\x20\x20buf[n] = '\\0';\n\
+             \x20\x20\x20\x20*out_target = (denim_rt_str){ buf, v.len, al };\n\
+             \x20\x20\x20\x20return 0;\n\
+             }\n",
+        );
+    }
+    if has_fs_set_mode {
+        out.push_str(
+            "static int denim_rt_sim_fs_set_mode(void *ctx, denim_rt_str path, uint32_t mode) {\n\
+             \x20\x20\x20\x20denim_rt_sim_fs_state *st = (denim_rt_sim_fs_state *)ctx;\n\
+             \x20\x20\x20\x20if (st == NULL) { return 1; }\n\
+             \x20\x20\x20\x20int idx = denim_rt_sim_resolve_idx(st, path, true);\n\
+             \x20\x20\x20\x20if (idx < 0) { return 1; }\n\
+             \x20\x20\x20\x20st->modes[idx] = mode & 07777u;\n\
+             \x20\x20\x20\x20return 0;\n\
+             }\n",
+        );
+    }
+    if has_fs_set_len {
+        out.push_str(
+            "static int denim_rt_sim_fs_set_len(void *ctx, denim_rt_str path, int64_t len) {\n\
+             \x20\x20\x20\x20if (len < 0) { return 3; }\n\
+             \x20\x20\x20\x20denim_rt_sim_fs_state *st = (denim_rt_sim_fs_state *)ctx;\n\
+             \x20\x20\x20\x20if (st == NULL) { return 1; }\n\
+             \x20\x20\x20\x20int idx = denim_rt_sim_resolve_idx(st, path, true);\n\
+             \x20\x20\x20\x20if (idx < 0) { return 1; }\n\
+             \x20\x20\x20\x20if (st->kinds[idx] != 1) { return 3; }\n\
+             \x20\x20\x20\x20size_t n = (size_t)len;\n\
+             \x20\x20\x20\x20char *buf = (char *)calloc(n + 1, 1);\n\
+             \x20\x20\x20\x20if (buf == NULL) { return 3; }\n\
+             \x20\x20\x20\x20size_t old_n = st->vals[idx].len > 0 ? (size_t)st->vals[idx].len : 0;\n\
+             \x20\x20\x20\x20size_t copy_n = old_n < n ? old_n : n;\n\
+             \x20\x20\x20\x20if (copy_n > 0 && st->vals[idx].data != NULL) { memcpy(buf, st->vals[idx].data, copy_n); }\n\
+             \x20\x20\x20\x20free((void *)(uintptr_t)st->vals[idx].data);\n\
+             \x20\x20\x20\x20st->vals[idx] = (denim_rt_str){ buf, (intptr_t)n, NULL };\n\
+             \x20\x20\x20\x20st->next_mtime_ns += 1;\n\
+             \x20\x20\x20\x20st->mtimes_ns[idx] = st->next_mtime_ns;\n\
+             \x20\x20\x20\x20return 0;\n\
+             }\n",
+        );
     }
     let sim_exists_fn = if has_fs_exists {
         "denim_rt_sim_fs_exists"
@@ -1925,26 +2144,43 @@ fn print_sim_disk_fs_vtable(out: &mut String, file: &CFile) {
     } else {
         "NULL"
     };
+    let sim_link_fn = if has_fs_link {
+        "denim_rt_sim_fs_link"
+    } else {
+        "NULL"
+    };
+    let sim_read_link_fn = if has_fs_read_link {
+        "denim_rt_sim_fs_read_link"
+    } else {
+        "NULL"
+    };
+    let sim_set_mode_fn = if has_fs_set_mode {
+        "denim_rt_sim_fs_set_mode"
+    } else {
+        "NULL"
+    };
+    let sim_set_len_fn = if has_fs_set_len {
+        "denim_rt_sim_fs_set_len"
+    } else {
+        "NULL"
+    };
     out.push_str(&format!(
         "static int denim_rt_sim_fs_read(void *ctx, denim_rt_str path, denim_rt_str *out_data) {{\n\
          \x20\x20\x20\x20denim_rt_sim_fs_state *st = (denim_rt_sim_fs_state *)ctx;\n\
          \x20\x20\x20\x20if (st == NULL) {{ return 1; }}\n\
-         \x20\x20\x20\x20for (size_t i = 0; i < st->len; i++) {{\n\
-         \x20\x20\x20\x20\x20\x20\x20\x20if (denim_rt_sim_str_eq(st->paths[i], path)) {{\n\
-         \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20denim_rt_str v = st->vals[i];\n\
-         \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20size_t n = v.len > 0 ? (size_t)v.len : 0;\n\
-         \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20void *al = denim_rt_cur_alloc();\n\
-         \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20char *buf = (char *)denim_rt_a_alloc(al, n + 1);\n\
-         \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20if (buf == NULL) {{ return 3; }}\n\
-         \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20if (n > 0 && v.data != NULL) {{ memcpy(buf, v.data, n); }}\n\
-         \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20buf[n] = '\\0';\n\
-         \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20*out_data = (denim_rt_str){{ buf, v.len, al }};\n\
-         \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20return 0;\n\
-         \x20\x20\x20\x20\x20\x20\x20\x20}}\n\
-         \x20\x20\x20\x20}}\n\
-         \x20\x20\x20\x20return 1;\n\
+         \x20\x20\x20\x20int idx = denim_rt_sim_resolve_idx(st, path, true);\n\
+         \x20\x20\x20\x20if (idx < 0 || st->kinds[idx] != 1) {{ return 1; }}\n\
+         \x20\x20\x20\x20denim_rt_str v = st->vals[idx];\n\
+         \x20\x20\x20\x20size_t n = v.len > 0 ? (size_t)v.len : 0;\n\
+         \x20\x20\x20\x20void *al = denim_rt_cur_alloc();\n\
+         \x20\x20\x20\x20char *buf = (char *)denim_rt_a_alloc(al, n + 1);\n\
+         \x20\x20\x20\x20if (buf == NULL) {{ return 3; }}\n\
+         \x20\x20\x20\x20if (n > 0 && v.data != NULL) {{ memcpy(buf, v.data, n); }}\n\
+         \x20\x20\x20\x20buf[n] = '\\0';\n\
+         \x20\x20\x20\x20*out_data = (denim_rt_str){{ buf, v.len, al }};\n\
+         \x20\x20\x20\x20return 0;\n\
          }}\n\
-         static const denim_rt_fs_vtable denim_rt_sim_fs_vt = {{ NULL, {sim_exists_fn}, {sim_is_dir_fn}, {sim_stat_fn}, denim_rt_sim_fs_read, denim_rt_sim_fs_write, {sim_list_fn}, {sim_open_fn}, {sim_dir_fn}, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL }};\n\
+         static const denim_rt_fs_vtable denim_rt_sim_fs_vt = {{ NULL, {sim_exists_fn}, {sim_is_dir_fn}, {sim_stat_fn}, denim_rt_sim_fs_read, denim_rt_sim_fs_write, {sim_list_fn}, {sim_open_fn}, {sim_dir_fn}, NULL, NULL, NULL, NULL, NULL, NULL, NULL, {sim_link_fn}, {sim_read_link_fn}, {sim_set_mode_fn}, {sim_set_len_fn}, NULL, NULL, NULL }};\n\
          static inline denim_rt_cap_Fs denim_rt_sim_disk_fs(intptr_t handle) {{\n\
          \x20\x20\x20\x20return (denim_rt_cap_Fs){{ (void *)handle, &denim_rt_sim_fs_vt }};\n\
          }}\n",
@@ -2188,34 +2424,92 @@ fn print_sim_disk_rw_helpers(out: &mut String) {
          \x20\x20\x20\x20if (a.len <= 0) { return true; }\n\
          \x20\x20\x20\x20return memcmp(a.data, b.data, (size_t)a.len) == 0;\n\
          }\n\
-         static int denim_rt_sim_fs_write(void *ctx, denim_rt_str path, denim_rt_str data) {\n\
-         \x20\x20\x20\x20denim_rt_sim_fs_state *st = (denim_rt_sim_fs_state *)ctx;\n\
-         \x20\x20\x20\x20if (st == NULL) { return 3; }\n\
+         static int denim_rt_sim_find_raw(denim_rt_sim_fs_state *st, denim_rt_str path) {\n\
+         \x20\x20\x20\x20if (st == NULL) { return -1; }\n\
          \x20\x20\x20\x20for (size_t i = 0; i < st->len; i++) {\n\
-         \x20\x20\x20\x20\x20\x20\x20\x20if (denim_rt_sim_str_eq(st->paths[i], path)) {\n\
-         \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20char *nv = denim_rt_sim_dup(data);\n\
-         \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20if (nv == NULL) { return 3; }\n\
-         \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20free((void *)(uintptr_t)st->vals[i].data);\n\
-         \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20st->vals[i] = (denim_rt_str){ nv, data.len, NULL };\n\
-         \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20return 0;\n\
-         \x20\x20\x20\x20\x20\x20\x20\x20}\n\
+         \x20\x20\x20\x20\x20\x20\x20\x20if (denim_rt_sim_str_eq(st->paths[i], path)) { return (int)i; }\n\
          \x20\x20\x20\x20}\n\
+         \x20\x20\x20\x20const char *q = path.data != NULL ? path.data : \"\";\n\
+         \x20\x20\x20\x20size_t qlen = path.len > 0 ? (size_t)path.len : 0;\n\
+         \x20\x20\x20\x20if (qlen >= 2 && q[0] == '.' && q[1] == '/') { q += 2; qlen -= 2; }\n\
+         \x20\x20\x20\x20for (size_t i = 0; i < st->len; i++) {\n\
+         \x20\x20\x20\x20\x20\x20\x20\x20const char *p = st->paths[i].data != NULL ? st->paths[i].data : \"\";\n\
+         \x20\x20\x20\x20\x20\x20\x20\x20size_t plen = st->paths[i].len > 0 ? (size_t)st->paths[i].len : 0;\n\
+         \x20\x20\x20\x20\x20\x20\x20\x20if (plen >= 2 && p[0] == '.' && p[1] == '/') { p += 2; plen -= 2; }\n\
+         \x20\x20\x20\x20\x20\x20\x20\x20if (plen == qlen && (qlen == 0 || memcmp(p, q, qlen) == 0)) { return (int)i; }\n\
+         \x20\x20\x20\x20}\n\
+         \x20\x20\x20\x20return -1;\n\
+         }\n\
+         static int denim_rt_sim_resolve_idx(denim_rt_sim_fs_state *st, denim_rt_str path, bool follow) {\n\
+         \x20\x20\x20\x20int idx = denim_rt_sim_find_raw(st, path);\n\
+         \x20\x20\x20\x20if (!follow || idx < 0) { return idx; }\n\
+         \x20\x20\x20\x20for (int hop = 0; hop < 16 && idx >= 0 && st->kinds[idx] == 3; hop++) {\n\
+         \x20\x20\x20\x20\x20\x20\x20\x20denim_rt_str tgt = st->vals[idx];\n\
+         \x20\x20\x20\x20\x20\x20\x20\x20int next = denim_rt_sim_find_raw(st, tgt);\n\
+         \x20\x20\x20\x20\x20\x20\x20\x20if (next < 0 && tgt.len > 0 && tgt.data != NULL && tgt.data[0] != '/') {\n\
+         \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20const char *lp = st->paths[idx].data;\n\
+         \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20size_t lplen = st->paths[idx].len > 0 ? (size_t)st->paths[idx].len : 0;\n\
+         \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20size_t slash = 0;\n\
+         \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20for (size_t k = 0; k < lplen; k++) { if (lp[k] == '/') { slash = k + 1; } }\n\
+         \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20if (slash > 0) {\n\
+         \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20size_t jlen = slash + (size_t)tgt.len;\n\
+         \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20char *jbuf = (char *)malloc(jlen + 1);\n\
+         \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20if (jbuf != NULL) {\n\
+         \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20memcpy(jbuf, lp, slash);\n\
+         \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20memcpy(jbuf + slash, tgt.data, (size_t)tgt.len);\n\
+         \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20jbuf[jlen] = '\\0';\n\
+         \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20next = denim_rt_sim_find_raw(st, (denim_rt_str){ jbuf, (intptr_t)jlen, NULL });\n\
+         \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20free(jbuf);\n\
+         \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20}\n\
+         \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20}\n\
+         \x20\x20\x20\x20\x20\x20\x20\x20}\n\
+         \x20\x20\x20\x20\x20\x20\x20\x20idx = next;\n\
+         \x20\x20\x20\x20}\n\
+         \x20\x20\x20\x20if (idx >= 0 && st->kinds[idx] == 3) { return -1; }\n\
+         \x20\x20\x20\x20return idx;\n\
+         }\n\
+         static int denim_rt_sim_append(denim_rt_sim_fs_state *st, denim_rt_str path, denim_rt_str val, uint8_t kind, uint32_t mode) {\n\
          \x20\x20\x20\x20if (st->len == st->cap) {\n\
          \x20\x20\x20\x20\x20\x20\x20\x20size_t ncap = st->cap == 0 ? 4 : st->cap * 2;\n\
          \x20\x20\x20\x20\x20\x20\x20\x20denim_rt_str *np = (denim_rt_str *)realloc(st->paths, ncap * sizeof(denim_rt_str));\n\
          \x20\x20\x20\x20\x20\x20\x20\x20if (np != NULL) { st->paths = np; }\n\
          \x20\x20\x20\x20\x20\x20\x20\x20denim_rt_str *nv = (denim_rt_str *)realloc(st->vals, ncap * sizeof(denim_rt_str));\n\
          \x20\x20\x20\x20\x20\x20\x20\x20if (nv != NULL) { st->vals = nv; }\n\
-         \x20\x20\x20\x20\x20\x20\x20\x20if (np == NULL || nv == NULL) { return 3; }\n\
+         \x20\x20\x20\x20\x20\x20\x20\x20uint8_t *nk = (uint8_t *)realloc(st->kinds, ncap * sizeof(uint8_t));\n\
+         \x20\x20\x20\x20\x20\x20\x20\x20if (nk != NULL) { st->kinds = nk; }\n\
+         \x20\x20\x20\x20\x20\x20\x20\x20uint32_t *nm = (uint32_t *)realloc(st->modes, ncap * sizeof(uint32_t));\n\
+         \x20\x20\x20\x20\x20\x20\x20\x20if (nm != NULL) { st->modes = nm; }\n\
+         \x20\x20\x20\x20\x20\x20\x20\x20int64_t *nt = (int64_t *)realloc(st->mtimes_ns, ncap * sizeof(int64_t));\n\
+         \x20\x20\x20\x20\x20\x20\x20\x20if (nt != NULL) { st->mtimes_ns = nt; }\n\
+         \x20\x20\x20\x20\x20\x20\x20\x20if (np == NULL || nv == NULL || nk == NULL || nm == NULL || nt == NULL) { return 3; }\n\
          \x20\x20\x20\x20\x20\x20\x20\x20st->cap = ncap;\n\
          \x20\x20\x20\x20}\n\
          \x20\x20\x20\x20char *kp = denim_rt_sim_dup(path);\n\
-         \x20\x20\x20\x20char *vp = denim_rt_sim_dup(data);\n\
+         \x20\x20\x20\x20char *vp = denim_rt_sim_dup(val);\n\
          \x20\x20\x20\x20if (kp == NULL || vp == NULL) { free(kp); free(vp); return 3; }\n\
          \x20\x20\x20\x20st->paths[st->len] = (denim_rt_str){ kp, path.len, NULL };\n\
-         \x20\x20\x20\x20st->vals[st->len] = (denim_rt_str){ vp, data.len, NULL };\n\
+         \x20\x20\x20\x20st->vals[st->len] = (denim_rt_str){ vp, val.len, NULL };\n\
+         \x20\x20\x20\x20st->kinds[st->len] = kind;\n\
+         \x20\x20\x20\x20st->modes[st->len] = mode & 07777u;\n\
+         \x20\x20\x20\x20st->next_mtime_ns += 1;\n\
+         \x20\x20\x20\x20st->mtimes_ns[st->len] = st->next_mtime_ns;\n\
          \x20\x20\x20\x20st->len += 1;\n\
          \x20\x20\x20\x20return 0;\n\
+         }\n\
+         static int denim_rt_sim_fs_write(void *ctx, denim_rt_str path, denim_rt_str data) {\n\
+         \x20\x20\x20\x20denim_rt_sim_fs_state *st = (denim_rt_sim_fs_state *)ctx;\n\
+         \x20\x20\x20\x20if (st == NULL) { return 3; }\n\
+         \x20\x20\x20\x20int idx = denim_rt_sim_resolve_idx(st, path, true);\n\
+         \x20\x20\x20\x20if (idx >= 0) {\n\
+         \x20\x20\x20\x20\x20\x20\x20\x20char *nv = denim_rt_sim_dup(data);\n\
+         \x20\x20\x20\x20\x20\x20\x20\x20if (nv == NULL) { return 3; }\n\
+         \x20\x20\x20\x20\x20\x20\x20\x20free((void *)(uintptr_t)st->vals[idx].data);\n\
+         \x20\x20\x20\x20\x20\x20\x20\x20st->vals[idx] = (denim_rt_str){ nv, data.len, NULL };\n\
+         \x20\x20\x20\x20\x20\x20\x20\x20st->next_mtime_ns += 1;\n\
+         \x20\x20\x20\x20\x20\x20\x20\x20st->mtimes_ns[idx] = st->next_mtime_ns;\n\
+         \x20\x20\x20\x20\x20\x20\x20\x20return 0;\n\
+         \x20\x20\x20\x20}\n\
+         \x20\x20\x20\x20return denim_rt_sim_append(st, path, data, 1, 0644u);\n\
          }\n",
     );
 }

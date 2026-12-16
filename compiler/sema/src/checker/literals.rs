@@ -88,16 +88,15 @@ impl<'a> Checker<'a> {
             if checked.ty.is_error() {
                 return hir_error(span);
             }
-            match &elem_ty {
+            let final_elem = match &elem_ty {
                 None => {
                     elem_ty = Some(checked.ty.clone());
-                    hir_elems.push(checked);
+                    checked
                 }
-                Some(target) => {
-                    let coerced = self.coerce_or_error(checked, target);
-                    hir_elems.push(coerced);
-                }
-            }
+                Some(target) => self.coerce_or_error(checked, target),
+            };
+            self.check_non_string_move_place("array literal", &final_elem, elem.span, ctx);
+            hir_elems.push(final_elem);
         }
 
         let final_elem = elem_ty.unwrap_or(Type::Error);
@@ -618,7 +617,16 @@ impl<'a> Checker<'a> {
                 } else {
                     val
                 };
-                self.coerce_or_error(val, &fdef.ty)
+                let c = self.coerce_or_error(val, &fdef.ty);
+                if !Self::type_expects_ptr(&fdef.ty) {
+                    self.check_non_string_move_place(
+                        &format!("field `{}` of `{}`", fdef.name, sdef.name),
+                        &c,
+                        f_init.value.span,
+                        ctx,
+                    );
+                }
+                c
             };
             init_fields.push((idx, coerced));
         }

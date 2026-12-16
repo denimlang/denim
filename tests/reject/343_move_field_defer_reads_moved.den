@@ -1,5 +1,5 @@
-// error-line: 13
-// error-contains: use of moved value `o.stdout`
+// error-line: 14
+// error-contains: cannot return `o.stdout` while a `defer` still reads `o`
 struct Output {
     stdout: string
     stderr: string

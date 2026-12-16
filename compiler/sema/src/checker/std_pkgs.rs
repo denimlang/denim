@@ -107,6 +107,7 @@ impl<'a> Checker<'a> {
         let saved_checking_std_pkg = self.checking_std_pkg;
         let saved_int_width = self.active_int_width;
         let saved_hints = std::mem::take(&mut self.hints);
+        let saved_concepts = std::mem::take(&mut self.concept_map);
         let saved_structs = std::mem::take(&mut self.struct_map);
         let saved_enums = std::mem::take(&mut self.enum_map);
         let saved_types = std::mem::take(&mut self.type_map);
@@ -129,6 +130,7 @@ impl<'a> Checker<'a> {
         self.active_int_width = saved_int_width;
         self.source = saved_source;
         self.hints = saved_hints;
+        self.concept_map = saved_concepts;
         self.struct_map = saved_structs;
         self.enum_map = saved_enums;
         self.type_map = saved_types;
@@ -166,6 +168,9 @@ impl<'a> Checker<'a> {
     ) -> PkgExports {
         self.load_std_pkg_imports(files, out_fns);
         let decls = self.collect_top_level_items(files);
+        for &(_, cid, decl) in &decls.concepts {
+            self.resolve_concept_methods(cid, decl);
+        }
         for &(_, sid, decl) in &decls.structs {
             self.resolve_struct_fields(sid, decl);
             self.mark_std_struct_flags(pkg, sid, &decl.name.name);
@@ -425,6 +430,7 @@ impl<'a> Checker<'a> {
             | StdIntrinsic::FsLink
             | StdIntrinsic::FsReadLink
             | StdIntrinsic::FsSetMode
+            | StdIntrinsic::FsSetLen
             | StdIntrinsic::FsRealPath
             | StdIntrinsic::FsTempDir
             | StdIntrinsic::FsMakeTempDir => self.std_fs_intrinsic_sig(kind, span),
@@ -575,6 +581,10 @@ impl<'a> Checker<'a> {
             }
             StdIntrinsic::FsSetMode => (
                 vec![r("path", Type::String), r("mode", Type::Int(IntKind::U32))],
+                res(Type::Void),
+            ),
+            StdIntrinsic::FsSetLen => (
+                vec![r("path", Type::String), r("len", Type::Int(IntKind::I64))],
                 res(Type::Void),
             ),
             StdIntrinsic::FsTempDir => (Vec::new(), Type::String),

@@ -1520,3 +1520,116 @@ fn main() {
         "expected every check on fixed array [256]u8 to prove:\n{out}"
     );
 }
+
+#[test]
+fn report_and_hover_combine_lower_and_upper_bounds_into_one_range() {
+    use std::io::Write as _;
+    use std::process::Stdio;
+
+    let dir = temp_dir("report-hover-range");
+    let src = "\
+struct Reader {
+    buf: []u8
+}
+
+impl Reader {
+    fn check_excl(self, nl: int) -> int {
+        if nl >= 0 && nl < self.buf.len {
+            assert(nl > 0)
+            return nl
+        }
+        return 0
+    }
+
+    fn check_incl(self, nl: int) -> int {
+        if nl >= 0 && nl <= self.buf.len {
+            assert(nl > 0)
+            return nl
+        }
+        return 0
+    }
+}
+
+fn main() {
+    r := Reader{ buf: []u8(\"abc\") }
+    _ := r.check_excl(1)
+    _ := r.check_incl(1)
+}
+";
+    let file = dir.join("range_bounds.den");
+    fs::write(&file, src).expect("write range_bounds.den");
+
+    // 1. `denim report` writes both exclusive (`..`) and inclusive (`..=`) as a single range.
+    let rep = crate::common::denim_cmd()
+        .current_dir(&dir)
+        .args(["report", "range_bounds.den"])
+        .output()
+        .expect("denim report range_bounds.den");
+    assert!(
+        rep.status.success(),
+        "report failed:\n{}",
+        String::from_utf8_lossy(&rep.stderr)
+    );
+    let rep_out = String::from_utf8_lossy(&rep.stdout);
+    assert!(
+        rep_out.contains("known    nl in 0..self.buf.len (line 7)")
+            && !rep_out.contains("nl >= 0")
+            && !rep_out.contains("nl < self.buf.len"),
+        "expected exclusive single range in denim report:\n{rep_out}"
+    );
+    assert!(
+        rep_out.contains("known    nl in 0..=self.buf.len (line 15)")
+            && !rep_out.contains("nl <= self.buf.len"),
+        "expected inclusive single range in denim report:\n{rep_out}"
+    );
+
+    // 2. `denim check --json --hover` writes the exact same range forms at the cursor.
+    let run_hover = |line: usize, col: usize| -> String {
+        let mut child = crate::common::denim_cmd()
+            .current_dir(&dir)
+            .args([
+                "check",
+                "--json",
+                "--hover",
+                &format!("{line}:{col}"),
+                "--stdin",
+                "range_bounds.den",
+            ])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .expect("spawn denim hover");
+        child
+            .stdin
+            .take()
+            .expect("stdin")
+            .write_all(src.as_bytes())
+            .expect("write stdin");
+        let out = child.wait_with_output().expect("wait denim hover");
+        assert!(
+            out.status.success(),
+            "hover failed at {line}:{col}:\n{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        String::from_utf8_lossy(&out.stdout).into_owned()
+    };
+
+    // Line 8: `            assert(nl > 0)` -> `nl` starts at col 20 (before assert narrows to >= 1).
+    let excl_hover = run_hover(8, 20);
+    assert!(
+        excl_hover.contains("\"facts\": [\"nl in 0..self.buf.len\"]")
+            && !excl_hover.contains("nl >= 0")
+            && !excl_hover.contains("nl < self.buf.len"),
+        "expected exclusive single range in hover:\n{excl_hover}"
+    );
+
+    // Line 16: `            assert(nl > 0)` -> `nl` starts at col 20.
+    let incl_hover = run_hover(16, 20);
+    assert!(
+        incl_hover.contains("\"facts\": [\"nl in 0..=self.buf.len\"]")
+            && !incl_hover.contains("nl >= 0")
+            && !incl_hover.contains("nl <= self.buf.len"),
+        "expected inclusive single range in hover:\n{incl_hover}"
+    );
+}

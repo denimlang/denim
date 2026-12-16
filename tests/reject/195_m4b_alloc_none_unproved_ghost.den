@@ -4,9 +4,9 @@ use std.mem
 fn main() {
     mut xs := [..]int{}
     xs.push(1)
-    xs.push(2)
+    _ := xs.pop()
     with Alloc = mem.none {
         before := xs.clone()
-        assert(before.len == 2)
+        assert(before.len == 0)
     }
 }

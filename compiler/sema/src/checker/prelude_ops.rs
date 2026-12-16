@@ -87,12 +87,20 @@ impl<'a> Checker<'a> {
             let raw = self.check_expr(&arg.value, Some(&field.ty), ctx);
             let mut coerced = self.coerce_or_error(raw, &field.ty);
             if arg.mode == ParamMode::Own {
+                self.maybe_hint_redundant_own(&coerced.ty, arg.value.span, arg.span);
                 let ty = coerced.ty.clone();
                 coerced = HirExpr {
                     kind: HirExprKind::Own(Box::new(coerced)),
                     ty,
                     span: arg.span,
                 };
+            } else {
+                self.check_non_string_move_place(
+                    &format!("`{ename}.{}`", vdef.name),
+                    &coerced,
+                    arg.span,
+                    ctx,
+                );
             }
             hir_args.push(coerced);
         }
@@ -134,7 +142,9 @@ impl<'a> Checker<'a> {
             );
         }
         let needs_own = ctx.needs_own_on_unwrap;
+        let in_return = ctx.in_return_expr;
         ctx.needs_own_on_unwrap = false;
+        ctx.in_return_expr = false;
         let exp_inner = expected.and_then(peel_for_some);
         let raw = self.check_expr(&arg.value, exp_inner, ctx);
         if raw.ty.is_error() {
@@ -166,12 +176,19 @@ impl<'a> Checker<'a> {
         }
         let inner_ty = val.ty.clone();
         let val = if arg.mode == ParamMode::Own {
+            self.maybe_hint_redundant_own(&inner_ty, arg.value.span, arg.span);
             HirExpr {
                 kind: HirExprKind::Own(Box::new(val)),
                 ty: inner_ty.clone(),
                 span: arg.span,
             }
         } else {
+            let dying_return_place = in_return
+                && is_named_place_for_own(&val)
+                && !self.expr_is_borrowed_place(&val, ctx);
+            if !dying_return_place {
+                self.check_non_string_move_place("`Some`", &val, arg.span, ctx);
+            }
             val
         };
         HirExpr {
@@ -243,7 +260,9 @@ impl<'a> Checker<'a> {
             );
         }
         let needs_own = ctx.needs_own_on_unwrap;
+        let in_return = ctx.in_return_expr;
         ctx.needs_own_on_unwrap = false;
+        ctx.in_return_expr = false;
         let raw = self.check_expr(&arg.value, Some(ok), ctx);
         let val = self.coerce_or_error(raw, ok);
         if let Some(exp) = expected
@@ -253,6 +272,7 @@ impl<'a> Checker<'a> {
             self.maybe_hint_redundant_wrapper("Ok", exp, &arg.value, &val, span, needs_own);
         }
         let val = if arg.mode == ParamMode::Own {
+            self.maybe_hint_redundant_own(&val.ty, arg.value.span, arg.span);
             let ty = val.ty.clone();
             HirExpr {
                 kind: HirExprKind::Own(Box::new(val)),
@@ -260,6 +280,12 @@ impl<'a> Checker<'a> {
                 span: arg.span,
             }
         } else {
+            let dying_return_place = in_return
+                && is_named_place_for_own(&val)
+                && !self.expr_is_borrowed_place(&val, ctx);
+            if !dying_return_place {
+                self.check_non_string_move_place("`Ok`", &val, arg.span, ctx);
+            }
             val
         };
         HirExpr {
@@ -390,12 +416,14 @@ impl<'a> Checker<'a> {
             }
             let member_ty = raw.ty.clone();
             let raw = if arg.mode == ParamMode::Own {
+                self.maybe_hint_redundant_own(&member_ty, arg.value.span, arg.span);
                 HirExpr {
                     kind: HirExprKind::Own(Box::new(raw)),
                     ty: member_ty.clone(),
                     span: arg.span,
                 }
             } else {
+                self.check_non_string_move_place("`Err`", &raw, arg.span, ctx);
                 raw
             };
             let v_idx = self.add_error_set_member(errset_eid, member_ty, arg.span);
@@ -417,15 +445,23 @@ impl<'a> Checker<'a> {
                 span,
             };
         }
+        let in_return = ctx.in_return_expr;
+        ctx.in_return_expr = false;
         let raw = self.check_expr(&arg.value, Some(err), ctx);
         let mut val = self.coerce_or_error(raw, err);
         if arg.mode == ParamMode::Own {
+            self.maybe_hint_redundant_own(&val.ty, arg.value.span, arg.span);
             let ty = val.ty.clone();
             val = HirExpr {
                 kind: HirExprKind::Own(Box::new(val)),
                 ty,
                 span: arg.span,
             };
+        } else if !(in_return
+            && super::calls::is_named_place_for_own(&val)
+            && !self.expr_is_borrowed_place(&val, ctx))
+        {
+            self.check_non_string_move_place("`Err`", &val, arg.span, ctx);
         }
         HirExpr {
             kind: HirExprKind::ResultErr(Box::new(val)),
@@ -822,7 +858,18 @@ impl<'a> Checker<'a> {
         if let Some(bind_ident) = binding {
             if let Some(err_ty) = opt_err_ty {
                 if bind_ident.name != "_" {
-                    let lid = ctx.declare(bind_ident.name.clone(), false, err_ty, bind_ident.span);
+                    let origin = if Self::is_place_expr_kind(&hir_inner) {
+                        super::context::LocalOrigin::Other
+                    } else {
+                        super::context::LocalOrigin::LocalDecl
+                    };
+                    let lid = ctx.declare_with_origin(
+                        bind_ident.name.clone(),
+                        false,
+                        err_ty,
+                        bind_ident.span,
+                        origin,
+                    );
                     err_local = Some(lid);
                 }
             } else {

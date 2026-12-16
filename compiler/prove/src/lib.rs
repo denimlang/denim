@@ -336,6 +336,7 @@ pub fn prove_module_with_summaries(
 }
 
 const MAX_CONST_SPECS_PER_FN: usize = 16;
+const MAX_SUMMARY_WIDEN_ROUNDS: usize = 6;
 
 struct ProveState<'a> {
     mir: &'a MirModule,
@@ -1103,26 +1104,38 @@ fn compute_cyclic_summaries_only(
     for &idx in members {
         summaries.insert(functions[idx].id.0, FnSummary::Bottom);
     }
-    let s1: Vec<FnSummary> = members
+    let mut cur: Vec<FnSummary> = members
         .iter()
         .map(|&idx| analyze::analyze_fn(mir, &functions[idx], summaries).1)
         .collect();
-    for (&idx, sum) in members.iter().zip(&s1) {
+    if cur.iter().all(|s| matches!(s, FnSummary::Bottom)) {
+        return;
+    }
+    for (&idx, sum) in members.iter().zip(&cur) {
         summaries.insert(functions[idx].id.0, sum.clone());
     }
-    let s2: Vec<FnSummary> = members
-        .iter()
-        .map(|&idx| analyze::analyze_fn(mir, &functions[idx], summaries).1)
-        .collect();
-    let sw: Vec<FnSummary> = members
-        .iter()
-        .zip(s1.iter().zip(&s2))
-        .map(|(&idx, (a, b))| a.widen(b, &functions[idx], mir))
-        .collect();
-    for (&idx, sum) in members.iter().zip(&sw) {
-        summaries.insert(functions[idx].id.0, sum.clone());
+    for _ in 0..MAX_SUMMARY_WIDEN_ROUNDS {
+        let next: Vec<FnSummary> = members
+            .iter()
+            .map(|&idx| analyze::analyze_fn(mir, &functions[idx], summaries).1)
+            .collect();
+        let stabilized = members
+            .iter()
+            .zip(next.iter().zip(&cur))
+            .all(|(&idx, (n, c))| n.is_subset_of(c, &functions[idx], mir));
+        if stabilized {
+            return;
+        }
+        cur = members
+            .iter()
+            .zip(cur.iter().zip(&next))
+            .map(|(&idx, (a, b))| a.widen(b, &functions[idx], mir))
+            .collect();
+        for (&idx, sum) in members.iter().zip(&cur) {
+            summaries.insert(functions[idx].id.0, sum.clone());
+        }
     }
-    let all_verified = members.iter().zip(&sw).all(|(&idx, s_widen)| {
+    let all_verified = members.iter().zip(&cur).all(|(&idx, s_widen)| {
         let (_, s_check) = analyze::analyze_fn(mir, &functions[idx], summaries);
         s_check.is_subset_of(s_widen, &functions[idx], mir)
     });
@@ -1597,46 +1610,73 @@ fn prove_cyclic_scc(
     for &idx in members {
         summaries.insert(functions[idx].id.0, FnSummary::Bottom);
     }
-    let s1: Vec<FnSummary> = members
-        .iter()
-        .map(|&idx| {
-            analyze::analyze_fn_with_barriers(mir, &functions[idx], summaries, fn_blocks_req).1
-        })
-        .collect();
-
-    // Pass 2 (evaluate with S_1, then apply 1 round of widening S_w = S_1 ∇ S_2).
-    for (&idx, sum) in members.iter().zip(&s1) {
-        summaries.insert(functions[idx].id.0, sum.clone());
-    }
-    let s2: Vec<FnSummary> = members
-        .iter()
-        .map(|&idx| {
-            analyze::analyze_fn_with_barriers(mir, &functions[idx], summaries, fn_blocks_req).1
-        })
-        .collect();
-    let sw: Vec<FnSummary> = members
-        .iter()
-        .zip(s1.iter().zip(&s2))
-        .map(|(&idx, (a, b))| a.widen(b, &functions[idx], mir))
-        .collect();
-    for (&idx, sum) in members.iter().zip(&sw) {
-        summaries.insert(functions[idx].id.0, sum.clone());
-    }
-
-    // Pass 3 (inductive post-fixpoint verification: F(S_w) ⊑ S_w for all SCC members).
-    let pass3: Vec<(Vec<domain::AbsState>, FnSummary)> = members
+    let pass1: Vec<(Vec<domain::AbsState>, FnSummary)> = members
         .iter()
         .map(|&idx| {
             analyze::analyze_fn_with_barriers(mir, &functions[idx], summaries, fn_blocks_req)
         })
         .collect();
-    let all_verified = members
-        .iter()
-        .zip(pass3.iter().zip(&sw))
-        .all(|(&idx, ((_, s_check), s_widen))| s_check.is_subset_of(s_widen, &functions[idx], mir));
+    let mut verified_pass: Option<Vec<(Vec<domain::AbsState>, FnSummary)>> = None;
+    if pass1.iter().all(|(_, s)| matches!(s, FnSummary::Bottom)) {
+        verified_pass = Some(pass1);
+    } else {
+        let mut cur: Vec<FnSummary> = pass1.into_iter().map(|(_, s)| s).collect();
+        for (&idx, sum) in members.iter().zip(&cur) {
+            summaries.insert(functions[idx].id.0, sum.clone());
+        }
+        for _ in 0..MAX_SUMMARY_WIDEN_ROUNDS {
+            let next_pass: Vec<(Vec<domain::AbsState>, FnSummary)> = members
+                .iter()
+                .map(|&idx| {
+                    analyze::analyze_fn_with_barriers(
+                        mir,
+                        &functions[idx],
+                        summaries,
+                        fn_blocks_req,
+                    )
+                })
+                .collect();
+            let stabilized = members
+                .iter()
+                .zip(next_pass.iter().zip(&cur))
+                .all(|(&idx, ((_, n), c))| n.is_subset_of(c, &functions[idx], mir));
+            if stabilized {
+                verified_pass = Some(next_pass);
+                break;
+            }
+            cur = members
+                .iter()
+                .zip(cur.iter().zip(&next_pass))
+                .map(|(&idx, (a, (_, b)))| a.widen(b, &functions[idx], mir))
+                .collect();
+            for (&idx, sum) in members.iter().zip(&cur) {
+                summaries.insert(functions[idx].id.0, sum.clone());
+            }
+        }
+        if verified_pass.is_none() {
+            let final_pass: Vec<(Vec<domain::AbsState>, FnSummary)> = members
+                .iter()
+                .map(|&idx| {
+                    analyze::analyze_fn_with_barriers(
+                        mir,
+                        &functions[idx],
+                        summaries,
+                        fn_blocks_req,
+                    )
+                })
+                .collect();
+            let stabilized = members
+                .iter()
+                .zip(final_pass.iter().zip(&cur))
+                .all(|(&idx, ((_, n), c))| n.is_subset_of(c, &functions[idx], mir));
+            if stabilized {
+                verified_pass = Some(final_pass);
+            }
+        }
+    }
 
-    let member_states: Vec<Vec<domain::AbsState>> = if all_verified {
-        for (&idx, (in_states, _)) in members.iter().zip(&pass3) {
+    let member_states: Vec<Vec<domain::AbsState>> = if let Some(pass) = verified_pass {
+        for (&idx, (in_states, _)) in members.iter().zip(&pass) {
             entries_by_fn[idx] = analyze::discharge_fn_with_barriers(
                 mir,
                 fn_names[idx].clone(),
@@ -1646,7 +1686,7 @@ fn prove_cyclic_scc(
                 fn_blocks_req,
             );
         }
-        pass3.into_iter().map(|(st, _)| st).collect()
+        pass.into_iter().map(|(st, _)| st).collect()
     } else {
         // Did not stabilize soundly in 1 widening round: fall back to unconstrained `Top`.
         for &idx in members {

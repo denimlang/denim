@@ -1,0 +1,13 @@
+// error-line: 11
+// error-contains: borrowed
+struct Row {
+    vals: [..]int
+}
+
+fn main() {
+    rows := list(Row{vals: list(1, 2)})
+    e := rows[0]
+    mut out := [..]Row{}
+    out.push(e)
+    print("{out.len}")
+}

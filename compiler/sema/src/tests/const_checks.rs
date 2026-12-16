@@ -234,3 +234,98 @@ fn main() {
 ",
     );
 }
+
+#[test]
+fn const_rejects_views_closures_and_owning_types_recursively() {
+    // View struct rejected with a single type error (no "must be known at compile time" cascade).
+    let view_err = check_single_error(
+        "\
+struct BitReader {
+    input: []u8
+}
+const READER = BitReader{input: \"abc\"}
+fn main() {}
+",
+    );
+    assert!(
+        view_err
+            .contains("`BitReader` holds a view (`input: []u8`) and cannot be stored in a `const`"),
+        "unexpected view const error:\n{view_err}"
+    );
+
+    // Nested owning list `[..]T` rejected with `[N]T` fix inferred from `list(...)`.
+    let list_err = check_single_error(
+        "\
+struct BadTable {
+    name: string
+    rows: [..]int
+}
+const TAB = BadTable{name: \"v1\", rows: list(10, 20)}
+fn main() {}
+",
+    );
+    assert!(
+        list_err.contains("`BadTable` holds `rows` of type `[..]int`, which owns memory and cannot be stored in a `const`")
+            && list_err.contains("use a fixed array `[2]int`"),
+        "unexpected list const error:\n{list_err}"
+    );
+
+    // Top-level list, closure, Lock/Atomic, and Ptr inside Option/Enum are rejected cleanly.
+    let top_list = check_single_error("const XS = list(10, 20, 30)\nfn main() {}\n");
+    assert!(
+        top_list.contains("`[..]int` owns memory and cannot be stored in a `const`")
+            && top_list.contains("use a fixed array `[3]int`"),
+        "unexpected top-level list const error:\n{top_list}"
+    );
+
+    let fn_err = check_single_error("const F = (x: int) => x + 1\nfn main() {}\n");
+    assert!(
+        fn_err.contains("cannot be stored in a `const`")
+            && fn_err.contains("declare a top-level `fn` instead"),
+        "unexpected closure const error:\n{fn_err}"
+    );
+
+    let lock_err = check_single_error("const L = Lock.new(1)\nfn main() {}\n");
+    assert!(
+        lock_err.contains("`Lock[int]` cannot be stored in a `const`")
+            && lock_err.contains("mut L := ..."),
+        "unexpected Lock const error:\n{lock_err}"
+    );
+
+    let opt_ptr_err = check_single_error("const P: Option[Ptr[int]] = None\nfn main() {}\n");
+    assert!(
+        opt_ptr_err.contains(
+            "`Option[Ptr[int]]` holds a view (`Ptr[int]`) and cannot be stored in a `const`"
+        ),
+        "unexpected Option[Ptr] const error:\n{opt_ptr_err}"
+    );
+
+    let enum_list_err = check_single_error(
+        "\
+enum Entry {
+    Empty
+    Items(xs: [..]u8)
+}
+const E = Entry.Empty
+fn main() {}
+",
+    );
+    assert!(
+        enum_list_err.contains("`Entry` holds `Items.xs` of type `[..]u8`, which owns memory and cannot be stored in a `const`"),
+        "unexpected enum list const error:\n{enum_list_err}"
+    );
+
+    // Composite `const` holding `string` and `[N]T` freezes `string` to a static literal and builds.
+    let _ = check_ok(
+        "\
+struct GoodTable {
+    name: string
+    rows: [2]int
+}
+const GOOD = GoodTable{name: \"v1\", rows: [10, 20]}
+fn main() {
+    print(\"{GOOD.name}:{GOOD.rows[0]}\")
+}
+",
+    );
+}

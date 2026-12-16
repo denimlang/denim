@@ -29,7 +29,7 @@ fn shadow_builtin() -> int {
 
 fn shadow_index_call() -> int {
     f := (x: int) => x * 2
-    list := [f]
+    list := [own f]
     i := 0
     return list[i](21)
 }

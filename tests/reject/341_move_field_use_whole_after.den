@@ -16,6 +16,6 @@ fn inspect(p: Parsed) -> int {
 
 fn main() {
     p := Parsed{nodes: list(1, 2), src: "src"}
-    _ := Doc{nodes: p.nodes}
+    _ := Doc{nodes: own p.nodes}
     print("{inspect(p)}")
 }

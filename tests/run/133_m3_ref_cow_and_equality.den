@@ -18,7 +18,7 @@ fn main() {
     // Shared ref (strong == 2): `make_mut()` copies once, leaving `orig` untouched.
     mut list0 := list()
     list0.push(10)
-    orig := ref Boxed{x: 10, xs: list0}
+    orig := ref Boxed{x: 10, xs: own list0}
     mut shared := orig.clone()
     with mut s := shared.make_mut() {
         s.x = 99

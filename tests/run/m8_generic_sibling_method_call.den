@@ -1,0 +1,98 @@
+// expect: has_int=true:false
+// expect: has_str=true:false
+// expect: added=false:true:3
+// expect: choice=true:false
+// expect: mapped=42:hi
+// expect: empty=false:true
+struct Bag[T: Key] {
+    items: [..]T
+}
+
+impl Bag[T] {
+    fn find(self, k: T) -> Option[int] {
+        for i in 0..self.items.len {
+            if self.items[i] == k {
+                return i
+            }
+        }
+        return None
+    }
+
+    fn has(self, k: T) -> bool {
+        return self.find(k) != None
+    }
+
+    fn count(self) -> int {
+        return self.items.len
+    }
+
+    fn is_empty(self) -> bool {
+        return self.count() == 0
+    }
+
+    fn push_item(mut self, own k: T) {
+        self.items.push(own k)
+    }
+
+    fn add_if_missing(mut self, own k: T) -> bool {
+        if self.has(k) {
+            return false
+        }
+        self.push_item(own k)
+        return true
+    }
+
+    fn pair_with[U](self, own u: U) -> U {
+        _ := self.items.len
+        return u
+    }
+
+    fn tag_with[U](self, own u: U) -> U {
+        return self.pair_with[U](own u)
+    }
+}
+
+enum Choice[T] {
+    One(v: T)
+    Empty
+}
+
+impl Choice[T] {
+    fn is_one(self) -> bool {
+        switch self {
+            case .One(_):
+                return true
+            case .Empty:
+                return false
+        }
+    }
+
+    fn has_value(self) -> bool {
+        return self.is_one()
+    }
+}
+
+fn main() {
+    mut nums := Bag[int]{items: list(10, 20)}
+    print("has_int={nums.has(20)}:{nums.has(99)}")
+
+    mut words := Bag[string]{items: list("alpha-{1}", "beta-{2}")}
+    h1 := words.has("beta-2")
+    h2 := words.has("gamma")
+    print("has_str={h1}:{h2}")
+
+    a1 := words.add_if_missing("alpha-{1}")
+    a2 := words.add_if_missing("gamma-{3}")
+    print("added={a1}:{a2}:{words.items.len}")
+
+    c1 := Choice[string].One("ok-{1}")
+    c2 := Choice[int].Empty
+    print("choice={c1.has_value()}:{c2.has_value()}")
+
+    n := words.tag_with[int](42)
+    s := nums.tag_with[string]("hi")
+    print("mapped={n}:{s}")
+
+    empty_bag := Bag[int]{items: [..]int{}}
+    print("empty={nums.is_empty()}:{empty_bag.is_empty()}")
+}

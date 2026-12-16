@@ -146,8 +146,8 @@ impl MirModule {
             | MirType::Weak { inner }
             | MirType::Lock { inner }
             | MirType::Atomic { inner } => self.is_view_type_inner(inner, vs, ve),
-            MirType::Result { ok, err } => {
-                self.is_view_type_inner(ok, vs, ve) || self.is_view_type_inner(err, vs, ve)
+            MirType::Result { ok: a, err: b } => {
+                self.is_view_type_inner(a, vs, ve) || self.is_view_type_inner(b, vs, ve)
             }
             MirType::Struct(sid) => {
                 if !vs.insert(*sid) {
@@ -213,8 +213,8 @@ impl MirModule {
             | MirType::Weak { inner }
             | MirType::Lock { inner }
             | MirType::Atomic { inner } => self.contains_mut_ptr_inner(inner, vs, ve),
-            MirType::Result { ok, err } => {
-                self.contains_mut_ptr_inner(ok, vs, ve) || self.contains_mut_ptr_inner(err, vs, ve)
+            MirType::Result { ok: a, err: b } => {
+                self.contains_mut_ptr_inner(a, vs, ve) || self.contains_mut_ptr_inner(b, vs, ve)
             }
             MirType::Struct(sid) => {
                 if !vs.insert(*sid) {
@@ -680,7 +680,7 @@ impl MirType {
             | Self::Option(inner)
             | Self::Ptr(inner)
             | Self::ViewPtr { inner, .. } => inner.contains_type_param(),
-            Self::Result { ok, err } => ok.contains_type_param() || err.contains_type_param(),
+            Self::Result { ok: a, err: b } => a.contains_type_param() || b.contains_type_param(),
             Self::Fn { params, ret, .. } => {
                 params.iter().any(|p| p.ty.contains_type_param()) || ret.contains_type_param()
             }
@@ -704,7 +704,7 @@ impl MirType {
             | Self::Option(inner)
             | Self::Ptr(inner)
             | Self::ViewPtr { inner, .. } => inner.contains_fn_or_cap(),
-            Self::Result { ok, err } => ok.contains_fn_or_cap() || err.contains_fn_or_cap(),
+            Self::Result { ok: a, err: b } => a.contains_fn_or_cap() || b.contains_fn_or_cap(),
             _ => false,
         }
     }

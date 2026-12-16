@@ -208,7 +208,12 @@ pub(super) fn compute_mut_writes(
                 MirStmt::Assign { place, rvalue, .. } => {
                     record_deref_place_write(&mut effects, place, &param_index_of, module);
                     if let Rvalue::RefMakeMut { place: rp, .. }
-                    | Rvalue::RefTryMakeMut { place: rp, .. } = rvalue.as_ref()
+                    | Rvalue::RefTryMakeMut { place: rp, .. }
+                    | Rvalue::ListPop { place: rp, .. }
+                    | Rvalue::Replace { place: rp, .. }
+                    | Rvalue::ListTryPush { place: rp, .. }
+                    | Rvalue::ListTryInsert { place: rp, .. }
+                    | Rvalue::AddrOfPayload { place: rp, .. } = rvalue.as_ref()
                     {
                         record_deref_place_write(&mut effects, rp, &param_index_of, module);
                     }
