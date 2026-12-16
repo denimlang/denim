@@ -1,0 +1,128 @@
+// expect: count=6
+// expect: bag_int=60
+// expect: bag_str=a-1,b-2
+// expect: gen_count=3:2
+// expect: enum_cd=3,2,1
+struct CountUp {
+    cur: int
+    end: int
+}
+
+impl CountUp {
+    fn start(self) -> CountUp {
+        return self
+    }
+
+    fn next(mut self) -> Option[int] {
+        if self.cur >= self.end {
+            return None
+        }
+        v := self.cur
+        self.cur += 1
+        return v
+    }
+}
+
+struct Bag[T] {
+    items: [..]T
+}
+
+struct BagIter[T] {
+    items: []T
+    idx: int
+}
+
+impl Bag[T] {
+    fn start(self) -> BagIter[T] {
+        return BagIter[T]{items: self.items[..], idx: 0}
+    }
+}
+
+impl BagIter[T] {
+    fn next(mut self) -> Option[Ptr[T]] {
+        if self.idx >= self.items.len || self.idx < 0 {
+            return None
+        }
+        i := self.idx
+        self.idx += 1
+        return self.items[i]
+    }
+}
+
+fn count_bag[T](b: Bag[T]) -> int {
+    mut n := 0
+    for _ in b {
+        n += 1
+    }
+    return n
+}
+
+enum Countdown {
+    Going(n: int)
+    Done
+}
+
+impl Countdown {
+    fn start(self) -> Countdown {
+        return self
+    }
+
+    fn next(mut self) -> Option[int] {
+        mut out := Option[int](None)
+        switch self {
+            case .Going(n):
+                out = n
+            case .Done:
+                return None
+        }
+        if n := out {
+            if n <= 1 {
+                self = .Done
+            } else {
+                self = .Going(n - 1)
+            }
+            return n
+        }
+        return None
+    }
+}
+
+fn main() {
+    mut sum := 0
+    c := CountUp{cur: 1, end: 4}
+    for x in c {
+        sum += x
+    }
+    print("count={sum}")
+
+    bi := Bag[int]{items: list(10, 20, 30)}
+    mut bsum := 0
+    for x in bi {
+        bsum = bsum + x
+    }
+    print("bag_int={bsum}")
+
+    bs := Bag[string]{items: list("a-{1}", "b-{2}")}
+    bs_copy := bs.clone()
+    mut joined := ""
+    for s in bs_copy {
+        if joined.len > 0 {
+            joined = "{joined},{s}"
+        } else {
+            joined = "{s}"
+        }
+    }
+    print("bag_str={joined}")
+
+    print("gen_count={count_bag[int](bi)}:{count_bag[string](bs)}")
+
+    mut cd := ""
+    for k in Countdown.Going(3) {
+        if cd.len > 0 {
+            cd = "{cd},{k}"
+        } else {
+            cd = "{k}"
+        }
+    }
+    print("enum_cd={cd}")
+}

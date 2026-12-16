@@ -119,9 +119,18 @@ impl<'a> Checker<'a> {
                     HirForKind::ForRange { start, end, .. } => self
                         .find_alloc_in_expr(start, ghosts, fn_allocs)
                         .or_else(|| self.find_alloc_in_expr(end, ghosts, fn_allocs)),
-                    HirForKind::ForEach { iter, .. } | HirForKind::ForCursor { iter, .. } => {
+                    HirForKind::ForEach { iter, .. } => {
                         self.find_alloc_in_expr(iter, ghosts, fn_allocs)
                     }
+                    HirForKind::ForCursor {
+                        iter,
+                        start_fn,
+                        next_fn,
+                        ..
+                    } => self
+                        .find_alloc_in_expr(iter, ghosts, fn_allocs)
+                        .or_else(|| fn_allocs.get(start_fn).map(|(_, d)| (iter.span, d.clone())))
+                        .or_else(|| fn_allocs.get(next_fn).map(|(_, d)| (iter.span, d.clone()))),
                     HirForKind::ForOpt { expr, .. } => {
                         self.find_alloc_in_expr(expr, ghosts, fn_allocs)
                     }
@@ -395,7 +404,32 @@ impl<'a> Checker<'a> {
                 check_e(start);
                 check_e(end);
             }
-            HirForKind::ForEach { iter, .. } | HirForKind::ForCursor { iter, .. } => check_e(iter),
+            HirForKind::ForEach { iter, .. } => check_e(iter),
+            HirForKind::ForCursor {
+                iter,
+                start_fn,
+                next_fn,
+                ..
+            } => {
+                check_e(iter);
+                if in_alloc_none {
+                    for &fid in &[start_fn, next_fn] {
+                        if let Some((alloc_span, desc)) = fn_allocs.get(fid) {
+                            let fn_name = &self.fn_sigs[fid.0].name;
+                            self.errors.push(
+                                SemaError::new(
+                                    format!(
+                                        "calling `{fn_name}` (which allocates) is not allowed inside `with Alloc = mem.none`"
+                                    ),
+                                    iter.span,
+                                )
+                                .with_secondary(*alloc_span, format!("{desc} allocates here"))
+                                .with_fix("remove the allocation or move the loop outside `with Alloc = mem.none`"),
+                            );
+                        }
+                    }
+                }
+            }
             HirForKind::ForOpt { expr, .. } => check_e(expr),
         }
     }

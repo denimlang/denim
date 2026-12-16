@@ -407,7 +407,45 @@ impl<'a> Checker<'a> {
                 }
             }
         }
+        self.mark_cursor_structs();
         method_ast
+    }
+
+    fn mark_cursor_structs(&mut self) {
+        for idx in 0..self.struct_defs.len() {
+            let sid = crate::types::StructId(idx);
+            if self.struct_defs[idx].template.is_some() {
+                continue;
+            }
+            let owner = TypeOwner::Struct(sid);
+            let has_start = self
+                .method_map
+                .get(&(owner, "start".to_string()))
+                .is_some_and(|&fid| {
+                    let sig = &self.fn_sigs[fid.0];
+                    sig.receiver.is_some_and(|r| !r.mutable)
+                        && sig.params.is_empty()
+                        && sig.type_params.is_empty()
+                });
+            let has_next = self
+                .method_map
+                .get(&(owner, "next".to_string()))
+                .is_some_and(|&fid| {
+                    let sig = &self.fn_sigs[fid.0];
+                    sig.receiver.is_some_and(|r| r.mutable)
+                        && sig.params.is_empty()
+                        && sig.type_params.is_empty()
+                        && matches!(sig.return_type.peel_alias(), Type::Option(_))
+                });
+            if has_start && has_next {
+                self.struct_defs[idx].is_cursor = true;
+            }
+        }
+        for idx in 0..self.struct_defs.len() {
+            if let Some((tmpl_sid, _)) = self.struct_defs[idx].template {
+                self.struct_defs[idx].is_cursor = self.struct_defs[tmpl_sid.0].is_cursor;
+            }
+        }
     }
 
     fn resolve_impl_owner(&mut self, imp: &ImplBlock) -> Option<TypeOwner> {
@@ -453,7 +491,15 @@ impl<'a> Checker<'a> {
                 return Some(TypeOwner::BuiltinInt(kind));
             }
         }
-        if is_builtin_type_name(&imp.target.name) || imp.target.name.starts_with("[]") {
+        let is_core_type = self.core_exports().is_some_and(|core| {
+            core.structs.contains_key(&imp.target.name)
+                || core.enums.contains_key(&imp.target.name)
+                || core.types.contains_key(&imp.target.name)
+        });
+        if is_builtin_type_name(&imp.target.name)
+            || imp.target.name.starts_with("[]")
+            || is_core_type
+        {
             self.errors.push(
                 SemaError::new(
                     format!(
@@ -758,7 +804,7 @@ impl<'a> Checker<'a> {
             seen.insert(field.name.name.clone(), field.name.span);
             let ty = self.resolve_type(&field.ty);
             let read_only_outside = rule_named.contains(&field.name.name);
-            let enters_type_param = !Self::type_expects_ptr(&ty) && ty.contains_type_param();
+            let enters_type_param = !Self::type_is_generic_view(&ty) && ty.contains_type_param();
             fields.push(HirFieldDef {
                 vis: field.vis,
                 name: field.name.name.clone(),
@@ -836,7 +882,8 @@ impl<'a> Checker<'a> {
                 }
                 seen_fields.insert(field.name.name.clone(), field.name.span);
                 let ty = self.resolve_type(&field.ty);
-                let enters_type_param = !Self::type_expects_ptr(&ty) && ty.contains_type_param();
+                let enters_type_param =
+                    !Self::type_is_generic_view(&ty) && ty.contains_type_param();
                 fields.push(HirEnumField {
                     name: field.name.name.clone(),
                     ty,

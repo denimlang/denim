@@ -294,6 +294,66 @@ impl<'a> Checker<'a> {
                 .with_fix("write an explicit type here"),
             );
             Type::Error
+        } else if let Some(core) = self.core_exports() {
+            if let Some(&sid) = core.structs.get(other) {
+                let def_span = self.struct_defs[sid.0].span;
+                self.record_def(span, def_span);
+                if !self.struct_defs[sid.0].type_params.is_empty() {
+                    self.errors.push(
+                        SemaError::new(
+                            format!("generic struct `{other}` needs type arguments"),
+                            span,
+                        )
+                        .with_fix(format!("write `{other}[...]`")),
+                    );
+                    return Type::Error;
+                }
+                Type::Struct(sid)
+            } else if let Some(&eid) = core.enums.get(other) {
+                let def_span = self.enum_defs[eid.0].span;
+                self.record_def(span, def_span);
+                if !self.enum_defs[eid.0].type_params.is_empty() {
+                    self.errors.push(
+                        SemaError::new(
+                            format!("generic enum `{other}` needs type arguments"),
+                            span,
+                        )
+                        .with_fix(format!("write `{other}[...]`")),
+                    );
+                    return Type::Error;
+                }
+                Type::Enum(eid)
+            } else if core.concepts.contains_key(other) {
+                self.errors.push(
+                    SemaError::new(
+                        format!(
+                            "`{other}` is a concept and can only be used as a type parameter bound"
+                        ),
+                        span,
+                    )
+                    .with_fix(format!("use `[T: {other}]` on a generic declaration")),
+                );
+                Type::Error
+            } else if let Some(td) = core.types.get(other).cloned() {
+                self.record_def(span, td.span);
+                if let Some(did) = td.distinct_id {
+                    Type::Distinct(did)
+                } else if td.base_ty.is_error() {
+                    Type::Error
+                } else {
+                    Type::Alias {
+                        name: td.display_name,
+                        target: Box::new(td.base_ty),
+                    }
+                }
+            } else {
+                self.errors.push(
+                    SemaError::new(format!("unknown type `{other}`"), span).with_fix(format!(
+                        "define `struct {other} {{ ... }}` or `enum {other} {{ ... }}`, or check the spelling"
+                    )),
+                );
+                Type::Error
+            }
         } else {
             self.errors.push(
                 SemaError::new(format!("unknown type `{other}`"), span).with_fix(format!(
@@ -398,6 +458,46 @@ impl<'a> Checker<'a> {
                         return Type::Error;
                     }
                     return Type::Enum(self.instantiate_enum(eid, &args, span));
+                }
+                if let Some(core) = self.core_exports() {
+                    if let Some(&sid) = core.structs.get(other) {
+                        self.record_def(gty.name.span, self.struct_defs[sid.0].span);
+                        if self.struct_defs[sid.0].type_params.is_empty() {
+                            self.errors.push(
+                                SemaError::new(
+                                    format!("`{other}` does not take type arguments"),
+                                    span,
+                                )
+                                .with_fix(format!("write `{other}` without `[...]`")),
+                            );
+                            return Type::Error;
+                        }
+                        let args: Vec<Type> =
+                            gty.args.iter().map(|a| self.resolve_type(a)).collect();
+                        if args.iter().any(Type::is_error) {
+                            return Type::Error;
+                        }
+                        return Type::Struct(self.instantiate_struct(sid, &args, span));
+                    }
+                    if let Some(&eid) = core.enums.get(other) {
+                        self.record_def(gty.name.span, self.enum_defs[eid.0].span);
+                        if self.enum_defs[eid.0].type_params.is_empty() {
+                            self.errors.push(
+                                SemaError::new(
+                                    format!("`{other}` does not take type arguments"),
+                                    span,
+                                )
+                                .with_fix(format!("write `{other}` without `[...]`")),
+                            );
+                            return Type::Error;
+                        }
+                        let args: Vec<Type> =
+                            gty.args.iter().map(|a| self.resolve_type(a)).collect();
+                        if args.iter().any(Type::is_error) {
+                            return Type::Error;
+                        }
+                        return Type::Enum(self.instantiate_enum(eid, &args, span));
+                    }
                 }
                 self.errors.push(
                     SemaError::new(format!("`{other}` does not take type arguments"), span)

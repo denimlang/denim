@@ -1,0 +1,11 @@
+// error-line: 4
+// error-contains: cannot add `impl` methods to built-in type `Pool`
+
+impl Pool[T] {
+    fn extra(self) -> int {
+        return 0
+    }
+}
+
+fn main() {
+}

@@ -1037,6 +1037,21 @@ impl<'a> Checker<'a> {
         if let Some(&fid) = self.fn_map.get(&ident.name) {
             return self.check_fn_ref_ident(fid, ident.span);
         }
+        if let Some(core) = self.core_exports() {
+            if let Some(&cid) = core.consts.get(&ident.name) {
+                let def_span = self.const_infos[cid.0].span;
+                self.record_def(ident.span, def_span);
+                let ty = self.const_infos[cid.0].ty.clone();
+                return HirExpr {
+                    kind: HirExprKind::Const(cid),
+                    ty,
+                    span: ident.span,
+                };
+            }
+            if let Some(&fid) = core.fns.get(&ident.name) {
+                return self.check_fn_ref_ident(fid, ident.span);
+            }
+        }
         self.report_non_value_ident(ident)
     }
 

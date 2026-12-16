@@ -1,0 +1,35 @@
+// error-line: 33
+// error-contains: cannot mutate `b` while it is borrowed by the `for` loop
+struct Bag[T] {
+    items: [..]T
+}
+
+struct BagIter[T] {
+    items: []T
+    idx: int
+}
+
+impl Bag[T] {
+    fn start(self) -> BagIter[T] {
+        return BagIter[T]{items: self.items[..], idx: 0}
+    }
+}
+
+impl BagIter[T] {
+    fn next(mut self) -> Option[Ptr[T]] {
+        if self.idx >= self.items.len || self.idx < 0 {
+            return None
+        }
+        i := self.idx
+        self.idx += 1
+        return self.items[i]
+    }
+}
+
+fn main() {
+    mut b := Bag[int]{items: list(1, 2, 3)}
+    for x in b {
+        _ := x
+        b.items.push(99)
+    }
+}

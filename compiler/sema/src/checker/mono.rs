@@ -470,10 +470,39 @@ impl<'a> Checker<'a> {
                 self.mono_expr(end, subst, depth, root, mctx);
             }
             HirForKind::ForEach { iter, .. } => self.mono_expr(iter, subst, depth, root, mctx),
-            HirForKind::ForCursor { iter, elem_ty, .. } => {
+            HirForKind::ForCursor {
+                iter,
+                start_fn,
+                start_type_args,
+                next_fn,
+                next_type_args,
+                cursor_ty,
+                elem_ty,
+                ..
+            } => {
                 let sp = iter.span;
+                let call_root = root.unwrap_or(sp);
                 self.mono_expr(iter, subst, depth, root, mctx);
+                *cursor_ty = self.substitute_type(cursor_ty, subst, sp);
                 *elem_ty = self.substitute_type(elem_ty, subst, sp);
+                if !start_type_args.is_empty() {
+                    let concrete: Vec<Type> = start_type_args
+                        .iter()
+                        .map(|t| self.substitute_type(t, subst, sp))
+                        .collect();
+                    *start_fn =
+                        self.queue_mono_fn(*start_fn, &concrete, depth + 1, sp, call_root, mctx);
+                    start_type_args.clear();
+                }
+                if !next_type_args.is_empty() {
+                    let concrete: Vec<Type> = next_type_args
+                        .iter()
+                        .map(|t| self.substitute_type(t, subst, sp))
+                        .collect();
+                    *next_fn =
+                        self.queue_mono_fn(*next_fn, &concrete, depth + 1, sp, call_root, mctx);
+                    next_type_args.clear();
+                }
             }
             HirForKind::ForOpt { expr, .. } => self.mono_expr(expr, subst, depth, root, mctx),
         }

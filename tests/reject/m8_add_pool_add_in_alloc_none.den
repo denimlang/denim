@@ -1,0 +1,11 @@
+// error-line: 9
+// error-contains: mem.none
+
+use std.mem
+
+fn main() {
+    mut ap := AddPool[int].new()
+    with Alloc = mem.none {
+        _ := ap.add(1)
+    }
+}

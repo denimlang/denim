@@ -131,8 +131,18 @@ impl<'a> Checker<'a> {
                         self.expr_may_stop_on_oom(start, ghosts, stopping)
                             || self.expr_may_stop_on_oom(end, ghosts, stopping)
                     }
-                    HirForKind::ForEach { iter, .. } | HirForKind::ForCursor { iter, .. } => {
+                    HirForKind::ForEach { iter, .. } => {
                         self.expr_may_stop_on_oom(iter, ghosts, stopping)
+                    }
+                    HirForKind::ForCursor {
+                        iter,
+                        start_fn,
+                        next_fn,
+                        ..
+                    } => {
+                        self.expr_may_stop_on_oom(iter, ghosts, stopping)
+                            || stopping.contains(start_fn)
+                            || stopping.contains(next_fn)
                     }
                     HirForKind::ForOpt { expr, .. } => {
                         self.expr_may_stop_on_oom(expr, ghosts, stopping)
@@ -284,9 +294,30 @@ impl<'a> Checker<'a> {
             HirForKind::Infinite => {}
             HirForKind::While(c)
             | HirForKind::ForEach { iter: c, .. }
-            | HirForKind::ForCursor { iter: c, .. }
             | HirForKind::ForOpt { expr: c, .. } => {
                 self.check_expr_oom(c, root_pkg, ghosts, stopping, instantiated, pkg_display);
+            }
+            HirForKind::ForCursor {
+                iter,
+                start_fn,
+                next_fn,
+                ..
+            } => {
+                self.check_expr_oom(iter, root_pkg, ghosts, stopping, instantiated, pkg_display);
+                for &fid in &[start_fn, next_fn] {
+                    if stopping.contains(fid) {
+                        let fn_name = &self.fn_sigs[fid.0].name;
+                        self.errors.push(
+                            SemaError::new(
+                                format!(
+                                    "calling `{fn_name}` can stop on out-of-memory, which is disallowed under `oom = \"error\"`"
+                                ),
+                                iter.span,
+                            )
+                            .with_fix("avoid allocating in `start`/`next` or handle allocation failure"),
+                        );
+                    }
+                }
             }
             HirForKind::ForRange { start, end, .. } => {
                 self.check_expr_oom(start, root_pkg, ghosts, stopping, instantiated, pkg_display);

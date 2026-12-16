@@ -1,0 +1,9 @@
+// error-line: 8
+// error-contains: Handle[int]
+
+fn main() {
+    mut ints := Pool[int].new()
+    mut strs := Pool[string].new()
+    hi := ints.add(42)
+    _ := strs.get(hi)
+}

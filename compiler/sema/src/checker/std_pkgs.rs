@@ -33,13 +33,25 @@ pub(super) struct PkgExports {
 
 impl<'a> Checker<'a> {
     pub(super) fn ensure_core_loaded(&mut self) {
-        if self.checking_std_pkg == Some(StdPkg::Core) || self.std_cache.contains_key(&StdPkg::Core)
+        if self.loading_core
+            || self.checking_std_pkg == Some(StdPkg::Core)
+            || self.std_cache.contains_key(&StdPkg::Core)
         {
             return;
         }
+        self.loading_core = true;
         let mut core_fns = Vec::new();
         self.ensure_std_pkg_loaded(StdPkg::Core, &mut core_fns);
         self.deferred_std_fns.extend(core_fns);
+        self.loading_core = false;
+    }
+
+    pub(super) fn core_exports(&mut self) -> Option<PkgExports> {
+        if self.loading_core || matches!(self.checking_std_pkg, Some(StdPkg::Core | StdPkg::Utf8)) {
+            return None;
+        }
+        self.ensure_core_loaded();
+        self.std_cache.get(&StdPkg::Core).cloned()
     }
 
     pub(super) fn ensure_os_kind_enum(&mut self) -> Option<EnumId> {
@@ -107,6 +119,7 @@ impl<'a> Checker<'a> {
         let saved_checking_std_pkg = self.checking_std_pkg;
         let saved_int_width = self.active_int_width;
         let saved_hints = std::mem::take(&mut self.hints);
+        let saved_active_type_params = std::mem::take(&mut self.active_type_params);
         let saved_concepts = std::mem::take(&mut self.concept_map);
         let saved_structs = std::mem::take(&mut self.struct_map);
         let saved_enums = std::mem::take(&mut self.enum_map);
@@ -130,6 +143,7 @@ impl<'a> Checker<'a> {
         self.active_int_width = saved_int_width;
         self.source = saved_source;
         self.hints = saved_hints;
+        self.active_type_params = saved_active_type_params;
         self.concept_map = saved_concepts;
         self.struct_map = saved_structs;
         self.enum_map = saved_enums;
@@ -251,13 +265,6 @@ impl<'a> Checker<'a> {
             || (pkg == StdPkg::Mem && matches!(name, "Arena" | "FixedBuf" | "Limit"))
         {
             self.struct_defs[sid.0].is_resource = true;
-        }
-        if (pkg == StdPkg::Core && matches!(name, "Split" | "Lines" | "Chars"))
-            || (pkg == StdPkg::Path && name == "PathParts")
-            || (pkg == StdPkg::Fs && name == "Dir")
-            || (pkg == StdPkg::Utf8 && name == "Runes")
-        {
-            self.struct_defs[sid.0].is_cursor = true;
         }
     }
 

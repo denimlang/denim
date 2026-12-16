@@ -2498,3 +2498,295 @@ fn main() {
     );
     assert_eq!(stdout.trim(), "true:false:true:3");
 }
+
+#[test]
+fn for_in_user_and_generic_cursors() {
+    let dir = temp_dir("generic_for_cursors");
+    let (_, stdout) = run_san(
+        &dir,
+        "bag_iter",
+        r#"use std.mem
+
+struct Bag[T] {
+    items: [..]T
+}
+
+struct BagIter[T] {
+    items: []T
+    idx: int
+}
+
+impl Bag[T] {
+    fn start(self) -> BagIter[T] {
+        return BagIter[T]{items: self.items[..], idx: 0}
+    }
+}
+
+impl BagIter[T] {
+    fn next(mut self) -> Option[Ptr[T]] {
+        if self.idx >= self.items.len || self.idx < 0 {
+            return None
+        }
+        i := self.idx
+        self.idx += 1
+        return self.items[i]
+    }
+}
+
+fn count_all[T](b: Bag[T]) -> int {
+    mut n := 0
+    for _ in b {
+        n += 1
+    }
+    return n
+}
+
+fn main() {
+    mut b := Bag[string]{items: list("x-{1}", "y-{2}")}
+    mut total := 0
+    with Alloc = mem.none {
+        for s in b {
+            total += s.len
+        }
+    }
+    b.items.push("z-{3}")
+    print("{total}:{count_all[string](b)}")
+}
+"#,
+    );
+    assert_eq!(stdout.trim(), "6:3");
+}
+
+#[test]
+fn pool_and_add_pool_oom_error() {
+    let dir = temp_dir("pool_oom_error");
+
+    // 1. `[checks] oom = "error"` rejects `Pool.add` and `AddPool.add`.
+    let reject_pkg = dir.join("pool_oom_reject");
+    fs::create_dir_all(reject_pkg.join("src")).expect("mkdir pool_oom_reject");
+    fs::write(
+        reject_pkg.join("package.toml"),
+        "[package]\nname = \"pool_oom_reject\"\nversion = \"0.1.0\"\n\n[checks]\noom = \"error\"\n",
+    )
+    .expect("write reject package.toml");
+    fs::write(
+        reject_pkg.join("src/main.den"),
+        r#"fn main() {
+    mut p := Pool[int].new()
+    _ := p.add(1)
+    mut ap := AddPool[int].new()
+    _ := ap.add(2)
+}
+"#,
+    )
+    .expect("write reject main.den");
+    let rej_out = denim_cmd()
+        .args(["check", reject_pkg.to_str().unwrap()])
+        .output()
+        .expect("denim check pool oom reject");
+    assert!(
+        !rej_out.status.success(),
+        "expected Pool.add / AddPool.add to fail under oom = \"error\""
+    );
+    let rej_err = String::from_utf8_lossy(&rej_out.stderr);
+    assert!(
+        rej_err.contains("p.add(1)") && rej_err.contains("ap.add(2)"),
+        "expected both p.add(1) and ap.add(2) reported under oom = \"error\", got:\n{rej_err}"
+    );
+
+    // 2. `[checks] oom = "error"` accepts `try_add`, `remove`, `get`, `at`, `update`, and
+    //    `mem.Limit` returns `Err(.OutOfMemory)` cleanly without corrupting existing items.
+    let ok_pkg = dir.join("pool_oom_ok");
+    fs::create_dir_all(ok_pkg.join("src")).expect("mkdir pool_oom_ok");
+    fs::write(
+        ok_pkg.join("package.toml"),
+        "[package]\nname = \"pool_oom_ok\"\nversion = \"0.1.0\"\n\n[checks]\noom = \"error\"\n",
+    )
+    .expect("write ok package.toml");
+    fs::write(
+        ok_pkg.join("src/main.den"),
+        r#"use std.mem
+
+fn fill_pool_under_limit() -> Result[int, AllocError] {
+    mut res := 0
+    lim := mem.Limit.new(256)
+    with Alloc = lim {
+        mut p := Pool[int].new()
+        h0 := p.try_add(10)?
+        h1 := p.try_add(20)?
+        _ := p.update(h1, (x: int) => {
+            x += 5
+        })
+        removed := p.remove(h0)
+        if removed != Some(10) {
+            return 0
+        }
+        mut hit_oom := false
+        mut i := 0
+        for i < 200 {
+            switch p.try_add(i) {
+                case Ok(_):
+                    i += 1
+                case Err(_):
+                    hit_oom = true
+                    break
+            }
+        }
+        if !hit_oom || !p.contains(h1) || p.at(h1) != 25 {
+            return 0
+        }
+        res += *p.at(h1)
+    }
+
+    lim2 := mem.Limit.new(128)
+    with Alloc = lim2 {
+        mut ap := AddPool[int].new()
+        a0 := ap.try_add(100)?
+        mut ap_oom := false
+        mut j := 0
+        for j < 200 {
+            switch ap.try_add(j) {
+                case Ok(_):
+                    j += 1
+                case Err(_):
+                    ap_oom = true
+                    break
+            }
+        }
+        if !ap_oom || ap.at(a0) != 100 {
+            return 0
+        }
+        res += *ap.at(a0)
+    }
+    return res
+}
+
+fn main() {
+    switch fill_pool_under_limit() {
+        case Ok(v):
+            print("{v}")
+        case Err(_):
+            print("err")
+    }
+}
+"#,
+    )
+    .expect("write ok main.den");
+    let ok_check = denim_cmd()
+        .args(["check", ok_pkg.to_str().unwrap()])
+        .output()
+        .expect("denim check pool oom ok");
+    assert!(
+        ok_check.status.success(),
+        "expected try_add/remove/update to pass oom = \"error\", stderr:\n{}",
+        String::from_utf8_lossy(&ok_check.stderr)
+    );
+    let ok_run = denim_cmd()
+        .args(["run", ok_pkg.to_str().unwrap()])
+        .output()
+        .expect("denim run pool oom ok");
+    assert!(
+        ok_run.status.success(),
+        "pool_oom_ok run failed:\n{}",
+        String::from_utf8_lossy(&ok_run.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&ok_run.stdout).trim(), "125");
+}
+
+#[test]
+fn pool_and_add_pool_asan_and_trap() {
+    let dir = temp_dir("pool_asan_and_trap");
+
+    // 1. ASan + UBSan stress test with owning `string` and `[..]int` values, slot reuse, and OOM.
+    let (_, san_stdout) = run_san(
+        &dir,
+        "pool_owning_san",
+        r#"use std.mem
+
+struct Node {
+    tag: string
+    nums: [..]int
+}
+
+fn main() {
+    mut p := Pool[Node].new()
+    mut handles := list(p.add(Node{tag: "n-{0}", nums: list(0, 1)}))
+    for i in 1..20 {
+        handles.push(p.add(Node{tag: "n-{i}", nums: list(i, i * 2)}))
+    }
+    // Remove every even handle under `mem.none`, then re-add to exercise free-list reuse.
+    with Alloc = mem.none {
+        for i in 0..20 {
+            if i % 2 == 0 {
+                _ := p.remove(handles[i])
+            }
+        }
+    }
+    assert(p.len() == 10)
+    for i in 0..10 {
+        _ := p.add(Node{tag: "re-{i}", nums: list(100 + i)})
+    }
+    assert(p.len() == 20)
+    // Verify stale handles stay stale and live handles still hold intact owning data.
+    mut live_sum := 0
+    for i in 0..20 {
+        if i % 2 == 0 {
+            assert(!p.contains(handles[i]))
+        } else {
+            node := p.at(handles[i])
+            live_sum += node.nums[0]
+        }
+    }
+    // Exercise `mem.Limit` OOM rollback with owning `Node` payload.
+    lim := mem.Limit.new(512)
+    mut oom_seen := false
+    mut first_tag := ""
+    with Alloc = lim {
+        mut ap := AddPool[Node].new()
+        first_id := ap.add(Node{tag: "seed-{1}", nums: list(7, 8)})
+        for k in 0..100 {
+            switch ap.try_add(Node{tag: "grow-{k}", nums: list(k)}) {
+                case Ok(_):
+                case Err(_):
+                    oom_seen = true
+                    break
+            }
+        }
+        first_tag = ap.at(first_id).tag.clone_in(mem.heap)
+    }
+    assert(oom_seen)
+    print("{live_sum}:{first_tag}")
+}
+"#,
+    );
+    assert_eq!(san_stdout.trim(), "100:seed-1");
+
+    // 4. Stale handle trap via `denim run`: exits 70 and reports `stale pool handle`.
+    let trap_file = dir.join("stale_trap.den");
+    fs::write(
+        &trap_file,
+        r#"fn main() {
+    mut p := Pool[int].new()
+    h := p.add(1)
+    _ := p.remove(h)
+    print("{p.at(h)}")
+}
+"#,
+    )
+    .expect("write stale_trap.den");
+    let trap_out = denim_cmd()
+        .args(["run", trap_file.to_str().unwrap()])
+        .output()
+        .expect("denim run stale_trap.den");
+    assert_eq!(
+        trap_out.status.code(),
+        Some(70),
+        "expected exit code 70 on stale handle trap, stderr:\n{}",
+        String::from_utf8_lossy(&trap_out.stderr)
+    );
+    let trap_err = String::from_utf8_lossy(&trap_out.stderr);
+    assert!(
+        trap_err.contains("stale pool handle"),
+        "expected `stale pool handle` in trap stderr, got:\n{trap_err}"
+    );
+}

@@ -7,7 +7,7 @@ use denim_syntax::ast::Visibility;
 
 use crate::diagnostic::SemaError;
 use crate::hir::{HirExprKind, HirFn, HirMethod};
-use crate::hir_walk::walk_block_exprs;
+use crate::hir_walk::{HirNode, walk_block_nodes};
 use crate::types::{FnId, StdIntrinsic, TypeOwner};
 
 use super::Checker;
@@ -290,19 +290,40 @@ fn collect_fn_missing_caps(
     missing: &mut Vec<(&'static str, Span, &'static str)>,
 ) {
     let mut call_sites: Vec<(Span, InferredCaps)> = Vec::new();
-    walk_block_exprs(&f.body, &mut |expr| {
-        let callee_id = match &expr.kind {
-            HirExprKind::Call { callee, .. } | HirExprKind::FnRef(callee) => Some(*callee),
-            HirExprKind::MethodCall {
-                method: HirMethod::User(fid) | HirMethod::ConceptDispatched(fid),
+    walk_block_nodes(&f.body, &mut |node| match node {
+        HirNode::Stmt(stmt) => {
+            if let crate::hir::HirStmtKind::For {
+                kind:
+                    crate::hir::HirForKind::ForCursor {
+                        iter,
+                        start_fn,
+                        next_fn,
+                        ..
+                    },
                 ..
-            } => Some(*fid),
-            _ => None,
-        };
-        if let Some(fid) = callee_id
-            && let Some(&caps) = fn_caps.get(&fid)
-        {
-            call_sites.push((expr.span, caps));
+            } = &stmt.kind
+            {
+                for fid in [start_fn, next_fn] {
+                    if let Some(&caps) = fn_caps.get(fid) {
+                        call_sites.push((iter.span, caps));
+                    }
+                }
+            }
+        }
+        HirNode::Expr(expr) => {
+            let callee_id = match &expr.kind {
+                HirExprKind::Call { callee, .. } | HirExprKind::FnRef(callee) => Some(*callee),
+                HirExprKind::MethodCall {
+                    method: HirMethod::User(fid) | HirMethod::ConceptDispatched(fid),
+                    ..
+                } => Some(*fid),
+                _ => None,
+            };
+            if let Some(fid) = callee_id
+                && let Some(&caps) = fn_caps.get(&fid)
+            {
+                call_sites.push((expr.span, caps));
+            }
         }
     });
     for (span, caps) in call_sites {
@@ -355,16 +376,33 @@ fn infer_fn_caps(hir_fns: &[HirFn]) -> HashMap<FnId, InferredCaps> {
     for f in hir_fns {
         let mut direct = InferredCaps::default();
         let mut callees = Vec::new();
-        walk_block_exprs(&f.body, &mut |expr| match &expr.kind {
-            HirExprKind::StdIntrinsic { kind, .. } => {
-                direct.merge(intrinsic_caps(*kind));
+        walk_block_nodes(&f.body, &mut |node| match node {
+            HirNode::Stmt(stmt) => {
+                if let crate::hir::HirStmtKind::For {
+                    kind:
+                        crate::hir::HirForKind::ForCursor {
+                            start_fn, next_fn, ..
+                        },
+                    ..
+                } = &stmt.kind
+                {
+                    callees.push(*start_fn);
+                    callees.push(*next_fn);
+                }
             }
-            HirExprKind::Call { callee, .. } | HirExprKind::FnRef(callee) => callees.push(*callee),
-            HirExprKind::MethodCall {
-                method: HirMethod::User(fid) | HirMethod::ConceptDispatched(fid),
-                ..
-            } => callees.push(*fid),
-            _ => {}
+            HirNode::Expr(expr) => match &expr.kind {
+                HirExprKind::StdIntrinsic { kind, .. } => {
+                    direct.merge(intrinsic_caps(*kind));
+                }
+                HirExprKind::Call { callee, .. } | HirExprKind::FnRef(callee) => {
+                    callees.push(*callee);
+                }
+                HirExprKind::MethodCall {
+                    method: HirMethod::User(fid) | HirMethod::ConceptDispatched(fid),
+                    ..
+                } => callees.push(*fid),
+                _ => {}
+            },
         });
         fn_caps.insert(f.id, direct);
         call_edges.insert(f.id, callees);

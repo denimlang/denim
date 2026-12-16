@@ -215,6 +215,12 @@ impl<'a> Checker<'a> {
                 if let Some(&cid) = self.concept_map.get(other) {
                     self.record_def(name.span, self.concept_defs[cid.0].span);
                     Some(ConceptBound::User(cid))
+                } else if let Some(cid) = self
+                    .core_exports()
+                    .and_then(|c| c.concepts.get(other).copied())
+                {
+                    self.record_def(name.span, self.concept_defs[cid.0].span);
+                    Some(ConceptBound::User(cid))
                 } else {
                     self.errors.push(
                         SemaError::new(format!("unknown concept `{other}`"), name.span)
@@ -769,7 +775,8 @@ impl<'a> Checker<'a> {
                     elem_rule: None,
                     rule_deps: Vec::new(),
                     read_only_outside: f.read_only_outside,
-                    enters_type_param: !Self::type_expects_ptr(&f.ty) && f.ty.contains_type_param(),
+                    enters_type_param: !Self::type_is_generic_view(&f.ty)
+                        && f.ty.contains_type_param(),
                     span: f.span,
                 }
             })
@@ -845,7 +852,7 @@ impl<'a> Checker<'a> {
                         name: f.name.clone(),
                         ty: self.substitute_type(&f.ty, &subst, span),
                         rule: None,
-                        enters_type_param: !Self::type_expects_ptr(&f.ty)
+                        enters_type_param: !Self::type_is_generic_view(&f.ty)
                             && f.ty.contains_type_param(),
                         span: f.span,
                     })
@@ -1618,6 +1625,17 @@ impl<'a> Checker<'a> {
         match target_ty.peel_alias() {
             Type::Option(inner) => self.can_lift_into(value_ty, inner),
             Type::Result { ok, .. } => self.can_lift_into(value_ty, ok),
+            _ => false,
+        }
+    }
+
+    /// Returns `true` if `ty` is a view of a type parameter (`Ptr`, `MutPtr`, `[]T`,
+    /// or `Option`/`Result` wrapping one), so a borrowed value may enter it.
+    pub(super) fn type_is_generic_view(ty: &Type) -> bool {
+        match ty.peel_alias() {
+            Type::Ptr(_) | Type::MutPtr(_) | Type::View(_) => true,
+            Type::Option(inner) => Self::type_is_generic_view(inner),
+            Type::Result { ok, .. } => Self::type_is_generic_view(ok),
             _ => false,
         }
     }

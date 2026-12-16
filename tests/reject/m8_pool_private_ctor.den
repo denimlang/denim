@@ -1,0 +1,6 @@
+// error-line: 5
+// error-contains: private
+
+fn main() {
+    _ := Handle[int]{idx: 0, gen: 1}
+}

@@ -37,9 +37,11 @@ impl FnBuilder<'_, '_> {
                 iter,
                 start_fn,
                 next_fn,
+                cursor_ty,
                 elem_ty,
+                ..
             } => self.lower_for_cursor(
-                *binding, iter, *start_fn, *next_fn, elem_ty, body, span, hir_fn,
+                *binding, iter, *start_fn, *next_fn, cursor_ty, elem_ty, body, span, hir_fn,
             ),
             HirForKind::ForOpt { binding, expr } => {
                 self.lower_for_opt(*binding, expr, body, span, hir_fn);
@@ -317,16 +319,14 @@ impl FnBuilder<'_, '_> {
         iter: &HirExpr,
         start_fn: denim_sema::FnId,
         hir_fn: &HirFn,
-    ) -> (MirType, Operand) {
+    ) -> (Operand, Option<Place>) {
         let start_takes_own =
             self.fn_sigs.receiver_mode.get(&start_fn).copied() == Some(ParamMode::Own);
         if start_takes_own {
-            let op = self.lower_expr_move(iter, hir_fn);
-            (self.lower_ty(&iter.ty), op)
+            (self.lower_expr_move(iter, hir_fn), None)
         } else {
             let iter_place = self.lower_as_addressable_place(iter, hir_fn);
-            let ty = iter_place.ty.clone();
-            (ty, Operand::Copy(iter_place))
+            (Operand::Copy(iter_place.clone()), Some(iter_place))
         }
     }
 
@@ -337,27 +337,51 @@ impl FnBuilder<'_, '_> {
         iter: &HirExpr,
         start_fn: denim_sema::FnId,
         next_fn: denim_sema::FnId,
+        cursor_ty: &denim_sema::Type,
         elem_ty: &denim_sema::Type,
         body: &HirBlock,
         span: Span,
         hir_fn: &HirFn,
     ) {
-        let (cursor_ty, iter_arg) = self.lower_cursor_start_arg(iter, start_fn, hir_fn);
+        let (iter_arg, borrowed_iter_place) = self.lower_cursor_start_arg(iter, start_fn, hir_fn);
         if self.terminated {
             return;
         }
+        let mir_cursor_ty = self.lower_ty(cursor_ty);
         let mir_elem_ty = self.lower_ty(elem_ty);
         let opt_ty = MirType::Option(Box::new(mir_elem_ty.clone()));
         let int_ty = MirType::Int(IntKind::Int);
         let line = self.line_index.line_of(span.start);
+        self.current_line = line;
 
+        let cur_id = self.alloc_temp(mir_cursor_ty.clone());
+        let mut cursor_cleanups = Vec::new();
+        let cursor_borrows = self.is_view_or_opt_view(&mir_cursor_ty)
+            || !mir_cursor_ty.is_copy(self.structs, self.enums);
+        if let Some(ref iter_place) = borrowed_iter_place
+            && cursor_borrows
+            && !matches!(iter.kind, denim_sema::hir::HirExprKind::Const(_))
+        {
+            let extra_view_targets = if matches!(iter_place.base, PlaceBase::Local(id) if self.locals[id.0].is_temp)
+                || self.is_view_or_opt_view(&iter_place.ty)
+            {
+                self.extract_view_borrow_places(iter, hir_fn)
+            } else {
+                Vec::new()
+            };
+            let (for_loan_id, extra_for_loans) =
+                self.start_for_each_loans(cur_id, iter_place, extra_view_targets, false, span);
+            cursor_cleanups.push(super::ScopeCleanup::LoanEnd(for_loan_id));
+            for lid in extra_for_loans {
+                cursor_cleanups.push(super::ScopeCleanup::LoanEnd(lid));
+            }
+        }
         self.defer_scopes.push(super::DeferScope {
-            cleanups: Vec::new(),
+            cleanups: cursor_cleanups,
             depth: self.current_scope_depth().saturating_add(1),
         });
-        let cur_id = self.alloc_temp(cursor_ty.clone());
         self.emit(MirStmt::Call {
-            dest: Some(Place::local(cur_id, cursor_ty.clone())),
+            dest: Some(Place::local(cur_id, mir_cursor_ty.clone())),
             callee: start_fn,
             args: vec![iter_arg],
             arg_spans: vec![iter.span],
@@ -377,7 +401,7 @@ impl FnBuilder<'_, '_> {
         self.emit(MirStmt::Call {
             dest: Some(Place::local(opt_id, opt_ty.clone())),
             callee: next_fn,
-            args: vec![Operand::AddrOf(Place::local(cur_id, cursor_ty))],
+            args: vec![Operand::AddrOf(Place::local(cur_id, mir_cursor_ty))],
             arg_spans: vec![span],
             span,
             line,

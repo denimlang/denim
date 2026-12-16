@@ -1,0 +1,11 @@
+// error-line: 8
+// error-contains: borrowed
+
+fn main() {
+    mut p := Pool[string].new()
+    h := p.add(own "keep")
+    if ptr := p.get(h) {
+        _ := p.remove(h)
+        print("{ptr}")
+    }
+}

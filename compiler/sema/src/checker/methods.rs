@@ -818,6 +818,26 @@ impl<'a> Checker<'a> {
                 ctx,
             );
         }
+        if let Some(core) = self.core_exports() {
+            if let Some(&sid) = core.structs.get(&type_ident.name) {
+                return Some(
+                    self.check_struct_static_call(type_ident, sid, method, args, span, ctx),
+                );
+            }
+            if let Some(td) = core.types.get(&type_ident.name).cloned() {
+                self.record_def(type_ident.span, td.span);
+                return self.try_check_type_def_static_call(
+                    &type_ident.name,
+                    type_ident.span,
+                    &td,
+                    method,
+                    args,
+                    span,
+                    expected,
+                    ctx,
+                );
+            }
+        }
         None
     }
 

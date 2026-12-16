@@ -493,4 +493,301 @@ impl u8 {
     }
 }
 
+const POOL_MAX_LEN: int = 2147483647
+const POOL_MAX_GEN: u32 = 4294967295
+
+pub struct Handle[T] {
+    idx: u32
+    gen: u32
+}
+
+struct PoolSlot {
+    gen: u32
+    pos: u32
+    live: bool
+}
+
+pub struct Pool[T] {
+    items: [..]T
+    slot_of: [..]u32
+    slots: [..]PoolSlot
+    free_head: u32
+}
+
+impl Pool[T] {
+    pub fn new() -> Pool[T] {
+        return Pool[T]{
+            items: list(),
+            slot_of: list(),
+            slots: list(),
+            free_head: 0,
+        }
+    }
+
+    pub fn len(self) -> int {
+        return self.items.len
+    }
+
+    pub fn is_empty(self) -> bool {
+        return self.items.len == 0
+    }
+
+    pub fn add(mut self, own v: T) -> Handle[T] {
+        if self.items.len >= POOL_MAX_LEN {
+            panic("pool is full")
+        }
+        dense_idx := self.items.len
+        dense_u := u32(dense_idx)
+        if self.free_head > 0 {
+            slot_u := self.free_head - 1
+            if slot_u < u32(POOL_MAX_LEN) {
+                slot_i := int(slot_u)
+                if slot_i < self.slots.len {
+                    next_free := self.slots[slot_i].pos
+                    g := self.slots[slot_i].gen
+                    self.items.push(own v)
+                    self.slot_of.push(slot_u)
+                    self.free_head = next_free
+                    self.slots[slot_i].pos = dense_u
+                    self.slots[slot_i].live = true
+                    return Handle[T]{idx: slot_u, gen: g}
+                }
+            }
+            self.free_head = 0
+        }
+        if self.slots.len >= POOL_MAX_LEN {
+            panic("pool is full")
+        }
+        slot_i := self.slots.len
+        slot_u := u32(slot_i)
+        self.items.push(own v)
+        self.slot_of.push(slot_u)
+        self.slots.push(PoolSlot{gen: 1, pos: dense_u, live: true})
+        return Handle[T]{idx: slot_u, gen: 1}
+    }
+
+    pub fn try_add(mut self, own v: T) -> Result[Handle[T], AllocError] {
+        if self.items.len >= POOL_MAX_LEN || self.slot_of.len >= POOL_MAX_LEN {
+            return Err(.OutOfMemory)
+        }
+        dense_idx := self.items.len
+        dense_u := u32(dense_idx)
+        if self.free_head > 0 {
+            slot_u := self.free_head - 1
+            if slot_u < u32(POOL_MAX_LEN) {
+                slot_i := int(slot_u)
+                if slot_i < self.slots.len {
+                    next_free := self.slots[slot_i].pos
+                    g := self.slots[slot_i].gen
+                    self.items.try_reserve(dense_idx + 1)?
+                    self.slot_of.try_reserve(self.slot_of.len + 1)?
+                    self.items.try_push(own v)?
+                    self.slot_of.try_push(slot_u)?
+                    self.free_head = next_free
+                    self.slots[slot_i].pos = dense_u
+                    self.slots[slot_i].live = true
+                    return Handle[T]{idx: slot_u, gen: g}
+                }
+            }
+            self.free_head = 0
+        }
+        if self.slots.len >= POOL_MAX_LEN {
+            return Err(.OutOfMemory)
+        }
+        slot_i := self.slots.len
+        slot_u := u32(slot_i)
+        self.items.try_reserve(dense_idx + 1)?
+        self.slot_of.try_reserve(self.slot_of.len + 1)?
+        self.slots.try_reserve(slot_i + 1)?
+        self.items.try_push(own v)?
+        self.slot_of.try_push(slot_u)?
+        self.slots.try_push(PoolSlot{gen: 1, pos: dense_u, live: true})?
+        return Handle[T]{idx: slot_u, gen: 1}
+    }
+
+    pub fn contains(self, h: Handle[T]) -> bool {
+        if h.gen == 0 || h.idx >= u32(POOL_MAX_LEN) {
+            return false
+        }
+        slot_i := int(h.idx)
+        if slot_i >= self.slots.len {
+            return false
+        }
+        slot := self.slots[slot_i]
+        if !slot.live || slot.gen != h.gen || slot.pos >= u32(POOL_MAX_LEN) {
+            return false
+        }
+        dense_i := int(slot.pos)
+        return dense_i < self.items.len
+    }
+
+    pub fn get(self, h: Handle[T]) -> Option[Ptr[T]] {
+        if h.gen == 0 || h.idx >= u32(POOL_MAX_LEN) {
+            return None
+        }
+        slot_i := int(h.idx)
+        if slot_i >= self.slots.len {
+            return None
+        }
+        slot := self.slots[slot_i]
+        if !slot.live || slot.gen != h.gen || slot.pos >= u32(POOL_MAX_LEN) {
+            return None
+        }
+        dense_i := int(slot.pos)
+        if dense_i >= self.items.len {
+            return None
+        }
+        return self.items[dense_i]
+    }
+
+    pub fn at(self, h: Handle[T]) -> Ptr[T] {
+        if p := self.get(h) {
+            return p
+        }
+        panic("stale pool handle")
+    }
+
+    pub fn update(mut self, h: Handle[T], f: mut fn(mut T)) -> bool {
+        if h.gen == 0 || h.idx >= u32(POOL_MAX_LEN) {
+            return false
+        }
+        slot_i := int(h.idx)
+        if slot_i >= self.slots.len {
+            return false
+        }
+        slot := self.slots[slot_i]
+        if !slot.live || slot.gen != h.gen || slot.pos >= u32(POOL_MAX_LEN) {
+            return false
+        }
+        dense_i := int(slot.pos)
+        if dense_i >= self.items.len {
+            return false
+        }
+        f(mut self.items[dense_i])
+        return true
+    }
+
+    pub fn remove(mut self, h: Handle[T]) -> Option[T] {
+        if h.gen == 0 || h.idx >= u32(POOL_MAX_LEN) {
+            return None
+        }
+        slot_i := int(h.idx)
+        if slot_i >= self.slots.len {
+            return None
+        }
+        slot := self.slots[slot_i]
+        if !slot.live || slot.gen != h.gen || slot.pos >= u32(POOL_MAX_LEN) {
+            return None
+        }
+        dense_i := int(slot.pos)
+        if dense_i >= self.items.len || dense_i >= self.slot_of.len {
+            return None
+        }
+        last_i := self.items.len - 1
+        if dense_i != last_i {
+            self.items.swap(dense_i, last_i)
+        }
+        val := self.items.pop()
+        last_s := self.slot_of.len - 1
+        if dense_i != last_s {
+            self.slot_of.swap(dense_i, last_s)
+        }
+        _ := self.slot_of.pop()
+        if dense_i < self.slot_of.len {
+            moved_u := self.slot_of[dense_i]
+            if moved_u < u32(POOL_MAX_LEN) {
+                moved_i := int(moved_u)
+                if moved_i < self.slots.len {
+                    self.slots[moved_i].pos = slot.pos
+                }
+            }
+        }
+        self.slots[slot_i].live = false
+        if slot.gen < POOL_MAX_GEN {
+            self.slots[slot_i].gen = slot.gen + 1
+            self.slots[slot_i].pos = self.free_head
+            self.free_head = h.idx + 1
+        }
+        return val
+    }
+}
+
+pub struct Id[T] {
+    idx: u32
+}
+
+pub struct AddPool[T] {
+    items: [..]T
+}
+
+impl AddPool[T] {
+    pub fn new() -> AddPool[T] {
+        return AddPool[T]{items: list()}
+    }
+
+    pub fn len(self) -> int {
+        return self.items.len
+    }
+
+    pub fn is_empty(self) -> bool {
+        return self.items.len == 0
+    }
+
+    pub fn add(mut self, own v: T) -> Id[T] {
+        if self.items.len >= POOL_MAX_LEN {
+            panic("pool is full")
+        }
+        idx := self.items.len
+        self.items.push(own v)
+        return Id[T]{idx: u32(idx)}
+    }
+
+    pub fn try_add(mut self, own v: T) -> Result[Id[T], AllocError] {
+        if self.items.len >= POOL_MAX_LEN {
+            return Err(.OutOfMemory)
+        }
+        idx := self.items.len
+        self.items.try_push(own v)?
+        return Id[T]{idx: u32(idx)}
+    }
+
+    pub fn contains(self, id: Id[T]) -> bool {
+        if id.idx >= u32(POOL_MAX_LEN) {
+            return false
+        }
+        idx := int(id.idx)
+        return idx < self.items.len
+    }
+
+    pub fn get(self, id: Id[T]) -> Option[Ptr[T]] {
+        if id.idx >= u32(POOL_MAX_LEN) {
+            return None
+        }
+        idx := int(id.idx)
+        if idx >= self.items.len {
+            return None
+        }
+        return self.items[idx]
+    }
+
+    pub fn at(self, id: Id[T]) -> Ptr[T] {
+        if p := self.get(id) {
+            return p
+        }
+        panic("invalid pool id")
+    }
+
+    pub fn update(mut self, id: Id[T], f: mut fn(mut T)) -> bool {
+        if id.idx >= u32(POOL_MAX_LEN) {
+            return false
+        }
+        idx := int(id.idx)
+        if idx >= self.items.len {
+            return false
+        }
+        f(mut self.items[idx])
+        return true
+    }
+}
+
 

@@ -1,0 +1,11 @@
+// trap: m8_pool_stale_handle_trap.den:
+// trap-contains: stale pool handle
+
+fn main() {
+    mut p := Pool[string].new()
+    h1 := p.add(own "first")
+    _ := p.remove(h1)
+    _ := p.add(own "reused-slot")
+    // h1 is stale even though slot 0 is occupied again with a newer generation.
+    print("{p.at(h1)}")
+}

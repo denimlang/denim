@@ -113,15 +113,30 @@ impl UsedItems {
         self_owner: Option<TypeOwner>,
     ) {
         match node {
-            HirNode::Stmt(stmt) => {
-                if let crate::hir::HirStmtKind::Switch(sw) = &stmt.kind {
+            HirNode::Stmt(stmt) => match &stmt.kind {
+                crate::hir::HirStmtKind::Switch(sw) => {
                     for c in &sw.cases {
                         for p in &c.patterns {
                             self.record_pattern(p);
                         }
                     }
                 }
-            }
+                crate::hir::HirStmtKind::For {
+                    kind:
+                        crate::hir::HirForKind::ForCursor {
+                            start_fn, next_fn, ..
+                        },
+                    ..
+                } => {
+                    if current_fn != Some(*start_fn) {
+                        self.fns.insert(*start_fn);
+                    }
+                    if current_fn != Some(*next_fn) {
+                        self.fns.insert(*next_fn);
+                    }
+                }
+                _ => {}
+            },
             HirNode::Expr(expr) => {
                 if !is_self_owner_type(&expr.ty, self_owner) {
                     self.record_type(&expr.ty);

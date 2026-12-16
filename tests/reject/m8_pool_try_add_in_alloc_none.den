@@ -1,0 +1,12 @@
+// error-line: 9
+// error-contains: mem.none
+
+use std.mem
+
+fn main() -> Result[void, AllocError] {
+    mut p := Pool[int].new()
+    with Alloc = mem.none {
+        _ := p.try_add(1)?
+    }
+    return Ok()
+}

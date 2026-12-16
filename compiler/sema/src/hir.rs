@@ -526,7 +526,10 @@ pub enum HirForKind {
         binding: LocalId,
         iter: HirExpr,
         start_fn: FnId,
+        start_type_args: Vec<Type>,
         next_fn: FnId,
+        next_type_args: Vec<Type>,
+        cursor_ty: Type,
         elem_ty: Type,
     },
     ForOpt {

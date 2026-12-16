@@ -1,0 +1,237 @@
+// expect: dll_fwd=10,20,30,40
+// expect: dll_bwd=40,30,20,10
+// expect: dll_after=10,30,50
+// expect: dll_after_bwd=50,30,10
+// expect: add_graph=0,1,2,3:sum=100
+// expect: pool_graph=A,B,D:stale_skipped=1
+
+struct DNode {
+    val: int
+    prev: Option[Handle[DNode]]
+    next: Option[Handle[DNode]]
+}
+
+struct DList {
+    pool: Pool[DNode]
+    head: Option[Handle[DNode]]
+    tail: Option[Handle[DNode]]
+}
+
+impl DList {
+    fn new() -> DList {
+        return DList{pool: Pool[DNode].new(), head: None, tail: None}
+    }
+
+    fn push_back(mut self, val: int) -> Handle[DNode] {
+        old_tail := self.tail
+        h := self.pool.add(DNode{val: val, prev: old_tail, next: None})
+        if t := old_tail {
+            _ := self.pool.update(t, (n: DNode) => {
+                n.next = h
+            })
+        } else {
+            self.head = h
+        }
+        self.tail = h
+        return h
+    }
+
+    fn unlink(mut self, h: Handle[DNode]) -> Option[int] {
+        if node := self.pool.remove(h) {
+            if p := node.prev {
+                _ := self.pool.update(p, (pn: DNode) => {
+                    pn.next = node.next
+                })
+            } else {
+                self.head = node.next
+            }
+            if nx := node.next {
+                _ := self.pool.update(nx, (nn: DNode) => {
+                    nn.prev = node.prev
+                })
+            } else {
+                self.tail = node.prev
+            }
+            return node.val
+        }
+        return None
+    }
+
+    fn join_fwd(self) -> string {
+        mut out := ""
+        mut cur := self.head
+        for {
+            if h := cur {
+                node := self.pool.at(h)
+                if out.len > 0 {
+                    out = "{out},{node.val}"
+                } else {
+                    out = "{node.val}"
+                }
+                cur = node.next
+            } else {
+                break
+            }
+        }
+        return out
+    }
+
+    fn join_bwd(self) -> string {
+        mut out := ""
+        mut cur := self.tail
+        for {
+            if h := cur {
+                node := self.pool.at(h)
+                if out.len > 0 {
+                    out = "{out},{node.val}"
+                } else {
+                    out = "{node.val}"
+                }
+                cur = node.prev
+            } else {
+                break
+            }
+        }
+        return out
+    }
+}
+
+struct Vertex {
+    label: int
+    weight: int
+    edges: [..]Id[Vertex]
+}
+
+struct GNode {
+    name: string
+    edges: [..]Handle[GNode]
+}
+
+fn contains_id(xs: []Id[Vertex], target: Id[Vertex]) -> bool {
+    for x in xs {
+        if x == target {
+            return true
+        }
+    }
+    return false
+}
+
+fn contains_handle(xs: []Handle[GNode], target: Handle[GNode]) -> bool {
+    for x in xs {
+        if x == target {
+            return true
+        }
+    }
+    return false
+}
+
+fn main() {
+    // 1. Doubly linked list on Pool[DNode]
+    mut dl := DList.new()
+    _ := dl.push_back(10)
+    h20 := dl.push_back(20)
+    _ := dl.push_back(30)
+    h40 := dl.push_back(40)
+    print("dll_fwd={dl.join_fwd()}")
+    print("dll_bwd={dl.join_bwd()}")
+
+    u20 := dl.unlink(h20)
+    u40 := dl.unlink(h40)
+    u20_again := dl.unlink(h20)
+    if u20 != Some(20) || u40 != Some(40) || u20_again != None {
+        panic("unlink mismatch")
+    }
+    _ := dl.push_back(50)
+    if dl.pool.len() != 3 {
+        panic("pool len mismatch")
+    }
+    print("dll_after={dl.join_fwd()}")
+    print("dll_after_bwd={dl.join_bwd()}")
+
+    // 2. Directed graph on AddPool[Vertex] with BFS
+    mut g := AddPool[Vertex].new()
+    v0 := g.add(Vertex{label: 0, weight: 10, edges: list()})
+    v1 := g.add(Vertex{label: 1, weight: 20, edges: list()})
+    v2 := g.add(Vertex{label: 2, weight: 30, edges: list()})
+    v3 := g.add(Vertex{label: 3, weight: 35, edges: list()})
+    _ := g.update(v0, (v: Vertex) => {
+        v.edges.push(v1)
+        v.edges.push(v2)
+    })
+    _ := g.update(v1, (v: Vertex) => {
+        v.edges.push(v3)
+    })
+    _ := g.update(v2, (v: Vertex) => {
+        v.edges.push(v3)
+        v.edges.push(v0)
+    })
+    _ := g.update(v3, (v: Vertex) => {
+        v.weight += 5
+    })
+
+    mut visited := list(v0)
+    mut queue := list(v0)
+    mut head := 0
+    mut order := ""
+    mut sum := 0
+    for head < queue.len {
+        cur := queue[head]
+        head += 1
+        node := g.at(cur)
+        if order.len > 0 {
+            order = "{order},{node.label}"
+        } else {
+            order = "{node.label}"
+        }
+        sum += node.weight
+        for nxt in node.edges {
+            if !contains_id(visited[..], nxt) {
+                visited.push(nxt)
+                queue.push(nxt)
+            }
+        }
+    }
+    print("add_graph={order}:sum={sum}")
+
+    // 3. Mutable graph on Pool[GNode]: remove a node, reuse slot, stale edges do not alias
+    mut mg := Pool[GNode].new()
+    ga := mg.add(GNode{name: "A", edges: list()})
+    gb := mg.add(GNode{name: "B", edges: list()})
+    gc := mg.add(GNode{name: "C", edges: list()})
+    gd := mg.add(GNode{name: "D", edges: list()})
+    _ := mg.update(ga, (n: GNode) => {
+        n.edges.push(gb)
+        n.edges.push(gc)
+    })
+    _ := mg.update(gb, (n: GNode) => {
+        n.edges.push(gd)
+    })
+    _ := mg.remove(gc)
+    // Reuses gc's slot with a new generation; ga's edge to gc must NOT resolve to ge!
+    _ := mg.add(GNode{name: "E", edges: list()})
+
+    mut gvis := list(ga)
+    mut gq := list(ga)
+    mut gh := 0
+    mut names := ""
+    mut stale_skipped := 0
+    for gh < gq.len {
+        cur := gq[gh]
+        gh += 1
+        node := mg.at(cur)
+        if names.len > 0 {
+            names = "{names},{node.name}"
+        } else {
+            names = "{node.name}"
+        }
+        for nxt in node.edges {
+            if !mg.contains(nxt) {
+                stale_skipped += 1
+            } else if !contains_handle(gvis[..], nxt) {
+                gvis.push(nxt)
+                gq.push(nxt)
+            }
+        }
+    }
+    print("pool_graph={names}:stale_skipped={stale_skipped}")
+}

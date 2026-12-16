@@ -10,12 +10,21 @@ use crate::diagnostic::SemaError;
 use crate::hir::{
     HirBlock, HirExpr, HirExprKind, HirField, HirForKind, HirIfBranch, HirStmt, HirStmtKind,
 };
-use crate::types::{CapKind, Type, TypeOwner};
+use crate::types::{CapKind, FnId, Type, TypeOwner};
 
 use super::Checker;
 use super::context::{FnContext, LocalOrigin};
 use super::expr::{hir_error, is_untyped_int_expr, needs_expected_type_hint};
 use super::lift::is_result_void;
+
+struct ResolvedCursor {
+    start_fn: FnId,
+    start_type_args: Vec<Type>,
+    next_fn: FnId,
+    next_type_args: Vec<Type>,
+    cursor_ty: Type,
+    elem_ty: Type,
+}
 
 impl<'a> Checker<'a> {
     pub(super) fn check_fn_body_block(&mut self, block: &Block, ctx: &mut FnContext) -> HirBlock {
@@ -1781,30 +1790,118 @@ impl<'a> Checker<'a> {
         }
     }
 
+    fn resolve_for_cursor(&mut self, iter_ty: &Type, iter_span: Span) -> Option<ResolvedCursor> {
+        let owner = match iter_ty.peel_alias() {
+            Type::Struct(sid) => TypeOwner::Struct(*sid),
+            Type::Enum(eid) => TypeOwner::Enum(*eid),
+            Type::Distinct(did) => TypeOwner::Distinct(*did),
+            _ => return None,
+        };
+        let (start_owner, start_bindings) = self
+            .owner_type_bindings(owner)
+            .unwrap_or((owner, Vec::new()));
+        let &start_fn = self.method_map.get(&(start_owner, "start".to_string()))?;
+        let start_sig = self.fn_sigs[start_fn.0].clone();
+        if start_sig.receiver.is_none()
+            || !start_sig.params.is_empty()
+            || !start_sig.type_params.is_empty()
+        {
+            return None;
+        }
+        let cursor_ty = self.substitute_type(&start_sig.return_type, &start_bindings, iter_span);
+        let cur_owner = match cursor_ty.peel_alias() {
+            Type::Struct(sid) => TypeOwner::Struct(*sid),
+            Type::Enum(eid) => TypeOwner::Enum(*eid),
+            Type::Distinct(did) => TypeOwner::Distinct(*did),
+            _ => return None,
+        };
+        let (next_owner, next_bindings) = self
+            .owner_type_bindings(cur_owner)
+            .unwrap_or((cur_owner, Vec::new()));
+        let &next_fn = self.method_map.get(&(next_owner, "next".to_string()))?;
+        let next_sig = self.fn_sigs[next_fn.0].clone();
+
+        if start_sig.receiver.is_some_and(|r| r.mutable) {
+            let ty_name = self.type_name(iter_ty);
+            self.errors.push(
+                SemaError::new(
+                    format!("`start` on `{ty_name}` cannot take `mut self`"),
+                    iter_span,
+                )
+                .with_fix("change `start` to take `self` or `own self`"),
+            );
+        }
+        let mut elem_ty = Type::Error;
+        if !next_sig.receiver.is_some_and(|r| r.mutable)
+            || !next_sig.params.is_empty()
+            || !next_sig.type_params.is_empty()
+        {
+            let cur_name = self.type_name(&cursor_ty);
+            self.errors.push(
+                SemaError::new(
+                    format!("`next` on `{cur_name}` must take `mut self` with no arguments"),
+                    iter_span,
+                )
+                .with_fix("define `fn next(mut self) -> Option[T]`"),
+            );
+        } else {
+            let next_ret = self.substitute_type(&next_sig.return_type, &next_bindings, iter_span);
+            if let Type::Option(inner) = next_ret.peel_alias() {
+                elem_ty = (**inner).clone();
+            } else {
+                let cur_name = self.type_name(&cursor_ty);
+                self.errors.push(
+                    SemaError::new(
+                        format!("`next` on `{cur_name}` must return `Option[T]`"),
+                        iter_span,
+                    )
+                    .with_fix("change `next` to return `Option[T]`"),
+                );
+            }
+        }
+        let start_type_args = if start_sig.is_generic_template {
+            start_bindings.into_iter().map(|(_, t)| t).collect()
+        } else {
+            Vec::new()
+        };
+        let next_type_args = if next_sig.is_generic_template {
+            next_bindings.into_iter().map(|(_, t)| t).collect()
+        } else {
+            Vec::new()
+        };
+        Some(ResolvedCursor {
+            start_fn,
+            start_type_args,
+            next_fn,
+            next_type_args,
+            cursor_ty,
+            elem_ty,
+        })
+    }
+
     fn check_for_cursor_stmt(
         &mut self,
-        sid: crate::types::StructId,
+        cursor: ResolvedCursor,
         mutable: bool,
         binding: &Ident,
         hir_iter: HirExpr,
         body_ast: &Block,
         ctx: &mut FnContext,
     ) -> HirStmtKind {
+        let ResolvedCursor {
+            start_fn,
+            start_type_args,
+            next_fn,
+            next_type_args,
+            cursor_ty,
+            elem_ty,
+        } = cursor;
         if mutable {
             self.errors.push(
                 SemaError::new("cannot use `for mut` over a cursor", binding.span)
                     .with_fix("use `for item in ...` (cursors yield read-only views)"),
             );
         }
-        let owner = TypeOwner::Struct(sid);
-        let start_fn = self.method_map.get(&(owner, "start".to_string())).copied();
-        let next_fn = self.method_map.get(&(owner, "next".to_string())).copied();
-        let elem_ty = next_fn
-            .and_then(|fid| match &self.fn_sigs[fid.0].return_type {
-                Type::Option(inner) => Some((**inner).clone()),
-                _ => None,
-            })
-            .unwrap_or(Type::Error);
 
         ctx.push_scope();
         let local = ctx.declare_with_origin(
@@ -1819,22 +1916,15 @@ impl<'a> Checker<'a> {
         ctx.loop_depth -= 1;
         ctx.pop_scope();
 
-        let (Some(start_fn), Some(next_fn)) = (start_fn, next_fn) else {
-            return HirStmtKind::For {
-                kind: HirForKind::ForEach {
-                    binding: local,
-                    mutable: false,
-                    iter: hir_iter,
-                },
-                body,
-            };
-        };
         HirStmtKind::For {
             kind: HirForKind::ForCursor {
                 binding: local,
                 iter: hir_iter,
                 start_fn,
+                start_type_args,
                 next_fn,
+                next_type_args,
+                cursor_ty,
                 elem_ty,
             },
             body,
@@ -1857,10 +1947,8 @@ impl<'a> Checker<'a> {
                     .with_fix(format!("write `for {} in ...`", binding.name)),
             );
         }
-        if let Type::Struct(sid) = self.peel_distinct(&hir_iter.ty).clone()
-            && self.struct_defs[sid.0].is_cursor
-        {
-            return self.check_for_cursor_stmt(sid, mutable, binding, hir_iter, body_ast, ctx);
+        if let Some(cursor) = self.resolve_for_cursor(&hir_iter.ty, iter.span) {
+            return self.check_for_cursor_stmt(cursor, mutable, binding, hir_iter, body_ast, ctx);
         }
         let elem_ty = match self.peel_distinct(&hir_iter.ty).clone() {
             Type::Array { elem, .. } | Type::View(elem) | Type::List(elem) => *elem,

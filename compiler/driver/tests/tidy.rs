@@ -826,6 +826,15 @@ fn check_std_unit(
     Ok(collect_std_unproved_by_pkg(&mir, &summary, &source_map))
 }
 
+/// Explicit `(pkg, fn_name)` pairs in `std/` permitted to contain intentional `panic(...)` traps.
+/// Non-panic checks inside these functions (and any panic elsewhere in `std/`) must still prove.
+const ALLOWED_STD_PANIC_FNS: &[(&str, &str)] = &[
+    ("std.core", "Pool.add"),
+    ("std.core", "Pool.at"),
+    ("std.core", "AddPool.add"),
+    ("std.core", "AddPool.at"),
+];
+
 fn collect_std_unproved_by_pkg(
     mir: &denim_mir::MirModule,
     summary: &denim_prove::ProofSummary,
@@ -848,6 +857,11 @@ fn collect_std_unproved_by_pkg(
             .as_deref()
             .and_then(|p| p.strip_prefix("std_"))
             .map_or_else(|| "std.unknown".to_string(), |n| format!("std.{n}"));
+        if entry.kind == denim_mir::CheckKind::Panic
+            && ALLOWED_STD_PANIC_FNS.contains(&(pkg_key.as_str(), entry.fn_name.as_str()))
+        {
+            continue;
+        }
         let stats = by_pkg.entry(pkg_key).or_default();
         stats.total += 1;
         if entry.proved && !entry.statically_refuted {
@@ -998,4 +1012,328 @@ fn tidy_std_target_files_unit() {
         }
     }
     assert!(saw_win && saw_linux_arm64 && saw_other_posix);
+}
+
+const FROZEN_ENUMS: [(&str, &str); 7] = [
+    ("Type", "compiler/sema/src/types.rs"),
+    ("HirMethod", "compiler/sema/src/hir.rs"),
+    ("HirExprKind", "compiler/sema/src/hir.rs"),
+    ("HirForKind", "compiler/sema/src/hir.rs"),
+    ("StdIntrinsic", "compiler/sema/src/types.rs"),
+    ("MirStmt", "compiler/mir/src/ir/stmt.rs"),
+    ("Rvalue", "compiler/mir/src/ir/stmt.rs"),
+];
+
+fn skip_rust_trivia_or_literal(bytes: &[u8], i: usize) -> Option<usize> {
+    let n = bytes.len();
+    if bytes[i] == b'/' && i + 1 < n && bytes[i + 1] == b'/' {
+        let mut j = i + 2;
+        while j < n && bytes[j] != b'\n' {
+            j += 1;
+        }
+        return Some(j);
+    }
+    if bytes[i] == b'/' && i + 1 < n && bytes[i + 1] == b'*' {
+        let mut j = i + 2;
+        let mut depth = 1usize;
+        while j + 1 < n && depth > 0 {
+            if bytes[j] == b'/' && bytes[j + 1] == b'*' {
+                depth += 1;
+                j += 2;
+            } else if bytes[j] == b'*' && bytes[j + 1] == b'/' {
+                depth -= 1;
+                j += 2;
+            } else {
+                j += 1;
+            }
+        }
+        return Some(j);
+    }
+    if bytes[i] == b'"' {
+        let mut j = i + 1;
+        while j < n {
+            if bytes[j] == b'\\' {
+                j += 2;
+            } else if bytes[j] == b'"' {
+                return Some(j + 1);
+            } else {
+                j += 1;
+            }
+        }
+        return Some(n);
+    }
+    if bytes[i] == b'\'' && i + 2 < n && (bytes[i + 2] == b'\'' || bytes[i + 1] == b'\\') {
+        let mut j = i + 1;
+        while j < n {
+            if bytes[j] == b'\\' {
+                j += 2;
+            } else if bytes[j] == b'\'' {
+                return Some(j + 1);
+            } else {
+                j += 1;
+            }
+        }
+        return Some(n);
+    }
+    if bytes[i] == b'#' && i + 1 < n && bytes[i + 1] == b'[' {
+        let mut j = i + 2;
+        let mut depth = 1usize;
+        while j < n && depth > 0 {
+            if let Some(next) = skip_rust_trivia_or_literal(bytes, j) {
+                j = next;
+                continue;
+            }
+            if bytes[j] == b'[' {
+                depth += 1;
+            } else if bytes[j] == b']' {
+                depth -= 1;
+            }
+            j += 1;
+        }
+        return Some(j);
+    }
+    None
+}
+
+fn find_pub_enum_open_brace(src: &str, enum_name: &str) -> Result<usize, String> {
+    let needle = format!("pub enum {enum_name}");
+    let bytes = src.as_bytes();
+    let mut search_from = 0usize;
+    while let Some(rel) = src[search_from..].find(&needle) {
+        let start = search_from + rel;
+        let after = start + needle.len();
+        let at_line_start = start == 0 || bytes[start - 1] == b'\n';
+        let boundary_ok =
+            after == bytes.len() || !(bytes[after].is_ascii_alphanumeric() || bytes[after] == b'_');
+        if at_line_start && boundary_ok {
+            let Some(brace_rel) = src[after..].find('{') else {
+                return Err(format!("`pub enum {enum_name}` has no opening brace"));
+            };
+            return Ok(after + brace_rel + 1);
+        }
+        search_from = after;
+    }
+    Err(format!("could not find `pub enum {enum_name}`"))
+}
+
+fn extract_rust_enum_variants(src: &str, enum_name: &str) -> Result<Vec<String>, String> {
+    let bytes = src.as_bytes();
+    let n = bytes.len();
+    let mut i = find_pub_enum_open_brace(src, enum_name)?;
+    let mut brace = 1usize;
+    let mut paren = 0usize;
+    let mut bracket = 0usize;
+    let mut expect_variant = true;
+    let mut variants = Vec::new();
+
+    while i < n && brace > 0 {
+        if let Some(next) = skip_rust_trivia_or_literal(bytes, i) {
+            i = next;
+            continue;
+        }
+        match bytes[i] {
+            b'{' => brace += 1,
+            b'}' => brace -= 1,
+            b'(' => paren += 1,
+            b')' => paren = paren.saturating_sub(1),
+            b'[' => bracket += 1,
+            b']' => bracket = bracket.saturating_sub(1),
+            b',' if brace == 1 && paren == 0 && bracket == 0 => {
+                expect_variant = true;
+            }
+            b if brace == 1
+                && paren == 0
+                && bracket == 0
+                && expect_variant
+                && (b.is_ascii_alphabetic() || b == b'_') =>
+            {
+                let start = i;
+                while i < n && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_') {
+                    i += 1;
+                }
+                variants.push(src[start..i].to_string());
+                expect_variant = false;
+                continue;
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    if brace != 0 {
+        return Err(format!("unclosed `pub enum {enum_name}`"));
+    }
+    variants.sort();
+    Ok(variants)
+}
+
+fn parse_frozen_variants_list(text: &str) -> Result<BTreeMap<String, Vec<String>>, String> {
+    let mut map: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    let mut current: Option<String> = None;
+    for (idx, raw) in text.lines().enumerate() {
+        let line = raw.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        if let Some(rest) = line.strip_prefix('[')
+            && let Some(name) = rest.strip_suffix(']')
+        {
+            if map.contains_key(name) {
+                return Err(format!("duplicate section `[{name}]` on line {}", idx + 1));
+            }
+            map.insert(name.to_string(), Vec::new());
+            current = Some(name.to_string());
+            continue;
+        }
+        let Some(ref section) = current else {
+            return Err(format!(
+                "variant `{line}` on line {} appears before any `[Enum]` section",
+                idx + 1
+            ));
+        };
+        let list = map.get_mut(section).unwrap();
+        if list.iter().any(|v| v == line) {
+            return Err(format!(
+                "duplicate variant `{section}::{line}` on line {}",
+                idx + 1
+            ));
+        }
+        list.push(line.to_string());
+    }
+    for list in map.values_mut() {
+        list.sort();
+    }
+    Ok(map)
+}
+
+fn check_frozen_variants(
+    actual: &BTreeMap<String, Vec<String>>,
+    expected: &BTreeMap<String, Vec<String>>,
+) -> Result<(), String> {
+    let mut added = Vec::new();
+    let mut removed = Vec::new();
+    let mut section_errors = Vec::new();
+
+    for (name, actual_list) in actual {
+        let Some(expected_list) = expected.get(name) else {
+            section_errors.push(format!("missing `[{name}]` section in frozen_variants.txt"));
+            continue;
+        };
+        for v in actual_list {
+            if !expected_list.contains(v) {
+                added.push(format!("{name}::{v}"));
+            }
+        }
+        for v in expected_list {
+            if !actual_list.contains(v) {
+                removed.push(format!("{name}::{v}"));
+            }
+        }
+    }
+    for name in expected.keys() {
+        if !actual.contains_key(name) {
+            section_errors.push(format!(
+                "unexpected `[{name}]` section in frozen_variants.txt"
+            ));
+        }
+    }
+
+    if added.is_empty() && removed.is_empty() && section_errors.is_empty() {
+        return Ok(());
+    }
+
+    let mut msg = String::new();
+    if !added.is_empty() {
+        msg.push_str(
+            "new compiler enum variant(s) violate principles.md, Constitution 15 (the language stays bare bones; do not add variants without a maintainer's approval):\n",
+        );
+        for v in &added {
+            msg.push_str(&format!("  + {v}\n"));
+        }
+    }
+    if !removed.is_empty() {
+        msg.push_str(
+            "removed compiler enum variant(s) must also be deleted from compiler/driver/tests/frozen_variants.txt so the freeze list only shrinks:\n",
+        );
+        for v in &removed {
+            msg.push_str(&format!("  - {v}\n"));
+        }
+    }
+    for err in &section_errors {
+        msg.push_str(&format!("  ! {err}\n"));
+    }
+    Err(msg)
+}
+
+#[test]
+fn tidy_bare_bones_enum_freeze() {
+    let root = workspace_root();
+    let list_path = root.join("compiler/driver/tests/frozen_variants.txt");
+    let list_text = fs::read_to_string(&list_path)
+        .unwrap_or_else(|e| panic!("failed to read {}: {e}", list_path.display()));
+    let expected = parse_frozen_variants_list(&list_text)
+        .unwrap_or_else(|e| panic!("invalid {}: {e}", list_path.display()));
+
+    let mut actual = BTreeMap::new();
+    for (enum_name, rel_path) in FROZEN_ENUMS {
+        let full = root.join(rel_path);
+        let src = fs::read_to_string(&full)
+            .unwrap_or_else(|e| panic!("failed to read {}: {e}", full.display()));
+        let variants = extract_rust_enum_variants(&src, enum_name)
+            .unwrap_or_else(|e| panic!("failed to parse {enum_name} in {rel_path}: {e}"));
+        actual.insert(enum_name.to_string(), variants);
+    }
+
+    if let Err(err) = check_frozen_variants(&actual, &expected) {
+        panic!("bare-bones enum freeze failed:\n{err}");
+    }
+}
+
+#[test]
+fn tidy_bare_bones_enum_freeze_unit() {
+    let sample = r#"
+// pub enum Fake { Ignored }
+pub enum Demo {
+    /// Doc comment mentioning Fake, Other
+    Unit,
+    #[allow(dead_code)]
+    Tuple(Option<Vec<u8>>, &'static str),
+    /* nested /* block */ comment */
+    Struct {
+        a: usize,
+        b: (i32, i32),
+        c: char,
+    },
+    WithChar(char),
+}
+"#;
+    let parsed = extract_rust_enum_variants(sample, "Demo").expect("parse Demo");
+    assert_eq!(parsed, vec!["Struct", "Tuple", "Unit", "WithChar"]);
+
+    let expected =
+        parse_frozen_variants_list("[Demo]\nStruct\nTuple\nUnit\nWithChar\n").expect("parse list");
+    let mut actual = BTreeMap::new();
+    actual.insert("Demo".to_string(), parsed);
+    assert!(check_frozen_variants(&actual, &expected).is_ok());
+
+    let mut with_new = actual.clone();
+    with_new
+        .get_mut("Demo")
+        .unwrap()
+        .push("MapBuiltIn".to_string());
+    let add_err = check_frozen_variants(&with_new, &expected).unwrap_err();
+    assert!(
+        add_err.contains("principles.md, Constitution 15") && add_err.contains("Demo::MapBuiltIn"),
+        "expected Constitution 15 error for added variant, got:\n{add_err}"
+    );
+
+    let mut with_removed = actual.clone();
+    with_removed
+        .get_mut("Demo")
+        .unwrap()
+        .retain(|v| v != "Tuple");
+    let rem_err = check_frozen_variants(&with_removed, &expected).unwrap_err();
+    assert!(
+        rem_err.contains("frozen_variants.txt") && rem_err.contains("Demo::Tuple"),
+        "expected shrink-list error for removed variant, got:\n{rem_err}"
+    );
 }

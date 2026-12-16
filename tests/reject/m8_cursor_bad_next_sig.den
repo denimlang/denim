@@ -1,0 +1,22 @@
+// error-line: 19
+// error-contains: must take `mut self`
+struct BadIter {
+    n: int
+}
+
+impl BadIter {
+    fn start(self) -> BadIter {
+        return self
+    }
+
+    fn next(self) -> Option[int] {
+        return None
+    }
+}
+
+fn main() {
+    b := BadIter{n: 0}
+    for x in b {
+        print(x)
+    }
+}

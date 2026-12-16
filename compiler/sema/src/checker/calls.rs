@@ -217,7 +217,11 @@ impl<'a> Checker<'a> {
         }
 
         // Direct call to a free function (if not shadowed by a local closure variable).
-        if let Some(&fid) = self.fn_map.get(&ident.name) {
+        let free_fid = self.fn_map.get(&ident.name).copied().or_else(|| {
+            self.core_exports()
+                .and_then(|c| c.fns.get(&ident.name).copied())
+        });
+        if let Some(fid) = free_fid {
             let sig = self.fn_sigs[fid.0].clone();
             self.record_def(ident.span, sig.span);
             if sig.is_generic_template {
@@ -639,12 +643,14 @@ impl<'a> Checker<'a> {
         if ctx.lookup(&gc.callee.name).is_some() || ctx.outer_locals.contains_key(&gc.callee.name) {
             return self.check_local_generic_call(gc, span, expected, ctx);
         }
-        if let Some(&fid) = self.fn_map.get(&gc.callee.name)
-            && !matches!(gc.callee.name.as_str(), "list" | "try_list")
-        {
-            return self.check_user_generic_call(fid, gc, span, ctx);
-        }
         if !matches!(gc.callee.name.as_str(), "list" | "try_list") {
+            let generic_fid = self.fn_map.get(&gc.callee.name).copied().or_else(|| {
+                self.core_exports()
+                    .and_then(|c| c.fns.get(&gc.callee.name).copied())
+            });
+            if let Some(fid) = generic_fid {
+                return self.check_user_generic_call(fid, gc, span, ctx);
+            }
             return self.check_non_list_generic_call(gc, span, expected, ctx);
         }
         if let Some((kind, decl_span)) = self.hidden_builtin_type_decl(&gc.callee.name) {

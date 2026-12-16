@@ -1,0 +1,79 @@
+// expect: pool_init=true:0
+// expect: pool_vals=alpha:beta!
+// expect: pool_reuse=gamma:false:true:2
+// expect: pool_none=true:false:2:gamma
+// expect: keys=false:true:false:true
+// expect: add_pool=true:0:3:15:30:true:false
+
+use std.mem
+
+fn eq_key[K: Key](a: K, b: K) -> bool {
+    return a == b
+}
+
+fn main() {
+    mut p := Pool[string].new()
+    print("pool_init={p.is_empty()}:{p.len()}")
+
+    h1 := p.add(own "alpha-{1}")
+    h2 := p.add(own "beta")
+    _ := p.update(h2, (s: string) => {
+        s = "{s}!"
+    })
+    mut s1 := ""
+    if ptr1 := p.get(h1) {
+        s1 = ptr1.clone()
+    }
+    print("pool_vals={s1[0..5]}:{p.at(h2)}")
+
+    // Remove h1 inside `with Alloc = mem.none`, then add h3 reusing the freed slot.
+    mut removed_ok := false
+    with Alloc = mem.none {
+        if got := p.remove(h1) {
+            removed_ok = got == "alpha-1"
+        }
+    }
+    if !removed_ok {
+        panic("remove failed")
+    }
+    h3 := p.add(own "gamma")
+    // h1 must stay stale even after slot 0 is reused by h3.
+    stale_update := p.update(h1, (s: string) => {
+        s = "bad"
+    })
+    rem_stale := p.remove(h1)
+    if stale_update || rem_stale != None || p.get(h1) != None {
+        panic("stale handle was accepted")
+    }
+    print("pool_reuse={p.at(h3)}:{p.contains(h1)}:{p.contains(h3)}:{p.len()}")
+
+    // Non-allocating reads and updates work under `mem.none`.
+    with Alloc = mem.none {
+        c3 := p.contains(h3)
+        c1 := p.contains(h1)
+        n := p.len()
+        v3 := p.at(h3)
+        print("pool_none={c3}:{c1}:{n}:{v3}")
+    }
+
+    // AddPool[int]: append-only handles, in-place update, try_add.
+    mut ap := AddPool[int].new()
+    ap_empty := ap.is_empty()
+    ap_len0 := ap.len()
+    a1 := ap.add(10)
+    a2 := ap.add(20)
+    mut a3 := a1
+    switch ap.try_add(30) {
+        case Ok(id):
+            a3 = id
+        case Err(_):
+            panic("unexpected oom")
+    }
+    with Alloc = mem.none {
+        _ := ap.update(a1, (x: int) => {
+            x += 5
+        })
+        print("keys={eq_key(h1, h3)}:{eq_key(h3, h3)}:{eq_key(a1, a2)}:{eq_key(a1, a1)}")
+        print("add_pool={ap_empty}:{ap_len0}:{ap.len()}:{ap.at(a1)}:{ap.at(a3)}:{ap.contains(a2)}:{ap.is_empty()}")
+    }
+}

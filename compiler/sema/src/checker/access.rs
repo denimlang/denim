@@ -6,7 +6,7 @@ use denim_syntax::ast::{Expr, ExprKind, Ident, TypeExpr, TypeKind};
 use crate::diagnostic::SemaError;
 use crate::hir::{HirExpr, HirExprKind, HirField};
 use crate::std_lib::StdPkg;
-use crate::types::{EnumId, FloatKind, IntKind, StructId, Type};
+use crate::types::{EnumId, FloatKind, IntKind, StructId, Type, TypeOwner};
 
 use super::Checker;
 use super::context::FnContext;
@@ -97,7 +97,15 @@ impl<'a> Checker<'a> {
                     hir_error(span)
                 }
             },
-            Type::Struct(sid) if self.struct_defs[sid.0].is_cursor && field.name == "len" => {
+            Type::Struct(sid)
+                if self.struct_defs[sid.0].is_cursor
+                    && field.name == "len"
+                    && !self.struct_defs[sid.0]
+                        .fields
+                        .iter()
+                        .any(|f| f.name == "len")
+                    && self.owner_has_method(TypeOwner::Struct(sid), "list") =>
+            {
                 let obj_text = self.slice(object.span).to_string();
                 let ty_name = self.type_name(&hir_obj.ty);
                 self.errors.push(
@@ -335,7 +343,17 @@ impl<'a> Checker<'a> {
             {
                 (*eid, td.span)
             } else {
-                return None;
+                let core = self.core_exports()?;
+                if let Some(&eid) = core.enums.get(&type_ident.name) {
+                    (eid, self.enum_defs[eid.0].span)
+                } else if let Some(td) = core.types.get(&type_ident.name)
+                    && td.distinct_id.is_none()
+                    && let Type::Enum(eid) = td.base_ty.peel_alias()
+                {
+                    (*eid, td.span)
+                } else {
+                    return None;
+                }
             };
             self.record_def(type_ident.span, type_def_span);
             (eid, type_ident.name.clone())
@@ -672,6 +690,13 @@ impl<'a> Checker<'a> {
         }
     }
 
+    fn owner_has_method(&self, owner: TypeOwner, name: &str) -> bool {
+        let lookup = self
+            .owner_type_bindings(owner)
+            .map_or(owner, |(tmpl, _)| tmpl);
+        self.method_map.contains_key(&(lookup, name.to_string()))
+    }
+
     fn report_cursor_index(&mut self, hir_obj: &HirExpr, obj_span: Span, span: Span) -> HirExpr {
         let obj_text = self.slice(obj_span).to_string();
         let ty_name = self.type_name(&hir_obj.ty);
@@ -709,7 +734,10 @@ impl<'a> Checker<'a> {
                 Type::String => {
                     return self.report_string_index(object.span, index.span, span);
                 }
-                Type::Struct(sid) if self.struct_defs[sid.0].is_cursor => {
+                Type::Struct(sid)
+                    if self.struct_defs[sid.0].is_cursor
+                        && self.owner_has_method(TypeOwner::Struct(sid), "list") =>
+                {
                     return self.report_cursor_index(&hir_obj, object.span, span);
                 }
                 _ => {
