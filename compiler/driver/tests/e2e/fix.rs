@@ -847,3 +847,86 @@ fn main() -> Result[u8, AllocError] {
     );
     assert_eq!(String::from_utf8_lossy(&run_out.stdout).trim(), "1:1:1");
 }
+
+#[test]
+fn bare_enum_variant_in_switch_is_rewritten_to_leading_dot() {
+    let dir = common::temp_dir("fix-bare-enum-case");
+    let path = dir.join("bare_case.den");
+    fs::write(
+        &path,
+        r#"enum Action {
+    Help
+    Print
+    Invalid(off: int)
+}
+
+fn run_action(a: Action) -> int {
+    return switch a {
+    case Help, Print: 1
+    case Invalid(off): off
+    }
+}
+
+fn run_opt(a: Option[Action]) -> int {
+    return switch a {
+    case Some(Help): 10
+    case Some(.Print): 20
+    case Some(.Invalid(n)): n
+    case None: 0
+    }
+}
+
+fn main() {
+    print("{run_action(.Help)}:{run_action(.Invalid(7))}:{run_opt(.Help)}")
+}
+"#,
+    )
+    .expect("write bare_case.den");
+
+    let fix_out = common::denim_cmd()
+        .current_dir(&dir)
+        .args(["fix", "bare_case.den"])
+        .output()
+        .expect("denim fix bare_case.den");
+    assert!(
+        fix_out.status.success(),
+        "denim fix failed:\n{}",
+        String::from_utf8_lossy(&fix_out.stderr)
+    );
+
+    let fixed = fs::read_to_string(&path).expect("read fixed bare_case.den");
+    for expected in [
+        "case .Help, .Print: 1",
+        "case .Invalid(off): off",
+        "case Some(.Help): 10",
+    ] {
+        assert!(
+            fixed.contains(expected),
+            "expected `{expected}` after denim fix:\n{fixed}"
+        );
+    }
+
+    let fix_again = common::denim_cmd()
+        .current_dir(&dir)
+        .args(["fix", "bare_case.den"])
+        .output()
+        .expect("second denim fix");
+    assert!(fix_again.status.success());
+    assert_eq!(
+        fs::read_to_string(&path).unwrap(),
+        fixed,
+        "second denim fix must be a no-op"
+    );
+
+    let run_out = common::denim_cmd()
+        .current_dir(&dir)
+        .args(["run", "bare_case.den"])
+        .output()
+        .expect("denim run bare_case.den");
+    assert!(
+        run_out.status.success(),
+        "denim run failed:\n{}",
+        String::from_utf8_lossy(&run_out.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&run_out.stdout).trim(), "1:7:10");
+}

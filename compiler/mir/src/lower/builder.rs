@@ -105,7 +105,9 @@ pub(super) struct FnBuilder<'a, 'b> {
     pub(super) param_modes: Vec<ParamMode>,
     pub(super) param_enters_type_param: Vec<bool>,
     pub(super) hir_local_map: HashMap<LocalId, (MirLocalId, bool)>,
+    pub(super) contract_place_map: HashMap<LocalId, Place>,
     pub(super) self_local: Option<(MirLocalId, bool, MirType)>,
+    pub(super) self_place_override: Option<Place>,
     pub(super) return_type: MirType,
 
     pub(super) blocks: Vec<BasicBlock>,
@@ -193,7 +195,9 @@ impl<'a, 'b> FnBuilder<'a, 'b> {
             param_modes: Vec::new(),
             param_enters_type_param: Vec::new(),
             hir_local_map: HashMap::new(),
+            contract_place_map: HashMap::new(),
             self_local: None,
+            self_place_override: None,
             return_type: lower_type(&hir_fn.return_type, &hir_mod.distincts),
             blocks: Vec::new(),
             current_bb: BlockId(0),
@@ -525,6 +529,9 @@ impl<'a, 'b> FnBuilder<'a, 'b> {
         match op {
             Operand::Copy(p) | Operand::Move(p) => self.place_source_name(p),
             Operand::ConstInt(v, _) => Some(v.to_string()),
+            Operand::ConstIntLimit { is_max, .. } => {
+                Some(if *is_max { "int.MAX" } else { "int.MIN" }.to_string())
+            }
             Operand::ConstBool(b) => Some(b.to_string()),
             Operand::ConstString(s) => Some(format!("{s:?}")),
             Operand::ConstRef(_) | Operand::AddrOf(_) | Operand::FnRef(_) => None,

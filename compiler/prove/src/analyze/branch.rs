@@ -303,7 +303,13 @@ fn refine_le(
             && let Some(yh) = core.interval_of(&y, env).hi
             && let Some(bound) = yh.checked_add(offset)
         {
-            ok &= core.add_diff(x, sb.clone(), bound, env);
+            ok &= core.add_diff(x.clone(), sb.clone(), bound, env);
+        }
+        if ok && let Some(sb) = &b.sym {
+            let cx = resolve_non_temp_alias(core, &x, env);
+            let cy = resolve_non_temp_alias(core, &y, env);
+            let csb = resolve_non_temp_alias(core, sb, env);
+            core.add_lin_bound(vec![(cx, 1), (cy, -1), (csb, -1)], offset);
         }
     }
     if ok
@@ -335,6 +341,22 @@ fn refine_le(
         && let Some(ExprDef::Add(x, y)) = core.expr_defs.get(sa).cloned()
     {
         refine_add_le(core, &x, &y, sb, offset, env);
+    }
+    if ok
+        && let Some(sa) = &a.sym
+        && let Some(sb) = &b.sym
+        && let Some(ExprDef::Add(x, y)) = core.expr_defs.get(sb).cloned()
+    {
+        let csa = resolve_non_temp_alias(core, sa, env);
+        let cx = resolve_non_temp_alias(core, &x, env);
+        let cy = resolve_non_temp_alias(core, &y, env);
+        core.add_lin_bound(vec![(csa, 1), (cx, -1), (cy, -1)], offset);
+    }
+    if ok
+        && offset <= 0
+        && let (Some(sa), Some(sb)) = (&a.sym, &b.sym)
+    {
+        refine_prod_le(core, sa, sb, env);
     }
     if ok
         && let Some(sa) = &a.sym
@@ -381,6 +403,32 @@ fn refine_scaled_le(core: &mut CoreState, sa: &Sym, sb: &Sym, offset: i128, env:
         {
             core.add_lin_bound(vec![(w.clone(), k), (csb.clone(), -1)], bound);
         }
+        // `sb + w <= d` and `csa - sb <= offset` => `csa + w <= offset + d`.
+        let sum_b = if s1 == sb && *c1 == 1 && *c2 == 1 {
+            Some(s2)
+        } else if s2 == sb && *c2 == 1 && *c1 == 1 {
+            Some(s1)
+        } else {
+            None
+        };
+        if let Some(w) = sum_b
+            && let Some(bound) = offset.checked_add(*d)
+        {
+            core.add_lin_bound(vec![(csa.clone(), 1), (w.clone(), 1)], bound);
+        }
+        // `-sa - w <= d` and `sa - csb <= offset` => `-csb - w <= offset + d`.
+        let neg_sum_a = if s1 == sa && *c1 == -1 && *c2 == -1 {
+            Some(s2)
+        } else if s2 == sa && *c2 == -1 && *c1 == -1 {
+            Some(s1)
+        } else {
+            None
+        };
+        if let Some(w) = neg_sum_a
+            && let Some(bound) = offset.checked_add(*d)
+        {
+            core.add_lin_bound(vec![(csb.clone(), -1), (w.clone(), -1)], bound);
+        }
         // `sb - k*w <= d` and `csa - sb <= offset` => `csa - k*w <= offset + d`.
         let upper_b = if s1 == sb && *c1 == 1 && *c2 < -1 {
             Some((s2, -*c2))
@@ -394,6 +442,36 @@ fn refine_scaled_le(core: &mut CoreState, sa: &Sym, sb: &Sym, offset: i128, env:
             && let Some(bound) = offset.checked_add(*d)
         {
             core.add_lin_bound(vec![(csa.clone(), 1), (w.clone(), -k)], bound);
+        }
+    }
+}
+
+fn refine_prod_le(core: &mut CoreState, sa: &Sym, sb: &Sym, env: &FnEnv<'_>) {
+    if core.prod_bounds.is_empty() {
+        return;
+    }
+    let csa = resolve_non_temp_alias(core, sa, env);
+    let csb = resolve_non_temp_alias(core, sb, env);
+    let snapshot: Vec<_> = core
+        .prod_bounds
+        .iter()
+        .map(|(k, &v)| (k.clone(), v))
+        .collect();
+    for ((pa, pb, c_opt, is_lower), d) in snapshot {
+        for (factor, shared) in [(&pa, &pb), (&pb, &pa)] {
+            let s_iv = core.interval_of(shared, env);
+            let cshared = resolve_non_temp_alias(core, shared, env);
+            if !is_lower {
+                if factor == sb && s_iv.lo.is_some_and(|l| l >= 0) {
+                    core.add_prod_limit_bound(csa.clone(), cshared, c_opt.clone(), false, d);
+                } else if factor == sa && s_iv.hi.is_some_and(|h| h <= 0) {
+                    core.add_prod_limit_bound(csb.clone(), cshared, c_opt.clone(), false, d);
+                }
+            } else if factor == sa && s_iv.lo.is_some_and(|l| l >= 0) {
+                core.add_prod_limit_bound(csb.clone(), cshared, c_opt.clone(), true, d);
+            } else if factor == sb && s_iv.hi.is_some_and(|h| h <= 0) {
+                core.add_prod_limit_bound(csa.clone(), cshared, c_opt.clone(), true, d);
+            }
         }
     }
 }

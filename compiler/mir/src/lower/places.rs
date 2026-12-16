@@ -1,7 +1,7 @@
 //! Place lowering, view-borrow extraction, operand snapshots, and mutation analysis.
 
 use denim_sema::hir::{HirExpr, HirExprKind, HirField, HirFn, HirMethod, HirStringPart};
-use denim_sema::{AssignOp, BinaryOp, ParamMode, StructId, Type};
+use denim_sema::{AssignOp, BinaryOp, LocalId, ParamMode, StructId, Type};
 
 use crate::ir::{
     CheckFact, CheckKind, IndexContainer, MirType, Operand, Place, PlaceBase, Projection, Rvalue,
@@ -10,17 +10,37 @@ use crate::ir::{
 use super::FnBuilder;
 
 impl FnBuilder<'_, '_> {
+    pub(super) fn resolve_hir_local_place(&self, lid: LocalId, ty: MirType) -> Option<Place> {
+        if let Some(place) = self.contract_place_map.get(&lid) {
+            return Some(place.clone());
+        }
+        let &(mir_id, is_deref) = self.hir_local_map.get(&lid)?;
+        Some(if is_deref {
+            Place::deref(mir_id, ty)
+        } else {
+            Place::local(mir_id, ty)
+        })
+    }
+
+    pub(super) fn resolve_self_place(&self) -> Option<Place> {
+        if let Some(place) = &self.self_place_override {
+            return Some(place.clone());
+        }
+        let (mir_id, is_mut, ty) = self.self_local.as_ref()?;
+        Some(if *is_mut {
+            Place::deref(*mir_id, ty.clone())
+        } else {
+            Place::local(*mir_id, ty.clone())
+        })
+    }
+
     pub(super) fn lower_place(&mut self, expr: &HirExpr, hir_fn: &HirFn) -> Place {
         match &expr.kind {
             HirExprKind::Own(inner) => self.lower_place(inner, hir_fn),
             HirExprKind::Local(lid) => {
-                let (mir_id, is_deref) = self.hir_local_map[lid];
                 let ty = self.lower_ty(&expr.ty);
-                if is_deref {
-                    Place::deref(mir_id, ty)
-                } else {
-                    Place::local(mir_id, ty)
-                }
+                self.resolve_hir_local_place(*lid, ty)
+                    .expect("local must be bound")
             }
             HirExprKind::Global(gid) => Place {
                 base: PlaceBase::Global(*gid),
@@ -45,17 +65,9 @@ impl FnBuilder<'_, '_> {
                 base.ty = inner_ty;
                 base
             }
-            HirExprKind::SelfRef => {
-                let (mir_id, is_mut, ty) = self
-                    .self_local
-                    .clone()
-                    .expect("SelfRef only valid in method with receiver");
-                if is_mut {
-                    Place::deref(mir_id, ty)
-                } else {
-                    Place::local(mir_id, ty)
-                }
-            }
+            HirExprKind::SelfRef => self
+                .resolve_self_place()
+                .expect("SelfRef only valid in method with receiver"),
             HirExprKind::Field {
                 object,
                 field: HirField::StructField(idx),
@@ -172,28 +184,18 @@ impl FnBuilder<'_, '_> {
                 self.collect_view_borrow_places(inner, hir_fn, out);
             }
             HirExprKind::Local(lid) => {
-                if let Some(&(mir_id, is_deref)) = self.hir_local_map.get(lid) {
-                    let base_ty = self.lower_ty(&hir_fn.locals[lid.0].ty);
-                    let p = if is_deref {
-                        Place::deref(mir_id, base_ty)
-                    } else {
-                        Place::local(mir_id, base_ty)
-                    };
-                    if !out.contains(&p) {
-                        out.push(p);
-                    }
+                let base_ty = self.lower_ty(&hir_fn.locals[lid.0].ty);
+                if let Some(p) = self.resolve_hir_local_place(*lid, base_ty)
+                    && !out.contains(&p)
+                {
+                    out.push(p);
                 }
             }
             HirExprKind::SelfRef => {
-                if let Some((sid, is_mut, ref owner_ty)) = self.self_local {
-                    let p = if is_mut {
-                        Place::deref(sid, owner_ty.clone())
-                    } else {
-                        Place::local(sid, owner_ty.clone())
-                    };
-                    if !out.contains(&p) {
-                        out.push(p);
-                    }
+                if let Some(p) = self.resolve_self_place()
+                    && !out.contains(&p)
+                {
+                    out.push(p);
                 }
             }
             HirExprKind::Field {
@@ -267,22 +269,10 @@ impl FnBuilder<'_, '_> {
         match &expr.kind {
             HirExprKind::Own(inner) => self.try_field_chain_place(inner, hir_fn),
             HirExprKind::Local(lid) => {
-                let &(mir_id, is_deref) = self.hir_local_map.get(lid)?;
                 let base_ty = self.lower_ty(&hir_fn.locals[lid.0].ty);
-                Some(if is_deref {
-                    Place::deref(mir_id, base_ty)
-                } else {
-                    Place::local(mir_id, base_ty)
-                })
+                self.resolve_hir_local_place(*lid, base_ty)
             }
-            HirExprKind::SelfRef => {
-                let (sid, is_mut, owner_ty) = self.self_local.as_ref()?;
-                Some(if *is_mut {
-                    Place::deref(*sid, owner_ty.clone())
-                } else {
-                    Place::local(*sid, owner_ty.clone())
-                })
-            }
+            HirExprKind::SelfRef => self.resolve_self_place(),
             HirExprKind::Field {
                 object,
                 field: HirField::StructField(idx),
@@ -371,9 +361,6 @@ pub(super) fn expr_may_mutate(expr: &HirExpr) -> bool {
         | HirExprKind::BindElse { .. }
         | HirExprKind::Try { .. }
         | HirExprKind::Print { .. }
-        | HirExprKind::StreamWriteFmt { .. }
-        | HirExprKind::BuilderWriteFmt { .. }
-        | HirExprKind::FmtWriterWriteFmt { .. }
         | HirExprKind::StdIntrinsic { .. }
         | HirExprKind::Panic { .. } => true,
         HirExprKind::If(ie) => {

@@ -4,7 +4,7 @@ use denim_syntax::Span;
 use denim_syntax::ast::{Expr, ExprKind, Ident, TypeExpr, TypeKind};
 
 use crate::diagnostic::SemaError;
-use crate::hir::{HirExpr, HirExprKind, HirField};
+use crate::hir::{HirExpr, HirExprKind, HirField, HirIntLit};
 use crate::std_lib::StdPkg;
 use crate::types::{EnumId, FloatKind, IntKind, StructId, Type, TypeOwner};
 
@@ -28,6 +28,9 @@ impl<'a> Checker<'a> {
         }
         if let Some(flt_const) = self.try_check_float_const(object, field, span, ctx) {
             return flt_const;
+        }
+        if let Some(int_const) = self.try_check_int_const(object, field, span, ctx) {
+            return int_const;
         }
         if let Some(target_expr) = self.try_check_target_field(object, field, span, ctx) {
             return target_expr;
@@ -173,6 +176,77 @@ impl<'a> Checker<'a> {
         Some(HirExpr {
             kind: HirExprKind::FloatLit { bits, kind },
             ty: Type::Float(kind),
+            span,
+        })
+    }
+
+    /// Resolves built-in integer limit constants (`i8.MIN`, `int.MAX`, `T.MIN`/`T.MAX` for `T: Int`).
+    fn try_check_int_const(
+        &mut self,
+        object: &Expr,
+        field: &Ident,
+        span: Span,
+        ctx: &FnContext,
+    ) -> Option<HirExpr> {
+        let ExprKind::Ident(ty_ident) = &object.kind else {
+            return None;
+        };
+        if ctx.lookup(&ty_ident.name).is_some()
+            || ctx.outer_locals.contains_key(&ty_ident.name)
+            || self.const_map.contains_key(&ty_ident.name)
+            || self.global_map.contains_key(&ty_ident.name)
+        {
+            return None;
+        }
+        let (target_ty, type_label, concrete_kind) =
+            if let Some(k) = IntKind::from_name(&ty_ident.name) {
+                (Type::Int(k), k.name().to_string(), Some(k))
+            } else if let Some(tp_ty @ Type::TypeParam { id, .. }) =
+                self.lookup_type_param(&ty_ident.name)
+                && self.type_param_bound(id) == Some(crate::types::ConceptBound::Int)
+            {
+                (tp_ty, ty_ident.name.clone(), None)
+            } else {
+                return None;
+            };
+        let is_max = match field.name.as_str() {
+            "MIN" => false,
+            "MAX" => true,
+            _ => {
+                self.errors.push(
+                    SemaError::new(
+                        format!("`{type_label}` has no constant `{}`", field.name),
+                        field.span,
+                    )
+                    .with_fix(format!(
+                        "available constants on `{type_label}` are `MIN` and `MAX`"
+                    )),
+                );
+                return Some(hir_error(span));
+            }
+        };
+        let lit = match concrete_kind {
+            Some(k)
+                if k != IntKind::Int || self.active_int_width == crate::types::IntWidth::Pin64 =>
+            {
+                let v = if is_max {
+                    k.max_value_for(self.active_int_width)
+                } else {
+                    k.min_value_for(self.active_int_width)
+                };
+                HirIntLit::Val(v)
+            }
+            _ => {
+                if is_max {
+                    HirIntLit::Max
+                } else {
+                    HirIntLit::Min
+                }
+            }
+        };
+        Some(HirExpr {
+            kind: HirExprKind::IntLit(lit),
+            ty: target_ty,
             span,
         })
     }

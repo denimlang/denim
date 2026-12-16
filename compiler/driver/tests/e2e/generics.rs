@@ -2737,7 +2737,7 @@ fn main() {
             live_sum += node.nums[0]
         }
     }
-    // Exercise `mem.Limit` OOM rollback with owning `Node` payload.
+    // Exercise `mem.Limit` OOM rollback with owning `Node` payload on both `AddPool` and `Pool`.
     lim := mem.Limit.new(512)
     mut oom_seen := false
     mut first_tag := ""
@@ -2755,11 +2755,55 @@ fn main() {
         first_tag = ap.at(first_id).tag.clone_in(mem.heap)
     }
     assert(oom_seen)
-    print("{live_sum}:{first_tag}")
+    lim_p := mem.Limit.new(512)
+    mut p_oom_seen := false
+    with Alloc = lim_p {
+        mut lp := Pool[Node].new()
+        lh0 := lp.try_add(Node{tag: "pseed-{1}", nums: list(1, 2)}) or _ {
+            panic("unexpected initial pool oom")
+        }
+        for k in 0..100 {
+            switch lp.try_add(Node{tag: "pgrow-{k}", nums: list(k, k + 1)}) {
+                case Ok(_):
+                case Err(_):
+                    p_oom_seen = true
+                    break
+            }
+        }
+        assert(lp.contains(lh0))
+        assert(lp.at(lh0).tag == "pseed-1")
+    }
+    assert(p_oom_seen)
+
+    // Direct owning `Pool[string]` and `AddPool[[..]int]` leak checks on remove and drop,
+    // plus `Handle[f64]`/`Id[f64]` meeting `Key` and bare closure `v => ...` updates.
+    mut ps := Pool[string].new()
+    hs0 := ps.add(own "heap-{0}")
+    hs1 := ps.add(own "heap-{1}")
+    _ := ps.update(hs1, v => {
+        v = "{v}!"
+    })
+    rem_s := ps.remove(hs0)
+    assert(rem_s == "heap-0")
+    mut al := AddPool[[..]int].new()
+    al0 := al.add(list(10, 20))
+    _ := al.update(al0, xs => {
+        xs.push(30)
+    })
+    assert(al.at(al0).len == 3)
+    mut pf := Pool[f64].new()
+    hf1 := pf.add(1.5)
+    hf2 := pf.add(2.5)
+    mut af := AddPool[f64].new()
+    af1 := af.add(3.5)
+    af2 := af.add(4.5)
+    key_ok := hf1 != hf2 && hf1 == hf1 && af1 != af2 && af1 == af1
+
+    print("{live_sum}:{first_tag}:{ps.at(hs1)}:{al.at(al0)[2]}:{key_ok}")
 }
 "#,
     );
-    assert_eq!(san_stdout.trim(), "100:seed-1");
+    assert_eq!(san_stdout.trim(), "100:seed-1:heap-1!:30:true");
 
     // 4. Stale handle trap via `denim run`: exits 70 and reports `stale pool handle`.
     let trap_file = dir.join("stale_trap.den");
@@ -2789,4 +2833,507 @@ fn main() {
         trap_err.contains("stale pool handle"),
         "expected `stale pool handle` in trap stderr, got:\n{trap_err}"
     );
+}
+
+#[test]
+#[allow(clippy::too_many_lines)]
+fn add_pool_strict_unproved_error() {
+    let dir = temp_dir("add_pool_strict");
+
+    // 1. Strict `[checks] unproved = "error"`: `g.at(a)` proves both right after `g.add(...)`
+    //    and across recursive `parse(mut g, depth)` that only grows `g`, plus inside a struct field.
+    let ok_pkg = dir.join("add_pool_strict_ok");
+    fs::create_dir_all(ok_pkg.join("src")).expect("mkdir add_pool_strict_ok");
+    fs::write(
+        ok_pkg.join("package.toml"),
+        "[package]\nname = \"add_pool_strict_ok\"\nversion = \"0.1.0\"\n\n[checks]\nunproved = \"error\"\n",
+    )
+    .expect("write ok package.toml");
+    fs::write(
+        ok_pkg.join("src/main.den"),
+        r#"struct Node {
+    val: int in 0..=1000
+}
+
+fn parse(mut g: AddPool[Node], depth: int in 0..=10) -> Id[Node] {
+    a := g.add(Node{val: depth})
+    if depth == 0 {
+        return a
+    }
+    b := parse(mut g, depth - 1)
+    va := g.at(a).val
+    vb := g.at(b).val
+    if va < 0 || vb < 0 || va > 500 || vb > 500 {
+        return a
+    }
+    return g.add(Node{val: va + vb})
+}
+
+struct PositiveTag {
+    v: int
+    assert(v > 0)
+}
+
+struct Graph {
+    pool: AddPool[Node]
+}
+
+impl Graph {
+    fn add_and_read(mut self, x: int in 0..=100) -> int {
+        id := self.pool.add(Node{val: x})
+        _ := self.pool.add(Node{val: x})
+        return self.pool.at(id).val
+    }
+}
+
+struct BoxedCounter {
+    n: int in 0..=100
+}
+
+impl BoxedCounter {
+    fn check_positive(self, k: int in 1..=10) -> int {
+        assert(self.n >= PositiveTag{v: k}.v)
+        return self.n
+    }
+}
+
+struct OuterCounter {
+    inner: BoxedCounter
+}
+
+impl OuterCounter {
+    fn read(self, k: int in 1..=10) -> int {
+        if self.inner.n >= k {
+            return self.inner.check_positive(k)
+        }
+        return 0
+    }
+}
+
+fn main() {
+    mut g := AddPool[Node].new()
+    root := g.add(Node{val: 10})
+    first := g.at(root).val
+    res := parse(mut g, 4)
+    mut gr := Graph{pool: AddPool[Node].new()}
+    gv := gr.add_and_read(7)
+    oc := OuterCounter{inner: BoxedCounter{n: 5}}
+    ov := oc.read(3)
+    print("{first}:{g.at(root).val}:{g.at(res).val}:{g.len()}:{gv}:{ov}")
+}
+"#,
+    )
+    .expect("write ok main.den");
+
+    let check_out = denim_cmd()
+        .args(["check", ok_pkg.to_str().unwrap()])
+        .output()
+        .expect("denim check add_pool_strict_ok");
+    assert!(
+        check_out.status.success(),
+        "expected AddPool.at across recursion to pass unproved = \"error\", stderr:\n{}",
+        String::from_utf8_lossy(&check_out.stderr)
+    );
+    let check_stdout = String::from_utf8_lossy(&check_out.stdout);
+    assert!(
+        check_stdout.contains("0 run at runtime"),
+        "expected 0 runtime checks in strict AddPool package, got:\n{check_stdout}"
+    );
+    let run_out = denim_cmd()
+        .args(["run", ok_pkg.to_str().unwrap()])
+        .output()
+        .expect("denim run add_pool_strict_ok");
+    assert!(
+        run_out.status.success(),
+        "add_pool_strict_ok run failed:\n{}",
+        String::from_utf8_lossy(&run_out.stderr)
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&run_out.stdout).trim(),
+        "10:10:10:10:7:5"
+    );
+
+    // 2. Negative strict test: an unproved foreign `Id` fails `unproved = "error"`,
+    //    and in normal mode the same out-of-bounds `AddPool.at` traps cleanly with exit code 70.
+    let bad_src = r#"use std.os
+
+fn main() {
+    mut g1 := AddPool[int].new()
+    _ := g1.add(1)
+    mut g2 := AddPool[int].new()
+    mut id := g2.add(10)
+    if os.args().len > 0 {
+        id = g2.add(99)
+    }
+    print("{g1.at(id)}")
+}
+"#;
+    let bad_pkg = dir.join("add_pool_strict_bad");
+    fs::create_dir_all(bad_pkg.join("src")).expect("mkdir add_pool_strict_bad");
+    fs::write(
+        bad_pkg.join("package.toml"),
+        "[package]\nname = \"add_pool_strict_bad\"\nversion = \"0.1.0\"\n\n[checks]\nunproved = \"error\"\n",
+    )
+    .expect("write bad package.toml");
+    fs::write(bad_pkg.join("src/main.den"), bad_src).expect("write bad main.den");
+    let bad_check = denim_cmd()
+        .args(["check", bad_pkg.to_str().unwrap()])
+        .output()
+        .expect("denim check add_pool_strict_bad");
+    assert!(
+        !bad_check.status.success(),
+        "expected foreign Id on g1.at(id) to fail under unproved = \"error\""
+    );
+    let bad_err = String::from_utf8_lossy(&bad_check.stderr);
+    assert!(
+        bad_err.contains("unproved = \"error\""),
+        "expected unproved error for foreign Id, got:\n{bad_err}"
+    );
+
+    // 3. Out-of-bounds `AddPool.at` traps cleanly with exit code 70 in normal mode.
+    let oob_file = dir.join("add_pool_oob_trap.den");
+    fs::write(&oob_file, bad_src).expect("write add_pool_oob_trap.den");
+    let oob_out = denim_cmd()
+        .args(["run", oob_file.to_str().unwrap()])
+        .output()
+        .expect("denim run add_pool_oob_trap.den");
+    assert_eq!(
+        oob_out.status.code(),
+        Some(70),
+        "expected exit code 70 on out-of-bounds AddPool.at, stderr:\n{}",
+        String::from_utf8_lossy(&oob_out.stderr)
+    );
+}
+
+#[test]
+#[allow(clippy::too_many_lines)]
+fn pool_generation_retirement_and_option_ptr_layout() {
+    use crate::common::{CLANG_SAN_FLAGS, clang_available};
+    use std::process::Command;
+
+    let dir = temp_dir("pool_retire_and_ptr_layout");
+    let src_path = dir.join("pool_probe.den");
+    let c_path = dir.join("pool_probe.c");
+    let bin_path = dir.join("pool_probe");
+    fs::write(
+        &src_path,
+        r#"fn main() {
+    mut p := Pool[int].new()
+    h := p.add(10)
+    _ := p.try_add(20)
+    if ptr := p.get(h) {
+        print("{ptr}")
+    }
+    _ := p.contains(h)
+    _ := p.at(h)
+    _ := p.len()
+    _ := p.remove(h)
+    mut ap := AddPool[int].new()
+    id := ap.add(30)
+    _ := ap.try_add(40)
+    if ptr2 := ap.get(id) {
+        print("{ptr2}")
+    }
+    _ := ap.len()
+}
+"#,
+    )
+    .expect("write pool_probe.den");
+
+    let build = denim_cmd()
+        .args([
+            "build",
+            src_path.to_str().unwrap(),
+            "--emit-c",
+            c_path.to_str().unwrap(),
+            "-o",
+            bin_path.to_str().unwrap(),
+        ])
+        .output()
+        .expect("denim build pool_probe");
+    assert!(
+        build.status.success(),
+        "denim build failed:\n{}",
+        String::from_utf8_lossy(&build.stderr)
+    );
+    let c_src = fs::read_to_string(&c_path).expect("read pool_probe.c");
+
+    // 1. Verify Option[Ptr[T]] from Pool.get and AddPool.get uses bare pointer niche (no wrapper struct).
+    assert!(
+        !c_src.contains("denim_rt_opt_ptr_"),
+        "Option[Ptr[T]] must not emit a tagged wrapper typedef:\n{c_src}"
+    );
+    assert!(
+        c_src.contains("static intptr_t *denim_fn_std_core_8Pool_int_3get("),
+        "Pool[int].get must return bare `intptr_t *` in C"
+    );
+    assert!(
+        c_src.contains("static intptr_t *denim_fn_std_core_11AddPool_int_3get("),
+        "AddPool[int].get must return bare `intptr_t *` in C"
+    );
+
+    if !clang_available() {
+        return;
+    }
+
+    // 2. Drive the emitted std/core Pool[int] and AddPool[int] C functions under ASan/UBSan to verify:
+    //    - sizeof(Pool.get(...)) == sizeof(void *) and sizeof(AddPool.get(...)) == sizeof(void *)
+    //    - generation increment at u32.MAX - 1 reuses slot 0 with gen = u32.MAX
+    //    - generation retirement at u32.MAX retires slot 0 forever (no wrap, not pushed to free list,
+    //      next add allocates slot 1, old handle and wrapped handle {0, 0} both stay stale)
+    //    - capacity cap at 2^31 - 1 returns Err(.OutOfMemory) from try_add on both Pool and AddPool.
+    let find_drop_fn = |suffix: &str| -> String {
+        c_src
+            .lines()
+            .find_map(|line| {
+                let rest = line.strip_prefix("static void ")?;
+                let name = rest.split('(').next()?;
+                (name.starts_with("denim_rt_drop_") && name.ends_with(suffix))
+                    .then(|| name.to_string())
+            })
+            .unwrap_or_else(|| panic!("missing drop helper ending in `{suffix}` in emitted C"))
+    };
+    let drop_pool = find_drop_fn("_Pool_int");
+    let drop_add_pool = find_drop_fn("_AddPool_int");
+    let main_marker = "\nint main(void) {";
+    let cut = c_src
+        .find(main_marker)
+        .expect("emitted C must contain `int main(void) {`");
+    let mut harness_c = c_src[..cut].to_string();
+    harness_c.push_str(&format!(
+        r#"
+#include <assert.h>
+
+int main(void) {{
+    denim_rt_ignore_sigpipe();
+    denim_fn_main();
+    denim_ty_std_core_Pool_int p = denim_fn_std_core_8Pool_int_3new();
+    denim_ty_std_core_Handle_int h0 = denim_fn_std_core_8Pool_int_3add(&p, 100);
+    _Static_assert(
+        sizeof(denim_fn_std_core_8Pool_int_3get(p, h0)) == sizeof(void *),
+        "Option[Ptr[T]] from Pool.get must be a single pointer"
+    );
+    assert(h0.f_idx == 0U && h0.f_gen == 1U);
+
+    // Move slot 0 to u32.MAX - 1: removal increments gen to u32.MAX and reuses slot 0.
+    p.f_slots.data[0].f_gen = 0xFFFFFFFEU;
+    h0.f_gen = 0xFFFFFFFEU;
+    assert(denim_fn_std_core_8Pool_int_6remove(&p, h0).tag == 1U);
+    assert(p.f_slots.data[0].f_gen == 0xFFFFFFFFU);
+    assert(p.f_free_head == 1U);
+
+    denim_ty_std_core_Handle_int h_max = denim_fn_std_core_8Pool_int_3add(&p, 200);
+    assert(h_max.f_idx == 0U && h_max.f_gen == 0xFFFFFFFFU);
+    assert(p.f_slots.len == 1);
+    assert(!denim_fn_std_core_8Pool_int_8contains(p, h0));
+    assert(denim_fn_std_core_8Pool_int_3get(p, h0) == NULL);
+    assert(denim_fn_std_core_8Pool_int_8contains(p, h_max));
+    assert(*denim_fn_std_core_8Pool_int_3get(p, h_max) == 200);
+
+    // Removing at u32.MAX must retire slot 0 (never wrap gen, never push onto free_head).
+    assert(denim_fn_std_core_8Pool_int_6remove(&p, h_max).tag == 1U);
+    assert(!p.f_slots.data[0].f_live);
+    assert(p.f_slots.data[0].f_gen == 0xFFFFFFFFU);
+    assert(p.f_free_head == 0U);
+
+    // Next add must allocate fresh slot 1 rather than reusing retired slot 0.
+    denim_ty_std_core_Handle_int h_new = denim_fn_std_core_8Pool_int_3add(&p, 300);
+    assert(h_new.f_idx == 1U && h_new.f_gen == 1U);
+    assert(p.f_slots.len == 2);
+    assert(denim_fn_std_core_8Pool_int_3len(p) == 1);
+
+    // Neither the retired handle nor a wrapped gen=0 handle may alias anything.
+    denim_ty_std_core_Handle_int h_zero = {{ .f_idx = 0U, .f_gen = 0U }};
+    assert(!denim_fn_std_core_8Pool_int_8contains(p, h_max));
+    assert(denim_fn_std_core_8Pool_int_3get(p, h_max) == NULL);
+    assert(!denim_fn_std_core_8Pool_int_8contains(p, h_zero));
+    assert(denim_fn_std_core_8Pool_int_3get(p, h_zero) == NULL);
+    assert(denim_fn_std_core_8Pool_int_8contains(p, h_new));
+    assert(*denim_fn_std_core_8Pool_int_2at(p, h_new) == 300);
+    {drop_pool}(&p);
+
+    // Verify 2^31 - 1 capacity cap returns Err(.OutOfMemory) on try_add for Pool and AddPool.
+    denim_ty_std_core_Pool_int p_cap = denim_fn_std_core_8Pool_int_3new();
+    p_cap.f_items.len = 2147483647;
+    assert(denim_fn_std_core_8Pool_int_7try_add(&p_cap, 1).tag != 0U);
+    p_cap.f_items.len = 0;
+    {drop_pool}(&p_cap);
+
+    denim_ty_std_core_AddPool_int ap = denim_fn_std_core_11AddPool_int_3new();
+    denim_ty_std_core_Id_int id0 = denim_fn_std_core_11AddPool_int_3add(&ap, 400);
+    _Static_assert(
+        sizeof(denim_fn_std_core_11AddPool_int_3get(ap, id0)) == sizeof(void *),
+        "Option[Ptr[T]] from AddPool.get must be a single pointer"
+    );
+    assert(*denim_fn_std_core_11AddPool_int_3get(ap, id0) == 400);
+    {drop_add_pool}(&ap);
+
+    denim_ty_std_core_AddPool_int ap_cap = denim_fn_std_core_11AddPool_int_3new();
+    ap_cap.f_items.len = 2147483647;
+    assert(denim_fn_std_core_11AddPool_int_7try_add(&ap_cap, 1).tag != 0U);
+    ap_cap.f_items.len = 0;
+    {drop_add_pool}(&ap_cap);
+
+    puts("retired_ok");
+    return 0;
+}}
+"#
+    ));
+
+    let harness_path = dir.join("pool_retire_harness.c");
+    let harness_bin = dir.join("pool_retire_harness");
+    fs::write(&harness_path, &harness_c).expect("write pool_retire_harness.c");
+    let cc = Command::new("clang")
+        .args(CLANG_SAN_FLAGS)
+        .arg(&harness_path)
+        .arg("-o")
+        .arg(&harness_bin)
+        .output()
+        .expect("clang compile pool_retire_harness");
+    assert!(
+        cc.status.success(),
+        "clang failed on retirement harness:\n{}\nC:\n{harness_c}",
+        String::from_utf8_lossy(&cc.stderr)
+    );
+    let run = Command::new(&harness_bin)
+        .output()
+        .expect("run pool_retire_harness");
+    assert!(
+        run.status.success(),
+        "retirement harness failed:\nstdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&run.stdout),
+        String::from_utf8_lossy(&run.stderr)
+    );
+    assert!(
+        String::from_utf8_lossy(&run.stdout).lines().last() == Some("retired_ok"),
+        "expected retired_ok, got:\n{}",
+        String::from_utf8_lossy(&run.stdout)
+    );
+}
+
+#[test]
+fn writer_concept_fmt_e2e() {
+    let dir = temp_dir("writer_concept_fmt_e2e");
+    let src = r#"use std.fmt
+use std.io
+use std.mem
+use std.strings
+
+enum SinkErr {
+    Full
+}
+
+struct Counter {
+    bytes: int
+    calls: int
+}
+
+impl Counter {
+    fn write(mut self, s: []u8) {
+        self.bytes += s.len
+        self.calls += 1
+    }
+}
+
+struct ByteSink {
+    cap: int
+    count: int
+    checksum: int
+}
+
+impl ByteSink {
+    fn write(mut self, bytes: []u8) -> Result[int, SinkErr] {
+        if self.count >= self.cap {
+            return Err(.Full)
+        }
+        room := self.cap - self.count
+        mut take := bytes.len
+        if take > room {
+            take = room
+        }
+        if take > 3 {
+            take = 3
+        }
+        mut i := 0
+        for i < take {
+            self.checksum += int(bytes[i])
+            i += 1
+        }
+        self.count += take
+        return take
+    }
+}
+
+struct FallibleStr {
+    limit: int
+    seen: int
+}
+
+impl FallibleStr {
+    fn try_write(mut self, s: string) -> Result[void, SinkErr] {
+        if self.seen + s.len > self.limit {
+            return Err(.Full)
+        }
+        self.seen += s.len
+        return
+    }
+}
+
+concept BytesWriter {
+    fn write(mut self, s: []u8)
+}
+
+fn write_pair[W: BytesWriter](mut w: W, k: string, v: int) {
+    w.write("{k}={v};")
+}
+
+struct Tagged {
+    id: int
+}
+
+impl Tagged {
+    fn format(self, mut w: fmt.Writer) {
+        w.write("T#{self.id}")
+    }
+}
+
+fn main() -> Result[void, io.Error] {
+    mut c := Counter{}
+    with Alloc = mem.none {
+        c.write("a={1 + 2}, b={Tagged{ id: 9 }}")
+        write_pair(mut c, "k", 42)
+    }
+
+    mut bs := ByteSink{ cap: 100 }
+    n1 := switch bs.write("hi={7}") {
+        case Ok(n): n
+        case Err(_): -1
+    }
+    mut small := ByteSink{ cap: 2 }
+    err_hit := switch small.write("abcd={1}") {
+        case Ok(_): false
+        case Err(_): true
+    }
+
+    mut fs := FallibleStr{ limit: 5 }
+    ok_fs := switch fs.try_write("x={10}") {
+        case Ok: true
+        case Err(_): false
+    }
+    err_fs := switch fs.try_write("y={999}") {
+        case Ok: false
+        case Err(_): true
+    }
+
+    mut b := strings.Builder{}
+    write_pair(mut b, "m", 7)
+    b.write("+{Tagged{ id: 3 }}")
+
+    n_stream := io.stdout().write("stream={n1}\n")?
+    print("{c.bytes}:{c.calls}:{bs.count}:{err_hit}:{ok_fs}:{err_fs}:{b.str()}:{n_stream}")
+    return
+}
+"#;
+    let (_, out) = run_san(&dir, "writer_concept_fmt", src);
+    assert_eq!(out, "stream=4\n15:2:4:true:true:true:m=7;+T#3:9\n");
 }

@@ -296,6 +296,15 @@ fn check_assign_escapes(
     }
 
     match rvalue {
+        Rvalue::Format {
+            kind:
+                denim_mir::FormatKind::Writer {
+                    receiver, write_fn, ..
+                },
+            ..
+        } => {
+            calls::check_writer_fmt_summary(ctx, receiver, *write_fn, cur_arena, span, line);
+        }
         Rvalue::CloneIn { place: src, ty } | Rvalue::TryCloneIn { place: src, ty, .. } => {
             check_clone_in_no_weak(ctx, src, ty, span, line);
         }
@@ -1015,6 +1024,7 @@ fn value_ty(op: &Operand) -> MirType {
             ret: Box::new(MirType::Void),
         },
         Operand::ConstInt(_, k) => MirType::Int(*k),
+        Operand::ConstIntLimit { .. } => MirType::Int(denim_mir::IntKind::Int),
         Operand::ConstBool(_) => MirType::Bool,
         Operand::ConstString(_) | Operand::ConstRef(_) => MirType::String,
     }

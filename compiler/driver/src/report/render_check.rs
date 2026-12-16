@@ -943,6 +943,7 @@ fn is_temp_place_sym(sym: &Sym, ctx: &ReportCtx<'_>) -> bool {
             loc.is_temp && loc.source_expr.is_none() && !ctx.temp_len_names.contains_key(&loc.id)
         }
         Sym::Tag(_) | Sym::Payload { .. } | Sym::EntryParam { .. } | Sym::CallPre { .. } => true,
+        Sym::MaxInt | Sym::MinInt => false,
     }
 }
 
@@ -1038,6 +1039,8 @@ fn fmt_sym_name(sym: &Sym, ctx: &ReportCtx<'_>) -> String {
         Sym::Len(pk) => format!("{}.len", format_place_key(pk, ctx)),
         Sym::Tag(pk) => format!("{}.tag", format_place_key(pk, ctx)),
         Sym::Payload { .. } | Sym::EntryParam { .. } | Sym::CallPre { .. } => "_t0".to_string(),
+        Sym::MaxInt => "int.MAX".to_string(),
+        Sym::MinInt => "int.MIN".to_string(),
     }
 }
 
@@ -1731,6 +1734,8 @@ fn sym_known_lo(core: &CoreState, sym: &Sym, ctx: &ReportCtx<'_>) -> Option<i128
         Sym::Tag(_) => Some(0),
         Sym::Place(pk) => place_key_ty(pk, ctx).and_then(|ty| static_type_bounds(ty).lo),
         Sym::Payload { .. } | Sym::EntryParam { .. } | Sym::CallPre { .. } => None,
+        Sym::MaxInt => Some(i32::MAX as i128),
+        Sym::MinInt => Some(i64::MIN as i128),
     };
     match (iv_lo, static_lo) {
         (Some(a), Some(b)) => Some(a.max(b)),
@@ -1818,6 +1823,9 @@ fn fmt_operand(op: &Operand, ctx: &ReportCtx<'_>) -> String {
     match op {
         Operand::Copy(p) | Operand::Move(p) => fmt_place(p, ctx),
         Operand::ConstInt(v, _) => v.to_string(),
+        Operand::ConstIntLimit { is_max, .. } => {
+            if *is_max { "int.MAX" } else { "int.MIN" }.to_string()
+        }
         Operand::ConstBool(b) => b.to_string(),
         Operand::ConstString(s) => format!("{s:?}"),
         Operand::ConstRef(cid) => ctx

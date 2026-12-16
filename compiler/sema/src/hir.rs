@@ -546,10 +546,28 @@ pub struct HirExpr {
     pub span: Span,
 }
 
+/// Integer literal value or symbolic type limit (`T.MIN` / `T.MAX`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum HirIntLit {
+    Val(i128),
+    Min,
+    Max,
+}
+
+impl HirIntLit {
+    #[must_use]
+    pub const fn as_val(self) -> Option<i128> {
+        match self {
+            Self::Val(v) => Some(v),
+            Self::Min | Self::Max => None,
+        }
+    }
+}
+
 /// Kinds of typed expressions.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum HirExprKind {
-    IntLit(i128),
+    IntLit(HirIntLit),
     FloatLit {
         bits: u64,
         kind: FloatKind,
@@ -733,22 +751,6 @@ pub enum HirExprKind {
     Print {
         parts: Vec<HirStringPart>,
         to_stderr: bool,
-    },
-    /// Allocation-free formatted write into `io.Stream`.
-    StreamWriteFmt {
-        receiver: Box<HirExpr>,
-        parts: Vec<HirStringPart>,
-    },
-    /// Streamed formatted write into `strings.Builder` (no temp string).
-    BuilderWriteFmt {
-        receiver: Box<HirExpr>,
-        parts: Vec<HirStringPart>,
-        fallible: bool,
-    },
-    /// Streamed formatted write into `fmt.Writer` (no temp string).
-    FmtWriterWriteFmt {
-        receiver: Box<HirExpr>,
-        parts: Vec<HirStringPart>,
     },
     /// Compiler-internal runtime intrinsic (only inside `std/` packages).
     StdIntrinsic {

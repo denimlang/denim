@@ -482,3 +482,114 @@ fn f(x: Option[int]) {
         "expected switch-to-if hint, got:\n{hint}"
     );
 }
+
+#[test]
+fn bare_enum_variant_in_switch_pattern_is_rejected_with_dot_fix() {
+    let unit_err = check_single_error(
+        "\
+enum Action {
+    Help
+    Switch
+}
+
+fn f(a: Action) -> int {
+    return switch a {
+    case Help: 1
+    case .Switch: 2
+    }
+}
+",
+    );
+    assert!(
+        unit_err.contains("enum variant `Help` in a pattern needs a leading `.`")
+            && unit_err.contains("case .Help: 1"),
+        "got:\n{unit_err}"
+    );
+
+    let payload_err = check_single_error(
+        "\
+enum ErrKind {
+    Invalid(off: int)
+}
+
+fn f(e: ErrKind) -> int {
+    return switch e {
+    case Invalid(off): off
+    }
+}
+",
+    );
+    assert!(
+        payload_err.contains("enum variant `Invalid` in a pattern needs a leading `.`")
+            && payload_err.contains("case .Invalid(off): off"),
+        "got:\n{payload_err}"
+    );
+
+    let sub_err = check_single_error(
+        "\
+enum Action {
+    Help
+    Switch
+}
+
+fn f(a: Option[Action]) -> int {
+    return switch a {
+    case Some(Help): 1
+    case Some(.Switch): 2
+    case None: 0
+    }
+}
+",
+    );
+    assert!(
+        sub_err.contains("enum variant `Help` in a pattern needs a leading `.`")
+            && sub_err.contains("case Some(.Help): 1"),
+        "got:\n{sub_err}"
+    );
+
+    let err_set_err = check_single_error(
+        "\
+enum E1 { Bad(n: int) }
+enum E2 { Oops }
+
+fn g(b: bool) -> Result[int, _] {
+    if b { return Err(E1.Bad(1)) }
+    return Err(E2.Oops)
+}
+
+fn f(b: bool) -> int {
+    return switch g(b) {
+    case Ok(v): v
+    case Err(Bad(n)): n
+    case Err(.Oops): 0
+    }
+}
+",
+    );
+    assert!(
+        err_set_err.contains("enum variant `Bad` in a pattern needs a leading `.`")
+            && err_set_err.contains("case Err(.Bad(n)): n"),
+        "got:\n{err_set_err}"
+    );
+
+    // Non-variant bare identifiers in sub-patterns still bind normally.
+    check_ok(
+        "\
+enum Action {
+    Help
+    Switch
+}
+
+fn f(a: Option[Action]) -> int {
+    return switch a {
+    case Some(act):
+        switch act {
+        case .Help: 1
+        case .Switch: 2
+        }
+    case None: 0
+    }
+}
+",
+    );
+}

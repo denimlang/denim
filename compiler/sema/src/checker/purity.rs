@@ -74,11 +74,7 @@ impl<'a> Checker<'a> {
                     self.check_assert_purity(&a.value);
                 }
             }
-            HirExprKind::Print { .. }
-            | HirExprKind::StreamWriteFmt { .. }
-            | HirExprKind::BuilderWriteFmt { .. }
-            | HirExprKind::FmtWriterWriteFmt { .. }
-            | HirExprKind::StdIntrinsic { .. } => {
+            HirExprKind::Print { .. } | HirExprKind::StdIntrinsic { .. } => {
                 self.errors.push(
                     SemaError::new("`assert` cannot perform I/O or runtime effects", expr.span)
                         .with_fix("keep `assert` conditions pure and side-effect-free"),
@@ -471,9 +467,6 @@ impl<'a> Checker<'a> {
             HirExprKind::Global(_)
             | HirExprKind::CallIndirect { .. }
             | HirExprKind::Print { .. }
-            | HirExprKind::StreamWriteFmt { .. }
-            | HirExprKind::BuilderWriteFmt { .. }
-            | HirExprKind::FmtWriterWriteFmt { .. }
             | HirExprKind::StdIntrinsic { .. } => {
                 *is_impure = true;
             }
@@ -800,9 +793,6 @@ fn expr_has_no_effect(expr: &HirExpr, known_fns: &HashSet<FnId>, impure: &HashSe
             HirExprKind::Global(_)
             | HirExprKind::CallIndirect { .. }
             | HirExprKind::Print { .. }
-            | HirExprKind::StreamWriteFmt { .. }
-            | HirExprKind::BuilderWriteFmt { .. }
-            | HirExprKind::FmtWriterWriteFmt { .. }
             | HirExprKind::Panic { .. } => pure = false,
             HirExprKind::StdIntrinsic { kind, .. }
                 if !matches!(kind, StdIntrinsic::BytesToStr | StdIntrinsic::ListCap)

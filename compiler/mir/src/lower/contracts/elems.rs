@@ -292,15 +292,14 @@ impl FnBuilder<'_, '_> {
             return Some(MirRuleBound::Int(v));
         }
         if let HirExprKind::Local(lid) = &expr.kind
-            && let Some(&(mir_id, by_ptr)) = self.hir_local_map.get(lid)
+            && let Some(place) = self.resolve_hir_local_place(*lid, self.lower_ty(&expr.ty))
         {
-            if !by_ptr {
+            if place.projections.is_empty()
+                && let PlaceBase::Local(mir_id) = place.base
+            {
                 return Some(MirRuleBound::Local(mir_id));
             }
-            return Some(MirRuleBound::Place(Place::deref(
-                mir_id,
-                self.lower_ty(&expr.ty),
-            )));
+            return Some(MirRuleBound::Place(place));
         }
         if let Some((_, place)) = self.resolve_pure_place(expr, hir_fn, false) {
             return Some(MirRuleBound::Place(place));

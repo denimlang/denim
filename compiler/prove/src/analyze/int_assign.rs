@@ -414,6 +414,9 @@ fn apply_computed_int(
         for (a, b, c, bound) in computed.sum_bounds {
             core.add_sum_bound(a, b, c, bound);
         }
+        for (a, b, c, is_lower, bound) in computed.prod_bounds {
+            core.add_prod_limit_bound(a, b, c, is_lower, bound);
+        }
         for (terms, rhs) in computed.lin_bounds {
             core.add_lin_bound(terms, rhs);
         }
@@ -512,6 +515,8 @@ struct ComputedInt {
     neq_consts: Vec<i128>,
     /// Extra sum bounds `a + b - c <= bound` to record after invalidating `dest`.
     sum_bounds: Vec<(Sym, Sym, Sym, i128)>,
+    /// Extra product bounds to record after invalidating `dest`.
+    prod_bounds: Vec<(Sym, Sym, Option<Sym>, bool, i128)>,
     /// Extra sparse linear bounds to record after invalidating `dest`.
     lin_bounds: Vec<(Vec<(Sym, i128)>, i128)>,
     expr_def: Option<ExprDef>,
@@ -719,6 +724,39 @@ fn compute_int_binary(
                     out.upper_diffs.push((sa.clone(), 0));
                 }
             }
+            if !dest_k.is_wrapping()
+                && let Some(sb) = b.sym.as_ref()
+                && sb != dest_sym
+                && (b.iv.lo.is_some_and(|l| l >= 1) || b.iv.hi.is_some_and(|h| h <= -1))
+            {
+                let cb = resolve_non_temp_alias(core, sb, env);
+                if a.iv.lo.is_some_and(|l| l >= 0) {
+                    if let Some(sa) = a.sym.as_ref()
+                        && sa != dest_sym
+                    {
+                        let ca = resolve_non_temp_alias(core, sa, env);
+                        out.prod_bounds
+                            .push((dest_sym.clone(), cb.clone(), Some(ca), false, 0));
+                    } else if let Some(k) = a.iv.as_exact() {
+                        out.prod_bounds
+                            .push((dest_sym.clone(), cb.clone(), None, false, k));
+                    }
+                }
+                if a.iv.hi.is_some_and(|h| h <= 0) {
+                    if let Some(sa) = a.sym.as_ref()
+                        && sa != dest_sym
+                    {
+                        let ca = resolve_non_temp_alias(core, sa, env);
+                        out.prod_bounds
+                            .push((dest_sym.clone(), cb, Some(ca), true, 0));
+                    } else if let Some(k) = a.iv.as_exact()
+                        && let Some(neg_k) = k.checked_neg()
+                    {
+                        out.prod_bounds
+                            .push((dest_sym.clone(), cb, None, true, neg_k));
+                    }
+                }
+            }
             out
         }
         BinaryOp::Rem => {
@@ -820,7 +858,13 @@ fn record_var_mul_bounds(
     } else {
         (sb.clone(), sa.clone())
     };
-    for ((pa, pb, c), &d) in &core.prod_bounds {
+    for ((pa, pb, c_opt, is_lower), &d) in &core.prod_bounds {
+        if *is_lower {
+            continue;
+        }
+        let Some(c) = c_opt else {
+            continue;
+        };
         if c == dest_sym {
             continue;
         }
@@ -1117,6 +1161,17 @@ fn compute_int_sub(
         && let Some(neg_c) = c.checked_neg()
     {
         out.eq_offset = Some((sa.clone(), neg_c));
+    }
+    if !dest_k.is_wrapping()
+        && let (Some(k), Some(sb)) = (a.iv.as_exact(), b.sym.as_ref())
+        && sb != dest_sym
+        && let Some(neg_k) = k.checked_neg()
+    {
+        let cb = resolve_non_temp_alias(core, sb, env);
+        out.lin_bounds
+            .push((vec![(dest_sym.clone(), 1), (cb.clone(), 1)], k));
+        out.lin_bounds
+            .push((vec![(dest_sym.clone(), -1), (cb, -1)], neg_k));
     }
     if let (Some(sa), Some(sb)) = (a.sym.as_ref(), b.sym.as_ref()) {
         if sa == sb {

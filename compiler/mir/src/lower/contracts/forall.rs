@@ -96,7 +96,10 @@ pub(super) fn extract_forall_pred(callee: &HirFn) -> Option<ForallPred> {
     else {
         return None;
     };
-    if !matches!(start.kind, HirExprKind::IntLit(0)) {
+    if !matches!(
+        start.kind,
+        HirExprKind::IntLit(denim_sema::hir::HirIntLit::Val(0))
+    ) {
         return None;
     }
     let range_param = match &end.kind {
@@ -246,6 +249,7 @@ impl FnBuilder<'_, '_> {
         };
         let sdef = &self.hir_mod.structs[sid.0];
         let saved_self = self.self_local.clone();
+        let saved_self_override = self.self_place_override.take();
         self.self_local = Some((root_id, false, MirType::Struct(sid)));
         for inv in &sdef.invariants {
             if !inv.is_test {
@@ -253,6 +257,7 @@ impl FnBuilder<'_, '_> {
             }
         }
         self.self_local = saved_self;
+        self.self_place_override = saved_self_override;
     }
 
     fn place_is_safe_for_forall(&self, place: &Place) -> bool {
@@ -280,7 +285,7 @@ impl FnBuilder<'_, '_> {
             HirExprKind::ArrayToView(inner)
             | HirExprKind::ListToView(inner)
             | HirExprKind::DistinctCast(inner) => self.resolve_immutable_forall_arg(inner),
-            HirExprKind::IntLit(v) => {
+            HirExprKind::IntLit(denim_sema::hir::HirIntLit::Val(v)) => {
                 let k = self.lower_ty(&expr.ty).as_int().unwrap_or(IntKind::Int);
                 Some(ForallArg::ConstInt(*v, k))
             }
@@ -293,20 +298,28 @@ impl FnBuilder<'_, '_> {
                 Some(ForallArg::ConstInt(*v, k))
             }
             HirExprKind::Local(lid) => {
-                let &(mir_id, by_ptr) = self.hir_local_map.get(lid)?;
-                if by_ptr {
-                    return None;
-                }
-                let place = Place::local(mir_id, self.locals[mir_id.0].ty.clone());
+                let place = if let Some(p) = self.contract_place_map.get(lid) {
+                    p.clone()
+                } else {
+                    let &(mir_id, by_ptr) = self.hir_local_map.get(lid)?;
+                    if by_ptr {
+                        return None;
+                    }
+                    Place::local(mir_id, self.locals[mir_id.0].ty.clone())
+                };
                 self.place_is_safe_for_forall(&place)
                     .then_some(ForallArg::Place(place))
             }
             HirExprKind::SelfRef => {
-                let (sid, by_ptr, ref sty) = self.self_local.as_ref()?.clone();
-                if by_ptr {
-                    return None;
-                }
-                let place = Place::local(sid, sty.clone());
+                let place = if let Some(p) = &self.self_place_override {
+                    p.clone()
+                } else {
+                    let (sid, by_ptr, ref sty) = self.self_local.as_ref()?.clone();
+                    if by_ptr {
+                        return None;
+                    }
+                    Place::local(sid, sty.clone())
+                };
                 self.place_is_safe_for_forall(&place)
                     .then_some(ForallArg::Place(place))
             }
@@ -515,9 +528,10 @@ impl FnBuilder<'_, '_> {
             return Some(Operand::Copy(Place::local(val_local, ty)));
         }
         match &expr.kind {
-            HirExprKind::IntLit(v) => {
+            HirExprKind::IntLit(lit) => {
+                let v = lit.as_val()?;
                 let k = self.lower_ty(&expr.ty).as_int().unwrap_or(IntKind::Int);
-                Some(Operand::ConstInt(*v, k))
+                Some(Operand::ConstInt(v, k))
             }
             HirExprKind::BoolLit(b) => Some(Operand::ConstBool(*b)),
             HirExprKind::Const(cid) => Some(Operand::ConstRef(*cid)),

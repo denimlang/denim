@@ -85,10 +85,7 @@ pub fn print_c_file(file: &CFile) -> String {
 }
 
 fn needs_fs_dir_hdr(file: &CFile) -> bool {
-    file.std_helpers.contains(&StdRuntimeHelper::FsList)
-        || file.std_helpers.contains(&StdRuntimeHelper::FsDir)
-        || file.std_helpers.contains(&StdRuntimeHelper::FsRemoveAll)
-        || file.std_helpers.contains(&StdRuntimeHelper::FsCopyAll)
+    file.std_helpers.contains(&StdRuntimeHelper::FsDir)
 }
 
 fn needs_fs_stat_hdr(file: &CFile) -> bool {
@@ -96,10 +93,8 @@ fn needs_fs_stat_hdr(file: &CFile) -> bool {
         || file.std_helpers.contains(&StdRuntimeHelper::FsIsDir)
         || file.std_helpers.contains(&StdRuntimeHelper::FsStat)
         || file.std_helpers.contains(&StdRuntimeHelper::FsMkdir)
-        || file.std_helpers.contains(&StdRuntimeHelper::FsMkdirAll)
         || file.std_helpers.contains(&StdRuntimeHelper::FsRemove)
         || file.std_helpers.contains(&StdRuntimeHelper::FsRename)
-        || file.std_helpers.contains(&StdRuntimeHelper::FsCopy)
         || file.std_helpers.contains(&StdRuntimeHelper::FsLink)
         || file.std_helpers.contains(&StdRuntimeHelper::FsSetMode)
 }
@@ -114,8 +109,6 @@ fn needs_unistd_hdr(file: &CFile) -> bool {
         || file.std_helpers.contains(&StdRuntimeHelper::OsEuid)
         || file.std_helpers.contains(&StdRuntimeHelper::FsOpen)
         || file.std_helpers.contains(&StdRuntimeHelper::FsRemove)
-        || file.std_helpers.contains(&StdRuntimeHelper::FsRemoveAll)
-        || file.std_helpers.contains(&StdRuntimeHelper::FsCopyAll)
         || file.std_helpers.contains(&StdRuntimeHelper::FsLink)
         || file.std_helpers.contains(&StdRuntimeHelper::FsReadLink)
         || file.std_helpers.contains(&StdRuntimeHelper::FsSetLen)
@@ -185,8 +178,7 @@ fn print_posix_and_trap_includes(out: &mut String, file: &CFile) {
     }
     let needs_write_all = file.std_helpers.contains(&StdRuntimeHelper::StreamWrite)
         || file.std_helpers.contains(&StdRuntimeHelper::FmtStdout)
-        || file.std_helpers.contains(&StdRuntimeHelper::FmtStderr)
-        || file.needs_fmt_stream;
+        || file.std_helpers.contains(&StdRuntimeHelper::FmtStderr);
     if file.std_helpers.contains(&StdRuntimeHelper::ProcRun)
         || file.std_helpers.contains(&StdRuntimeHelper::ProcStatus)
     {

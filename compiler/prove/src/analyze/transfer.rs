@@ -240,8 +240,8 @@ fn invalidate_rvalue_side_effects(state: &mut AbsState, rvalue: &Rvalue, env: &F
         }
         Rvalue::Format {
             kind:
-                denim_mir::FormatKind::BuilderWrite {
-                    builder: Operand::AddrOf(p),
+                denim_mir::FormatKind::Writer {
+                    receiver: Operand::AddrOf(p),
                     ..
                 },
             ..
@@ -330,7 +330,7 @@ fn sym_may_alias_typed_write(
                 _ => true,
             }
         }
-        Sym::EntryParam { .. } | Sym::CallPre { .. } => false,
+        Sym::EntryParam { .. } | Sym::CallPre { .. } | Sym::MaxInt | Sym::MinInt => false,
     }
 }
 

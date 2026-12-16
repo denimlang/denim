@@ -450,10 +450,6 @@ fn stmt_is_direct_output(stmt: &MirStmt) -> bool {
         | MirStmt::ContextPush { .. }
         | MirStmt::ContextPop { .. } => true,
         MirStmt::Assign { rvalue, .. } => match rvalue.as_ref() {
-            Rvalue::Format {
-                kind: FormatKind::StreamWrite { .. } | FormatKind::FmtWriter { .. },
-                ..
-            } => true,
             Rvalue::StdIntrinsic { kind, .. } => intrinsic_is_output_or_cap(*kind),
             _ => false,
         },
@@ -465,16 +461,22 @@ fn stmt_calls_blocked(stmt: &MirStmt, fn_blocks_req: &[bool]) -> bool {
     match stmt {
         MirStmt::Call { callee, .. } => fn_blocks_req.get(callee.0).copied().unwrap_or(true),
         MirStmt::Assign { rvalue, .. } => {
-            if let Rvalue::Format { parts, .. } = rvalue.as_ref() {
-                parts.iter().any(|part| {
-                    matches!(
-                        part,
-                        MirPrintPart::Value {
-                            format_fn: Some(callee),
-                            ..
-                        } if fn_blocks_req.get(callee.0).copied().unwrap_or(true)
-                    )
-                })
+            if let Rvalue::Format { kind, parts } = rvalue.as_ref() {
+                let writer_blocked = matches!(
+                    kind,
+                    FormatKind::Writer { write_fn, .. }
+                        if fn_blocks_req.get(write_fn.0).copied().unwrap_or(true)
+                );
+                writer_blocked
+                    || parts.iter().any(|part| {
+                        matches!(
+                            part,
+                            MirPrintPart::Value {
+                                format_fn: Some(callee),
+                                ..
+                            } if fn_blocks_req.get(callee.0).copied().unwrap_or(true)
+                        )
+                    })
             } else {
                 false
             }
@@ -510,7 +512,6 @@ fn intrinsic_is_output_or_cap(kind: StdIntrinsic) -> bool {
             | StdIntrinsic::FsStat
             | StdIntrinsic::FsRead
             | StdIntrinsic::FsWrite
-            | StdIntrinsic::FsList
             | StdIntrinsic::FsOpen
             | StdIntrinsic::FsCreate
             | StdIntrinsic::FsOpenAppend
@@ -518,12 +519,8 @@ fn intrinsic_is_output_or_cap(kind: StdIntrinsic) -> bool {
             | StdIntrinsic::FsDirNext
             | StdIntrinsic::FsDirClose
             | StdIntrinsic::FsMkdir
-            | StdIntrinsic::FsMkdirAll
             | StdIntrinsic::FsRemove
-            | StdIntrinsic::FsRemoveAll
             | StdIntrinsic::FsRename
-            | StdIntrinsic::FsCopy
-            | StdIntrinsic::FsCopyAll
             | StdIntrinsic::FsLink
             | StdIntrinsic::FsReadLink
             | StdIntrinsic::FsSetMode

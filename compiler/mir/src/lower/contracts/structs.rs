@@ -86,6 +86,7 @@ impl FnBuilder<'_, '_> {
         let prev_in = self.in_contract_emit;
         self.in_contract_emit = true;
         let saved_self = self.self_local.clone();
+        let saved_self_override = self.self_place_override.take();
         let mut bound_self = false;
 
         let saved_span = self.current_span;
@@ -163,6 +164,7 @@ impl FnBuilder<'_, '_> {
         }
 
         self.self_local = saved_self;
+        self.self_place_override = saved_self_override;
         self.in_contract_emit = prev_in;
         self.current_span = saved_span;
         self.current_line = saved_line;
@@ -191,6 +193,7 @@ impl FnBuilder<'_, '_> {
         let prev_in = self.in_contract_emit;
         self.in_contract_emit = true;
         let saved_self = self.self_local.clone();
+        let saved_self_override = self.self_place_override.take();
         let saved_span = self.current_span;
         let saved_line = self.current_line;
         self.current_span = span;
@@ -222,6 +225,7 @@ impl FnBuilder<'_, '_> {
             hir_fn,
         );
         self.self_local = saved_self;
+        self.self_place_override = saved_self_override;
         self.in_contract_emit = prev_in;
         self.current_span = saved_span;
         self.current_line = saved_line;
@@ -405,6 +409,7 @@ impl FnBuilder<'_, '_> {
         self.in_contract_emit = true;
         let struct_ty = MirType::Struct(sid);
         let saved_self = self.self_local.clone();
+        let saved_self_override = self.self_place_override.take();
         self.self_local = Some(self.bind_place_as_self(struct_place, struct_ty));
         for (f_idx, fdef) in sdef.fields.iter().enumerate() {
             let f_ty = self.lower_ty(&fdef.ty);
@@ -452,6 +457,7 @@ impl FnBuilder<'_, '_> {
             }
         }
         self.self_local = saved_self;
+        self.self_place_override = saved_self_override;
         self.in_contract_emit = prev;
     }
 }
@@ -813,6 +819,7 @@ fn emit_and_collect_struct_rules(
     let self_place = Place::local(MirLocalId(0), struct_ty.clone());
     let prev_in = builder.in_contract_emit;
     let saved_self = builder.self_local.clone();
+    let saved_self_override = builder.self_place_override.take();
     let saved_span = builder.current_span;
     let saved_line = builder.current_line;
     builder.in_contract_emit = true;
@@ -885,6 +892,7 @@ fn emit_and_collect_struct_rules(
     }
 
     builder.self_local = saved_self;
+    builder.self_place_override = saved_self_override;
     builder.in_contract_emit = prev_in;
     builder.current_span = saved_span;
     builder.current_line = saved_line;
@@ -893,7 +901,7 @@ fn emit_and_collect_struct_rules(
 
 fn struct_bound_from_hir(expr: &HirExpr) -> Option<MirStructBound> {
     match &expr.kind {
-        HirExprKind::IntLit(v) => Some(MirStructBound::Int(
+        HirExprKind::IntLit(denim_sema::hir::HirIntLit::Val(v)) => Some(MirStructBound::Int(
             *v,
             expr.ty.as_int().unwrap_or(IntKind::Int),
         )),

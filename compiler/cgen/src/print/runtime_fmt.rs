@@ -9,14 +9,8 @@ pub(super) fn print_fmt_runtime(out: &mut String, file: &CFile) {
     }
     print_fmt_writer_core(out, file);
     print_fmt_scalar_helpers(out, file);
-    if file.needs_fmt_stream {
-        print_fmt_stream_init(out, file);
-    }
     if file.needs_fmt_str {
         print_fmt_str_init_finish(out);
-    }
-    if file.needs_fmt_builder {
-        print_fmt_builder_init(out);
     }
 }
 
@@ -26,9 +20,13 @@ fn print_fmt_writer_struct(
     has_sim_stream: bool,
     has_fixed_fmt: bool,
     has_padded: bool,
+    has_cb: bool,
 ) {
-    if has_fd_fmt || has_fixed_fmt {
+    if has_fd_fmt || has_fixed_fmt || has_cb {
         out.push_str("\ntypedef struct { char data[1024]; } denim_rt_io_buf;\n");
+    }
+    if has_cb {
+        out.push_str("\ntypedef bool (*denim_rt_fmt_cb_fn)(void *ctx, const char *s, size_t n);\n");
     }
     out.push_str(
         "\ntypedef struct {\n\
@@ -36,6 +34,12 @@ fn print_fmt_writer_struct(
     );
     if has_fixed_fmt {
         out.push_str("\x20\x20\x20\x20bool to_fixed;\n");
+    }
+    if has_cb {
+        out.push_str(
+            "\x20\x20\x20\x20denim_rt_fmt_cb_fn cb;\n\
+             \x20\x20\x20\x20void *cb_ctx;\n",
+        );
     }
     out.push_str(
         "\x20\x20\x20\x20bool is_print;\n\
@@ -74,13 +78,38 @@ fn print_fmt_writer_struct(
 
 fn print_fmt_writer_core(out: &mut String, file: &CFile) {
     let has_fd_fmt = file.std_helpers.contains(&StdRuntimeHelper::FmtStdout)
-        || file.std_helpers.contains(&StdRuntimeHelper::FmtStderr)
-        || file.needs_fmt_stream;
+        || file.std_helpers.contains(&StdRuntimeHelper::FmtStderr);
     let has_sim_stream = file.std_helpers.contains(&StdRuntimeHelper::SimDiskFs)
         && file.std_helpers.contains(&StdRuntimeHelper::FsOpen);
     let has_fixed_fmt = file.std_helpers.contains(&StdRuntimeHelper::FmtFixed);
     let has_padded = file.std_helpers.contains(&StdRuntimeHelper::FmtPadded);
-    print_fmt_writer_struct(out, has_fd_fmt, has_sim_stream, has_fixed_fmt, has_padded);
+    let has_cb = file.needs_fmt_cb;
+    print_fmt_writer_struct(
+        out,
+        has_fd_fmt,
+        has_sim_stream,
+        has_fixed_fmt,
+        has_padded,
+        has_cb,
+    );
+    if has_cb {
+        out.push_str(
+            "static inline void denim_rt_fmt_cb_flush(denim_rt_fmt_writer *w) {\n\
+             \x20\x20\x20\x20if (w->cb == NULL || w->err != 0 || w->slen == 0) { return; }\n\
+             \x20\x20\x20\x20size_t len = w->slen;\n\
+             \x20\x20\x20\x20w->slen = 0;\n\
+             \x20\x20\x20\x20if (!w->cb(w->cb_ctx, w->sbuf, len)) { w->err = 1; }\n\
+             }\n\
+             static inline denim_rt_fmt_writer denim_rt_fmt_writer_cb(denim_rt_fmt_cb_fn cb, void *cb_ctx, char *sbuf, size_t scap) {\n\
+             \x20\x20\x20\x20denim_rt_fmt_writer w = {0};\n\
+             \x20\x20\x20\x20w.cb = cb;\n\
+             \x20\x20\x20\x20w.cb_ctx = cb_ctx;\n\
+             \x20\x20\x20\x20w.sbuf = sbuf;\n\
+             \x20\x20\x20\x20w.scap = scap;\n\
+             \x20\x20\x20\x20return w;\n\
+             }\n",
+        );
+    }
     if has_fd_fmt {
         let flush_write_call = if has_sim_stream {
             "w->sim != 0 ? denim_rt_sim_stream_write(w->sim, (const uint8_t *)w->sbuf, (intptr_t)w->slen, &wrote) : denim_rt_write_all(w->fd, w->sbuf, w->slen, &wrote)"
@@ -282,7 +311,30 @@ fn print_fmt_write_bytes(
              \x20\x20\x20\x20}}\n"
         ));
     }
-    if file.needs_fmt_str || file.needs_fmt_builder {
+    if file.needs_fmt_cb {
+        out.push_str(
+            "\x20\x20\x20\x20if (w->cb != NULL) {\n\
+             \x20\x20\x20\x20\x20\x20\x20\x20if (w->err != 0) { return; }\n\
+             \x20\x20\x20\x20\x20\x20\x20\x20if (w->sbuf != NULL && w->scap > 0) {\n\
+             \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20if (n <= w->scap - w->slen) {\n\
+             \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20memcpy(w->sbuf + w->slen, s, n);\n\
+             \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20w->slen += n;\n\
+             \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20return;\n\
+             \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20}\n\
+             \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20denim_rt_fmt_cb_flush(w);\n\
+             \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20if (w->err != 0) { return; }\n\
+             \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20if (n < w->scap) {\n\
+             \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20memcpy(w->sbuf, s, n);\n\
+             \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20w->slen = n;\n\
+             \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20return;\n\
+             \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20}\n\
+             \x20\x20\x20\x20\x20\x20\x20\x20}\n\
+             \x20\x20\x20\x20\x20\x20\x20\x20if (!w->cb(w->cb_ctx, s, n)) { w->err = 1; }\n\
+             \x20\x20\x20\x20\x20\x20\x20\x20return;\n\
+             \x20\x20\x20\x20}\n",
+        );
+    }
+    if file.needs_fmt_str {
         let oom_branch = if file.needs_trap {
             "\x20\x20\x20\x20\x20\x20\x20\x20if (nb == NULL) {\n\
              \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20if (w->fallible) { w->err = 1; return; }\n\
@@ -650,29 +702,6 @@ fn print_fmt_float_helpers(out: &mut String, file: &CFile) {
     }
 }
 
-fn print_fmt_stream_init(out: &mut String, file: &CFile) {
-    let has_sim_stream = file.std_helpers.contains(&StdRuntimeHelper::SimDiskFs)
-        && file.std_helpers.contains(&StdRuntimeHelper::FsOpen);
-    let sim_check = if has_sim_stream {
-        "\x20\x20\x20\x20if (sim != 0) { w.to_fd = true; w.fd = -1; w.sim = sim; w.sbuf = sbuf; w.scap = scap; return w; }\n"
-    } else {
-        "\x20\x20\x20\x20(void)sim;\n"
-    };
-    out.push_str(&format!(
-        "static inline denim_rt_fmt_writer denim_rt_fmt_writer_stream(intptr_t fd, intptr_t sim, char *sbuf, size_t scap) {{\n\
-         \x20\x20\x20\x20denim_rt_fmt_writer w = {{0}};\n\
-         {sim_check}\
-         \x20\x20\x20\x20if (fd < 0) {{ w.err = 2; return w; }}\n\
-         \x20\x20\x20\x20if (fd == 0) {{ w.err = 3; return w; }}\n\
-         \x20\x20\x20\x20w.to_fd = true;\n\
-         \x20\x20\x20\x20w.fd = (int)fd;\n\
-         \x20\x20\x20\x20w.sbuf = sbuf;\n\
-         \x20\x20\x20\x20w.scap = scap;\n\
-         \x20\x20\x20\x20return w;\n\
-         }}\n"
-    ));
-}
-
 fn print_fmt_str_init_finish(out: &mut String) {
     out.push_str(
         "static inline denim_rt_fmt_writer denim_rt_fmt_writer_alloc(void *al, const char *file, int32_t line) {\n\
@@ -691,22 +720,6 @@ fn print_fmt_str_init_finish(out: &mut String) {
          \x20\x20\x20\x20\x20\x20\x20\x20if (sb != NULL) { w->buf = sb; w->cap = w->len + 1; }\n\
          \x20\x20\x20\x20}\n\
          \x20\x20\x20\x20return (denim_rt_str){ w->buf, (intptr_t)w->len, w->alloc };\n\
-         }\n",
-    );
-}
-
-fn print_fmt_builder_init(out: &mut String) {
-    out.push_str(
-        "static inline denim_rt_fmt_writer denim_rt_fmt_writer_builder(void *buf, size_t len, size_t cap, void *al, bool fallible, const char *file, int32_t line) {\n\
-         \x20\x20\x20\x20denim_rt_fmt_writer w = {0};\n\
-         \x20\x20\x20\x20w.buf = (char *)buf;\n\
-         \x20\x20\x20\x20w.len = len;\n\
-         \x20\x20\x20\x20w.cap = cap;\n\
-         \x20\x20\x20\x20w.alloc = al != NULL ? al : denim_rt_cur_alloc();\n\
-         \x20\x20\x20\x20w.fallible = fallible;\n\
-         \x20\x20\x20\x20w.trap_file = file;\n\
-         \x20\x20\x20\x20w.trap_line = line;\n\
-         \x20\x20\x20\x20return w;\n\
          }\n",
     );
 }

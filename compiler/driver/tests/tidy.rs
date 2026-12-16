@@ -832,7 +832,6 @@ const ALLOWED_STD_PANIC_FNS: &[(&str, &str)] = &[
     ("std.core", "Pool.add"),
     ("std.core", "Pool.at"),
     ("std.core", "AddPool.add"),
-    ("std.core", "AddPool.at"),
 ];
 
 fn collect_std_unproved_by_pkg(

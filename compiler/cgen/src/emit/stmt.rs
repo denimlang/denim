@@ -1030,6 +1030,9 @@ impl Emitter<'_> {
                 }
             }
             Operand::ConstInt(v, k) => CExpr::IntLit(*v, *k),
+            Operand::ConstIntLimit { is_max, .. } => {
+                CExpr::Ident(if *is_max { "INTPTR_MAX" } else { "INTPTR_MIN" }.to_string())
+            }
             Operand::ConstBool(b) => CExpr::BoolLit(*b),
             Operand::ConstString(s) => {
                 let init = self.str_lit_init(s);

@@ -686,12 +686,12 @@ impl<'a> Checker<'a> {
         }
         let elem_ty = Type::Int(*k);
         let lo_expr = HirExpr {
-            kind: HirExprKind::IntLit(min_v),
+            kind: HirExprKind::IntLit(crate::hir::HirIntLit::Val(min_v)),
             ty: elem_ty.clone(),
             span,
         };
         let hi_expr = HirExpr {
-            kind: HirExprKind::IntLit(max_v),
+            kind: HirExprKind::IntLit(crate::hir::HirIntLit::Val(max_v)),
             ty: elem_ty,
             span,
         };
@@ -798,7 +798,27 @@ impl<'a> Checker<'a> {
             return false;
         }
         match &expr.kind {
-            HirExprKind::IntLit(_)
+            HirExprKind::IntLit(crate::hir::HirIntLit::Min | crate::hir::HirIntLit::Max) => {
+                let bound = if matches!(expr.kind, HirExprKind::IntLit(crate::hir::HirIntLit::Max))
+                {
+                    "int.MAX"
+                } else {
+                    "int.MIN"
+                };
+                self.errors.push(
+                    SemaError::new(
+                        format!(
+                            "`{bound}` depends on target pointer width and cannot be used in `const` `{const_name}`"
+                        ),
+                        expr.span,
+                    )
+                    .with_fix(
+                        "use a fixed-width integer type or add `targets = [\"64-bit\"]` to `package.toml`",
+                    ),
+                );
+                false
+            }
+            HirExprKind::IntLit(crate::hir::HirIntLit::Val(_))
             | HirExprKind::FloatLit { .. }
             | HirExprKind::BoolLit(_)
             | HirExprKind::StringLit(_)
@@ -875,7 +895,7 @@ impl<'a> Checker<'a> {
 
     pub(super) fn eval_hir_const_value(&self, expr: &HirExpr) -> Option<ConstValue> {
         match &expr.kind {
-            HirExprKind::IntLit(v) => Some(ConstValue::Int(*v)),
+            HirExprKind::IntLit(lit) => lit.as_val().map(ConstValue::Int),
             HirExprKind::FloatLit { bits, kind } => Some(ConstValue::Float(*bits, *kind)),
             HirExprKind::BoolLit(b) => Some(ConstValue::Bool(*b)),
             HirExprKind::StringLit(s) => Some(ConstValue::String(s.clone())),
@@ -1016,7 +1036,7 @@ impl<'a> Checker<'a> {
 
     pub(super) fn eval_hir_const_int(&self, expr: &HirExpr) -> Option<i128> {
         match &expr.kind {
-            HirExprKind::IntLit(v) => Some(*v),
+            HirExprKind::IntLit(lit) => lit.as_val(),
             HirExprKind::Const(cid) => match &self.const_infos[cid.0].const_val {
                 Some(ConstValue::Int(v)) => Some(*v),
                 _ => None,

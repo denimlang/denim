@@ -1,11 +1,11 @@
 //! Method call dispatch on user types, static associated calls, and `Out.print`.
 
 use denim_syntax::Span;
-use denim_syntax::ast::{CallArg, Expr, ExprKind, Ident, TypeExpr};
+use denim_syntax::ast::{CallArg, Expr, ExprKind, Ident, ParamMode, TypeExpr};
 
 use crate::diagnostic::SemaError;
-use crate::hir::{HirExpr, HirExprKind, HirField, HirMethod};
-use crate::types::{FloatKind, FnId, Type, TypeOwner};
+use crate::hir::{HirCallArg, HirExpr, HirExprKind, HirField, HirMethod, HirStringPart};
+use crate::types::{FloatKind, FnId, IntKind, Type, TypeOwner};
 
 use super::Checker;
 use super::context::{FnContext, ParamSig};
@@ -172,11 +172,6 @@ impl<'a> Checker<'a> {
         if !self.struct_defs[sid.0].is_cursor && is_clone_method(&method.name) && !has_own_method {
             return self.check_generic_clone_method(hir_recv, method, args, span, ctx);
         }
-        if let Some(fmt_write) =
-            self.try_check_fmt_write_method(sid, &hir_recv, method, args, span, ctx)
-        {
-            return fmt_write;
-        }
         let sname = self.struct_names[sid.0].clone();
         self.check_owner_method_call_generic(
             owner, &sname, hir_recv, recv_span, method, type_args, args, span, ctx,
@@ -221,7 +216,15 @@ impl<'a> Checker<'a> {
                     ParamSig::plain(*pmode, pname.clone(), pty.clone(), mdef.span)
                 })
                 .collect();
-            let hir_args = self.check_call_args(&mdef.name, &param_sigs, args, span, ctx);
+            let hir_args = self.check_writer_interp_arg(
+                &mdef.name,
+                true,
+                &param_sigs,
+                &mdef.return_type,
+                args,
+                span,
+                ctx,
+            );
             return HirExpr {
                 kind: HirExprKind::ConceptMethodCall {
                     receiver: Box::new(hir_recv),
@@ -306,152 +309,94 @@ impl<'a> Checker<'a> {
         }
     }
 
-    fn try_check_fmt_write_method(
-        &mut self,
-        sid: crate::types::StructId,
-        hir_recv: &HirExpr,
-        method: &Ident,
-        args: &[CallArg],
-        span: Span,
-        ctx: &mut FnContext,
-    ) -> Option<HirExpr> {
-        self.try_check_stream_write_fmt(sid, hir_recv, method, args, span, ctx)
-            .or_else(|| self.try_check_builder_write_fmt(sid, hir_recv, method, args, span, ctx))
-            .or_else(|| self.try_check_fmt_writer_write_fmt(sid, hir_recv, method, args, span, ctx))
+    /// Returns true if a method signature matches the structural writer concept:
+    /// `fn write(self|mut self, s: string|[]u8) -> void | Result[void|int, E]` (or `try_write`).
+    pub(super) fn is_writer_method_sig(
+        &self,
+        name: &str,
+        has_recv: bool,
+        params: &[ParamSig],
+        return_type: &Type,
+    ) -> bool {
+        if !has_recv || !matches!(name, "write" | "try_write") || params.len() != 1 {
+            return false;
+        }
+        if params[0].mode != ParamMode::Read {
+            return false;
+        }
+        let arg_ok = match params[0].ty.peel_alias() {
+            Type::String => true,
+            Type::View(el) => *el.peel_alias() == Type::Int(IntKind::U8),
+            _ => false,
+        };
+        if !arg_ok {
+            return false;
+        }
+        match return_type.peel_alias() {
+            Type::Void => true,
+            Type::Result { ok, .. } => {
+                *ok.peel_alias() == Type::Void || ok.peel_alias().as_int().is_some()
+            }
+            _ => false,
+        }
     }
 
-    fn try_check_stream_write_fmt(
-        &mut self,
-        sid: crate::types::StructId,
-        hir_recv: &HirExpr,
-        method: &Ident,
-        args: &[CallArg],
-        span: Span,
-        ctx: &mut FnContext,
-    ) -> Option<HirExpr> {
-        if self.struct_defs[sid.0].pkg.as_deref() != Some("std_io")
-            || self.struct_defs[sid.0].name != "Stream"
-            || method.name != "write"
-            || args.len() != 1
-            || args[0].mutable
-        {
-            return None;
-        }
-        let ExprKind::StringInterp(parts) = &args[0].value.kind else {
-            return None;
-        };
-        let &fid = self
-            .method_map
-            .get(&(TypeOwner::Struct(sid), method.name.clone()))?;
-        self.record_def(method.span, self.fn_sigs[fid.0].span);
-        let ret_ty = self.fn_sigs[fid.0].return_type.clone();
-        let interp = self.check_string_interp_expr(parts, args[0].value.span, ctx);
-        let hir_parts = match interp.kind {
-            HirExprKind::StringInterp(ps) => ps,
-            _ => Vec::new(),
-        };
-        Some(HirExpr {
-            kind: HirExprKind::StreamWriteFmt {
-                receiver: Box::new(hir_recv.clone()),
-                parts: hir_parts,
-            },
-            ty: ret_ty,
-            span,
-        })
+    pub(super) fn is_writer_fn_id(&self, fid: FnId) -> bool {
+        let sig = &self.fn_sigs[fid.0];
+        self.is_writer_method_sig(
+            &sig.name,
+            sig.receiver.is_some(),
+            &sig.params,
+            &sig.return_type,
+        )
     }
 
-    fn try_check_builder_write_fmt(
-        &mut self,
-        sid: crate::types::StructId,
-        hir_recv: &HirExpr,
-        method: &Ident,
-        args: &[CallArg],
-        span: Span,
-        ctx: &mut FnContext,
-    ) -> Option<HirExpr> {
-        let fallible = match method.name.as_str() {
-            "write" => false,
-            "try_write" => true,
-            _ => return None,
-        };
-        if self.struct_defs[sid.0].pkg.as_deref() != Some("std_strings")
-            || self.struct_defs[sid.0].name != "Builder"
-            || args.len() != 1
-            || args[0].mutable
-            || args[0].mode != denim_syntax::ast::ParamMode::Read
-        {
-            return None;
-        }
-        let ExprKind::StringInterp(parts) = &args[0].value.kind else {
+    pub(super) fn streaming_writer_interp<'e>(
+        &self,
+        expr: &'e HirExpr,
+    ) -> Option<(FnId, &'e [HirStringPart])> {
+        let HirExprKind::MethodCall { method, args, .. } = &expr.kind else {
             return None;
         };
-        let &fid = self
-            .method_map
-            .get(&(TypeOwner::Struct(sid), method.name.clone()))?;
-        self.record_def(method.span, self.fn_sigs[fid.0].span);
-        let ret_ty = self.fn_sigs[fid.0].return_type.clone();
-        if let Err(err) = self.check_place_mutability(hir_recv, ctx) {
-            self.errors.push(*err);
-        }
-        self.mark_capture_mutated(hir_recv, ctx);
-        let interp = self.check_string_interp_expr(parts, args[0].value.span, ctx);
-        let hir_parts = match interp.kind {
-            HirExprKind::StringInterp(ps) => ps,
-            _ => Vec::new(),
+        let (HirMethod::User(fid) | HirMethod::ConceptDispatched(fid)) = *method else {
+            return None;
         };
-        Some(HirExpr {
-            kind: HirExprKind::BuilderWriteFmt {
-                receiver: Box::new(hir_recv.clone()),
-                parts: hir_parts,
-                fallible,
-            },
-            ty: ret_ty,
-            span,
-        })
+        if !self.is_writer_fn_id(fid) || args.len() != 1 {
+            return None;
+        }
+        if let HirExprKind::StringInterp(parts) = &args[0].value.kind {
+            Some((fid, parts.as_slice()))
+        } else {
+            None
+        }
     }
 
-    fn try_check_fmt_writer_write_fmt(
+    #[allow(clippy::too_many_arguments)]
+    fn check_writer_interp_arg(
         &mut self,
-        sid: crate::types::StructId,
-        hir_recv: &HirExpr,
-        method: &Ident,
+        name: &str,
+        has_recv: bool,
+        params: &[ParamSig],
+        return_type: &Type,
         args: &[CallArg],
         span: Span,
         ctx: &mut FnContext,
-    ) -> Option<HirExpr> {
-        if self.struct_defs[sid.0].pkg.as_deref() != Some("std_fmt")
-            || self.struct_defs[sid.0].name != "Writer"
-            || method.name != "write"
-            || args.len() != 1
-            || args[0].mutable
-            || args[0].mode != denim_syntax::ast::ParamMode::Read
+    ) -> Vec<HirCallArg> {
+        if self.is_writer_method_sig(name, has_recv, params, return_type)
+            && args.len() == 1
+            && !args[0].mutable
+            && args[0].mode == ParamMode::Read
+            && let ExprKind::StringInterp(parts) = &args[0].value.kind
         {
-            return None;
+            let interp = self.check_string_interp_expr(parts, args[0].value.span, ctx);
+            return vec![HirCallArg {
+                mutable: false,
+                mode: ParamMode::Read,
+                value: interp,
+                span: args[0].span,
+            }];
         }
-        let ExprKind::StringInterp(parts) = &args[0].value.kind else {
-            return None;
-        };
-        let &fid = self
-            .method_map
-            .get(&(TypeOwner::Struct(sid), method.name.clone()))?;
-        self.record_def(method.span, self.fn_sigs[fid.0].span);
-        if let Err(err) = self.check_place_mutability(hir_recv, ctx) {
-            self.errors.push(*err);
-        }
-        self.mark_capture_mutated(hir_recv, ctx);
-        let interp = self.check_string_interp_expr(parts, args[0].value.span, ctx);
-        let hir_parts = match interp.kind {
-            HirExprKind::StringInterp(ps) => ps,
-            _ => Vec::new(),
-        };
-        Some(HirExpr {
-            kind: HirExprKind::FmtWriterWriteFmt {
-                receiver: Box::new(hir_recv.clone()),
-                parts: hir_parts,
-            },
-            ty: Type::Void,
-            span,
-        })
+        self.check_call_args(name, params, args, span, ctx)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1240,7 +1185,15 @@ impl<'a> Checker<'a> {
                 if explicit.is_empty() {
                     self.suppress_lit_conv_hint = true;
                 }
-                let mut hir_args = self.check_call_args(&sig.name, &subst_params, args, span, ctx);
+                let mut hir_args = self.check_writer_interp_arg(
+                    &sig.name,
+                    true,
+                    &subst_params,
+                    &ret_ty,
+                    args,
+                    span,
+                    ctx,
+                );
                 self.suppress_lit_conv_hint = prev_suppress;
                 self.mark_closures_returning_type_param(&sig.params, &mut hir_args);
                 let type_args: Vec<Type> = subst.into_iter().map(|(_, t)| t).collect();
@@ -1322,7 +1275,15 @@ impl<'a> Checker<'a> {
                 self.mark_capture_mutated(&hir_recv, ctx);
             }
 
-            let hir_args = self.check_call_args(&sig.name, &sig.params, args, span, ctx);
+            let hir_args = self.check_writer_interp_arg(
+                &sig.name,
+                true,
+                &sig.params,
+                &sig.return_type,
+                args,
+                span,
+                ctx,
+            );
             HirExpr {
                 kind: HirExprKind::MethodCall {
                     receiver: Box::new(hir_recv),

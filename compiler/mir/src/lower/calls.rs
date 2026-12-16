@@ -212,6 +212,9 @@ impl FnBuilder<'_, '_> {
         hir_fn: &HirFn,
         suppress_req_idx: bool,
     ) {
+        if self.try_lower_writer_fmt(None, receiver, fid, args, span, hir_fn) {
+            return;
+        }
         self.call_temp_loans.push(Vec::new());
         let raw_recv = self.lower_method_receiver(fid, receiver, hir_fn);
         let recv_op = if !self.terminated
@@ -295,6 +298,9 @@ impl FnBuilder<'_, '_> {
         hir_fn: &HirFn,
         suppress_req_idx: bool,
     ) {
+        if self.try_lower_writer_fmt(Some(dest.clone()), receiver, fid, args, span, hir_fn) {
+            return;
+        }
         self.call_temp_loans.push(Vec::new());
         let raw_recv = self.lower_method_receiver(fid, receiver, hir_fn);
         if self.terminated {
@@ -578,73 +584,122 @@ impl FnBuilder<'_, '_> {
         }
     }
 
-    pub(super) fn lower_stream_write_fmt(
-        &mut self,
-        receiver: &HirExpr,
-        parts: &[HirStringPart],
-        dest: Place,
-        hir_fn: &HirFn,
-    ) {
-        let stream = self.lower_expr_operand(receiver, hir_fn);
-        let mir_parts = self.lower_fmt_parts(parts, hir_fn);
-        if !self.terminated {
-            let ret_ty = dest.ty.clone();
-            self.emit_assign(
-                dest,
-                crate::ir::Rvalue::Format {
-                    kind: crate::ir::FormatKind::StreamWrite { stream, ret_ty },
-                    parts: mir_parts,
-                },
-            );
+    fn writer_method_arg_is_str(&self, fid: FnId) -> Option<bool> {
+        let f = &self.hir_mod.functions[fid.0];
+        if f.receiver.is_none()
+            || !matches!(f.name.as_str(), "write" | "try_write")
+            || f.params.len() != 1
+            || f.params[0].mode != denim_sema::ParamMode::Read
+        {
+            return None;
         }
+        let arg_is_str = match f.params[0].ty.peel_alias() {
+            denim_sema::Type::String => true,
+            denim_sema::Type::View(el)
+                if *el.peel_alias() == denim_sema::Type::Int(denim_sema::IntKind::U8) =>
+            {
+                false
+            }
+            _ => return None,
+        };
+        let valid_ret = match f.return_type.peel_alias() {
+            denim_sema::Type::Void => true,
+            denim_sema::Type::Result { ok, .. } => {
+                *ok.peel_alias() == denim_sema::Type::Void || ok.peel_alias().as_int().is_some()
+            }
+            _ => false,
+        };
+        valid_ret.then_some(arg_is_str)
     }
 
-    pub(super) fn lower_builder_write_fmt(
+    fn try_lower_writer_fmt(
         &mut self,
+        dest: Option<Place>,
         receiver: &HirExpr,
-        parts: &[HirStringPart],
-        fallible: bool,
-        dest: Place,
+        fid: FnId,
+        args: &[HirCallArg],
+        span: Span,
         hir_fn: &HirFn,
-    ) {
-        let b_place = self.lower_place(receiver, hir_fn);
-        let mir_parts = self.lower_fmt_parts(parts, hir_fn);
-        if !self.terminated {
-            let ret_ty = dest.ty.clone();
-            self.emit_assign(
-                dest,
-                crate::ir::Rvalue::Format {
-                    kind: crate::ir::FormatKind::BuilderWrite {
-                        builder: Operand::AddrOf(b_place),
-                        fallible,
-                        ret_ty,
-                    },
-                    parts: mir_parts,
-                },
-            );
+    ) -> bool {
+        let [arg] = args else {
+            return false;
+        };
+        let HirExprKind::StringInterp(parts) = &arg.value.kind else {
+            return false;
+        };
+        let Some(arg_is_str) = self.writer_method_arg_is_str(fid) else {
+            return false;
+        };
+        self.call_temp_loans.push(Vec::new());
+        let raw_recv = self.lower_method_receiver(fid, receiver, hir_fn);
+        if self.terminated {
+            for loan_id in self.call_temp_loans.pop().unwrap_or_default() {
+                self.release_active_mut_loan(loan_id);
+            }
+            return true;
         }
-    }
-
-    pub(super) fn lower_fmt_writer_write_fmt(
-        &mut self,
-        receiver: &HirExpr,
-        parts: &[HirStringPart],
-        dest: Place,
-        hir_fn: &HirFn,
-    ) {
-        let w_place = self.lower_place(receiver, hir_fn);
+        let parts_may_mut = parts
+            .iter()
+            .any(|p| matches!(p, HirStringPart::Expr { expr, .. } if expr_may_mutate(expr)));
+        let recv_op = if !self
+            .fn_sigs
+            .receiver_mut
+            .get(&fid)
+            .copied()
+            .unwrap_or(false)
+            && parts_may_mut
+        {
+            self.protect_read_operand_before_mut(raw_recv, receiver.span)
+        } else {
+            raw_recv
+        };
         let mir_parts = self.lower_fmt_parts(parts, hir_fn);
-        if !self.terminated {
-            self.emit_assign(
-                dest,
-                crate::ir::Rvalue::Format {
-                    kind: crate::ir::FormatKind::FmtWriter {
-                        writer: Operand::AddrOf(w_place),
-                    },
-                    parts: mir_parts,
-                },
-            );
+        let temp_loans = self.call_temp_loans.pop().unwrap_or_default();
+        if self.terminated {
+            for loan_id in temp_loans {
+                self.release_active_mut_loan(loan_id);
+            }
+            return true;
         }
+        self.emit_dirty_struct_checks_for_operand(&recv_op, span, hir_fn);
+        if self.terminated {
+            for loan_id in temp_loans {
+                self.release_active_mut_loan(loan_id);
+            }
+            return true;
+        }
+        let ret_ty = super::lower_type(
+            &self.hir_mod.functions[fid.0].return_type,
+            &self.hir_mod.distincts,
+        );
+        let target = dest.unwrap_or_else(|| {
+            let ty = if ret_ty == MirType::Void {
+                MirType::Bool
+            } else {
+                ret_ty.clone()
+            };
+            Place::local(self.alloc_temp(ty.clone()), ty)
+        });
+        self.emit_assign(
+            target,
+            crate::ir::Rvalue::Format {
+                kind: crate::ir::FormatKind::Writer {
+                    receiver: recv_op.clone(),
+                    write_fn: fid,
+                    arg_is_str,
+                    ret_ty,
+                },
+                parts: mir_parts,
+            },
+        );
+        if let Operand::AddrOf(p) = &recv_op {
+            self.mark_place_write_for_structs(p, span, hir_fn);
+        }
+        for loan_id in temp_loans.into_iter().rev() {
+            self.emit(MirStmt::LoanEnd(loan_id));
+            self.release_active_mut_loan(loan_id);
+        }
+        true
     }
 
     pub(super) fn lower_std_intrinsic(

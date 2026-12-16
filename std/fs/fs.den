@@ -63,6 +63,7 @@ impl Dir {
     }
 }
 
+// Reports whether `path` exists without following a symbolic link.
 pub fn exists(path: string) -> bool {
     return __rt_fs_exists(path)
 }
@@ -84,7 +85,13 @@ pub fn write(path: string, data: string) -> Result[void, Error] {
 }
 
 pub fn list(path: string) -> Result[[..]DirEntry, Error] {
-    return __rt_fs_list(path)
+    mut items := [..]DirEntry{}
+    mut d := dir(path)?
+    for entry := d.next() {
+        items.push(own entry)
+    }
+    sort_by(mut items, (a, b) => a.name < b.name)
+    return items
 }
 
 pub fn open(path: string) -> Result[io.Stream, Error] {
@@ -107,28 +114,220 @@ pub fn mkdir(path: string) -> Result[void, Error] {
     return __rt_fs_mkdir(path)
 }
 
+fn is_path_sep(b: u8) -> bool {
+    if target.os == .Windows {
+        return b == '/' || b == '\\'
+    }
+    return b == '/'
+}
+
+fn root_prefix_len(path: string) -> int {
+    b := []u8(path)
+    if target.os == .Windows && b.len >= 2 && b[1] == ':' {
+        if b.len >= 3 && is_path_sep(b[2]) {
+            return 3
+        }
+        return 2
+    }
+    if b.len >= 1 && is_path_sep(b[0]) {
+        return 1
+    }
+    return 0
+}
+
+fn strip_trailing_sep(path: string) -> string {
+    r := root_prefix_len(path)
+    b := []u8(path)
+    mut end := b.len
+    for end > r && is_path_sep(b[end - 1]) {
+        end -= 1
+    }
+    if end <= path.len {
+        return path[0..end]
+    }
+    return path[..]
+}
+
+fn parent_path(path: string) -> Option[string] {
+    r := root_prefix_len(path)
+    b := []u8(path)
+    mut i := b.len
+    for i > r {
+        i -= 1
+        if is_path_sep(b[i]) {
+            if i == 0 {
+                if 1 <= path.len {
+                    return path[0..1]
+                }
+                return None
+            }
+            if i <= path.len {
+                return strip_trailing_sep(path[0..i])
+            }
+            return None
+        }
+    }
+    return None
+}
+
+fn mkdir_if_missing(dir_path: string, full_path: string) -> Result[void, Error] {
+    switch mkdir(dir_path) {
+        case Ok:
+            return
+        case Err(.Exists(_)):
+            st := stat(dir_path)?
+            switch st.kind {
+                case .Folder:
+                    return
+                case .File, .Link:
+                    return Err(.Io(full_path.clone()))
+            }
+        case Err(e):
+            return Err(e)
+    }
+}
+
+// Creates `path` and every missing parent folder without following a symbolic link at `path`.
 pub fn mkdir_all(path: string) -> Result[void, Error] {
-    return __rt_fs_mkdir_all(path)
+    if path.len == 0 {
+        return Err(.Io(path.clone()))
+    }
+    clean := strip_trailing_sep(path)
+    switch mkdir(clean) {
+        case Ok:
+            return
+        case Err(.Exists(_)):
+            st := stat(clean)?
+            switch st.kind {
+                case .Folder:
+                    return
+                case .File, .Link:
+                    return Err(.Io(path.clone()))
+            }
+        case Err(.NotFound(_)):
+            parent := parent_path(clean) or {
+                return Err(.NotFound(path.clone()))
+            }
+            mkdir_all(parent)?
+            return mkdir_if_missing(clean, path)
+        case Err(e):
+            return Err(e)
+    }
 }
 
 pub fn remove(path: string) -> Result[void, Error] {
     return __rt_fs_remove(path)
 }
 
+// Removes `path` and any contents when it is a folder, succeeding if missing, without following symbolic links.
 pub fn remove_all(path: string) -> Result[void, Error] {
-    return __rt_fs_remove_all(path)
+    clean := strip_trailing_sep(path)
+    st := stat(clean) or e {
+        switch e {
+            case .NotFound(_):
+                return
+            default:
+                return Err(e)
+        }
+    }
+    switch st.kind {
+        case .File, .Link:
+            return remove(clean)
+        case .Folder:
+            for entry in dir(clean)? {
+                child := "{clean}/{entry.name}"
+                remove_all(child)?
+            }
+            return remove(clean)
+    }
 }
 
 pub fn rename(from: string, to: string) -> Result[void, Error] {
     return __rt_fs_rename(from, to)
 }
 
-pub fn copy(from: string, to: string) -> Result[void, Error] {
-    return __rt_fs_copy(from, to)
+fn next_copy_chunk(src: io.Stream, mut buf: []u8, mut read_err: bool) -> Option[int] {
+    n := src.read(mut buf) or _ {
+        read_err = true
+        return None
+    }
+    if n == 0 {
+        return None
+    }
+    return n
 }
 
+// Copies a file from `from` to `to`, creating or truncating `to`.
+pub fn copy(from: string, to: string) -> Result[void, Error] {
+    st := stat(from)?
+    if is_dir(from) {
+        return Err(.Io(from.clone()))
+    }
+    if is_dir(to) {
+        return Err(.Exists(to.clone()))
+    }
+    src := open(from)?
+    dst := create(to)?
+    mut buf := [8192]u8{}
+    mut read_err := false
+    for n := next_copy_chunk(src, mut buf[..], mut read_err) {
+        if n <= 0 || n > buf.len {
+            _ := dst.close()
+            _ := src.close()
+            return Err(.Io(from.clone()))
+        }
+        dst.write_all(buf[0..n]) or _ {
+            _ := dst.close()
+            _ := src.close()
+            return Err(.Io(to.clone()))
+        }
+    }
+    if read_err {
+        _ := dst.close()
+        _ := src.close()
+        return Err(.Io(from.clone()))
+    }
+    _ := src.close()
+    dst.close() or _ {
+        return Err(.Io(to.clone()))
+    }
+    if st.kind == .File {
+        _ := set_mode(to, st.mode & 0o777)
+    }
+    return
+}
+
+// Copies `from` to `to` recursively, copying symbolic links as links without following them.
 pub fn copy_all(from: string, to: string) -> Result[void, Error] {
-    return __rt_fs_copy_all(from, to)
+    clean_from := strip_trailing_sep(from)
+    clean_to := strip_trailing_sep(to)
+    st := stat(clean_from)?
+    switch st.kind {
+        case .Link:
+            target := read_link(clean_from)?
+            return link(target, clean_to)
+        case .File:
+            return copy(clean_from, clean_to)
+        case .Folder:
+            switch mkdir(clean_to) {
+                case Ok:
+                case Err(.Exists(_)):
+                    dst_st := stat(clean_to)?
+                    switch dst_st.kind {
+                        case .Folder:
+                        case .File, .Link:
+                            return Err(.Exists(clean_to.clone()))
+                    }
+                case Err(e):
+                    return Err(e)
+            }
+            for entry in dir(clean_from)? {
+                src_child := "{clean_from}/{entry.name}"
+                dst_child := "{clean_to}/{entry.name}"
+                copy_all(src_child, dst_child)?
+            }
+            return
+    }
 }
 
 pub fn link(target: string, at: string) -> Result[void, Error] {

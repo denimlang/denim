@@ -26,10 +26,7 @@ impl FnBuilder<'_, '_> {
             return Operand::ConstBool(false);
         }
         match &expr.kind {
-            HirExprKind::IntLit(v) => {
-                let k = expr.ty.as_int().unwrap_or(IntKind::Int);
-                Operand::ConstInt(*v, k)
-            }
+            HirExprKind::IntLit(lit) => lower_int_lit_operand(*lit, &expr.ty),
             HirExprKind::BoolLit(b) => Operand::ConstBool(*b),
             HirExprKind::StringLit(s) => Operand::ConstString(s.clone()),
             HirExprKind::Const(cid) => Operand::ConstRef(*cid),
@@ -159,10 +156,7 @@ impl FnBuilder<'_, '_> {
         }
         let is_string = self.is_string_read_place(expr, hir_fn);
         match &expr.kind {
-            HirExprKind::IntLit(v) => {
-                let k = expr.ty.as_int().unwrap_or(IntKind::Int);
-                Operand::ConstInt(*v, k)
-            }
+            HirExprKind::IntLit(lit) => lower_int_lit_operand(*lit, &expr.ty),
             HirExprKind::BoolLit(b) => Operand::ConstBool(*b),
             HirExprKind::StringLit(s) => Operand::ConstString(s.clone()),
             HirExprKind::Const(cid) => Operand::ConstRef(*cid),
@@ -197,10 +191,7 @@ impl FnBuilder<'_, '_> {
             return Operand::ConstBool(false);
         }
         match &expr.kind {
-            HirExprKind::IntLit(v) => {
-                let k = expr.ty.as_int().unwrap_or(IntKind::Int);
-                Operand::ConstInt(*v, k)
-            }
+            HirExprKind::IntLit(lit) => lower_int_lit_operand(*lit, &expr.ty),
             HirExprKind::BoolLit(b) => Operand::ConstBool(*b),
             HirExprKind::StringLit(s) => Operand::ConstString(s.clone()),
             HirExprKind::Const(cid) => Operand::ConstRef(*cid),
@@ -361,11 +352,9 @@ impl FnBuilder<'_, '_> {
                 expr: inner,
                 fallback,
             } => self.lower_bind_else_expr(inner, fallback, dest, hir_fn),
-            HirExprKind::Print { .. }
-            | HirExprKind::StreamWriteFmt { .. }
-            | HirExprKind::BuilderWriteFmt { .. }
-            | HirExprKind::FmtWriterWriteFmt { .. }
-            | HirExprKind::StringInterp(_) => self.lower_fmt_expr(expr, dest, hir_fn),
+            HirExprKind::Print { .. } | HirExprKind::StringInterp(_) => {
+                self.lower_fmt_expr(expr, dest, hir_fn);
+            }
             HirExprKind::Panic { parts } => self.lower_panic_expr(parts, expr.span, hir_fn),
             HirExprKind::Error => {}
         }
@@ -466,17 +455,6 @@ impl FnBuilder<'_, '_> {
             HirExprKind::Print { parts, to_stderr } => {
                 self.lower_print_parts(parts, *to_stderr, hir_fn);
             }
-            HirExprKind::StreamWriteFmt { receiver, parts } => {
-                self.lower_stream_write_fmt(receiver, parts, dest, hir_fn);
-            }
-            HirExprKind::BuilderWriteFmt {
-                receiver,
-                parts,
-                fallible,
-            } => self.lower_builder_write_fmt(receiver, parts, *fallible, dest, hir_fn),
-            HirExprKind::FmtWriterWriteFmt { receiver, parts } => {
-                self.lower_fmt_writer_write_fmt(receiver, parts, dest, hir_fn);
-            }
             HirExprKind::StringInterp(parts) => self.lower_string_interp(parts, dest, hir_fn),
             _ => unreachable!(),
         }
@@ -509,9 +487,9 @@ impl FnBuilder<'_, '_> {
                     self.emit_assign(dest, Rvalue::Use(op));
                 }
             }
-            HirExprKind::IntLit(v) => {
-                let k = self.lower_ty(&expr.ty).as_int().unwrap_or(IntKind::Int);
-                self.emit_assign(dest, Rvalue::Use(Operand::ConstInt(*v, k)));
+            HirExprKind::IntLit(lit) => {
+                let op = lower_int_lit_operand(*lit, &expr.ty);
+                self.emit_assign(dest, Rvalue::Use(op));
             }
             HirExprKind::BoolLit(b) => {
                 self.emit_assign(dest, Rvalue::Use(Operand::ConstBool(*b)));
@@ -1846,9 +1824,25 @@ impl FnBuilder<'_, '_> {
     }
 }
 
+fn lower_int_lit_operand(lit: denim_sema::hir::HirIntLit, ty: &Type) -> Operand {
+    match lit {
+        denim_sema::hir::HirIntLit::Val(v) => {
+            Operand::ConstInt(v, ty.as_int().unwrap_or(IntKind::Int))
+        }
+        denim_sema::hir::HirIntLit::Min | denim_sema::hir::HirIntLit::Max => {
+            let is_max = matches!(lit, denim_sema::hir::HirIntLit::Max);
+            let type_param = match ty.peel_alias() {
+                Type::TypeParam { id, .. } => Some(*id),
+                _ => None,
+            };
+            Operand::ConstIntLimit { is_max, type_param }
+        }
+    }
+}
+
 fn eval_hir_const_int_simple(expr: &HirExpr, consts: &[HirConst]) -> Option<i128> {
     match &expr.kind {
-        HirExprKind::IntLit(v) => Some(*v),
+        HirExprKind::IntLit(lit) => lit.as_val(),
         HirExprKind::Const(cid) => match consts.get(cid.0).and_then(|c| c.const_val.as_ref()) {
             Some(ConstValue::Int(v)) => Some(*v),
             _ => None,
@@ -1870,12 +1864,12 @@ fn adapt_const_range_rule(rule: &HirRule, from: IntKind, consts: &[HirConst]) ->
     Some(HirRule {
         kind: HirRuleKind::Range {
             lo: Box::new(HirExpr {
-                kind: HirExprKind::IntLit(lo_v),
+                kind: HirExprKind::IntLit(denim_sema::hir::HirIntLit::Val(lo_v)),
                 ty: Type::Int(from),
                 span: lo.span,
             }),
             hi: Box::new(HirExpr {
-                kind: HirExprKind::IntLit(hi_v),
+                kind: HirExprKind::IntLit(denim_sema::hir::HirIntLit::Val(hi_v)),
                 ty: Type::Int(from),
                 span: hi.span,
             }),

@@ -778,6 +778,7 @@ pub(super) fn check_operand_use(
         Operand::AddrOf(p) => check_place_access(ctx, p, true, pos, span, line),
         Operand::Move(p) => check_move_place(ctx, p, pos, span, line),
         Operand::ConstInt(_, _)
+        | Operand::ConstIntLimit { .. }
         | Operand::ConstBool(_)
         | Operand::ConstString(_)
         | Operand::ConstRef(_)

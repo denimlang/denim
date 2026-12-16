@@ -176,6 +176,10 @@ pub enum Sym {
         is_len_or_tag: bool,
         int_kind: Option<IntKind>,
     },
+    /// Symbolic target `int.MAX` (`MaxInt`).
+    MaxInt,
+    /// Symbolic target `int.MIN` (`MinInt`).
+    MinInt,
 }
 
 impl Sym {
@@ -193,7 +197,7 @@ impl Sym {
         match self {
             Self::Place(pk) | Self::Len(pk) | Self::Tag(pk) => Some(pk),
             Self::Payload { place, .. } => Some(place),
-            Self::EntryParam { .. } | Self::CallPre { .. } => None,
+            Self::EntryParam { .. } | Self::CallPre { .. } | Self::MaxInt | Self::MinInt => None,
         }
     }
 
@@ -393,6 +397,20 @@ impl<'a> FnEnv<'a> {
                     int_kind.map_or(Interval::TOP, Interval::from_int_kind)
                 }
             }
+            Sym::MaxInt => match self.int_width() {
+                denim_sema::IntWidth::Pin64 => Interval::exact(i64::MAX as i128),
+                denim_sema::IntWidth::Portable32Or64 => Interval {
+                    lo: Some(i32::MAX as i128),
+                    hi: Some(i64::MAX as i128),
+                },
+            },
+            Sym::MinInt => match self.int_width() {
+                denim_sema::IntWidth::Pin64 => Interval::exact(i64::MIN as i128),
+                denim_sema::IntWidth::Portable32Or64 => Interval {
+                    lo: Some(i64::MIN as i128),
+                    hi: Some(i32::MIN as i128),
+                },
+            },
         }
     }
 
@@ -401,7 +419,7 @@ impl<'a> FnEnv<'a> {
     pub fn sym_int_kind(&self, sym: &Sym) -> Option<IntKind> {
         match sym {
             Sym::Place(pk) => self.place_type(pk)?.as_int(),
-            Sym::Len(_) | Sym::Tag(_) => Some(IntKind::Int),
+            Sym::Len(_) | Sym::Tag(_) | Sym::MaxInt | Sym::MinInt => Some(IntKind::Int),
             Sym::Payload {
                 place,
                 variant,

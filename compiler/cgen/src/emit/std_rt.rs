@@ -6,7 +6,6 @@ use denim_sema::{FloatKind, IntKind};
 use crate::c_ast::{CCmpOp, CExpr, CFmtPart, CFn, CInit, CStmt, CType, CWrapOp, StdRuntimeHelper};
 
 use super::{Emitter, field_access, field_access_ptr};
-use crate::print::{int_max_expr, signed_min_expr};
 
 impl Emitter<'_> {
     /// Marks the C runtime headers needed when the capability context is emitted.
@@ -89,7 +88,6 @@ impl Emitter<'_> {
             | StdIntrinsic::FsStat
             | StdIntrinsic::FsRead
             | StdIntrinsic::FsWrite
-            | StdIntrinsic::FsList
             | StdIntrinsic::FsOpen
             | StdIntrinsic::FsCreate
             | StdIntrinsic::FsOpenAppend
@@ -97,12 +95,8 @@ impl Emitter<'_> {
             | StdIntrinsic::FsDirNext
             | StdIntrinsic::FsDirClose
             | StdIntrinsic::FsMkdir
-            | StdIntrinsic::FsMkdirAll
             | StdIntrinsic::FsRemove
-            | StdIntrinsic::FsRemoveAll
             | StdIntrinsic::FsRename
-            | StdIntrinsic::FsCopy
-            | StdIntrinsic::FsCopyAll
             | StdIntrinsic::FsLink
             | StdIntrinsic::FsReadLink
             | StdIntrinsic::FsSetMode
@@ -131,12 +125,6 @@ impl Emitter<'_> {
                     args: c_args,
                 }
             }
-            StdIntrinsic::IntSatAdd
-            | StdIntrinsic::IntSatSub
-            | StdIntrinsic::IntSatMul
-            | StdIntrinsic::IntCheckedAdd
-            | StdIntrinsic::IntCheckedSub
-            | StdIntrinsic::IntCheckedMul => self.emit_int_op_intrinsic(kind, c_args, ret_ty),
             StdIntrinsic::MemHeap
             | StdIntrinsic::AllocNone
             | StdIntrinsic::MemArenaNew
@@ -361,13 +349,6 @@ impl Emitter<'_> {
                 self.std_helpers.insert(StdRuntimeHelper::StrClone);
                 self.ensure_fs_write_wrapper(ret_ty)
             }
-            StdIntrinsic::FsList => {
-                self.needs_alloc_fn = true;
-                self.needs_free_fn = true;
-                self.std_helpers.insert(StdRuntimeHelper::FsList);
-                self.std_helpers.insert(StdRuntimeHelper::StrClone);
-                self.ensure_fs_list_wrapper(ret_ty)
-            }
             StdIntrinsic::FsOpen | StdIntrinsic::FsCreate | StdIntrinsic::FsOpenAppend => {
                 self.mark_std_io_needed();
                 self.std_helpers.insert(StdRuntimeHelper::FsOpen);
@@ -394,12 +375,8 @@ impl Emitter<'_> {
                 self.ensure_fs_dir_close_wrapper(ret_ty)
             }
             StdIntrinsic::FsMkdir
-            | StdIntrinsic::FsMkdirAll
             | StdIntrinsic::FsRemove
-            | StdIntrinsic::FsRemoveAll
             | StdIntrinsic::FsRename
-            | StdIntrinsic::FsCopy
-            | StdIntrinsic::FsCopyAll
             | StdIntrinsic::FsLink
             | StdIntrinsic::FsReadLink
             | StdIntrinsic::FsSetMode
@@ -441,29 +418,13 @@ impl Emitter<'_> {
                 self.std_helpers.insert(StdRuntimeHelper::FsMkdir);
                 self.ensure_fs_path1_wrapper(ret_ty, "mkdir", "denim_rt_fs_mkdir_raw")
             }
-            StdIntrinsic::FsMkdirAll => {
-                self.std_helpers.insert(StdRuntimeHelper::FsMkdirAll);
-                self.ensure_fs_path1_wrapper(ret_ty, "mkdir_all", "denim_rt_fs_mkdir_all_raw")
-            }
             StdIntrinsic::FsRemove => {
                 self.std_helpers.insert(StdRuntimeHelper::FsRemove);
                 self.ensure_fs_path1_wrapper(ret_ty, "remove", "denim_rt_fs_remove_raw")
             }
-            StdIntrinsic::FsRemoveAll => {
-                self.std_helpers.insert(StdRuntimeHelper::FsRemoveAll);
-                self.ensure_fs_path1_wrapper(ret_ty, "remove_all", "denim_rt_fs_remove_all_raw")
-            }
             StdIntrinsic::FsRename => {
                 self.std_helpers.insert(StdRuntimeHelper::FsRename);
                 self.ensure_fs_path2_wrapper(ret_ty, "rename", "denim_rt_fs_rename_raw")
-            }
-            StdIntrinsic::FsCopy => {
-                self.std_helpers.insert(StdRuntimeHelper::FsCopy);
-                self.ensure_fs_path2_wrapper(ret_ty, "copy", "denim_rt_fs_copy_raw")
-            }
-            StdIntrinsic::FsCopyAll => {
-                self.std_helpers.insert(StdRuntimeHelper::FsCopyAll);
-                self.ensure_fs_path2_wrapper(ret_ty, "copy_all", "denim_rt_fs_copy_all_raw")
             }
             StdIntrinsic::FsLink => {
                 self.std_helpers.insert(StdRuntimeHelper::FsLink);
@@ -779,184 +740,6 @@ impl Emitter<'_> {
                 ("off".to_string(), CType::Int(IntKind::Int)),
                 ("rc".to_string(), CType::CInt),
             ],
-            unused_params: Vec::new(),
-            body,
-        });
-        fn_name
-    }
-
-    fn emit_int_op_intrinsic(
-        &mut self,
-        kind: StdIntrinsic,
-        c_args: Vec<CExpr>,
-        ret_ty: &MirType,
-    ) -> CExpr {
-        // `sat_*` returns `T` and `checked_*` returns `Option[T]`; either way the
-        // operand kind is the integer inside the result type.
-        let operand_kind = match ret_ty {
-            MirType::Int(k) => *k,
-            MirType::Option(inner) => match inner.as_ref() {
-                MirType::Int(k) => *k,
-                other => unreachable!("checked int op on non-integer {other:?}"),
-            },
-            other => unreachable!("int op intrinsic returning {other:?}"),
-        };
-        let callee = match kind {
-            StdIntrinsic::IntSatAdd => self.ensure_int_sat_helper("add", operand_kind),
-            StdIntrinsic::IntSatSub => self.ensure_int_sat_helper("sub", operand_kind),
-            StdIntrinsic::IntSatMul => self.ensure_int_sat_helper("mul", operand_kind),
-            StdIntrinsic::IntCheckedAdd => {
-                self.ensure_int_checked_helper("add", operand_kind, ret_ty)
-            }
-            StdIntrinsic::IntCheckedSub => {
-                self.ensure_int_checked_helper("sub", operand_kind, ret_ty)
-            }
-            StdIntrinsic::IntCheckedMul => {
-                self.ensure_int_checked_helper("mul", operand_kind, ret_ty)
-            }
-            _ => unreachable!("unexpected int op intrinsic: {kind:?}"),
-        };
-        CExpr::Call {
-            callee,
-            args: c_args,
-        }
-    }
-
-    /// `math.sat_add/sub/mul` for one integer kind. `__builtin_*_overflow` computes the
-    /// exact result and reports whether it fits, so no C operation here can overflow.
-    fn ensure_int_sat_helper(&mut self, op_name: &str, kind: IntKind) -> String {
-        let fn_name = format!("denim_rt_int_sat_{op_name}_{}", kind.name());
-        if !self.declared_rt_helpers.insert(fn_name.clone()) {
-            return fn_name;
-        }
-        let int_ty = self.lower_type(&MirType::Int(kind));
-        let a_id = CExpr::Ident("a".to_string());
-        let b_id = CExpr::Ident("b".to_string());
-        let out_id = CExpr::Ident("out".to_string());
-        let max_e = CExpr::Ident(int_max_expr(kind).to_string());
-        // Unsigned results only leave the range upward for add and mul, and downward for
-        // sub, so the clamp is a constant; comparing an unsigned value with 0 would trip
-        // `-Wtype-limits`.
-        let clamp = match signed_min_expr(kind) {
-            None if op_name == "sub" => CExpr::IntLit(0, kind),
-            None => max_e,
-            Some(min_name) => {
-                let zero = CExpr::IntLit(0, kind);
-                let pos_cond = match op_name {
-                    "add" => CExpr::Cmp {
-                        op: CCmpOp::GtEq,
-                        lhs: Box::new(b_id.clone()),
-                        rhs: Box::new(zero),
-                    },
-                    "sub" => CExpr::Cmp {
-                        op: CCmpOp::Lt,
-                        lhs: Box::new(b_id.clone()),
-                        rhs: Box::new(zero),
-                    },
-                    _ => CExpr::Cmp {
-                        op: CCmpOp::Eq,
-                        lhs: Box::new(CExpr::Cmp {
-                            op: CCmpOp::Lt,
-                            lhs: Box::new(a_id.clone()),
-                            rhs: Box::new(zero.clone()),
-                        }),
-                        rhs: Box::new(CExpr::Cmp {
-                            op: CCmpOp::Lt,
-                            lhs: Box::new(b_id.clone()),
-                            rhs: Box::new(zero),
-                        }),
-                    },
-                };
-                CExpr::Ternary {
-                    cond: Box::new(pos_cond),
-                    then_expr: Box::new(max_e),
-                    else_expr: Box::new(CExpr::Ident(min_name.to_string())),
-                }
-            }
-        };
-        let body = vec![
-            CStmt::If {
-                cond: CExpr::Call {
-                    callee: format!("__builtin_{op_name}_overflow"),
-                    args: vec![a_id, b_id, CExpr::AddrOf(Box::new(out_id.clone()))],
-                },
-                then_body: vec![CStmt::Return(Some(clamp))],
-                else_body: Vec::new(),
-            },
-            CStmt::Return(Some(out_id)),
-        ];
-        self.push_rt_helper(CFn {
-            is_static: true,
-            is_inline: true,
-            name: fn_name.clone(),
-            params: vec![
-                ("a".to_string(), int_ty.clone()),
-                ("b".to_string(), int_ty.clone()),
-            ],
-            ret: int_ty.clone(),
-            locals: vec![("out".to_string(), int_ty)],
-            unused_params: Vec::new(),
-            body,
-        });
-        fn_name
-    }
-
-    /// `math.checked_add/sub/mul` for one integer kind: `None` when the exact result
-    /// does not fit.
-    fn ensure_int_checked_helper(
-        &mut self,
-        op_name: &str,
-        kind: IntKind,
-        ret_ty: &MirType,
-    ) -> String {
-        let fn_name = format!(
-            "denim_rt_int_checked_{op_name}_{}",
-            self.type_mangle(ret_ty)
-        );
-        if !self.declared_rt_helpers.insert(fn_name.clone()) {
-            return fn_name;
-        }
-        let int_ty = self.lower_type(&MirType::Int(kind));
-        let opt_ty = self.lower_type(ret_ty);
-        let res_id = CExpr::Ident("res".to_string());
-        let out_id = CExpr::Ident("out".to_string());
-        let body = vec![
-            CStmt::If {
-                cond: CExpr::BoolNot(Box::new(CExpr::Call {
-                    callee: format!("__builtin_{op_name}_overflow"),
-                    args: vec![
-                        CExpr::Ident("a".to_string()),
-                        CExpr::Ident("b".to_string()),
-                        CExpr::AddrOf(Box::new(out_id.clone())),
-                    ],
-                })),
-                then_body: vec![
-                    CStmt::Assign {
-                        lhs: field_access(res_id.clone(), "tag"),
-                        rhs: CExpr::IntLit(1, IntKind::U8),
-                    },
-                    CStmt::Assign {
-                        lhs: field_access(
-                            field_access(field_access(res_id.clone(), "data"), "some"),
-                            "f_0",
-                        ),
-                        rhs: out_id,
-                    },
-                ],
-                else_body: Vec::new(),
-            },
-            CStmt::Return(Some(res_id)),
-        ];
-        self.push_rt_helper(CFn {
-            is_static: true,
-            is_inline: true,
-            name: fn_name.clone(),
-            params: vec![
-                ("a".to_string(), int_ty.clone()),
-                ("b".to_string(), int_ty.clone()),
-            ],
-            ret: opt_ty.clone(),
-            locals: vec![("out".to_string(), int_ty), ("res".to_string(), opt_ty)],
             unused_params: Vec::new(),
             body,
         });
@@ -1592,46 +1375,6 @@ impl Emitter<'_> {
             locals: vec![
                 ("err_path".to_string(), str_ty),
                 ("rc".to_string(), CType::CInt),
-                ("res".to_string(), res_ty),
-            ],
-            unused_params: Vec::new(),
-            body,
-        });
-        fn_name
-    }
-
-    fn ensure_fs_list_wrapper(&mut self, ret_ty: &MirType) -> String {
-        let fn_name = format!("denim_rt_wrap_fs_list_{}", self.type_mangle(ret_ty));
-        if !self.declared_rt_helpers.insert(fn_name.clone()) {
-            return fn_name;
-        }
-        let MirType::Result { ok, .. } = ret_ty else {
-            unreachable!("__rt_fs_list returns Result[[..]DirEntry, Error]");
-        };
-        let MirType::List { elem } = ok.as_ref() else {
-            unreachable!("__rt_fs_list Ok payload is [..]DirEntry");
-        };
-        let res_ty = self.lower_type(ret_ty);
-        let str_ty = self.lower_type(&MirType::String);
-        let elem_ty = self.lower_type(elem);
-        let body = build_fs_list_wrapper_body(&elem_ty);
-        self.push_rt_helper(CFn {
-            is_static: true,
-            is_inline: true,
-            name: fn_name.clone(),
-            params: vec![("path".to_string(), str_ty.clone())],
-            ret: res_ty.clone(),
-            locals: vec![
-                (
-                    "items".to_string(),
-                    CType::Ptr(Box::new(CType::Named("denim_rt_dir_entry".to_string()))),
-                ),
-                ("n".to_string(), CType::Int(IntKind::Int)),
-                ("al".to_string(), CType::VoidPtr),
-                ("err_path".to_string(), str_ty),
-                ("rc".to_string(), CType::CInt),
-                ("data".to_string(), CType::Ptr(Box::new(elem_ty))),
-                ("i".to_string(), CType::Int(IntKind::Int)),
                 ("res".to_string(), res_ty),
             ],
             unused_params: Vec::new(),
@@ -2454,7 +2197,7 @@ impl Emitter<'_> {
 
     fn emit_main_err_fmt_print(&mut self, err_ty: &MirType, err_val: CExpr, out: &mut Vec<CStmt>) {
         self.mark_fmt_writer_needed();
-        self.needs_fmt_stream = true;
+        self.std_helpers.insert(StdRuntimeHelper::FmtStderr);
         self.needs_unistd_h = true;
         self.needs_errno_h = true;
         self.std_helpers.insert(StdRuntimeHelper::FmtCstr);
@@ -2471,10 +2214,8 @@ impl Emitter<'_> {
             name: "denim_err_w".to_string(),
             ty: CType::Named("denim_rt_fmt_writer".to_string()),
             init: CInit::Expr(CExpr::Call {
-                callee: "denim_rt_fmt_writer_stream".to_string(),
+                callee: "denim_rt_fmt_writer_stderr".to_string(),
                 args: vec![
-                    CExpr::IntLit(2, IntKind::Int),
-                    CExpr::IntLit(0, IntKind::Int),
                     field_access(buf_id, "data"),
                     CExpr::IntLit(1024, IntKind::U64),
                 ],
@@ -2797,166 +2538,6 @@ fn build_fs_err_stmts_owned(res_id: &CExpr, rc_id: &CExpr, err_path: &CExpr) -> 
                 }],
             }],
         },
-    ]
-}
-
-fn build_fs_list_copy_body(elem_ty: &CType) -> Vec<CStmt> {
-    let res_id = CExpr::Ident("res".to_string());
-    let items_id = CExpr::Ident("items".to_string());
-    let n_id = CExpr::Ident("n".to_string());
-    let al_id = CExpr::Ident("al".to_string());
-    let data_id = CExpr::Ident("data".to_string());
-    let i_id = CExpr::Ident("i".to_string());
-    let item_i = CExpr::Index {
-        arr: Box::new(items_id.clone()),
-        index: Box::new(i_id.clone()),
-    };
-    let data_i = CExpr::Index {
-        arr: Box::new(data_id.clone()),
-        index: Box::new(i_id.clone()),
-    };
-    let mut oom_body = vec![CStmt::Expr(CExpr::Call {
-        callee: "denim_rt_dir_entries_free".to_string(),
-        args: vec![items_id, CExpr::CastToSize(Box::new(n_id.clone())), al_id],
-    })];
-    oom_body.extend(build_fs_err_stmts(
-        &res_id,
-        &CExpr::IntLit(3, IntKind::I32),
-        &CExpr::Ident("path".to_string()),
-    ));
-    oom_body.push(CStmt::Return(Some(res_id)));
-    vec![
-        CStmt::Assign {
-            lhs: data_id.clone(),
-            rhs: CExpr::Cast {
-                ty: CType::Ptr(Box::new(elem_ty.clone())),
-                expr: Box::new(CExpr::Call {
-                    callee: "denim_rt_a_alloc".to_string(),
-                    args: vec![
-                        CExpr::Ident("al".to_string()),
-                        CExpr::SizeMul(
-                            Box::new(CExpr::CastToSize(Box::new(n_id.clone()))),
-                            Box::new(CExpr::SizeOf(elem_ty.clone())),
-                        ),
-                    ],
-                }),
-            },
-        },
-        CStmt::If {
-            cond: CExpr::Cmp {
-                op: CCmpOp::Eq,
-                lhs: Box::new(data_id),
-                rhs: Box::new(CExpr::Ident("NULL".to_string())),
-            },
-            then_body: oom_body,
-            else_body: Vec::new(),
-        },
-        CStmt::While {
-            cond: CExpr::Cmp {
-                op: CCmpOp::Lt,
-                lhs: Box::new(i_id.clone()),
-                rhs: Box::new(n_id),
-            },
-            body: vec![
-                CStmt::Assign {
-                    lhs: field_access(data_i.clone(), "f_name"),
-                    rhs: field_access(item_i.clone(), "name"),
-                },
-                CStmt::Assign {
-                    lhs: field_access(data_i, "f_is_dir"),
-                    rhs: field_access(item_i, "is_dir"),
-                },
-                CStmt::Assign {
-                    lhs: i_id.clone(),
-                    rhs: CExpr::WrapArith {
-                        op: CWrapOp::Add,
-                        kind: IntKind::Int,
-                        lhs: Box::new(i_id),
-                        rhs: Box::new(CExpr::IntLit(1, IntKind::Int)),
-                    },
-                },
-            ],
-        },
-    ]
-}
-
-fn build_fs_list_wrapper_body(elem_ty: &CType) -> Vec<CStmt> {
-    let res_id = CExpr::Ident("res".to_string());
-    let rc_id = CExpr::Ident("rc".to_string());
-    let items_id = CExpr::Ident("items".to_string());
-    let n_id = CExpr::Ident("n".to_string());
-    let al_id = CExpr::Ident("al".to_string());
-    let data_id = CExpr::Ident("data".to_string());
-    let ok_list = field_access(
-        field_access(field_access(res_id.clone(), "data"), "ok"),
-        "f_0",
-    );
-    let copy_body = build_fs_list_copy_body(elem_ty);
-    vec![
-        CStmt::Assign {
-            lhs: rc_id.clone(),
-            rhs: CExpr::Call {
-                callee: "denim_rt_fs_list_raw".to_string(),
-                args: vec![
-                    CExpr::Ident("path".to_string()),
-                    CExpr::AddrOf(Box::new(items_id.clone())),
-                    CExpr::AddrOf(Box::new(n_id.clone())),
-                    CExpr::AddrOf(Box::new(al_id.clone())),
-                ],
-            },
-        },
-        CStmt::If {
-            cond: CExpr::Cmp {
-                op: CCmpOp::Eq,
-                lhs: Box::new(rc_id.clone()),
-                rhs: Box::new(CExpr::IntLit(0, IntKind::I32)),
-            },
-            then_body: vec![
-                CStmt::If {
-                    cond: CExpr::Cmp {
-                        op: CCmpOp::Gt,
-                        lhs: Box::new(n_id.clone()),
-                        rhs: Box::new(CExpr::IntLit(0, IntKind::Int)),
-                    },
-                    then_body: copy_body,
-                    else_body: Vec::new(),
-                },
-                CStmt::Expr(CExpr::Call {
-                    callee: "free".to_string(),
-                    args: vec![items_id],
-                }),
-                CStmt::Assign {
-                    lhs: field_access(res_id.clone(), "tag"),
-                    rhs: CExpr::IntLit(0, IntKind::U8),
-                },
-                CStmt::Assign {
-                    lhs: field_access(ok_list.clone(), "data"),
-                    rhs: data_id,
-                },
-                CStmt::Assign {
-                    lhs: field_access(ok_list.clone(), "len"),
-                    rhs: n_id.clone(),
-                },
-                CStmt::Assign {
-                    lhs: field_access(ok_list.clone(), "cap"),
-                    rhs: n_id.clone(),
-                },
-                CStmt::Assign {
-                    lhs: field_access(ok_list, "alloc"),
-                    rhs: CExpr::Ternary {
-                        cond: Box::new(CExpr::Cmp {
-                            op: CCmpOp::Gt,
-                            lhs: Box::new(n_id),
-                            rhs: Box::new(CExpr::IntLit(0, IntKind::Int)),
-                        }),
-                        then_expr: Box::new(al_id),
-                        else_expr: Box::new(CExpr::Ident("NULL".to_string())),
-                    },
-                },
-            ],
-            else_body: build_fs_err_stmts(&res_id, &rc_id, &CExpr::Ident("path".to_string())),
-        },
-        CStmt::Return(Some(res_id)),
     ]
 }
 

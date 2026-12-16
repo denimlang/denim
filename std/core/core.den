@@ -524,7 +524,7 @@ impl Pool[T] {
         }
     }
 
-    pub fn len(self) -> int {
+    pub fn len(self) -> int >= 0 {
         return self.items.len
     }
 
@@ -713,7 +713,7 @@ impl Pool[T] {
 }
 
 pub struct Id[T] {
-    idx: u32
+    idx: u32 < 2147483647
 }
 
 pub struct AddPool[T] {
@@ -725,7 +725,7 @@ impl AddPool[T] {
         return AddPool[T]{items: list()}
     }
 
-    pub fn len(self) -> int {
+    pub fn len(self) -> int >= 0 {
         return self.items.len
     }
 
@@ -734,6 +734,8 @@ impl AddPool[T] {
     }
 
     pub fn add(mut self, own v: T) -> Id[T] {
+        old := self.items.len
+        defer assert(self.items.len > old)
         if self.items.len >= POOL_MAX_LEN {
             panic("pool is full")
         }
@@ -752,17 +754,10 @@ impl AddPool[T] {
     }
 
     pub fn contains(self, id: Id[T]) -> bool {
-        if id.idx >= u32(POOL_MAX_LEN) {
-            return false
-        }
-        idx := int(id.idx)
-        return idx < self.items.len
+        return int(id.idx) < self.items.len
     }
 
     pub fn get(self, id: Id[T]) -> Option[Ptr[T]] {
-        if id.idx >= u32(POOL_MAX_LEN) {
-            return None
-        }
         idx := int(id.idx)
         if idx >= self.items.len {
             return None
@@ -771,16 +766,11 @@ impl AddPool[T] {
     }
 
     pub fn at(self, id: Id[T]) -> Ptr[T] {
-        if p := self.get(id) {
-            return p
-        }
-        panic("invalid pool id")
+        assert(int(id.idx) < self.items.len)
+        return self.items[int(id.idx)]
     }
 
     pub fn update(mut self, id: Id[T], f: mut fn(mut T)) -> bool {
-        if id.idx >= u32(POOL_MAX_LEN) {
-            return false
-        }
         idx := int(id.idx)
         if idx >= self.items.len {
             return false

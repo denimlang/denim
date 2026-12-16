@@ -205,9 +205,7 @@ fn collect_stmt_liveness(
                 let is_side_effect_fmt = matches!(
                     rvalue.as_ref(),
                     Rvalue::Format {
-                        kind: denim_mir::FormatKind::BuilderWrite { .. }
-                            | denim_mir::FormatKind::StreamWrite { .. }
-                            | denim_mir::FormatKind::FmtWriter { .. },
+                        kind: denim_mir::FormatKind::Writer { .. },
                         ..
                     }
                 );

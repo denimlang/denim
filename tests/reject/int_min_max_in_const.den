@@ -1,0 +1,5 @@
+// error-line: 3
+// error-contains: `int.MAX` depends on target pointer width and cannot be used in `const` `LIMIT`
+const LIMIT: int = int.MAX
+
+fn main() {}

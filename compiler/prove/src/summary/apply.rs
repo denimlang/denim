@@ -581,7 +581,7 @@ fn invalidate_elem_write_aliases(state: &mut AbsState, elem_ty: &MirType, env: &
             Sym::Len(_) => may_len && type_overlaps,
             Sym::Tag(_) | Sym::Payload { .. } => may_tag && type_overlaps,
             Sym::Place(_) => type_overlaps,
-            Sym::EntryParam { .. } | Sym::CallPre { .. } => false,
+            Sym::EntryParam { .. } | Sym::CallPre { .. } | Sym::MaxInt | Sym::MinInt => false,
         }
     });
 }

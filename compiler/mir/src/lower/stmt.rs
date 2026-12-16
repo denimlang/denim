@@ -1209,29 +1209,6 @@ impl FnBuilder<'_, '_> {
             HirExprKind::Print { parts, to_stderr } => {
                 self.lower_print_parts(parts, *to_stderr, hir_fn);
             }
-            HirExprKind::BuilderWriteFmt {
-                receiver,
-                parts,
-                fallible: false,
-            } => {
-                let dummy = self.alloc_temp(MirType::Bool);
-                self.lower_builder_write_fmt(
-                    receiver,
-                    parts,
-                    false,
-                    Place::local(dummy, MirType::Bool),
-                    hir_fn,
-                );
-            }
-            HirExprKind::FmtWriterWriteFmt { receiver, parts } => {
-                let dummy = self.alloc_temp(MirType::Bool);
-                self.lower_fmt_writer_write_fmt(
-                    receiver,
-                    parts,
-                    Place::local(dummy, MirType::Bool),
-                    hir_fn,
-                );
-            }
             HirExprKind::Call { callee, args } | HirExprKind::GenericCall { callee, args, .. } => {
                 self.lower_direct_call(None, *callee, args, expr.span, hir_fn);
             }

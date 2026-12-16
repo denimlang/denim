@@ -49,9 +49,10 @@ pub struct CoreState {
     /// Upper bounds `a + b - c <= bound` (with `a <= b`), preserved across dead-temp pruning
     /// for subtraction guards such as `if n > out.len - start`.
     pub sum_bounds: BTreeMap<(Sym, Sym, Sym), i128>,
-    /// Upper bounds `a * b - c <= bound` (with `a <= b`), preserved across dead-temp pruning
-    /// for product guards such as `if buf.len < n * stride`.
-    pub prod_bounds: BTreeMap<(Sym, Sym, Sym), i128>,
+    /// Product bounds preserved across dead-temp pruning:
+    /// `(a, b, c, false) -> bound` means `a * b - c <= bound` (or `a * b <= bound` if `c` is `None`);
+    /// `(a, b, c, true) -> bound` means `c - a * b <= bound` (or `-a * b <= bound` if `c` is `None`).
+    pub prod_bounds: BTreeMap<(Sym, Sym, Option<Sym>, bool), i128>,
     /// Compact sparse linear bounds `sum(c_i * s_i) <= rhs` (sorted by `Sym`, non-zero `c_i`,
     /// at most 5 terms), used for loop-stepped counters and additive growth.
     pub lin_bounds: BTreeMap<Vec<(Sym, i128)>, i128>,
@@ -539,12 +540,24 @@ impl CoreState {
 
     /// Records `a * b - c <= bound` (with `a <= b`), keeping the tighter bound.
     pub fn add_prod_bound(&mut self, a: Sym, b: Sym, c: Sym, bound: i128) {
+        self.add_prod_limit_bound(a, b, Some(c), false, bound);
+    }
+
+    /// Records a product upper (`is_lower == false`) or lower (`is_lower == true`) bound.
+    pub fn add_prod_limit_bound(
+        &mut self,
+        a: Sym,
+        b: Sym,
+        c: Option<Sym>,
+        is_lower: bool,
+        bound: i128,
+    ) {
         if self.prod_bounds.len() >= 128 {
             return;
         }
         let (x, y) = ordered_pair(a, b);
         self.prod_bounds
-            .entry((x, y, c))
+            .entry((x, y, c, is_lower))
             .and_modify(|cur| *cur = (*cur).min(bound))
             .or_insert(bound);
     }
@@ -896,7 +909,7 @@ impl CoreState {
         self.sum_bounds
             .retain(|(a, b, c), _| a != sym && b != sym && c != sym);
         self.prod_bounds
-            .retain(|(a, b, c), _| a != sym && b != sym && c != sym);
+            .retain(|(a, b, c, _), _| a != sym && b != sym && c.as_ref() != Some(sym));
         self.prefix_bounds
             .retain(|(g, _, t), _| g != sym && t != sym);
 
@@ -988,17 +1001,21 @@ impl CoreState {
             }
         }
         let old_prods = std::mem::take(&mut self.prod_bounds);
-        for ((a, b, c), bound) in old_prods {
+        for ((a, b, c, is_lower), bound) in old_prods {
             if &a == sym || &b == sym {
                 continue;
             }
-            let nb = if &c == sym {
-                bound.checked_sub(delta)
+            let nb = if c.as_ref() == Some(sym) {
+                if is_lower {
+                    bound.checked_add(delta)
+                } else {
+                    bound.checked_sub(delta)
+                }
             } else {
                 Some(bound)
             };
             if let Some(v) = nb {
-                self.prod_bounds.insert((a, b, c), v);
+                self.prod_bounds.insert((a, b, c, is_lower), v);
             }
         }
         let old_lins = std::mem::take(&mut self.lin_bounds);
@@ -1098,7 +1115,7 @@ impl CoreState {
         self.sum_bounds
             .retain(|(a, b, c), _| !pred(a) && !pred(b) && !pred(c));
         self.prod_bounds
-            .retain(|(a, b, c), _| !pred(a) && !pred(b) && !pred(c));
+            .retain(|(a, b, c, _), _| !pred(a) && !pred(b) && c.as_ref().is_none_or(|s| !pred(s)));
         self.lin_bounds
             .retain(|terms, _| terms.iter().all(|(s, _)| !pred(s)));
         self.prefix_bounds

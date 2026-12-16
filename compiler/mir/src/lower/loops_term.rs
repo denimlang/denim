@@ -1292,7 +1292,7 @@ fn places_may_overlap(a: &Place, b: &Place) -> bool {
 
 fn expr_const_int(expr: &HirExpr, hir_mod: &denim_sema::hir::HirModule) -> Option<i128> {
     match &expr.kind {
-        HirExprKind::IntLit(v) => Some(*v),
+        HirExprKind::IntLit(lit) => lit.as_val(),
         HirExprKind::Const(cid) => match hir_mod.consts.get(cid.0)?.const_val {
             Some(denim_sema::hir::ConstValue::Int(v)) => Some(v),
             _ => None,

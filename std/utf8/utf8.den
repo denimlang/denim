@@ -5,7 +5,7 @@ pub enum Error {
 impl Error {
     pub fn offset(self) -> int {
         switch self {
-            case Invalid(off):
+            case .Invalid(off):
                 return off
         }
     }

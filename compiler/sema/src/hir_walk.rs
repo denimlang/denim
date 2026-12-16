@@ -118,14 +118,6 @@ pub fn walk_expr_nodes(expr: &HirExpr, visit: &mut impl FnMut(HirNode<'_>)) {
         HirExprKind::StringInterp(parts)
         | HirExprKind::Print { parts, .. }
         | HirExprKind::Panic { parts } => walk_parts_exprs(parts, visit),
-        HirExprKind::StreamWriteFmt { receiver, parts }
-        | HirExprKind::BuilderWriteFmt {
-            receiver, parts, ..
-        }
-        | HirExprKind::FmtWriterWriteFmt { receiver, parts } => {
-            walk_expr_nodes(receiver, visit);
-            walk_parts_exprs(parts, visit);
-        }
         HirExprKind::If(ife) => walk_if_expr(ife, visit),
         HirExprKind::Switch(sw) => walk_switch_exprs(sw, visit),
         HirExprKind::Or { expr: e, fallback } | HirExprKind::BindElse { expr: e, fallback } => {

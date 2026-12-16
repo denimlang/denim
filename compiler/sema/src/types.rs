@@ -633,7 +633,6 @@ pub enum StdIntrinsic {
     FsStat,
     FsRead,
     FsWrite,
-    FsList,
     FsOpen,
     FsCreate,
     FsOpenAppend,
@@ -641,12 +640,8 @@ pub enum StdIntrinsic {
     FsDirNext,
     FsDirClose,
     FsMkdir,
-    FsMkdirAll,
     FsRemove,
-    FsRemoveAll,
     FsRename,
-    FsCopy,
-    FsCopyAll,
     FsLink,
     FsReadLink,
     FsSetMode,
@@ -676,12 +671,6 @@ pub enum StdIntrinsic {
     FmtWriterWriteBytes,
     FmtWriterWriteByte,
     BytesIntoStr,
-    IntSatAdd,
-    IntSatSub,
-    IntSatMul,
-    IntCheckedAdd,
-    IntCheckedSub,
-    IntCheckedMul,
     FloatSqrt,
     FloatAbs,
     FloatFloor,
@@ -706,13 +695,7 @@ impl StdIntrinsic {
     pub const fn is_pure_int_op(self) -> bool {
         matches!(
             self,
-            Self::IntSatAdd
-                | Self::IntSatSub
-                | Self::IntSatMul
-                | Self::IntCheckedAdd
-                | Self::IntCheckedSub
-                | Self::IntCheckedMul
-                | Self::FloatSqrt
+            Self::FloatSqrt
                 | Self::FloatAbs
                 | Self::FloatFloor
                 | Self::FloatCeil
@@ -753,7 +736,6 @@ impl StdIntrinsic {
             "__rt_fs_stat" => Some(Self::FsStat),
             "__rt_fs_read" => Some(Self::FsRead),
             "__rt_fs_write" => Some(Self::FsWrite),
-            "__rt_fs_list" => Some(Self::FsList),
             "__rt_fs_open" => Some(Self::FsOpen),
             "__rt_fs_create" => Some(Self::FsCreate),
             "__rt_fs_open_append" => Some(Self::FsOpenAppend),
@@ -761,12 +743,8 @@ impl StdIntrinsic {
             "__rt_fs_dir_next" => Some(Self::FsDirNext),
             "__rt_fs_dir_close" => Some(Self::FsDirClose),
             "__rt_fs_mkdir" => Some(Self::FsMkdir),
-            "__rt_fs_mkdir_all" => Some(Self::FsMkdirAll),
             "__rt_fs_remove" => Some(Self::FsRemove),
-            "__rt_fs_remove_all" => Some(Self::FsRemoveAll),
             "__rt_fs_rename" => Some(Self::FsRename),
-            "__rt_fs_copy" => Some(Self::FsCopy),
-            "__rt_fs_copy_all" => Some(Self::FsCopyAll),
             "__rt_fs_link" => Some(Self::FsLink),
             "__rt_fs_read_link" => Some(Self::FsReadLink),
             "__rt_fs_set_mode" => Some(Self::FsSetMode),
@@ -796,12 +774,6 @@ impl StdIntrinsic {
             "__rt_fmt_writer_write_bytes" => Some(Self::FmtWriterWriteBytes),
             "__rt_fmt_writer_write_byte" => Some(Self::FmtWriterWriteByte),
             "__rt_bytes_into_str" => Some(Self::BytesIntoStr),
-            "__rt_int_sat_add" => Some(Self::IntSatAdd),
-            "__rt_int_sat_sub" => Some(Self::IntSatSub),
-            "__rt_int_sat_mul" => Some(Self::IntSatMul),
-            "__rt_int_checked_add" => Some(Self::IntCheckedAdd),
-            "__rt_int_checked_sub" => Some(Self::IntCheckedSub),
-            "__rt_int_checked_mul" => Some(Self::IntCheckedMul),
             "__rt_parse_f64" => Some(Self::ParseF64),
             _ => None,
         }

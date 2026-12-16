@@ -631,6 +631,7 @@ fn rvalue_is_trivial_no_read(rv: &Rvalue) -> bool {
         Rvalue::Use(op) => matches!(
             op,
             Operand::ConstInt(_, _)
+                | Operand::ConstIntLimit { .. }
                 | Operand::ConstBool(_)
                 | Operand::ConstString(_)
                 | Operand::ConstRef(_)
@@ -676,6 +677,7 @@ fn operand_mentions_local_or_indirection(op: &Operand, target: MirLocalId) -> bo
             place_mentions_local_or_indirection(p, target)
         }
         Operand::ConstInt(_, _)
+        | Operand::ConstIntLimit { .. }
         | Operand::ConstBool(_)
         | Operand::ConstString(_)
         | Operand::ConstRef(_)

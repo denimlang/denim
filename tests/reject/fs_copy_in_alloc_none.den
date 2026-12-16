@@ -1,0 +1,12 @@
+// error-line: 9
+// error-contains: mem.none
+
+use std.fs
+use std.mem
+
+fn main() -> Result[void, fs.Error] {
+    with Alloc = mem.none {
+        fs.copy("a", "b")?
+    }
+    return
+}

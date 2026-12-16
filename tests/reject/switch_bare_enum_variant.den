@@ -1,0 +1,16 @@
+// error-line: 11
+// error-contains: enum variant `Help` in a pattern needs a leading `.`
+// error-contains: fix │ case .Help: 1
+enum Action {
+    Help
+    Switch
+}
+
+fn f(a: Action) -> int {
+    return switch a {
+    case Help: 1
+    case .Switch: 2
+    }
+}
+
+fn main() {}

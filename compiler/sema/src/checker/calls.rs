@@ -1539,7 +1539,7 @@ impl<'a> Checker<'a> {
             return hir_error(span);
         }
         HirExpr {
-            kind: HirExprKind::IntLit(checked_v),
+            kind: HirExprKind::IntLit(crate::hir::HirIntLit::Val(checked_v)),
             ty: result_ty,
             span,
         }

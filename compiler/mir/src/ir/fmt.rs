@@ -94,6 +94,9 @@ fn fmt_operand(f: &MirFn, op: &Operand) -> String {
     match op {
         Operand::Copy(p) | Operand::Move(p) => fmt_place(f, p),
         Operand::ConstInt(v, _) => v.to_string(),
+        Operand::ConstIntLimit { is_max, .. } => {
+            if *is_max { "int.MAX" } else { "int.MIN" }.to_string()
+        }
         Operand::ConstBool(b) => b.to_string(),
         Operand::ConstString(s) => format!("{s:?}"),
         Operand::ConstRef(cid) => format!("const#{}", cid.0),

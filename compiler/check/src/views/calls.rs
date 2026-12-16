@@ -272,9 +272,11 @@ fn check_concept_call_summary(
             && !owns_nothing(ctx.mir, &ap.ty)
         {
             let mut mw = worst.clone();
-            for (j, (ab, &amode)) in arg_origins.borrows.iter().zip(arg_modes).enumerate() {
-                if j != i && amode != ParamMode::Own {
-                    mw = mw.join(ab);
+            if !matches!(ap.ty, MirType::TypeParam { .. }) {
+                for (j, (ab, &amode)) in arg_origins.borrows.iter().zip(arg_modes).enumerate() {
+                    if j != i && amode != ParamMode::Own {
+                        mw = mw.join(ab);
+                    }
                 }
             }
             let dest_depth = write_dest_depth(ctx.func, ap, &ctx.info.loan_roots);
@@ -290,6 +292,53 @@ fn check_concept_call_summary(
             }
         }
     }
+}
+
+pub(super) fn check_writer_fmt_summary(
+    ctx: &mut ViewCheckCtx<'_>,
+    receiver: &Operand,
+    write_fn: FnId,
+    cur_arena: Option<MirLocalId>,
+    span: Span,
+    line: u32,
+) {
+    let (Some(cf), Some(csum)) = (
+        ctx.mir.functions.get(write_fn.0),
+        ctx.summaries.get(write_fn.0),
+    ) else {
+        return;
+    };
+    let mut arg_origins =
+        call_arg_origins(ctx.mir, ctx.func, std::slice::from_ref(receiver), ctx.info);
+    let chunk_orig = Origin {
+        sources: std::collections::BTreeSet::new(),
+        max_scope: u32::MAX,
+        cause: Some(ScopeCause::CalleeLocal {
+            callee_id: write_fn,
+            invoke_span: span,
+            is_arena: false,
+        }),
+        is_view: true,
+        may_own: false,
+        min_sink: None,
+    };
+    arg_origins.vals.push(chunk_orig.clone());
+    arg_origins.borrows.push(chunk_orig);
+    let ctx_alloc = cur_alloc_origin(ctx.func, cur_arena, span);
+    let subst = CallSubst::direct(
+        &arg_origins.vals,
+        &arg_origins.borrows,
+        &cf.param_modes,
+        &ctx_alloc,
+    );
+    check_direct_call_mut_and_shared(
+        ctx,
+        csum,
+        std::slice::from_ref(receiver),
+        &subst,
+        span,
+        line,
+    );
 }
 
 fn check_direct_call_summary(

@@ -324,7 +324,10 @@ impl FnBuilder<'_, '_> {
         let prev_in = self.in_contract_emit;
         self.in_contract_emit = true;
         let saved_map = std::mem::replace(&mut self.hir_local_map, binding.local_map);
+        let saved_place_map = std::mem::replace(&mut self.contract_place_map, binding.place_map);
         let saved_self = std::mem::replace(&mut self.self_local, binding.self_local);
+        let saved_self_override =
+            std::mem::replace(&mut self.self_place_override, binding.self_place_override);
         let saved_span = self.current_span;
         let saved_line = self.current_line;
         self.current_span = call_span;
@@ -335,15 +338,10 @@ impl FnBuilder<'_, '_> {
             if self.terminated {
                 break;
             }
+            let ty = self.lower_ty(&p.ty);
             if let Some(ref rule) = p.rule
-                && let Some(&(mir_id, by_ptr)) = self.hir_local_map.get(&p.local_id)
+                && let Some(place) = self.resolve_hir_local_place(p.local_id, ty.clone())
             {
-                let ty = self.lower_ty(&p.ty);
-                let place = if by_ptr {
-                    Place::deref(mir_id, ty.clone())
-                } else {
-                    Place::local(mir_id, ty.clone())
-                };
                 let check_span = if blame_req_span { rule.span } else { call_span };
                 let msg = self.build_rule_message(
                     &p.name,
@@ -375,15 +373,8 @@ impl FnBuilder<'_, '_> {
                 let already_ruled = wanted_mir.as_ref().zip(arg_hir).is_some_and(|(w, a)| {
                     self.expr_has_same_mir_elem_rule_with_map(&a.value, w, &saved_map)
                 });
-                if !already_ruled
-                    && let Some(&(mir_id, by_ptr)) = self.hir_local_map.get(&p.local_id)
+                if !already_ruled && let Some(place) = self.resolve_hir_local_place(p.local_id, ty)
                 {
-                    let ty = self.lower_ty(&p.ty);
-                    let place = if by_ptr {
-                        Place::deref(mir_id, ty.clone())
-                    } else {
-                        Place::local(mir_id, ty.clone())
-                    };
                     let check_span = if blame_req_span {
                         erule.span
                     } else {
@@ -406,7 +397,9 @@ impl FnBuilder<'_, '_> {
         }
 
         self.hir_local_map = saved_map;
+        self.contract_place_map = saved_place_map;
         self.self_local = saved_self;
+        self.self_place_override = saved_self_override;
         self.in_contract_emit = prev_in;
         self.current_span = saved_span;
         self.current_line = saved_line;
@@ -495,17 +488,38 @@ impl FnBuilder<'_, '_> {
         arg_ops: &[Operand],
     ) -> CalleeArgBinding {
         let mut local_map = std::collections::HashMap::new();
+        let mut place_map = std::collections::HashMap::new();
         for (idx, p) in callee_hir.params.iter().enumerate() {
             let Some(op) = arg_ops.get(idx) else {
                 continue;
             };
             let base_ty = self.lower_ty(&p.ty);
-            if p.mutable
-                && let Operand::AddrOf(place) = op
-                && place.projections.is_empty()
-                && let PlaceBase::Local(id) = place.base
-            {
-                local_map.insert(p.local_id, (id, false));
+            let direct_place = if p.mutable {
+                match op {
+                    Operand::AddrOf(place) => Some(place),
+                    _ => None,
+                }
+            } else {
+                match op {
+                    Operand::Copy(place) | Operand::Move(place) => Some(place),
+                    _ => None,
+                }
+            };
+            if let Some(place) = direct_place {
+                if place.projections.is_empty() {
+                    match place.base {
+                        PlaceBase::Local(id) => {
+                            local_map.insert(p.local_id, (id, false));
+                            continue;
+                        }
+                        PlaceBase::Deref(id) => {
+                            local_map.insert(p.local_id, (id, true));
+                            continue;
+                        }
+                        PlaceBase::Global(_) => {}
+                    }
+                }
+                place_map.insert(p.local_id, place.clone());
                 continue;
             }
             let ty = if p.mutable {
@@ -522,7 +536,9 @@ impl FnBuilder<'_, '_> {
             }
             local_map.insert(p.local_id, (tmp, p.mutable));
         }
-        let self_local = if let (Some(owner), Some(recv), Some(rop)) =
+        let mut self_local = None;
+        let mut self_place_override = None;
+        if let (Some(owner), Some(recv), Some(rop)) =
             (callee_hir.owner, callee_hir.receiver, recv_op)
         {
             let owner_ty = match owner {
@@ -535,12 +551,33 @@ impl FnBuilder<'_, '_> {
                 },
                 TypeOwner::BuiltinInt(k) => MirType::Int(k),
             };
-            if recv.mutable
-                && let Operand::AddrOf(place) = rop
-                && place.projections.is_empty()
-                && let PlaceBase::Local(id) = place.base
-            {
-                Some((id, false, owner_ty))
+            let direct_place = if recv.mutable {
+                match rop {
+                    Operand::AddrOf(place) => Some(place),
+                    _ => None,
+                }
+            } else {
+                match rop {
+                    Operand::Copy(place) | Operand::Move(place) => Some(place),
+                    _ => None,
+                }
+            };
+            if let Some(place) = direct_place {
+                if place.projections.is_empty() {
+                    match place.base {
+                        PlaceBase::Local(id) => {
+                            self_local = Some((id, false, owner_ty));
+                        }
+                        PlaceBase::Deref(id) => {
+                            self_local = Some((id, true, owner_ty));
+                        }
+                        PlaceBase::Global(_) => {
+                            self_place_override = Some(place.clone());
+                        }
+                    }
+                } else {
+                    self_place_override = Some(place.clone());
+                }
             } else {
                 let self_ty = if recv.mutable {
                     MirType::Ptr(Box::new(owner_ty.clone()))
@@ -548,14 +585,14 @@ impl FnBuilder<'_, '_> {
                     owner_ty.clone()
                 };
                 let tmp = self.materialize_op_local(rop, self_ty);
-                Some((tmp, recv.mutable, owner_ty))
+                self_local = Some((tmp, recv.mutable, owner_ty));
             }
-        } else {
-            None
-        };
+        }
         CalleeArgBinding {
             local_map,
+            place_map,
             self_local,
+            self_place_override,
         }
     }
 
@@ -689,23 +726,13 @@ impl FnBuilder<'_, '_> {
     ) -> Option<(String, Place)> {
         match &expr.kind {
             HirExprKind::Local(lid) => {
-                let &(mir_id, by_ptr) = self.hir_local_map.get(lid)?;
                 let name = hir_fn.locals.get(lid.0)?.name.clone();
                 let ty = self.lower_ty(&expr.ty);
-                let place = if by_ptr {
-                    Place::deref(mir_id, ty)
-                } else {
-                    Place::local(mir_id, ty)
-                };
+                let place = self.resolve_hir_local_place(*lid, ty)?;
                 Some((name, place))
             }
             HirExprKind::SelfRef => {
-                let (self_id, is_mut, self_ty) = self.self_local.as_ref()?;
-                let place = if *is_mut {
-                    Place::deref(*self_id, self_ty.clone())
-                } else {
-                    Place::local(*self_id, self_ty.clone())
-                };
+                let place = self.resolve_self_place()?;
                 let name = if strip_self {
                     String::new()
                 } else {
@@ -1018,7 +1045,9 @@ impl FnBuilder<'_, '_> {
 
 struct CalleeArgBinding {
     local_map: std::collections::HashMap<denim_sema::LocalId, (MirLocalId, bool)>,
+    place_map: std::collections::HashMap<denim_sema::LocalId, Place>,
     self_local: Option<(MirLocalId, bool, MirType)>,
+    self_place_override: Option<Place>,
 }
 
 /// Returns the leading subject name baked into a return rule (e.g. `"Percent"` for

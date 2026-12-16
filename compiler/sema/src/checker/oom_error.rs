@@ -182,6 +182,20 @@ impl<'a> Checker<'a> {
         if self.expr_directly_stops_on_oom(expr, stopping) {
             return true;
         }
+        if let Some((_, parts)) = self.streaming_writer_interp(expr) {
+            if let HirExprKind::MethodCall { receiver, .. } = &expr.kind
+                && self.expr_may_stop_on_oom(receiver, ghosts, stopping)
+            {
+                return true;
+            }
+            return parts.iter().any(|p| match p {
+                crate::hir::HirStringPart::Expr { expr: e, .. }
+                | crate::hir::HirStringPart::DebugExpr { expr: e, .. } => {
+                    self.expr_may_stop_on_oom(e, ghosts, stopping)
+                }
+                crate::hir::HirStringPart::Literal(_) => false,
+            });
+        }
         let mut found = false;
         for_each_child_expr(expr, &mut |child| {
             if !found {
@@ -215,39 +229,31 @@ impl<'a> Checker<'a> {
                 fallible: false, ..
             }
             | HirExprKind::Ref(_)
-            | HirExprKind::StringInterp(_)
-            | HirExprKind::BuilderWriteFmt {
-                fallible: false, ..
-            } => true,
-            HirExprKind::Print { parts, .. }
-            | HirExprKind::StreamWriteFmt { parts, .. }
-            | HirExprKind::FmtWriterWriteFmt { parts, .. } => parts.iter().any(|p| {
-                matches!(
-                    p,
-                    crate::hir::HirStringPart::Expr {
-                        format_fn: Some(fid),
-                        ..
-                    } if stopping.contains(fid)
-                )
-            }),
+            | HirExprKind::StringInterp(_) => true,
+            HirExprKind::Print { parts, .. } => parts_stop_on_oom(parts, stopping),
             HirExprKind::Closure(c) => c.is_own && !c.captures.is_empty(),
             HirExprKind::Call { callee, .. } => stopping.contains(callee),
             HirExprKind::MethodCall {
                 receiver, method, ..
-            } => match method {
-                HirMethod::ListPush
-                | HirMethod::ListInsert
-                | HirMethod::ListReserve
-                | HirMethod::ListClone
-                | HirMethod::RefMakeMut => true,
-                HirMethod::ValueClone | HirMethod::CloneIn => {
-                    self.clone_receiver_allocates(receiver)
+            } => {
+                if let Some((fid, parts)) = self.streaming_writer_interp(expr) {
+                    return stopping.contains(&fid) || parts_stop_on_oom(parts, stopping);
                 }
-                HirMethod::User(callee) | HirMethod::ConceptDispatched(callee) => {
-                    stopping.contains(callee)
+                match method {
+                    HirMethod::ListPush
+                    | HirMethod::ListInsert
+                    | HirMethod::ListReserve
+                    | HirMethod::ListClone
+                    | HirMethod::RefMakeMut => true,
+                    HirMethod::ValueClone | HirMethod::CloneIn => {
+                        self.clone_receiver_allocates(receiver)
+                    }
+                    HirMethod::User(callee) | HirMethod::ConceptDispatched(callee) => {
+                        stopping.contains(callee)
+                    }
+                    _ => false,
                 }
-                _ => false,
-            },
+            }
             _ => false,
         }
     }
@@ -463,6 +469,26 @@ impl<'a> Checker<'a> {
         {
             self.errors.push(err);
         }
+        if let Some((_, parts)) = self.streaming_writer_interp(expr) {
+            if let HirExprKind::MethodCall { receiver, .. } = &expr.kind {
+                self.check_expr_oom(
+                    receiver,
+                    root_pkg,
+                    ghosts,
+                    stopping,
+                    instantiated,
+                    pkg_display,
+                );
+            }
+            for p in parts {
+                if let crate::hir::HirStringPart::Expr { expr: e, .. }
+                | crate::hir::HirStringPart::DebugExpr { expr: e, .. } = p
+                {
+                    self.check_expr_oom(e, root_pkg, ghosts, stopping, instantiated, pkg_display);
+                }
+            }
+            return;
+        }
         let mut children = Vec::new();
         for_each_child_expr(expr, &mut |c| children.push(c));
         for child in children {
@@ -558,6 +584,19 @@ impl<'a> Checker<'a> {
             HirExprKind::MethodCall {
                 receiver, method, ..
             } => {
+                if let Some((fid, parts)) = self.streaming_writer_interp(expr) {
+                    if stopping.contains(&fid) {
+                        return self.oom_error_for_callee(
+                            fid,
+                            expr.span,
+                            root_pkg,
+                            stopping,
+                            instantiated,
+                            pkg_display,
+                        );
+                    }
+                    return parts_oom_error(parts, stopping);
+                }
                 if let Some((op, fix)) = self.oom_builtin_method_msg(receiver, method) {
                     return Some(mk(op, fix));
                 }
@@ -596,31 +635,7 @@ impl<'a> Checker<'a> {
                 "`ref` allocation stops on out-of-memory (`[checks] oom = \"error\"`)",
                 "use `ref.try_new(...)?` instead",
             )),
-            HirExprKind::BuilderWriteFmt {
-                fallible: false, ..
-            } => Some(mk(
-                "`.write(...)` stops on out-of-memory (`[checks] oom = \"error\"`)",
-                "use `.try_write(...)?` instead",
-            )),
-            HirExprKind::Print { parts, .. }
-            | HirExprKind::StreamWriteFmt { parts, .. }
-            | HirExprKind::FmtWriterWriteFmt { parts, .. } => {
-                for p in parts {
-                    if let crate::hir::HirStringPart::Expr {
-                        expr: pe,
-                        format_fn: Some(fid),
-                        ..
-                    } = p
-                        && stopping.contains(fid)
-                    {
-                        return Some(SemaError::new(
-                            "formatting with `format` may stop on out-of-memory (`[checks] oom = \"error\"`)",
-                            pe.span,
-                        ));
-                    }
-                }
-                None
-            }
+            HirExprKind::Print { parts, .. } => parts_oom_error(parts, stopping),
             HirExprKind::StringInterp(_) => Some(mk(
                 "string interpolation allocates and stops on out-of-memory (`[checks] oom = \"error\"`)",
                 "use `strings.Builder` with `b.try_write(\"...\")?`, or format directly with `print(\"...\")` / `stream.write(\"...\")?`",
@@ -737,4 +752,37 @@ impl<'a> Checker<'a> {
             (None, None) => sig.name.clone(),
         }
     }
+}
+
+fn parts_stop_on_oom(parts: &[crate::hir::HirStringPart], stopping: &HashSet<FnId>) -> bool {
+    parts.iter().any(|p| {
+        matches!(
+            p,
+            crate::hir::HirStringPart::Expr {
+                format_fn: Some(fid),
+                ..
+            } if stopping.contains(fid)
+        )
+    })
+}
+
+fn parts_oom_error(
+    parts: &[crate::hir::HirStringPart],
+    stopping: &HashSet<FnId>,
+) -> Option<SemaError> {
+    for p in parts {
+        if let crate::hir::HirStringPart::Expr {
+            expr: pe,
+            format_fn: Some(fid),
+            ..
+        } = p
+            && stopping.contains(fid)
+        {
+            return Some(SemaError::new(
+                "formatting with `format` may stop on out-of-memory (`[checks] oom = \"error\"`)",
+                pe.span,
+            ));
+        }
+    }
+    None
 }

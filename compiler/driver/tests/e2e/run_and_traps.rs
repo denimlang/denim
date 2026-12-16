@@ -4610,6 +4610,7 @@ fn main() {
 }
 
 #[test]
+#[allow(clippy::too_many_lines)]
 fn fs_mkdir_remove_rename_copy_link_under_san_and_gating() {
     if !clang_available() {
         return;
@@ -4623,6 +4624,8 @@ fn fs_mkdir_remove_rename_copy_link_under_san_and_gating() {
         &pk,
         r#"use std.fs
 use std.os
+use std.sim
+use std.strings
 
 fn kind_name(k: fs.Kind) -> string {
     return switch k {
@@ -4686,6 +4689,25 @@ fn main() -> Result[void, _] {
     fs.copy(src_file, copied)?
     if fs.read(copied)? != "hello fs" { panic("copy content") }
 
+    // Multi-chunk (> 8 KiB) copy + permission preservation + sim.Disk parity
+    big_src := "{root}/big_src.txt"
+    big_dst := "{root}/big_dst.txt"
+    big_data := strings.repeat("ab", 5000)
+    fs.write(big_src, big_data)?
+    fs.set_mode(big_src, 0o750)?
+    fs.copy(big_src, big_dst)?
+    if fs.read(big_dst)? != big_data { panic("big copy content") }
+    if (fs.stat(big_dst)?.mode & 0o777) != 0o750 { panic("big copy mode") }
+    fs.remove(big_src)?
+    fs.remove(big_dst)?
+
+    mut disk := sim.Disk.new()
+    disk.add("sim_src.txt", "from sim")
+    with Fs = disk.fs() {
+        fs.copy("sim_src.txt", "sim_dst.txt")?
+        if fs.read("sim_dst.txt")? != "from sim" { panic("sim copy content") }
+    }
+
     moved := "{root}/moved.txt"
     fs.rename(copied, moved)?
     if fs.exists(copied) { panic("rename old still exists") }
@@ -4702,6 +4724,20 @@ fn main() -> Result[void, _] {
     fs.link(d1, dir_link)?
     st_dl := fs.stat(dir_link)?
     if kind_name(st_dl.kind) != "link" { panic("dir link kind") }
+    switch fs.mkdir_all(dir_link) {
+        case Err(_):
+        case Ok():
+            panic("mkdir_all must not follow a link")
+    }
+    dir_link_copy := "{root}/dir_link_copy"
+    fs.copy_all(dir_link, dir_link_copy)?
+    st_dlc := fs.stat(dir_link_copy)?
+    if kind_name(st_dlc.kind) != "link" { panic("copy_all dir_link kind") }
+    fs.write("{d1}/keep.txt", "stay")?
+    fs.remove_all(dir_link_copy)?
+    if fs.exists(dir_link_copy) { panic("remove_all dir_link_copy") }
+    if fs.read("{d1}/keep.txt")? != "stay" { panic("remove_all followed dir link") }
+    fs.remove("{d1}/keep.txt")?
 
     // copy_all (recursive tree including nested file and symlink)
     fs.link(src_file, "{root}/tree/a/sub_link")?

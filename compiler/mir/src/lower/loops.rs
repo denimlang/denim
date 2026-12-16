@@ -376,10 +376,12 @@ impl FnBuilder<'_, '_> {
                 cursor_cleanups.push(super::ScopeCleanup::LoanEnd(lid));
             }
         }
+        cursor_cleanups.push(super::ScopeCleanup::LiveEnd(cur_id));
         self.defer_scopes.push(super::DeferScope {
             cleanups: cursor_cleanups,
             depth: self.current_scope_depth().saturating_add(1),
         });
+        let cursor_scope_depth = self.defer_scopes.len();
         self.emit(MirStmt::Call {
             dest: Some(Place::local(cur_id, mir_cursor_ty.clone())),
             callee: start_fn,
@@ -430,15 +432,18 @@ impl FnBuilder<'_, '_> {
         });
 
         self.switch_to(body_bb);
+        self.defer_scopes.push(super::DeferScope {
+            cleanups: vec![super::ScopeCleanup::LiveEnd(opt_id)],
+            depth: self.current_scope_depth().saturating_add(1),
+        });
         if let Some(bid) = bind_id {
-            let move_out = !mir_elem_ty.is_copy(self.structs, self.enums);
             self.emit_assign(
                 Place::local(bid, mir_elem_ty),
                 Rvalue::ReadPayload {
                     place: Place::local(opt_id, opt_ty),
                     kind: crate::ir::PayloadKind::OptionSome,
                     field_idx: 0,
-                    move_out,
+                    move_out: false,
                 },
             );
         }
@@ -446,16 +451,18 @@ impl FnBuilder<'_, '_> {
         self.loop_stack.push(LoopTargets {
             break_bb: exit_bb,
             continue_bb: header_bb,
-            defer_scope_depth: self.defer_scopes.len(),
+            defer_scope_depth: cursor_scope_depth,
             term_plan: None,
         });
         self.lower_loop_body_with_invariants(body, header_bb, hir_fn);
         self.loop_stack.pop();
+        self.pop_and_run_scope(hir_fn);
         if !self.terminated {
             self.terminate(Terminator::Goto(header_bb));
         }
 
         self.switch_to(exit_bb);
+        self.emit(MirStmt::LiveEnd { local: opt_id });
         self.pop_and_run_scope(hir_fn);
     }
 

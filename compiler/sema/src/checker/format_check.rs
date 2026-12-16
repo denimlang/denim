@@ -219,9 +219,7 @@ impl<'a> Checker<'a> {
             HirExprKind::Global(_) => Some(FormatViolation::Global),
             HirExprKind::LockNew(_) => Some(FormatViolation::Lock),
             HirExprKind::AtomicNew(_) => Some(FormatViolation::Atomic),
-            HirExprKind::Print { .. } | HirExprKind::StreamWriteFmt { .. } => {
-                Some(FormatViolation::Cap)
-            }
+            HirExprKind::Print { .. } => Some(FormatViolation::Cap),
             HirExprKind::MethodCall { method, .. } => match method {
                 HirMethod::LockGet | HirMethod::LockSet | HirMethod::LockReplace => {
                     Some(FormatViolation::Lock)
@@ -241,12 +239,6 @@ impl<'a> Checker<'a> {
                     StdIntrinsic::BytesToStr
                         | StdIntrinsic::ListCap
                         | StdIntrinsic::BytesIntoStr
-                        | StdIntrinsic::IntSatAdd
-                        | StdIntrinsic::IntSatSub
-                        | StdIntrinsic::IntSatMul
-                        | StdIntrinsic::IntCheckedAdd
-                        | StdIntrinsic::IntCheckedSub
-                        | StdIntrinsic::IntCheckedMul
                         | StdIntrinsic::ParseF64
                         | StdIntrinsic::FmtWriterWriteStr
                         | StdIntrinsic::FmtWriterWriteBytes
@@ -287,11 +279,7 @@ impl<'a> Checker<'a> {
             } => {
                 out.push((*fid, e.span));
             }
-            HirExprKind::StringInterp(parts)
-            | HirExprKind::Print { parts, .. }
-            | HirExprKind::StreamWriteFmt { parts, .. }
-            | HirExprKind::BuilderWriteFmt { parts, .. }
-            | HirExprKind::FmtWriterWriteFmt { parts, .. } => {
+            HirExprKind::StringInterp(parts) | HirExprKind::Print { parts, .. } => {
                 for p in parts {
                     if let HirStringPart::Expr {
                         format_fn: Some(fid),

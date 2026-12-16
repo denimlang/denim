@@ -826,14 +826,36 @@ impl<'a> RecipeFinder<'a> {
                     continue;
                 }
                 let rewritten = Ineq::new(new_lhs, new_rhs);
+                if let Some((sub_combo, scale)) = self.find_direct_match_scaled(&rewritten)
+                    && let Some(scaled_w) = w.checked_mul(scale)
+                {
+                    let eq_part = RawCombination::from_weights(vec![(eq_id, scaled_w)]);
+                    return merge_raw_combinations(&[sub_combo, eq_part]);
+                }
                 let sub = self
-                    .find_direct_match(&rewritten)
-                    .or_else(|| self.diff_graph.prove(&rewritten))
+                    .diff_graph
+                    .prove(&rewritten)
                     .or_else(|| self.try_diff_decompose(&rewritten));
                 if let Some(sub_combo) = sub {
                     let eq_part = RawCombination::from_weights(vec![(eq_id, w)]);
                     return merge_raw_combinations(&[sub_combo, eq_part]);
                 }
+            }
+        }
+        None
+    }
+
+    fn find_direct_match_scaled(&self, goal: &Ineq) -> Option<(RawCombination, i128)> {
+        for (id, slot) in self.slots.iter().enumerate() {
+            let body = slot.ineq.as_ref();
+            if let Some(scale) = single_ineq_scale(body, goal) {
+                return Some((RawCombination::from_weights(vec![(id, 1)]), scale));
+            }
+            if slot.is_eq
+                && let Some(neg) = body.checked_neg()
+                && let Some(scale) = single_ineq_scale(&neg, goal)
+            {
+                return Some((RawCombination::from_weights(vec![(id, -1)]), scale));
             }
         }
         None
@@ -1024,38 +1046,33 @@ fn is_min_max_axiom(ineq: &Ineq) -> bool {
 }
 
 fn single_ineq_meets(derived: &Ineq, goal: &Ineq) -> bool {
+    single_ineq_scale(derived, goal).is_some()
+}
+
+fn single_ineq_scale(derived: &Ineq, goal: &Ineq) -> Option<i128> {
     if derived.lhs.terms.len() != goal.lhs.terms.len() {
-        return false;
+        return None;
     }
     let Some((first_var, &first_goal)) = goal.lhs.terms.iter().next() else {
-        return goal.rhs >= 0;
+        return (goal.rhs >= 0).then_some(1);
     };
-    let Some(&first_derived) = derived.lhs.terms.get(first_var) else {
-        return false;
-    };
-    let Some(rem) = first_derived.checked_rem(first_goal) else {
-        return false;
-    };
+    let &first_derived = derived.lhs.terms.get(first_var)?;
+    let rem = first_derived.checked_rem(first_goal)?;
     if rem != 0 {
-        return false;
+        return None;
     }
-    let Some(scale) = first_derived.checked_div(first_goal) else {
-        return false;
-    };
+    let scale = first_derived.checked_div(first_goal)?;
     if scale <= 0 {
-        return false;
+        return None;
     }
     for (var, &g_coeff) in &goal.lhs.terms {
-        let Some(expected) = g_coeff.checked_mul(scale) else {
-            return false;
-        };
+        let expected = g_coeff.checked_mul(scale)?;
         if derived.lhs.terms.get(var) != Some(&expected) {
-            return false;
+            return None;
         }
     }
-    goal.rhs
-        .checked_mul(scale)
-        .is_some_and(|scaled_rhs| derived.rhs <= scaled_rhs)
+    let scaled_rhs = goal.rhs.checked_mul(scale)?;
+    (derived.rhs <= scaled_rhs).then_some(scale)
 }
 
 #[cfg(test)]

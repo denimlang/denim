@@ -1498,16 +1498,29 @@ fn append_core_expr_and_sum_facts(
             insert_fact(out, StateFact::guarded(guards.to_vec(), body, false));
         }
     }
-    for ((a, b, c), &bound) in &core.prod_bounds {
+    for ((a, b, c_opt, is_lower), &bound) in &core.prod_bounds {
         if sym_needed(a, needed)
             && sym_needed(b, needed)
-            && sym_needed(c, needed)
-            && let (Some(ba), Some(bb), Some(bc)) = (conv_sym(a), conv_sym(b), conv_sym(c))
+            && c_opt.as_ref().is_none_or(|c| sym_needed(c, needed))
+            && let (Some(ba), Some(bb)) = (conv_sym(a), conv_sym(b))
         {
-            let body = StateIneq::new(
-                [(StateTerm::prod(ba, bb), 1), (StateTerm::Var(bc), -1)],
-                bound,
-            );
+            let prod_coeff = if *is_lower { -1 } else { 1 };
+            let body = match c_opt {
+                Some(c) => {
+                    let Some(bc) = conv_sym(c) else {
+                        continue;
+                    };
+                    let c_coeff = if *is_lower { 1 } else { -1 };
+                    StateIneq::new(
+                        [
+                            (StateTerm::prod(ba, bb), prod_coeff),
+                            (StateTerm::Var(bc), c_coeff),
+                        ],
+                        bound,
+                    )
+                }
+                None => StateIneq::new([(StateTerm::prod(ba, bb), prod_coeff)], bound),
+            };
             insert_fact(out, StateFact::guarded(guards.to_vec(), body, false));
         }
     }
@@ -1802,7 +1815,7 @@ fn sym_needed(sym: &Sym, needed: &HashSet<MirLocalId>) -> bool {
         Sym::Place(pk) | Sym::Len(pk) | Sym::Tag(pk) | Sym::Payload { place: pk, .. } => {
             needed.contains(&pk.base_local_id())
         }
-        Sym::EntryParam { .. } => true,
+        Sym::EntryParam { .. } | Sym::MaxInt | Sym::MinInt => true,
         Sym::CallPre { .. } => false,
     }
 }
@@ -1812,7 +1825,7 @@ fn sym_local(sym: &Sym) -> Option<MirLocalId> {
         Sym::Place(pk) | Sym::Len(pk) | Sym::Tag(pk) | Sym::Payload { place: pk, .. } => {
             Some(pk.base_local_id())
         }
-        Sym::EntryParam { .. } | Sym::CallPre { .. } => None,
+        Sym::EntryParam { .. } | Sym::CallPre { .. } | Sym::MaxInt | Sym::MinInt => None,
     }
 }
 
@@ -1852,8 +1865,20 @@ fn expand_needed_bridges(core: &CoreState, needed: &mut HashSet<MirLocalId>) {
                     && sym_local(u).is_some_and(|w| w != id && needed.contains(&w)))
         })
     };
-    for (a, b, c) in core.sum_bounds.keys().chain(core.prod_bounds.keys()) {
+    for (a, b, c) in core.sum_bounds.keys() {
         let locals = [sym_local(a), sym_local(b), sym_local(c)];
+        if let Some(id) = single_missing_bridge(locals, needed)
+            && is_linked_to_needed(id)
+        {
+            bridges.push(id);
+        }
+    }
+    for (a, b, c_opt, _) in core.prod_bounds.keys() {
+        let locals = [
+            sym_local(a),
+            sym_local(b),
+            c_opt.as_ref().and_then(sym_local),
+        ];
         if let Some(id) = single_missing_bridge(locals, needed)
             && is_linked_to_needed(id)
         {
@@ -2335,6 +2360,8 @@ fn conv_sym(sym: &Sym) -> Option<BaseVar> {
             fields: fields.clone(),
             leaf: conv_leaf(*leaf),
         },
+        Sym::MaxInt => BaseVar::MaxInt,
+        Sym::MinInt => BaseVar::MinInt,
         Sym::CallPre { .. } => return None,
     })
 }

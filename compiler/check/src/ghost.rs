@@ -482,8 +482,7 @@ fn rvalue_is_impure(rv: &Rvalue) -> bool {
             ) && !kind.is_pure_int_op()
         }
         Rvalue::Format {
-            kind:
-                denim_mir::FormatKind::StreamWrite { .. } | denim_mir::FormatKind::BuilderWrite { .. },
+            kind: denim_mir::FormatKind::Writer { .. },
             ..
         } => true,
         _ => false,

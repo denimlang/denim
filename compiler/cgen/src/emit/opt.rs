@@ -242,6 +242,7 @@ fn visit_operand_for_addr(op: &Operand, bad: &mut HashSet<MirLocalId>) {
             }
         }
         Operand::ConstInt(_, _)
+        | Operand::ConstIntLimit { .. }
         | Operand::ConstBool(_)
         | Operand::ConstString(_)
         | Operand::ConstRef(_)

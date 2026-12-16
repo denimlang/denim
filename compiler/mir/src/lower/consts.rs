@@ -45,7 +45,7 @@ pub(in crate::lower) fn eval_const_int_mir(
     all_consts: &[HirConst],
 ) -> Option<i128> {
     match &expr.kind {
-        HirExprKind::IntLit(v) => Some(*v),
+        HirExprKind::IntLit(lit) => lit.as_val(),
         HirExprKind::Const(cid) => match all_consts.get(cid.0).and_then(|c| c.const_val.as_ref()) {
             Some(ConstValue::Int(v)) => Some(*v),
             _ => all_consts
@@ -197,7 +197,10 @@ fn lower_const_expr(
     distincts: &[HirDistinct],
 ) -> MirConstInit {
     match &expr.kind {
-        HirExprKind::IntLit(v) => MirConstInit::Int(*v, ty.as_int().unwrap_or(IntKind::Int)),
+        HirExprKind::IntLit(lit) => MirConstInit::Int(
+            lit.as_val().unwrap_or(0),
+            ty.as_int().unwrap_or(IntKind::Int),
+        ),
         HirExprKind::FloatLit { bits, kind } => MirConstInit::Float(*bits, *kind),
         HirExprKind::BoolLit(b) => MirConstInit::Bool(*b),
         HirExprKind::StringLit(s) => MirConstInit::String(s.clone()),

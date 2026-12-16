@@ -1,5 +1,5 @@
 // error-line: 11
-// error-contains: `.try_write()` allocation is not allowed inside `with Alloc = mem.none`
+// error-contains: call to allocating method `try_write` is not allowed inside `with Alloc = mem.none`
 
 use std.mem
 use std.strings

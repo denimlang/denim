@@ -3061,3 +3061,94 @@ fn main() {
         "expected three fixes for mut place read:\n{mut_err}"
     );
 }
+
+#[test]
+fn int_min_max_bounds_and_const_pin64_under_san() {
+    let dir = temp_dir("int-min-max-e2e");
+
+    // 1. Portable package: fixed-width MIN/MAX work in const; int.MIN/int.MAX work at runtime;
+    //    `const X: int = int.MIN` is rejected without `targets = ["64-bit"]`.
+    let bad_const = dir.join("bad_const.den");
+    fs::write(&bad_const, "const BAD: int = int.MIN\nfn main() {}\n").expect("write bad_const");
+    let bad_chk = crate::common::denim_cmd()
+        .current_dir(&dir)
+        .args(["check", "bad_const.den"])
+        .output()
+        .expect("check bad_const.den");
+    assert!(!bad_chk.status.success());
+    let bad_err = String::from_utf8_lossy(&bad_chk.stderr);
+    assert!(
+        bad_err.contains("`int.MIN` depends on target pointer width"),
+        "unexpected error:\n{bad_err}"
+    );
+
+    // 2. Portable package using fixed-width consts + generic T.MIN/T.MAX + runtime int.MIN/int.MAX.
+    let src = dir.join("bounds.den");
+    fs::write(
+        &src,
+        "\
+use std.math
+
+const I8_LO: i8 = i8.MIN
+const I8_HI: i8 = i8.MAX
+const U8_HI: u8 = u8.MAX
+const W16_HI: w16 = w16.MAX
+
+fn range_ok[T: Int](x: T) -> bool {
+    return x >= T.MIN && x <= T.MAX
+}
+
+fn main() {
+    ok := range_ok(i8(-1)) && range_ok(u64(0)) && range_ok(int.MIN) && range_ok(int.MAX)
+    m1 := math.checked_mul(i8.MIN, i8(-1)) == None
+    m2 := math.checked_mul(i8(-1), i8.MIN) == None
+    m3 := math.checked_mul(i8(-127), i8(-1)) == i8(127)
+    m4 := math.sat_mul(int.MIN, -1) == int.MAX
+    m5 := math.sat_mul(int.MAX, -2) == int.MIN
+    print(\"{I8_LO}:{I8_HI}:{U8_HI}:{W16_HI}:{ok}:{m1}:{m2}:{m3}:{m4}:{m5}\")
+}
+",
+    )
+    .expect("write bounds.den");
+    let (_, run, san_run) = build_emit_and_run_san(&src, &dir, "bounds");
+    assert!(
+        run.status.success(),
+        "run failed: {}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+    assert!(
+        san_run.status.success(),
+        "san failed: {}",
+        String::from_utf8_lossy(&san_run.stderr)
+    );
+    let want = "-128:127:255:65535:true:true:true:true:true:true";
+    assert_eq!(String::from_utf8_lossy(&run.stdout).trim(), want);
+    assert_eq!(String::from_utf8_lossy(&san_run.stdout).trim(), want);
+
+    // 3. `targets = ["64-bit"]` allows `int.MIN`/`int.MAX` in `const`.
+    let pin_pkg = dir.join("pin64_bounds");
+    fs::create_dir_all(pin_pkg.join("src")).expect("mkdir pin64");
+    fs::write(
+        pin_pkg.join("package.toml"),
+        "[package]\nname = \"pin64_bounds\"\nversion = \"0.1.0\"\ntargets = [\"64-bit\"]\n\n[checks]\nunproved = \"error\"\n",
+    )
+    .expect("write package.toml");
+    fs::write(
+        pin_pkg.join("src/main.den"),
+        "const LO: int = int.MIN\nconst HI: int = int.MAX\nfn main() { print(\"{LO}:{HI}\") }\n",
+    )
+    .expect("write pin64 main.den");
+    let pin_run = crate::common::denim_cmd()
+        .args(["run", pin_pkg.to_str().unwrap()])
+        .output()
+        .expect("denim run pin64_bounds");
+    assert!(
+        pin_run.status.success(),
+        "pin64 run failed:\n{}",
+        String::from_utf8_lossy(&pin_run.stderr)
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&pin_run.stdout).trim(),
+        format!("{}:{}", i64::MIN, i64::MAX)
+    );
+}

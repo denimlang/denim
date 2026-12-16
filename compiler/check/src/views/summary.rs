@@ -420,6 +420,7 @@ fn operand_ty(op: &Operand) -> MirType {
             ret: Box::new(MirType::Void),
         },
         Operand::ConstInt(_, k) => MirType::Int(*k),
+        Operand::ConstIntLimit { .. } => MirType::Int(denim_mir::IntKind::Int),
         Operand::ConstBool(_) => MirType::Bool,
         Operand::ConstString(_) | Operand::ConstRef(_) => MirType::String,
     }

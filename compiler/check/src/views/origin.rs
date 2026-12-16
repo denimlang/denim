@@ -1305,9 +1305,7 @@ pub(super) fn rvalue_origin(
         Rvalue::ListZero { .. } => cur_alloc_origin(func, cur_arena, stmt_span),
         Rvalue::Format { kind, .. } => match kind {
             FormatKind::String => cur_alloc_origin(func, cur_arena, stmt_span),
-            FormatKind::StreamWrite { .. }
-            | FormatKind::BuilderWrite { .. }
-            | FormatKind::FmtWriter { .. } => Origin::empty(),
+            FormatKind::Writer { .. } => Origin::empty(),
         },
         Rvalue::ListClone { place, .. } | Rvalue::ListTryClone { place, .. } => {
             clone_rvalue_origin(mir, place, None, dest_ty, &alloc(), info)
@@ -1438,12 +1436,6 @@ fn std_intrinsic_origin(
         | StdIntrinsic::TargetOs
         | StdIntrinsic::FsExists
         | StdIntrinsic::FsIsDir
-        | StdIntrinsic::IntSatAdd
-        | StdIntrinsic::IntSatSub
-        | StdIntrinsic::IntSatMul
-        | StdIntrinsic::IntCheckedAdd
-        | StdIntrinsic::IntCheckedSub
-        | StdIntrinsic::IntCheckedMul
         | StdIntrinsic::FloatSqrt
         | StdIntrinsic::FloatAbs
         | StdIntrinsic::FloatFloor
@@ -1474,7 +1466,6 @@ fn std_intrinsic_origin(
         | StdIntrinsic::FsStat
         | StdIntrinsic::FsRead
         | StdIntrinsic::FsWrite
-        | StdIntrinsic::FsList
         | StdIntrinsic::FsOpen
         | StdIntrinsic::FsCreate
         | StdIntrinsic::FsOpenAppend
@@ -1482,12 +1473,8 @@ fn std_intrinsic_origin(
         | StdIntrinsic::FsDirNext
         | StdIntrinsic::FsDirClose
         | StdIntrinsic::FsMkdir
-        | StdIntrinsic::FsMkdirAll
         | StdIntrinsic::FsRemove
-        | StdIntrinsic::FsRemoveAll
         | StdIntrinsic::FsRename
-        | StdIntrinsic::FsCopy
-        | StdIntrinsic::FsCopyAll
         | StdIntrinsic::FsLink
         | StdIntrinsic::FsReadLink
         | StdIntrinsic::FsSetMode
@@ -1749,6 +1736,7 @@ pub(super) fn operand_origin(
     match op {
         Operand::Copy(p) | Operand::Move(p) | Operand::AddrOf(p) => place_origin(mir, p, info),
         Operand::ConstInt(_, _)
+        | Operand::ConstIntLimit { .. }
         | Operand::ConstBool(_)
         | Operand::ConstString(_)
         | Operand::ConstRef(_)

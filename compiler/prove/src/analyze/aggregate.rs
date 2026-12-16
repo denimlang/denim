@@ -128,7 +128,12 @@ fn collect_copied_subfields(
         match sym {
             Sym::Place(_) => out.push(FieldFact::int(path, *iv, Some((sym.clone(), 0)))),
             Sym::Len(_) => out.push(FieldFact::len(path, *iv, Some(sym.clone()))),
-            Sym::Tag(_) | Sym::Payload { .. } | Sym::EntryParam { .. } | Sym::CallPre { .. } => {}
+            Sym::Tag(_)
+            | Sym::Payload { .. }
+            | Sym::EntryParam { .. }
+            | Sym::CallPre { .. }
+            | Sym::MaxInt
+            | Sym::MinInt => {}
         }
     }
 }

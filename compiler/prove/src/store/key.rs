@@ -644,6 +644,14 @@ impl<'a> KeyBuilder<'a> {
                 self.h.write_i128(*v);
                 self.hash_int_kind(*k);
             }
+            Operand::ConstIntLimit { is_max, type_param } => {
+                self.h.write_u8(8);
+                self.h.write_u8(u8::from(*is_max));
+                self.h.write_u8(u8::from(type_param.is_some()));
+                if let Some(tp) = type_param {
+                    self.h.write_usize(tp.0);
+                }
+            }
             Operand::ConstBool(b) => {
                 self.h.write_u8(3);
                 self.h.write_bool(*b);
@@ -1169,24 +1177,17 @@ impl<'a> KeyBuilder<'a> {
     fn hash_format_kind(&mut self, kind: &FormatKind) {
         match kind {
             FormatKind::String => self.h.write_u8(0),
-            FormatKind::StreamWrite { stream, ret_ty } => {
-                self.h.write_u8(1);
-                self.hash_operand(stream);
-                self.hash_type(ret_ty);
-            }
-            FormatKind::BuilderWrite {
-                builder,
-                fallible,
+            FormatKind::Writer {
+                receiver,
+                write_fn,
+                arg_is_str,
                 ret_ty,
             } => {
-                self.h.write_u8(2);
-                self.hash_operand(builder);
-                self.h.write_bool(*fallible);
+                self.h.write_u8(1);
+                self.hash_operand(receiver);
+                self.h.write_usize(write_fn.0);
+                self.h.write_bool(*arg_is_str);
                 self.hash_type(ret_ty);
-            }
-            FormatKind::FmtWriter { writer } => {
-                self.h.write_u8(3);
-                self.hash_operand(writer);
             }
         }
     }

@@ -553,17 +553,6 @@ fn analyze_expr_self_rec(expr: &HirExpr, target: SelfTarget<'_>) -> PathOutcome 
         HirExprKind::StringInterp(parts) | HirExprKind::Print { parts, .. } => {
             analyze_string_parts_self_rec(parts, target)
         }
-        HirExprKind::StreamWriteFmt { receiver, parts }
-        | HirExprKind::BuilderWriteFmt {
-            receiver, parts, ..
-        }
-        | HirExprKind::FmtWriterWriteFmt { receiver, parts } => {
-            let mut out = analyze_expr_self_rec(receiver, target);
-            if out.can_fallthrough_clean {
-                out.then(analyze_string_parts_self_rec(parts, target));
-            }
-            out
-        }
         HirExprKind::Panic { parts } => {
             let mut out = analyze_string_parts_self_rec(parts, target);
             if out.can_fallthrough_clean {

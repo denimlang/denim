@@ -252,6 +252,7 @@ impl<'a> Checker<'a> {
         qualifier: Option<&Ident>,
         name: &Ident,
         args: Option<&[Pattern]>,
+        leading_dot: bool,
         ctx: &mut FnContext,
     ) -> HirPattern {
         if let Some(p) = pkg {
@@ -278,6 +279,7 @@ impl<'a> Checker<'a> {
                             args,
                             pat.span,
                             false,
+                            false,
                             ctx,
                         );
                         return HirPattern::EnumVariant {
@@ -299,7 +301,7 @@ impl<'a> Checker<'a> {
             return HirPattern::Wildcard;
         }
 
-        // Unqualified variant name (e.g. `Err(Bad)`): check if a unique member enum has that variant.
+        // Unqualified variant name (e.g. `Err(.Bad)`): check if a unique member enum has that variant.
         let mut matched: Vec<(usize, EnumId)> = Vec::new();
         for (v_idx, member_ty) in members.iter().enumerate() {
             if let Type::Enum(m_eid) = *member_ty
@@ -319,6 +321,7 @@ impl<'a> Checker<'a> {
                 name,
                 args,
                 pat.span,
+                leading_dot,
                 false,
                 ctx,
             );

@@ -7,8 +7,8 @@ use denim_syntax::ast::ParamMode;
 
 use crate::diagnostic::SemaError;
 use crate::hir::{
-    HirBlock, HirClosure, HirConst, HirExpr, HirExprKind, HirFn, HirForKind, HirGlobal, HirIfExpr,
-    HirInstantiation, HirLocal, HirMethod, HirOrFallback, HirParam, HirPattern, HirStmt,
+    HirBlock, HirCallArg, HirClosure, HirConst, HirExpr, HirExprKind, HirFn, HirForKind, HirGlobal,
+    HirIfExpr, HirInstantiation, HirLocal, HirMethod, HirOrFallback, HirParam, HirPattern, HirStmt,
     HirStmtKind, HirStringPart, HirSwitch, HirTryKind,
 };
 use crate::types::{ConceptId, FnId, Type, TypeOwner, TypeParamId};
@@ -673,14 +673,31 @@ impl<'a> Checker<'a> {
             );
             let mut taken_args = std::mem::take(args);
             let writer_expr = taken_args.remove(0).value;
-            expr.kind = HirExprKind::FmtWriterWriteFmt {
-                receiver: Box::new(writer_expr),
-                parts: vec![HirStringPart::Expr {
-                    expr: recv,
-                    spec: None,
-                    format_fn: None,
-                }],
-            };
+            if let Type::Struct(sid) = writer_expr.ty.peel_alias()
+                && let Some(&write_fid) = self
+                    .method_map
+                    .get(&(TypeOwner::Struct(*sid), "write".to_string()))
+            {
+                let interp = HirExpr {
+                    kind: HirExprKind::StringInterp(vec![HirStringPart::Expr {
+                        expr: recv,
+                        spec: None,
+                        format_fn: None,
+                    }]),
+                    ty: Type::String,
+                    span,
+                };
+                expr.kind = HirExprKind::MethodCall {
+                    receiver: Box::new(writer_expr),
+                    method: HirMethod::User(write_fid),
+                    args: vec![HirCallArg {
+                        mutable: false,
+                        mode: ParamMode::Read,
+                        value: interp,
+                        span,
+                    }],
+                };
+            }
         }
     }
 
@@ -693,18 +710,26 @@ impl<'a> Checker<'a> {
         mctx: &mut MonoCtx<'_>,
     ) {
         let span = expr.span;
+        let resolved_ty = expr.ty.clone();
         match &mut expr.kind {
+            HirExprKind::IntLit(
+                lit @ (crate::hir::HirIntLit::Min | crate::hir::HirIntLit::Max),
+            ) => {
+                if let Some(k) = resolved_ty.peel_alias().as_int()
+                    && (k != crate::types::IntKind::Int
+                        || self.active_int_width == crate::types::IntWidth::Pin64)
+                {
+                    let v = match lit {
+                        crate::hir::HirIntLit::Max => k.max_value_for(self.active_int_width),
+                        crate::hir::HirIntLit::Min => k.min_value_for(self.active_int_width),
+                        crate::hir::HirIntLit::Val(v) => *v,
+                    };
+                    *lit = crate::hir::HirIntLit::Val(v);
+                }
+            }
             HirExprKind::StringInterp(parts)
             | HirExprKind::Print { parts, .. }
             | HirExprKind::Panic { parts } => {
-                self.mono_string_parts(parts, subst, depth, root, mctx);
-            }
-            HirExprKind::StreamWriteFmt { receiver, parts }
-            | HirExprKind::BuilderWriteFmt {
-                receiver, parts, ..
-            }
-            | HirExprKind::FmtWriterWriteFmt { receiver, parts } => {
-                self.mono_expr(receiver, subst, depth, root, mctx);
                 self.mono_string_parts(parts, subst, depth, root, mctx);
             }
             HirExprKind::Unary { expr: operand, .. }

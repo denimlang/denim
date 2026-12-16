@@ -27,6 +27,14 @@ pub fn eval_operand(core: &CoreState, op: &Operand, env: &FnEnv<'_>) -> OperandV
             sym: None,
             int_kind: Some(*k),
         },
+        Operand::ConstIntLimit { is_max, .. } => {
+            let sym = if *is_max { Sym::MaxInt } else { Sym::MinInt };
+            OperandVal {
+                iv: env.sym_type_bounds(&sym),
+                sym: Some(sym),
+                int_kind: Some(IntKind::Int),
+            }
+        }
         Operand::ConstRef(cid) => {
             if let Some(c) = env.module.consts.get(cid.0)
                 && let MirConstInit::Int(v, k) = c.init
@@ -684,6 +692,21 @@ fn check_add_no_overflow(
     {
         return true;
     }
+    if let (Some(sa), Some(sb)) = (a.sym.as_ref(), b.sym.as_ref()) {
+        let guar_min = kind.min_value_for(env.int_width());
+        let guar_max = kind.max_value_for(env.int_width());
+        let a_valid = operand_is_target_valid(a, kind, env);
+        let b_valid = operand_is_target_valid(b, kind, env);
+        let lo_ok = (a_valid && b.iv.lo.is_some_and(|l| l >= 0))
+            || (b_valid && a.iv.lo.is_some_and(|l| l >= 0))
+            || add_bounded_below(core, sa, sb, kind, guar_min, env);
+        let hi_ok = (a_valid && b.iv.hi.is_some_and(|h| h <= 0))
+            || (b_valid && a.iv.hi.is_some_and(|h| h <= 0))
+            || add_bounded_above(core, sa, sb, kind, guar_max, env);
+        if lo_ok && hi_ok {
+            return true;
+        }
+    }
     if a.iv.lo.is_some_and(|l| l >= 0)
         && b.iv.lo.is_some_and(|l| l >= 0)
         && let (Some(sa), Some(sb)) = (a.sym.as_ref(), b.sym.as_ref())
@@ -771,12 +794,184 @@ fn check_sub_no_overflow(
             }
             if a.iv.hi.is_some_and(|h| h <= 0)
                 && b.iv.hi.is_some_and(|h| h <= 0)
-                && can_negate_without_overflow(core, b, kind, env)
+                && (can_negate_without_overflow(core, b, kind, env)
+                    || a.iv.hi.is_some_and(|h| h <= -1))
             {
                 return true;
             }
         } else if operand_diff_bound(core, b, a, env).is_some_and(|c| c <= 0) {
             return true;
+        }
+        let guar_min = kind.min_value_for(env.int_width());
+        let guar_max = kind.max_value_for(env.int_width());
+        let lo_ok = b.iv.hi.is_some_and(|h| h <= 0)
+            || operand_diff_bound(core, b, a, env)
+                .is_some_and(|d| guar_min.checked_neg().is_some_and(|m| d <= m))
+            || (a.sym.is_some()
+                && b.sym.is_some()
+                && sub_bounded_below(
+                    core,
+                    a.sym.as_ref().unwrap(),
+                    b.sym.as_ref().unwrap(),
+                    kind,
+                    env,
+                ));
+        let hi_ok = b.iv.lo.is_some_and(|l| l >= 0)
+            || operand_diff_bound(core, a, b, env).is_some_and(|d| d <= guar_max)
+            || (a.sym.is_some()
+                && b.sym.is_some()
+                && sub_bounded_above(
+                    core,
+                    a.sym.as_ref().unwrap(),
+                    b.sym.as_ref().unwrap(),
+                    kind,
+                    env,
+                ));
+        if lo_ok && hi_ok {
+            return true;
+        }
+    }
+    false
+}
+
+fn add_bounded_above(
+    core: &CoreState,
+    sa: &Sym,
+    sb: &Sym,
+    kind: IntKind,
+    guar_max: i128,
+    env: &FnEnv<'_>,
+) -> bool {
+    let (x, y) = if sa <= sb { (sa, sb) } else { (sb, sa) };
+    for ((a, b, c), &d) in &core.sum_bounds {
+        if a == x && b == y && d <= 0 && env.is_target_valid_for(c, kind) {
+            return true;
+        }
+    }
+    for (terms, &rhs) in &core.lin_bounds {
+        if let [(s1, c1), (s2, c2)] = terms.as_slice()
+            && *c1 == 1
+            && *c2 == 1
+            && ((s1 == sa && s2 == sb) || (s1 == sb && s2 == sa))
+            && rhs <= guar_max
+        {
+            return true;
+        }
+        if let [(s1, c1), (s2, c2), (s3, c3)] = terms.as_slice() {
+            let triples = [
+                (s1, *c1, s2, *c2, s3, *c3),
+                (s1, *c1, s3, *c3, s2, *c2),
+                (s2, *c2, s3, *c3, s1, *c1),
+            ];
+            for (u, cu, v, cv, z, cz) in triples {
+                if cu == 1
+                    && cv == 1
+                    && cz == -1
+                    && ((u == sa && v == sb) || (u == sb && v == sa))
+                    && rhs <= 0
+                    && env.is_target_valid_for(z, kind)
+                {
+                    return true;
+                }
+            }
+        }
+    }
+    false
+}
+
+fn add_bounded_below(
+    core: &CoreState,
+    sa: &Sym,
+    sb: &Sym,
+    kind: IntKind,
+    guar_min: i128,
+    env: &FnEnv<'_>,
+) -> bool {
+    for (terms, &rhs) in &core.lin_bounds {
+        if let [(s1, c1), (s2, c2)] = terms.as_slice()
+            && *c1 == -1
+            && *c2 == -1
+            && ((s1 == sa && s2 == sb) || (s1 == sb && s2 == sa))
+            && guar_min.checked_neg().is_some_and(|m| rhs <= m)
+        {
+            return true;
+        }
+        if let [(s1, c1), (s2, c2), (s3, c3)] = terms.as_slice() {
+            let triples = [
+                (s1, *c1, s2, *c2, s3, *c3),
+                (s1, *c1, s3, *c3, s2, *c2),
+                (s2, *c2, s3, *c3, s1, *c1),
+            ];
+            for (u, cu, v, cv, z, cz) in triples {
+                if cu == -1
+                    && cv == -1
+                    && cz == 1
+                    && ((u == sa && v == sb) || (u == sb && v == sa))
+                    && rhs <= 0
+                    && env.is_target_valid_for(z, kind)
+                {
+                    return true;
+                }
+            }
+        }
+    }
+    false
+}
+
+fn sub_bounded_below(core: &CoreState, sa: &Sym, sb: &Sym, kind: IntKind, env: &FnEnv<'_>) -> bool {
+    for ((u, v, c), &d) in &core.sum_bounds {
+        if c == sa
+            && d <= 0
+            && ((u == sb && env.is_target_valid_for(v, kind))
+                || (v == sb && env.is_target_valid_for(u, kind)))
+        {
+            return true;
+        }
+    }
+    for (terms, &rhs) in &core.lin_bounds {
+        if let [(s1, c1), (s2, c2), (s3, c3)] = terms.as_slice() {
+            let triples = [
+                (s1, *c1, s2, *c2, s3, *c3),
+                (s2, *c2, s1, *c1, s3, *c3),
+                (s3, *c3, s1, *c1, s2, *c2),
+            ];
+            for (a_s, ca, u, cu, v, cv) in triples {
+                if a_s == sa
+                    && ca == -1
+                    && cu == 1
+                    && cv == 1
+                    && rhs <= 0
+                    && ((u == sb && env.is_target_valid_for(v, kind))
+                        || (v == sb && env.is_target_valid_for(u, kind)))
+                {
+                    return true;
+                }
+            }
+        }
+    }
+    false
+}
+
+fn sub_bounded_above(core: &CoreState, sa: &Sym, sb: &Sym, kind: IntKind, env: &FnEnv<'_>) -> bool {
+    for (terms, &rhs) in &core.lin_bounds {
+        if let [(s1, c1), (s2, c2), (s3, c3)] = terms.as_slice() {
+            let triples = [
+                (s1, *c1, s2, *c2, s3, *c3),
+                (s2, *c2, s1, *c1, s3, *c3),
+                (s3, *c3, s1, *c1, s2, *c2),
+            ];
+            for (a_s, ca, u, cu, v, cv) in triples {
+                if a_s == sa
+                    && ca == 1
+                    && cu == -1
+                    && cv == -1
+                    && rhs <= 0
+                    && ((u == sb && env.is_target_valid_for(v, kind))
+                        || (v == sb && env.is_target_valid_for(u, kind)))
+                {
+                    return true;
+                }
+            }
         }
     }
     false
@@ -868,21 +1063,33 @@ fn check_mul_no_overflow(
             }
         }
     }
-    if a.iv.lo.is_some_and(|l| l >= 0)
-        && b.iv.lo.is_some_and(|l| l >= 0)
-        && let (Some(sa), Some(sb)) = (a.sym.as_ref(), b.sym.as_ref())
-        && prod_bounded_by_valid(core, sa, sb, kind, env)
-    {
-        return true;
+    if let (Some(sa), Some(sb)) = (a.sym.as_ref(), b.sym.as_ref()) {
+        let same_sign = (a.iv.lo.is_some_and(|l| l >= 0) && b.iv.lo.is_some_and(|l| l >= 0))
+            || (a.iv.hi.is_some_and(|h| h <= 0) && b.iv.hi.is_some_and(|h| h <= 0));
+        let opp_sign = (a.iv.lo.is_some_and(|l| l >= 0) && b.iv.hi.is_some_and(|h| h <= 0))
+            || (a.iv.hi.is_some_and(|h| h <= 0) && b.iv.lo.is_some_and(|l| l >= 0));
+        let guar_min = kind.min_value_for(env.int_width());
+        let guar_max = kind.max_value_for(env.int_width());
+        let lo_ok =
+            same_sign || prod_bounded_by_valid(core, sa, sb, kind, guar_min, guar_max, true, env);
+        let hi_ok =
+            opp_sign || prod_bounded_by_valid(core, sa, sb, kind, guar_min, guar_max, false, env);
+        if lo_ok && hi_ok {
+            return true;
+        }
     }
     false
 }
 
+#[allow(clippy::too_many_arguments)]
 fn prod_bounded_by_valid(
     core: &CoreState,
     sa: &Sym,
     sb: &Sym,
     kind: IntKind,
+    guar_min: i128,
+    guar_max: i128,
+    want_lower: bool,
     env: &FnEnv<'_>,
 ) -> bool {
     let ordered = if sa <= sb {
@@ -890,11 +1097,29 @@ fn prod_bounded_by_valid(
     } else {
         (sb.clone(), sa.clone())
     };
-    for ((pa, pb, c), &d) in &core.prod_bounds {
-        if !env.is_target_valid_for(c, kind) {
+    for ((pa, pb, c_opt, is_lower), &d) in &core.prod_bounds {
+        if *is_lower != want_lower {
             continue;
         }
-        if *pa == ordered.0 && *pb == ordered.1 && d <= 0 {
+        let target_slack = match c_opt {
+            Some(c) => {
+                if !env.is_target_valid_for(c, kind) {
+                    continue;
+                }
+                0i128
+            }
+            None => {
+                if want_lower {
+                    let Some(neg_min) = guar_min.checked_neg() else {
+                        continue;
+                    };
+                    neg_min
+                } else {
+                    guar_max
+                }
+            }
+        };
+        if *pa == ordered.0 && *pb == ordered.1 && d <= target_slack {
             return true;
         }
         for (changing, shared) in [(sa, sb), (sb, sa)] {
@@ -905,18 +1130,39 @@ fn prod_bounded_by_valid(
             } else {
                 continue;
             };
-            let Some(s_lo) = core.interval_of(shared, env).lo else {
-                continue;
-            };
-            if s_lo < 0 {
-                continue;
-            }
-            if let Some(k) = core.diff_bound(changing, other, env)
-                && k <= 0
-                && let Some(ks) = k.checked_mul(s_lo)
-                && d.checked_add(ks).is_some_and(|bound| bound <= 0)
+            let s_iv = core.interval_of(shared, env);
+            if let Some(s_lo) = s_iv.lo
+                && s_lo >= 0
             {
-                return true;
+                let diff = if want_lower {
+                    core.diff_bound(other, changing, env)
+                } else {
+                    core.diff_bound(changing, other, env)
+                };
+                if let Some(k) = diff
+                    && k <= 0
+                    && let Some(ks) = k.checked_mul(s_lo)
+                    && d.checked_add(ks).is_some_and(|bound| bound <= target_slack)
+                {
+                    return true;
+                }
+            }
+            if let Some(s_hi) = s_iv.hi
+                && s_hi <= 0
+            {
+                let diff = if want_lower {
+                    core.diff_bound(changing, other, env)
+                } else {
+                    core.diff_bound(other, changing, env)
+                };
+                if let Some(k) = diff
+                    && k <= 0
+                    && let Some(neg_s_hi) = s_hi.checked_neg()
+                    && let Some(ks) = k.checked_mul(neg_s_hi)
+                    && d.checked_add(ks).is_some_and(|bound| bound <= target_slack)
+                {
+                    return true;
+                }
             }
         }
     }

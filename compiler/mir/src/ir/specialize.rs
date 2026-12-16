@@ -232,7 +232,30 @@ fn subst_place(place: &mut Place, mapping: &[(TypeParamId, IntKind)]) {
 fn subst_operand(op: &mut Operand, mapping: &[(TypeParamId, IntKind)]) {
     match op {
         Operand::Copy(p) | Operand::Move(p) | Operand::AddrOf(p) => subst_place(p, mapping),
+        Operand::ConstIntLimit {
+            is_max,
+            type_param: Some(tp_id),
+        } => {
+            if let Some(k) = lookup_kind(mapping, *tp_id) {
+                if k == IntKind::Int {
+                    *op = Operand::ConstIntLimit {
+                        is_max: *is_max,
+                        type_param: None,
+                    };
+                } else {
+                    let v = if *is_max {
+                        k.max_value()
+                    } else {
+                        k.min_value()
+                    };
+                    *op = Operand::ConstInt(v, k);
+                }
+            }
+        }
         Operand::ConstInt(..)
+        | Operand::ConstIntLimit {
+            type_param: None, ..
+        }
         | Operand::ConstBool(_)
         | Operand::ConstString(_)
         | Operand::ConstRef(_)

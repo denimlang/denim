@@ -718,6 +718,12 @@ impl<'a> Checker<'a> {
         {
             return Some(Type::Distinct(did));
         }
+        if let Type::TypeParam { id, .. } = target.peel_alias()
+            && self.type_param_bound(*id) == Some(crate::types::ConceptBound::Int)
+            && is_untyped_int_expr(expr)
+        {
+            return Some(target.clone());
+        }
         if let Some(k) = target.as_int()
             && is_untyped_int_expr(expr)
             && literal_fits_kind(expr, k, self.active_int_width)

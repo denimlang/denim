@@ -738,7 +738,7 @@ impl<'a> Checker<'a> {
             return hir_error(span);
         }
         HirExpr {
-            kind: HirExprKind::IntLit(i128::try_from(mag).unwrap_or(0)),
+            kind: HirExprKind::IntLit(crate::hir::HirIntLit::Val(i128::try_from(mag).unwrap_or(0))),
             ty: tp_ty.clone(),
             span,
         }
@@ -830,7 +830,7 @@ impl<'a> Checker<'a> {
         }
 
         HirExpr {
-            kind: HirExprKind::IntLit(val),
+            kind: HirExprKind::IntLit(crate::hir::HirIntLit::Val(val)),
             ty: res_ty,
             span,
         }

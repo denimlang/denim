@@ -89,6 +89,11 @@ pub enum Operand {
     /// Ownership-transferring move of a non-copy place.
     Move(Place),
     ConstInt(i128, IntKind),
+    /// Symbolic integer limit (`int.MIN`/`int.MAX`, or `T.MIN`/`T.MAX` before `[T: Int]` specialization).
+    ConstIntLimit {
+        is_max: bool,
+        type_param: Option<denim_sema::TypeParamId>,
+    },
     ConstBool(bool),
     ConstString(String),
     ConstRef(ConstId),
@@ -407,16 +412,13 @@ pub enum Rvalue {
 pub enum FormatKind {
     /// Allocate a new formatted `string` in `context.Alloc`.
     String,
-    /// Allocation-free formatted write into `io.Stream`, returning `Result[int, io.Error]`.
-    StreamWrite { stream: Operand, ret_ty: MirType },
-    /// Streamed formatted write into `strings.Builder` (no temporary string).
-    BuilderWrite {
-        builder: Operand,
-        fallible: bool,
+    /// Streamed formatted write into any writer method (`string` or `[]u8` sink).
+    Writer {
+        receiver: Operand,
+        write_fn: FnId,
+        arg_is_str: bool,
         ret_ty: MirType,
     },
-    /// Streamed formatted write into `fmt.Writer` (no temporary string).
-    FmtWriter { writer: Operand },
 }
 
 impl Rvalue {
@@ -439,7 +441,6 @@ impl Rvalue {
                         | StdIntrinsic::OsVars
                         | StdIntrinsic::FsRead
                         | StdIntrinsic::FsWrite
-                        | StdIntrinsic::FsList
                         | StdIntrinsic::FsReadLink
                         | StdIntrinsic::FsRealPath
                         | StdIntrinsic::FsTempDir
@@ -537,9 +538,7 @@ impl Rvalue {
     pub fn visit_format_operands(&self, mut f: impl FnMut(&Operand)) {
         if let Self::Format { kind, parts } = self {
             match kind {
-                FormatKind::StreamWrite { stream, .. } => f(stream),
-                FormatKind::BuilderWrite { builder, .. } => f(builder),
-                FormatKind::FmtWriter { writer } => f(writer),
+                FormatKind::Writer { receiver, .. } => f(receiver),
                 FormatKind::String => {}
             }
             for p in parts {

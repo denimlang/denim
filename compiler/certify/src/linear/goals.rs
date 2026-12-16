@@ -52,6 +52,11 @@ impl CheckCert {
 pub fn operand_affine(bank: &FactBank, op: &Operand, mir: &MirModule) -> Option<Affine> {
     match op {
         Operand::ConstInt(v, _) => Some(Affine::constant(*v)),
+        Operand::ConstIntLimit { is_max, .. } => Some(Affine::var(if *is_max {
+            Var::max_int()
+        } else {
+            Var::min_int()
+        })),
         Operand::ConstBool(b) => Some(Affine::constant(i128::from(*b))),
         Operand::ConstRef(cid) => match &mir.consts.get(cid.0)?.init {
             denim_mir::MirConstInit::Int(v, _) => Some(Affine::constant(*v)),

@@ -22,10 +22,7 @@ pub(super) fn rvalue_has_side_effect(rv: &Rvalue) -> bool {
         | Rvalue::AtomicAdd { .. }
         | Rvalue::LockReplace { .. }
         | Rvalue::Format {
-            kind:
-                denim_mir::FormatKind::StreamWrite { .. }
-                | denim_mir::FormatKind::BuilderWrite { .. }
-                | denim_mir::FormatKind::FmtWriter { .. },
+            kind: denim_mir::FormatKind::Writer { .. },
             ..
         } => true,
         Rvalue::StdIntrinsic { kind, .. } => !kind.is_pure_int_op(),
@@ -292,7 +289,12 @@ fn collect_rvalue_fn_refs(rv: &Rvalue, reachable: &HashSet<FnId>, stack: &mut Ve
                 collect_operand_fn_refs(op, reachable, stack);
             }
         }
-        Rvalue::Format { parts, .. } => {
+        Rvalue::Format { kind, parts } => {
+            if let denim_mir::FormatKind::Writer { write_fn, .. } = kind
+                && !reachable.contains(write_fn)
+            {
+                stack.push(*write_fn);
+            }
             for p in parts {
                 if let MirPrintPart::Value {
                     operand, format_fn, ..
@@ -472,6 +474,7 @@ fn visit_operand(op: &Operand, set: &mut HashSet<MirLocalId>) {
     match op {
         Operand::Copy(p) | Operand::Move(p) | Operand::AddrOf(p) => visit_place(p, set),
         Operand::ConstInt(_, _)
+        | Operand::ConstIntLimit { .. }
         | Operand::ConstBool(_)
         | Operand::ConstString(_)
         | Operand::ConstRef(_)

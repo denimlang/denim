@@ -638,6 +638,18 @@ fn step_use(
             let p = bank.current_var(&BaseVar::place_val(dst.clone()));
             bank.add_eq(Ineq::var_le(p, *c));
         }
+        Operand::ConstIntLimit { is_max, .. } => {
+            reset_dst(bank, Some(dst), dst_ty, mir);
+            let p = bank.current_var(&BaseVar::place_val(dst.clone()));
+            let lim = if *is_max {
+                Var::max_int()
+            } else {
+                Var::min_int()
+            };
+            if let Some(eq) = Affine::var(p).eq_ineq(&Affine::var(lim)) {
+                bank.add_eq(eq);
+            }
+        }
         Operand::ConstBool(b) => {
             reset_dst(bank, Some(dst), dst_ty, mir);
             let p = bank.current_var(&BaseVar::place_val(dst.clone()));
@@ -974,6 +986,30 @@ fn step_div(bank: &mut FactBank, p: &Affine, a: &Affine, b: &Affine, rhs_const: 
     ) && let Some(p_lt_a) = p.le(&a_minus_1)
     {
         bank.add_guarded(vec![a_ge1, b_ge2], p_lt_a, false);
+    }
+    if let (Some(vp), Some(vb)) = (p.as_single_var(), b.as_single_var())
+        && let Some(prod) = Var::prod(vp, vb).map(Affine::var)
+    {
+        if let Some(a_ge0) = Affine::constant(0).le(a)
+            && let Some(prod_le_a) = prod.le(a)
+        {
+            if let Some(b_ge1) = Affine::constant(1).le(b) {
+                bank.add_guarded(vec![a_ge0.clone(), b_ge1], prod_le_a.clone(), false);
+            }
+            if let Some(b_le_neg1) = b.le(&Affine::constant(-1)) {
+                bank.add_guarded(vec![a_ge0, b_le_neg1], prod_le_a, false);
+            }
+        }
+        if let Some(a_le0) = a.le(&Affine::constant(0))
+            && let Some(a_le_prod) = a.le(&prod)
+        {
+            if let Some(b_ge1) = Affine::constant(1).le(b) {
+                bank.add_guarded(vec![a_le0.clone(), b_ge1], a_le_prod.clone(), false);
+            }
+            if let Some(b_le_neg1) = b.le(&Affine::constant(-1)) {
+                bank.add_guarded(vec![a_le0, b_le_neg1], a_le_prod, false);
+            }
+        }
     }
 }
 

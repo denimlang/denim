@@ -361,8 +361,8 @@ impl CoreState {
         for ((a, b, c), &bound) in &other.sum_bounds {
             self.add_sum_bound(a.clone(), b.clone(), c.clone(), bound);
         }
-        for ((a, b, c), &bound) in &other.prod_bounds {
-            self.add_prod_bound(a.clone(), b.clone(), c.clone(), bound);
+        for ((a, b, c, is_lower), &bound) in &other.prod_bounds {
+            self.add_prod_limit_bound(a.clone(), b.clone(), c.clone(), *is_lower, bound);
         }
         for (terms, &rhs) in &other.lin_bounds {
             self.add_lin_bound(terms.clone(), rhs);

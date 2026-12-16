@@ -1,0 +1,10 @@
+// error-line: 8
+// error-contains: borrowed
+
+fn main() {
+    mut ap := AddPool[string].new()
+    id := ap.add(own "keep")
+    ptr := ap.at(id)
+    _ := ap.add(own "grow")
+    print("{ptr}")
+}

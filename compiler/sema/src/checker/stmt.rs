@@ -1284,8 +1284,6 @@ impl<'a> Checker<'a> {
                     | HirExprKind::GenericCall { .. }
                     | HirExprKind::ConceptMethodCall { .. }
                     | HirExprKind::MethodCall { .. }
-                    | HirExprKind::BuilderWriteFmt { .. }
-                    | HirExprKind::FmtWriterWriteFmt { .. }
                     | HirExprKind::Print { .. }
                     | HirExprKind::StdIntrinsic { .. }
                     | HirExprKind::Panic { .. }

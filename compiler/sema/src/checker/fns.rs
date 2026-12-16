@@ -136,7 +136,7 @@ impl<'a> Checker<'a> {
             if needs_int_rule || needs_result_int_rule {
                 let ret_span = decl.return_type.as_ref().map_or(decl.name.span, |t| t.span);
                 let lit = |v: i128| HirExpr {
-                    kind: HirExprKind::IntLit(v),
+                    kind: HirExprKind::IntLit(crate::hir::HirIntLit::Val(v)),
                     ty: Type::Int(IntKind::Int),
                     span: ret_span,
                 };

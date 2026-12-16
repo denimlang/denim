@@ -55,8 +55,7 @@ pub(super) struct Emitter<'a> {
     pub(super) needs_argv: bool,
     pub(super) needs_fmt_writer: bool,
     pub(super) needs_fmt_str: bool,
-    pub(super) needs_fmt_stream: bool,
-    pub(super) needs_fmt_builder: bool,
+    pub(super) needs_fmt_cb: bool,
     pub(super) needs_static_str_alloc: bool,
     pub(super) std_helpers: BTreeSet<StdRuntimeHelper>,
     pub(super) forward_decls: Vec<String>,
@@ -165,8 +164,7 @@ impl<'a> Emitter<'a> {
             needs_argv: false,
             needs_fmt_writer: false,
             needs_fmt_str: false,
-            needs_fmt_stream: false,
-            needs_fmt_builder: false,
+            needs_fmt_cb: false,
             needs_static_str_alloc: false,
             std_helpers: BTreeSet::new(),
             forward_decls: Vec::new(),
@@ -285,8 +283,7 @@ impl<'a> Emitter<'a> {
             needs_argv: self.needs_argv,
             needs_fmt_writer: self.needs_fmt_writer,
             needs_fmt_str: self.needs_fmt_str,
-            needs_fmt_stream: self.needs_fmt_stream,
-            needs_fmt_builder: self.needs_fmt_builder,
+            needs_fmt_cb: self.needs_fmt_cb,
             needs_static_str_alloc: self.needs_static_str_alloc,
             std_helpers: self.std_helpers,
             helpers: self.helpers,
@@ -480,7 +477,6 @@ impl<'a> Emitter<'a> {
         self.std_helpers.contains(&StdRuntimeHelper::StreamWrite)
             || self.std_helpers.contains(&StdRuntimeHelper::FmtStdout)
             || self.std_helpers.contains(&StdRuntimeHelper::FmtStderr)
-            || self.needs_fmt_stream
     }
 
     fn emit_main_prologue(&mut self, body: &mut Vec<CStmt>) {
@@ -1123,6 +1119,7 @@ fn helper_needs_trap(helper: &RuntimeHelper) -> bool {
 pub(super) fn operand_int_kind(f: &MirFn, op: &Operand) -> Option<IntKind> {
     match op {
         Operand::ConstInt(_, k) => Some(*k),
+        Operand::ConstIntLimit { .. } => Some(IntKind::Int),
         Operand::Copy(p) | Operand::Move(p) => p.ty.as_int(),
         Operand::ConstRef(_)
         | Operand::ConstBool(_)

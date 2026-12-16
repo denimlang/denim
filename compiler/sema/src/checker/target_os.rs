@@ -389,14 +389,6 @@ impl<'a> Checker<'a> {
             | HirExprKind::Panic { parts } => {
                 self.check_target_os_parts(parts, allowed, locals);
             }
-            HirExprKind::StreamWriteFmt { receiver, parts }
-            | HirExprKind::BuilderWriteFmt {
-                receiver, parts, ..
-            }
-            | HirExprKind::FmtWriterWriteFmt { receiver, parts } => {
-                self.check_target_os_expr(receiver, allowed, locals);
-                self.check_target_os_parts(parts, allowed, locals);
-            }
             _ => {}
         }
     }

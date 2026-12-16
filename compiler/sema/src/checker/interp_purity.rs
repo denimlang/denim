@@ -33,10 +33,7 @@ impl<'a> Checker<'a> {
                 let parts = match &expr.kind {
                     HirExprKind::StringInterp(parts)
                     | HirExprKind::Print { parts, .. }
-                    | HirExprKind::Panic { parts }
-                    | HirExprKind::StreamWriteFmt { parts, .. }
-                    | HirExprKind::BuilderWriteFmt { parts, .. }
-                    | HirExprKind::FmtWriterWriteFmt { parts, .. } => parts.as_slice(),
+                    | HirExprKind::Panic { parts } => parts.as_slice(),
                     _ => return,
                 };
                 if span_inside_any(expr.span, &checked_spans) {
@@ -121,7 +118,7 @@ impl<'a> Checker<'a> {
                     }
                     self.check_interp_mut_args(args);
                 }
-                HirExprKind::Print { .. } | HirExprKind::StreamWriteFmt { .. } => {
+                HirExprKind::Print { .. } => {
                     self.errors.push(
                         SemaError::new(
                             "capability call is not allowed inside string interpolation `{}`",
@@ -197,7 +194,6 @@ fn is_cap_acting_intrinsic(kind: StdIntrinsic) -> bool {
             | StdIntrinsic::FsStat
             | StdIntrinsic::FsRead
             | StdIntrinsic::FsWrite
-            | StdIntrinsic::FsList
             | StdIntrinsic::FsOpen
             | StdIntrinsic::FsCreate
             | StdIntrinsic::FsOpenAppend
@@ -205,12 +201,8 @@ fn is_cap_acting_intrinsic(kind: StdIntrinsic) -> bool {
             | StdIntrinsic::FsDirNext
             | StdIntrinsic::FsDirClose
             | StdIntrinsic::FsMkdir
-            | StdIntrinsic::FsMkdirAll
             | StdIntrinsic::FsRemove
-            | StdIntrinsic::FsRemoveAll
             | StdIntrinsic::FsRename
-            | StdIntrinsic::FsCopy
-            | StdIntrinsic::FsCopyAll
             | StdIntrinsic::FsLink
             | StdIntrinsic::FsReadLink
             | StdIntrinsic::FsSetMode
@@ -238,7 +230,7 @@ fn collect_io_acting_fns(hir_fns: &[HirFn]) -> HashSet<FnId> {
     for f in hir_fns {
         let mut callees = Vec::new();
         walk_block_exprs(&f.body, &mut |expr| match &expr.kind {
-            HirExprKind::Print { .. } | HirExprKind::StreamWriteFmt { .. } => {
+            HirExprKind::Print { .. } => {
                 io_fns.insert(f.id);
             }
             HirExprKind::StdIntrinsic { kind, .. } if is_cap_acting_intrinsic(*kind) => {

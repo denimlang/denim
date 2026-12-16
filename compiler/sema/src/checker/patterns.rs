@@ -213,7 +213,7 @@ impl<'a> Checker<'a> {
         ctx: &mut FnContext,
     ) -> HirPattern {
         // Bare identifier in sub-pattern position (`Some(h)`, `Err(e)`, `Rect(w, h)`):
-        // bind unless it names a unit variant of the matched type (`None`, `Ok`, `Empty`).
+        // bind unless it names `None`, void `Ok`, or an enum variant (which errors with a `.` fix).
         if allow_bare_binding
             && !leading_dot
             && pkg.is_none()
@@ -232,7 +232,16 @@ impl<'a> Checker<'a> {
             }
             Type::Enum(eid) => {
                 if self.is_error_set_enum(eid) {
-                    self.check_error_set_pattern(eid, pat, pkg, qualifier, name, args, ctx)
+                    self.check_error_set_pattern(
+                        eid,
+                        pat,
+                        pkg,
+                        qualifier,
+                        name,
+                        args,
+                        leading_dot,
+                        ctx,
+                    )
                 } else {
                     self.check_enum_variant_pattern(
                         eid,
@@ -240,6 +249,7 @@ impl<'a> Checker<'a> {
                         name,
                         args,
                         pat.span,
+                        leading_dot,
                         !leading_dot,
                         ctx,
                     )
@@ -292,39 +302,23 @@ impl<'a> Checker<'a> {
             Type::Result { ok, .. } if name.name == "Ok" && **ok == Type::Void => {
                 HirPattern::ResultOk(None)
             }
-            Type::Enum(eid) => {
-                if self.is_error_set_enum(*eid) {
-                    return self.declare_pattern_binding(name, ty.clone(), ctx);
-                }
-                if let Some(v_idx) = self.enum_defs[eid.0]
-                    .variants
-                    .iter()
-                    .position(|v| v.name == name.name)
-                {
-                    let fields = self.enum_defs[eid.0].variants[v_idx].fields.clone();
-                    if fields.is_empty() {
-                        return HirPattern::EnumVariant {
-                            enum_id: *eid,
-                            variant_idx: v_idx,
-                            args: Vec::new(),
-                        };
-                    }
-                    let ename = self.enum_names[eid.0].clone();
-                    let wilds = vec!["_"; fields.len()].join(", ");
-                    self.errors.push(
-                        SemaError::new(
-                            format!(
-                                "`{ename}.{}` has {} field(s) and needs patterns inside `(...)`",
-                                name.name,
-                                fields.len()
-                            ),
-                            span,
-                        )
-                        .with_fix(format!("write `{ename}.{}({wilds})`", name.name)),
-                    );
-                    return HirPattern::Wildcard;
-                }
-                self.declare_pattern_binding(name, ty.clone(), ctx)
+            Type::Enum(eid)
+                if !self.is_error_set_enum(*eid)
+                    && self.enum_defs[eid.0]
+                        .variants
+                        .iter()
+                        .any(|v| v.name == name.name) =>
+            {
+                self.check_enum_variant_pattern(
+                    *eid,
+                    (None, None),
+                    name,
+                    None,
+                    span,
+                    false,
+                    false,
+                    ctx,
+                )
             }
             _ => self.declare_pattern_binding(name, ty.clone(), ctx),
         }
@@ -538,6 +532,7 @@ impl<'a> Checker<'a> {
         name: &Ident,
         args: Option<&[Pattern]>,
         span: Span,
+        leading_dot: bool,
         emit_redundant_hint: bool,
         ctx: &mut FnContext,
     ) -> HirPattern {
@@ -608,6 +603,22 @@ impl<'a> Checker<'a> {
             );
             return HirPattern::Wildcard;
         };
+        if qualifier.is_none() && !leading_dot {
+            self.errors.push(
+                SemaError::new(
+                    format!(
+                        "enum variant `{}` in a pattern needs a leading `.`",
+                        name.name
+                    ),
+                    name.span,
+                )
+                .with_safe_fix(
+                    name.span,
+                    format!(".{}", name.name),
+                    format!("added `.` before `{}`", name.name),
+                ),
+            );
+        }
         let vspan = self.enum_defs[eid.0].variants[v_idx].span;
         self.record_def(name.span, vspan);
 

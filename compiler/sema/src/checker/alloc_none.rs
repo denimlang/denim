@@ -172,6 +172,17 @@ impl<'a> Checker<'a> {
             return Some((expr.span, desc));
         }
         let mut found = None;
+        if let Some((_, parts)) = self.streaming_writer_interp(expr) {
+            if let HirExprKind::MethodCall { receiver, .. } = &expr.kind {
+                found = self.find_alloc_in_expr(receiver, ghosts, fn_allocs);
+            }
+            visit_string_parts(parts, &mut |child| {
+                if found.is_none() {
+                    found = self.find_alloc_in_expr(child, ghosts, fn_allocs);
+                }
+            });
+            return found;
+        }
         for_each_child_expr(expr, &mut |child| {
             if found.is_none() {
                 found = self.find_alloc_in_expr(child, ghosts, fn_allocs);
@@ -198,30 +209,8 @@ impl<'a> Checker<'a> {
             }),
             HirExprKind::Ref(_) => Some("`ref` allocation".to_string()),
             HirExprKind::RefTryNew(_) => Some("`ref.try_new` allocation".to_string()),
-            HirExprKind::Print { parts, .. }
-            | HirExprKind::StreamWriteFmt { parts, .. }
-            | HirExprKind::FmtWriterWriteFmt { parts, .. } => {
-                for p in parts {
-                    if let HirStringPart::Expr {
-                        format_fn: Some(fid),
-                        ..
-                    } = p
-                        && fn_allocs.contains_key(fid)
-                    {
-                        return Some(format!(
-                            "call to allocating `format` method `{}`",
-                            self.fn_sigs[fid.0].name
-                        ));
-                    }
-                }
-                None
-            }
+            HirExprKind::Print { parts, .. } => self.parts_alloc_desc(parts, fn_allocs),
             HirExprKind::StringInterp(_) => Some("string interpolation".to_string()),
-            HirExprKind::BuilderWriteFmt { fallible, .. } => Some(if *fallible {
-                "`.try_write()` allocation".to_string()
-            } else {
-                "`.write()` allocation".to_string()
-            }),
             HirExprKind::Closure(c) if c.is_own && !c.captures.is_empty() => {
                 Some("`own` closure allocation".to_string())
             }
@@ -241,6 +230,15 @@ impl<'a> Checker<'a> {
             HirExprKind::MethodCall {
                 receiver, method, ..
             } => {
+                if let Some((fid, parts)) = self.streaming_writer_interp(expr) {
+                    if fn_allocs.contains_key(&fid) {
+                        return Some(format!(
+                            "call to allocating method `{}`",
+                            self.fn_sigs[fid.0].name
+                        ));
+                    }
+                    return self.parts_alloc_desc(parts, fn_allocs);
+                }
                 if let Some(label) = builtin_method_alloc_label(method) {
                     return Some(label.to_string());
                 }
@@ -272,6 +270,27 @@ impl<'a> Checker<'a> {
             }
             _ => None,
         }
+    }
+
+    fn parts_alloc_desc(
+        &self,
+        parts: &[HirStringPart],
+        fn_allocs: &HashMap<FnId, (Span, String)>,
+    ) -> Option<String> {
+        for p in parts {
+            if let HirStringPart::Expr {
+                format_fn: Some(fid),
+                ..
+            } = p
+                && fn_allocs.contains_key(fid)
+            {
+                return Some(format!(
+                    "call to allocating `format` method `{}`",
+                    self.fn_sigs[fid.0].name
+                ));
+            }
+        }
+        None
     }
 
     fn check_block_alloc_none(
@@ -461,6 +480,17 @@ impl<'a> Checker<'a> {
                 err = err.with_secondary(*site_span, "allocates here");
             }
             self.errors.push(err);
+        }
+        if let Some((_, parts)) = self.streaming_writer_interp(expr) {
+            if let HirExprKind::MethodCall { receiver, .. } = &expr.kind {
+                self.check_expr_alloc_none(receiver, ghosts, fn_allocs);
+            }
+            let mut children = Vec::new();
+            visit_string_parts(parts, &mut |c| children.push(c));
+            for child in children {
+                self.check_expr_alloc_none(child, ghosts, fn_allocs);
+            }
+            return;
         }
         let mut children = Vec::new();
         for_each_child_expr(expr, &mut |c| children.push(c));
@@ -723,14 +753,6 @@ pub(super) fn for_each_child_expr<'a>(expr: &'a HirExpr, f: &mut dyn FnMut(&'a H
         HirExprKind::StringInterp(parts)
         | HirExprKind::Print { parts, .. }
         | HirExprKind::Panic { parts } => visit_string_parts(parts, f),
-        HirExprKind::StreamWriteFmt { receiver, parts }
-        | HirExprKind::BuilderWriteFmt {
-            receiver, parts, ..
-        }
-        | HirExprKind::FmtWriterWriteFmt { receiver, parts } => {
-            f(receiver);
-            visit_string_parts(parts, f);
-        }
         _ => {}
     }
 }
@@ -742,7 +764,6 @@ fn std_intrinsic_alloc_label(kind: StdIntrinsic) -> Option<&'static str> {
         StdIntrinsic::FsStat => Some("`fs.stat` allocation"),
         StdIntrinsic::FsRead => Some("`fs.read` allocation"),
         StdIntrinsic::FsWrite => Some("`fs.write` allocation"),
-        StdIntrinsic::FsList => Some("`fs.list` allocation"),
         StdIntrinsic::FsOpen => Some("`fs.open` allocation"),
         StdIntrinsic::FsCreate => Some("`fs.create` allocation"),
         StdIntrinsic::FsOpenAppend => Some("`fs.open_append` allocation"),
@@ -750,12 +771,8 @@ fn std_intrinsic_alloc_label(kind: StdIntrinsic) -> Option<&'static str> {
         StdIntrinsic::FsDirNext => Some("`fs.Dir` iteration allocation"),
         StdIntrinsic::FsDirClose => Some("`fs.Dir.close` allocation"),
         StdIntrinsic::FsMkdir => Some("`fs.mkdir` allocation"),
-        StdIntrinsic::FsMkdirAll => Some("`fs.mkdir_all` allocation"),
         StdIntrinsic::FsRemove => Some("`fs.remove` allocation"),
-        StdIntrinsic::FsRemoveAll => Some("`fs.remove_all` allocation"),
         StdIntrinsic::FsRename => Some("`fs.rename` allocation"),
-        StdIntrinsic::FsCopy => Some("`fs.copy` allocation"),
-        StdIntrinsic::FsCopyAll => Some("`fs.copy_all` allocation"),
         StdIntrinsic::FsLink => Some("`fs.link` allocation"),
         StdIntrinsic::FsReadLink => Some("`fs.read_link` allocation"),
         StdIntrinsic::FsSetMode => Some("`fs.set_mode` allocation"),

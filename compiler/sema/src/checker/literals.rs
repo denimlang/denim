@@ -411,7 +411,7 @@ impl<'a> Checker<'a> {
                     return hir_error(span);
                 }
                 HirExpr {
-                    kind: HirExprKind::IntLit(0),
+                    kind: HirExprKind::IntLit(crate::hir::HirIntLit::Val(0)),
                     ty: outer_ty,
                     span,
                 }

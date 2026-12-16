@@ -435,7 +435,6 @@ fn intrinsic_caps(kind: StdIntrinsic) -> InferredCaps {
         | StdIntrinsic::FsIsDir
         | StdIntrinsic::FsStat
         | StdIntrinsic::FsRead
-        | StdIntrinsic::FsList
         | StdIntrinsic::FsOpen
         | StdIntrinsic::FsDir
         | StdIntrinsic::FsReadLink
@@ -445,18 +444,12 @@ fn intrinsic_caps(kind: StdIntrinsic) -> InferredCaps {
         | StdIntrinsic::FsCreate
         | StdIntrinsic::FsOpenAppend
         | StdIntrinsic::FsMkdir
-        | StdIntrinsic::FsMkdirAll
         | StdIntrinsic::FsRemove
-        | StdIntrinsic::FsRemoveAll
         | StdIntrinsic::FsRename
         | StdIntrinsic::FsLink
         | StdIntrinsic::FsSetMode
         | StdIntrinsic::FsSetLen
         | StdIntrinsic::FsMakeTempDir => {
-            c.fs_write = true;
-        }
-        StdIntrinsic::FsCopy | StdIntrinsic::FsCopyAll => {
-            c.fs_read = true;
             c.fs_write = true;
         }
         StdIntrinsic::ProcRun | StdIntrinsic::ProcStatus | StdIntrinsic::OsExit => c.proc = true,
@@ -494,12 +487,6 @@ fn intrinsic_caps(kind: StdIntrinsic) -> InferredCaps {
         | StdIntrinsic::FmtWriterWriteBytes
         | StdIntrinsic::FmtWriterWriteByte
         | StdIntrinsic::BytesIntoStr
-        | StdIntrinsic::IntSatAdd
-        | StdIntrinsic::IntSatSub
-        | StdIntrinsic::IntSatMul
-        | StdIntrinsic::IntCheckedAdd
-        | StdIntrinsic::IntCheckedSub
-        | StdIntrinsic::IntCheckedMul
         | StdIntrinsic::FloatSqrt
         | StdIntrinsic::FloatAbs
         | StdIntrinsic::FloatFloor
