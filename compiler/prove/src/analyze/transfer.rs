@@ -221,7 +221,6 @@ pub fn transfer_stmt(
         | MirStmt::ContextPush { .. }
         | MirStmt::ContextPop { .. }
         | MirStmt::ListReserve { .. }
-        | MirStmt::Sort { .. }
         | MirStmt::AtomicStore { .. }
         | MirStmt::LockSet { .. }
         | MirStmt::LoanStart { .. }

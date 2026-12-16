@@ -1352,9 +1352,6 @@ pub(super) fn rvalue_origin(
         | Rvalue::ListTryPush { .. }
         | Rvalue::ListTryInsert { .. }
         | Rvalue::ListTryReserve { .. }
-        | Rvalue::TrySort { .. }
-        | Rvalue::BinarySearch { .. }
-        | Rvalue::LowerBound { .. }
         | Rvalue::RefSame { .. }
         | Rvalue::AtomicNew { .. }
         | Rvalue::AtomicLoad { .. }

@@ -790,4 +790,591 @@ impl AddPool[T] {
     }
 }
 
+pub fn binary_search[T: Ordered](xs: []T, target: T) -> Option[int in 0..xs.len] {
+    mut lo := 0
+    mut hi := xs.len
+    for lo < hi {
+        mid := lo + (hi - lo) / 2
+        if xs[mid] < target {
+            lo = mid + 1
+        } else if target < xs[mid] {
+            hi = mid
+        } else {
+            return mid
+        }
+    }
+    return None
+}
+
+pub fn lower_bound[T: Ordered](xs: []T, target: T) -> int in 0..=xs.len {
+    mut lo := 0
+    mut hi := xs.len
+    for lo < hi {
+        mid := lo + (hi - lo) / 2
+        if xs[mid] < target {
+            lo = mid + 1
+        } else {
+            hi = mid
+        }
+    }
+    return lo
+}
+
+fn sort_insertion_by[T](mut xs: []T, lo: int, hi: int, less: fn(T, T) -> bool) {
+    if lo < 0 || hi > xs.len || hi <= lo || hi - lo <= 1 {
+        return
+    }
+    mut i := lo + 1
+    for i < hi {
+        mut j := i
+        for j > lo && less(xs[j], xs[j - 1]) {
+            xs.swap(j - 1, j)
+            j -= 1
+        }
+        i += 1
+    }
+}
+
+fn sort_sift_down_by[T](mut xs: []T, base: int, start: int, count: int, less: fn(T, T) -> bool) {
+    if base < 0 || start < 0 || count <= 1 || base > xs.len || count > xs.len - base || start >= count {
+        return
+    }
+    mut root := start
+    for _ in 0..64 {
+        if root >= count {
+            break
+        }
+        mut child := root + 1
+        if child >= count - root {
+            break
+        }
+        child += root
+        if child < count - 1 && less(xs[base + child], xs[base + child + 1]) {
+            child += 1
+        }
+        if child >= count {
+            break
+        }
+        if !less(xs[base + root], xs[base + child]) {
+            return
+        }
+        xs.swap(base + root, base + child)
+        root = child
+    }
+}
+
+fn sort_heapsort_by[T](mut xs: []T, lo: int, hi: int, less: fn(T, T) -> bool) {
+    if lo < 0 || hi > xs.len || hi <= lo || hi - lo <= 1 {
+        return
+    }
+    n := hi - lo
+    mut i := n / 2
+    for i > 0 {
+        i -= 1
+        sort_sift_down_by(mut xs, lo, i, n, less)
+    }
+    mut end := n - 1
+    for end > 0 {
+        xs.swap(lo, lo + end)
+        sort_sift_down_by(mut xs, lo, 0, end, less)
+        end -= 1
+    }
+}
+
+fn sort_3_by[T](mut xs: []T, a: int, b: int, c: int, less: fn(T, T) -> bool) {
+    if a < 0 || b < 0 || c < 0 || a >= xs.len || b >= xs.len || c >= xs.len {
+        return
+    }
+    if a != b && less(xs[b], xs[a]) {
+        xs.swap(a, b)
+    }
+    if b != c && less(xs[c], xs[b]) {
+        xs.swap(b, c)
+        if a != b && less(xs[b], xs[a]) {
+            xs.swap(a, b)
+        }
+    }
+}
+
+fn sort_partial_insertion_by[T](mut xs: []T, lo: int, hi: int, less: fn(T, T) -> bool) -> bool {
+    if lo < 0 || hi > xs.len || hi <= lo || hi - lo <= 1 {
+        return true
+    }
+    mut moved := 0
+    mut i := lo + 1
+    for i < hi {
+        if less(xs[i], xs[i - 1]) {
+            if moved >= 8 {
+                return false
+            }
+            mut j := i
+            for j > lo && less(xs[j], xs[j - 1]) {
+                xs.swap(j - 1, j)
+                j -= 1
+            }
+            moved += 1
+        }
+        i += 1
+    }
+    return true
+}
+
+fn sort_partition_left_by[T](mut xs: []T, lo: int, hi: int, less: fn(T, T) -> bool) -> int {
+    if lo < 0 || hi > xs.len || hi <= lo || hi - lo <= 1 {
+        return lo
+    }
+    mut first := lo
+    mut last := hi
+    for _ in 0..hi - lo {
+        for last > 0 && last > first + 1 && less(xs[lo], xs[last - 1]) {
+            last -= 1
+        }
+        for first + 1 < last && !less(xs[lo], xs[first + 1]) {
+            first += 1
+        }
+        if first + 1 >= last {
+            break
+        }
+        first += 1
+        last -= 1
+        if first != last {
+            xs.swap(first, last)
+        }
+    }
+    if lo != first {
+        xs.swap(lo, first)
+    }
+    return first
+}
+
+fn sort_partition_right_by[T](mut xs: []T, lo: int, hi: int, less: fn(T, T) -> bool, mut already_part: bool) -> int {
+    if lo < 0 || hi > xs.len || hi <= lo || hi - lo <= 1 {
+        already_part = true
+        return lo
+    }
+    mut first := lo + 1
+    mut last := hi
+    for first < last && less(xs[first], xs[lo]) {
+        first += 1
+    }
+    for last > first && !less(xs[last - 1], xs[lo]) {
+        last -= 1
+    }
+    already_part = first >= last
+    for first < last {
+        last -= 1
+        if first >= last {
+            break
+        }
+        xs.swap(first, last)
+        first += 1
+        for first < last && less(xs[first], xs[lo]) {
+            first += 1
+        }
+        for last > first && !less(xs[last - 1], xs[lo]) {
+            last -= 1
+        }
+    }
+    pivot_pos := first - 1
+    if lo != pivot_pos {
+        xs.swap(lo, pivot_pos)
+    }
+    return pivot_pos
+}
+
+pub fn sort_unstable_by[T](mut xs: []T, less: fn(T, T) -> bool) {
+    total := xs.len
+    if total <= 1 {
+        return
+    }
+    mut init_bad := 0
+    mut k := total
+    for _ in 0..64 {
+        if k <= 1 {
+            break
+        }
+        k /= 2
+        init_bad += 1
+    }
+    mut stk_lo := [128]int{}
+    mut stk_hi := [128]int{}
+    mut stk_bad := [128]int{}
+    mut stk_left := [128]bool{}
+    mut sp := 0
+    mut lo := 0
+    mut hi := total
+    mut bad := init_bad
+    mut leftmost := true
+    for _ in 0..total {
+        if lo < 0 || hi > total || hi <= lo || hi - lo <= 1 {
+            if sp <= 0 || sp > 128 {
+                break
+            }
+            sp -= 1
+            lo = stk_lo[sp]
+            hi = stk_hi[sp]
+            bad = stk_bad[sp]
+            leftmost = stk_left[sp]
+            continue
+        }
+        n := hi - lo
+        if n <= 24 {
+            sort_insertion_by(mut xs, lo, hi, less)
+            if sp <= 0 || sp > 128 {
+                break
+            }
+            sp -= 1
+            lo = stk_lo[sp]
+            hi = stk_hi[sp]
+            bad = stk_bad[sp]
+            leftmost = stk_left[sp]
+            continue
+        }
+        mid := lo + n / 2
+        if n > 128 {
+            sort_3_by(mut xs, lo, mid, hi - 1, less)
+            sort_3_by(mut xs, lo + 1, mid - 1, hi - 2, less)
+            sort_3_by(mut xs, lo + 2, mid + 1, hi - 3, less)
+            sort_3_by(mut xs, mid - 1, mid, mid + 1, less)
+        } else {
+            sort_3_by(mut xs, lo, mid, hi - 1, less)
+        }
+        if lo != mid {
+            xs.swap(lo, mid)
+        }
+        if !leftmost && lo > 0 && !less(xs[lo - 1], xs[lo]) {
+            pivot_pos := sort_partition_left_by(mut xs, lo, hi, less)
+            if pivot_pos >= lo && pivot_pos < hi {
+                lo = pivot_pos + 1
+            } else {
+                lo = hi
+            }
+            leftmost = false
+            continue
+        }
+        mut already_part := false
+        pivot_pos := sort_partition_right_by(mut xs, lo, hi, less, mut already_part)
+        if pivot_pos < lo || pivot_pos >= hi {
+            sort_heapsort_by(mut xs, lo, hi, less)
+            if sp <= 0 || sp > 128 {
+                break
+            }
+            sp -= 1
+            lo = stk_lo[sp]
+            hi = stk_hi[sp]
+            bad = stk_bad[sp]
+            leftmost = stk_left[sp]
+            continue
+        }
+        l_size := pivot_pos - lo
+        r_size := hi - (pivot_pos + 1)
+        unbalanced := l_size < n / 8 || r_size < n / 8
+        if unbalanced {
+            if bad <= 0 {
+                sort_heapsort_by(mut xs, lo, hi, less)
+                if sp <= 0 || sp > 128 {
+                    break
+                }
+                sp -= 1
+                lo = stk_lo[sp]
+                hi = stk_hi[sp]
+                bad = stk_bad[sp]
+                leftmost = stk_left[sp]
+                continue
+            }
+            bad -= 1
+            if l_size >= 24 {
+                lstep := l_size / 4
+                if lstep > 0 && lstep < l_size {
+                    xs.swap(lo, lo + lstep)
+                    xs.swap(pivot_pos - 1, pivot_pos - lstep)
+                }
+            }
+            if r_size >= 24 {
+                rstep := r_size / 4
+                rlo := pivot_pos + 1
+                if rstep > 0 && rlo >= 0 && rlo < hi && rstep < hi - rlo {
+                    xs.swap(rlo, rlo + rstep)
+                    xs.swap(hi - 1, hi - 1 - rstep)
+                }
+            }
+        } else if already_part {
+            if sort_partial_insertion_by(mut xs, lo, pivot_pos, less) && sort_partial_insertion_by(mut xs, pivot_pos + 1, hi, less) {
+                if sp <= 0 || sp > 128 {
+                    break
+                }
+                sp -= 1
+                lo = stk_lo[sp]
+                hi = stk_hi[sp]
+                bad = stk_bad[sp]
+                leftmost = stk_left[sp]
+                continue
+            }
+        }
+        if l_size <= 1 && r_size <= 1 {
+            if sp <= 0 || sp > 128 {
+                break
+            }
+            sp -= 1
+            lo = stk_lo[sp]
+            hi = stk_hi[sp]
+            bad = stk_bad[sp]
+            leftmost = stk_left[sp]
+        } else if l_size <= 1 {
+            lo = pivot_pos + 1
+            leftmost = false
+        } else if r_size <= 1 {
+            hi = pivot_pos
+        } else if l_size < r_size {
+            if sp >= 0 && sp < 128 {
+                stk_lo[sp] = pivot_pos + 1
+                stk_hi[sp] = hi
+                stk_bad[sp] = bad
+                stk_left[sp] = false
+                sp += 1
+                hi = pivot_pos
+            } else {
+                sort_heapsort_by(mut xs, lo, hi, less)
+                if sp <= 0 || sp > 128 {
+                    break
+                }
+                sp -= 1
+                lo = stk_lo[sp]
+                hi = stk_hi[sp]
+                bad = stk_bad[sp]
+                leftmost = stk_left[sp]
+            }
+        } else {
+            if sp >= 0 && sp < 128 {
+                stk_lo[sp] = lo
+                stk_hi[sp] = pivot_pos
+                stk_bad[sp] = bad
+                stk_left[sp] = leftmost
+                sp += 1
+                lo = pivot_pos + 1
+                leftmost = false
+            } else {
+                sort_heapsort_by(mut xs, lo, hi, less)
+                if sp <= 0 || sp > 128 {
+                    break
+                }
+                sp -= 1
+                lo = stk_lo[sp]
+                hi = stk_hi[sp]
+                bad = stk_bad[sp]
+                leftmost = stk_left[sp]
+            }
+        }
+    }
+}
+
+pub fn sort_unstable[T: Ordered](mut xs: []T) {
+    sort_unstable_by(mut xs, (a, b) => a < b)
+}
+
+fn sort_merge_run_by[T](xs: []T, mut idx: []int, mut buf: []int, lo: int, mid: int, hi: int, less: fn(T, T) -> bool) {
+    n := xs.len
+    if idx.len != n || lo < 0 || mid < lo || hi < mid || hi > n {
+        return
+    }
+    len1 := mid - lo
+    len2 := hi - mid
+    if len1 == 0 || len2 == 0 {
+        return
+    }
+    am := idx[mid]
+    al := idx[mid - 1]
+    if am >= 0 && am < n && al >= 0 && al < n && !less(xs[am], xs[al]) {
+        return
+    }
+    if len1 <= len2 {
+        if len1 > buf.len {
+            return
+        }
+        for c in 0..len1 {
+            buf[c] = idx[lo + c]
+        }
+        mut i := 0
+        mut j := mid
+        mut k := lo
+        for k < hi && i < len1 && j < hi {
+            bi := buf[i]
+            ij := idx[j]
+            if ij >= 0 && ij < n && bi >= 0 && bi < n && less(xs[ij], xs[bi]) {
+                idx[k] = ij
+                j += 1
+            } else {
+                idx[k] = bi
+                i += 1
+            }
+            k += 1
+        }
+        for k < hi && i < len1 {
+            idx[k] = buf[i]
+            i += 1
+            k += 1
+        }
+    } else {
+        if len2 > buf.len {
+            return
+        }
+        for c in 0..len2 {
+            buf[c] = idx[mid + c]
+        }
+        mut i := mid
+        mut j := len2
+        mut k := hi
+        for k > lo && i > lo && j > 0 {
+            k -= 1
+            bj := buf[j - 1]
+            ii := idx[i - 1]
+            if bj >= 0 && bj < n && ii >= 0 && ii < n && less(xs[bj], xs[ii]) {
+                i -= 1
+                idx[k] = ii
+            } else {
+                j -= 1
+                idx[k] = bj
+            }
+        }
+        for k > lo && j > 0 && k <= hi && j <= len2 {
+            k -= 1
+            j -= 1
+            idx[k] = buf[j]
+        }
+    }
+}
+
+fn sort_merge_indices_by[T](xs: []T, mut idx: []int, mut buf: []int, less: fn(T, T) -> bool) {
+    n := xs.len
+    if idx.len != n || n <= 1 {
+        return
+    }
+    run := 16
+    mut lo := 0
+    for lo < n {
+        rem := n - lo
+        hi := if rem < run then n else lo + run
+        mut i := lo + 1
+        for i < hi {
+            key := idx[i]
+            if key >= 0 && key < n {
+                mut j := i
+                for j > lo {
+                    prev := idx[j - 1]
+                    if prev < 0 || prev >= n || !less(xs[key], xs[prev]) {
+                        break
+                    }
+                    idx[j] = prev
+                    j -= 1
+                }
+                idx[j] = key
+            }
+            i += 1
+        }
+        lo = hi
+    }
+    mut width := run
+    for _ in 0..64 {
+        if width <= 0 || width >= n {
+            break
+        }
+        mut rlo := 0
+        for rlo < n {
+            if n - rlo <= width {
+                break
+            }
+            mid := rlo + width
+            rem := n - mid
+            hi := if rem < width then n else mid + width
+            sort_merge_run_by(xs, mut idx, mut buf, rlo, mid, hi, less)
+            rlo = hi
+        }
+        if width >= n - width {
+            break
+        }
+        width += width
+    }
+}
+
+fn sort_apply_perm[T](mut xs: []T, mut idx: []int) {
+    n := xs.len
+    if idx.len != n {
+        return
+    }
+    for i in 0..n {
+        mut cur := i
+        mut next := idx[cur]
+        if next == cur || next < 0 || next >= n {
+            continue
+        }
+        idx[cur] = cur
+        for _ in 0..n {
+            if next == i || next < 0 || next >= n {
+                break
+            }
+            if cur != next {
+                xs.swap(cur, next)
+            }
+            cur = next
+            next = idx[cur]
+            if next == cur {
+                break
+            }
+            idx[cur] = cur
+        }
+    }
+}
+
+pub fn sort_by[T](mut xs: []T, less: fn(T, T) -> bool) {
+    n := xs.len
+    if n <= 16 {
+        sort_insertion_by(mut xs, 0, n, less)
+        return
+    }
+    mut idx := list()
+    idx.reserve(n)
+    for i in 0..n {
+        idx.push(i)
+    }
+    half := n / 2
+    mut buf := list()
+    buf.reserve(half)
+    for _ in 0..half {
+        buf.push(0)
+    }
+    sort_merge_indices_by(xs, mut idx, mut buf, less)
+    sort_apply_perm(mut xs, mut idx)
+}
+
+pub fn try_sort_by[T](mut xs: []T, less: fn(T, T) -> bool) -> Result[void, AllocError] {
+    n := xs.len
+    if n <= 16 {
+        sort_insertion_by(mut xs, 0, n, less)
+        return
+    }
+    mut idx := list()
+    idx.try_reserve(n)?
+    for i in 0..n {
+        idx.try_push(i)?
+    }
+    half := n / 2
+    mut buf := list()
+    buf.try_reserve(half)?
+    for _ in 0..half {
+        buf.try_push(0)?
+    }
+    sort_merge_indices_by(xs, mut idx, mut buf, less)
+    sort_apply_perm(mut xs, mut idx)
+    return
+}
+
+pub fn sort[T: Ordered](mut xs: []T) {
+    sort_by(mut xs, (a, b) => a < b)
+}
+
+pub fn try_sort[T: Ordered](mut xs: []T) -> Result[void, AllocError] {
+    return try_sort_by(mut xs, (a, b) => a < b)
+}
+
+
 

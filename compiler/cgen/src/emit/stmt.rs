@@ -166,29 +166,6 @@ impl Emitter<'_> {
                     ],
                 }));
             }
-            MirStmt::Sort {
-                place,
-                container,
-                elem_ty,
-                stable,
-                less,
-                ..
-            } => {
-                let helper = self.ensure_sort_helper(elem_ty, *container, *stable, less.is_some());
-                let p_expr = self.emit_place(f, place);
-                let mut args = vec![CExpr::AddrOf(Box::new(p_expr))];
-                if let Some(op) = less {
-                    args.push(self.emit_operand(f, op));
-                }
-                if *stable {
-                    args.push(CExpr::StringLit(self.cur_file.clone()));
-                    args.push(CExpr::IntLit(i128::from(cur_line), IntKind::I32));
-                }
-                out.push(CStmt::Expr(CExpr::Call {
-                    callee: helper,
-                    args,
-                }));
-            }
             MirStmt::AtomicStore { place, value, .. } => {
                 let p_expr = self.emit_place(f, place);
                 let v_expr = self.emit_operand(f, value);

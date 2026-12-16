@@ -676,6 +676,168 @@ fn prove_cyclic_scc_with_inference(
     total_elapsed
 }
 
+fn collect_type_param_bindings(
+    tpl: &denim_mir::MirType,
+    inst: &denim_mir::MirType,
+    out: &mut BTreeMap<usize, denim_mir::MirType>,
+) {
+    use denim_mir::MirType;
+    match (tpl, inst) {
+        (MirType::TypeParam { id, .. }, concrete) => {
+            out.entry(id.0).or_insert_with(|| concrete.clone());
+        }
+        (MirType::Ptr(a), MirType::Ptr(b))
+        | (MirType::ViewPtr { inner: a, .. }, MirType::ViewPtr { inner: b, .. })
+        | (MirType::View { elem: a }, MirType::View { elem: b })
+        | (MirType::List { elem: a }, MirType::List { elem: b })
+        | (MirType::Array { elem: a, .. }, MirType::Array { elem: b, .. })
+        | (MirType::Option(a), MirType::Option(b))
+        | (MirType::Ref { inner: a }, MirType::Ref { inner: b })
+        | (MirType::Weak { inner: a }, MirType::Weak { inner: b })
+        | (MirType::Atomic { inner: a }, MirType::Atomic { inner: b })
+        | (MirType::Lock { inner: a }, MirType::Lock { inner: b }) => {
+            collect_type_param_bindings(a, b, out);
+        }
+        (MirType::Result { ok: a1, err: a2 }, MirType::Result { ok: b1, err: b2 }) => {
+            collect_type_param_bindings(a1, b1, out);
+            collect_type_param_bindings(a2, b2, out);
+        }
+        (
+            MirType::Fn {
+                params: pa,
+                ret: ra,
+                ..
+            },
+            MirType::Fn {
+                params: pb,
+                ret: rb,
+                ..
+            },
+        ) => {
+            for (a, b) in pa.iter().zip(pb.iter()) {
+                collect_type_param_bindings(&a.ty, &b.ty, out);
+            }
+            collect_type_param_bindings(ra, rb, out);
+        }
+        _ => {}
+    }
+}
+
+fn subst_mir_type_params(
+    ty: &denim_mir::MirType,
+    bindings: &BTreeMap<usize, denim_mir::MirType>,
+) -> Option<denim_mir::MirType> {
+    use denim_mir::MirType;
+    Some(match ty {
+        MirType::TypeParam { id, .. } => bindings.get(&id.0)?.clone(),
+        MirType::Ptr(inner) => MirType::Ptr(Box::new(subst_mir_type_params(inner, bindings)?)),
+        MirType::ViewPtr { inner, mutable } => MirType::ViewPtr {
+            inner: Box::new(subst_mir_type_params(inner, bindings)?),
+            mutable: *mutable,
+        },
+        MirType::View { elem } => MirType::View {
+            elem: Box::new(subst_mir_type_params(elem, bindings)?),
+        },
+        MirType::List { elem } => MirType::List {
+            elem: Box::new(subst_mir_type_params(elem, bindings)?),
+        },
+        MirType::Array { len, elem } => MirType::Array {
+            len: *len,
+            elem: Box::new(subst_mir_type_params(elem, bindings)?),
+        },
+        MirType::Option(inner) => {
+            MirType::Option(Box::new(subst_mir_type_params(inner, bindings)?))
+        }
+        MirType::Result { ok, err } => MirType::Result {
+            ok: Box::new(subst_mir_type_params(ok, bindings)?),
+            err: Box::new(subst_mir_type_params(err, bindings)?),
+        },
+        MirType::Ref { inner } => MirType::Ref {
+            inner: Box::new(subst_mir_type_params(inner, bindings)?),
+        },
+        MirType::Weak { inner } => MirType::Weak {
+            inner: Box::new(subst_mir_type_params(inner, bindings)?),
+        },
+        MirType::Atomic { inner } => MirType::Atomic {
+            inner: Box::new(subst_mir_type_params(inner, bindings)?),
+        },
+        MirType::Lock { inner } => MirType::Lock {
+            inner: Box::new(subst_mir_type_params(inner, bindings)?),
+        },
+        MirType::Fn {
+            params,
+            ret,
+            is_mut,
+        } => {
+            let mut new_params = Vec::with_capacity(params.len());
+            for p in params {
+                new_params.push(denim_mir::MirFnParamType {
+                    mode: p.mode,
+                    ty: subst_mir_type_params(&p.ty, bindings)?,
+                });
+            }
+            MirType::Fn {
+                params: new_params,
+                ret: Box::new(subst_mir_type_params(ret, bindings)?),
+                is_mut: *is_mut,
+            }
+        }
+        other => other.clone(),
+    })
+}
+
+fn forward_template_summary(
+    ps: &mut ProveState<'_>,
+    func: &denim_mir::MirFn,
+    functions: &[denim_mir::MirFn],
+) {
+    let Some(inst) = &func.instantiated_from else {
+        return;
+    };
+    let tpl_id = inst.template_fn.0;
+    if let Some(mut sum) = ps.summaries.get(&tpl_id).cloned() {
+        if let FnSummary::Reachable(rs) = &mut sum
+            && let Some(tpl_fn) = functions.get(tpl_id)
+        {
+            let mut bindings = BTreeMap::new();
+            for (tp, ip) in tpl_fn.params.iter().zip(func.params.iter()) {
+                collect_type_param_bindings(
+                    &tpl_fn.locals[tp.0].ty,
+                    &func.locals[ip.0].ty,
+                    &mut bindings,
+                );
+            }
+            collect_type_param_bindings(&tpl_fn.return_type, &func.return_type, &mut bindings);
+            for eff in &mut rs.mut_writes {
+                if let ParamWriteEffect::Partial {
+                    elem_written_types, ..
+                } = eff
+                {
+                    let mut mapped = Vec::with_capacity(elem_written_types.len());
+                    let mut all_ok = true;
+                    for ty in elem_written_types.iter() {
+                        if let Some(m) = subst_mir_type_params(ty, &bindings) {
+                            mapped.push(m);
+                        } else {
+                            all_ok = false;
+                            break;
+                        }
+                    }
+                    if all_ok {
+                        *elem_written_types = mapped;
+                    } else {
+                        *eff = ParamWriteEffect::Full;
+                    }
+                }
+            }
+        }
+        ps.summaries.insert(func.id.0, sum);
+    }
+    if let Some(ls) = ps.linear_sums.get(&tpl_id).cloned() {
+        ps.linear_sums.insert(func.id.0, ls);
+    }
+}
+
 fn prove_single_scc(
     ps: &mut ProveState<'_>,
     functions: &mut [denim_mir::MirFn],
@@ -686,6 +848,7 @@ fn prove_single_scc(
     if functions[idx].instantiated_from.is_some()
         && !has_non_template_checks(&functions[idx], functions)
     {
+        forward_template_summary(ps, &functions[idx], functions);
         ps.analyzed_sccs[scc_i] = true;
         return Some(std::time::Duration::ZERO);
     }
@@ -859,6 +1022,7 @@ fn prove_int_template_scc(
         if functions[idx].instantiated_from.is_some()
             && !has_non_template_checks(&functions[idx], functions)
         {
+            forward_template_summary(ps, &functions[idx], functions);
             continue;
         }
         let int_params = int_bound_type_params(&functions[idx]);
@@ -913,6 +1077,9 @@ fn prove_cyclic_scc_with_store(
         functions[idx].instantiated_from.is_some()
             && !has_non_template_checks(&functions[idx], functions)
     }) {
+        for &idx in &members {
+            forward_template_summary(ps, &functions[idx], functions);
+        }
         ps.analyzed_sccs[scc_i] = true;
         return Some(std::time::Duration::ZERO);
     }
@@ -1063,6 +1230,13 @@ fn ensure_prereq_summaries(ps: &mut ProveState<'_>, functions: &[denim_mir::MirF
         let members = ps.sccs[dep].members.clone();
         if !ps.sccs[dep].is_cyclic {
             let idx = members[0];
+            if functions[idx].instantiated_from.is_some()
+                && !has_non_template_checks(&functions[idx], functions)
+            {
+                forward_template_summary(ps, &functions[idx], functions);
+                ps.analyzed_sccs[dep] = true;
+                continue;
+            }
             let (_, mut fn_sum) = analyze::analyze_fn(ps.mir, &functions[idx], &ps.summaries);
             if ps.mir.entry_fn != Some(functions[idx].id) {
                 let specs = ps

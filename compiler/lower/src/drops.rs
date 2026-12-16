@@ -461,7 +461,6 @@ fn clear_zero_on_other_stmt(stmt: &MirStmt, zero_set: &mut HashSet<MirLocalId>) 
         | MirStmt::AtomicStore { place, .. }
         | MirStmt::LockSet { place, .. }
         | MirStmt::Swap { a: place, .. }
-        | MirStmt::Sort { place, .. }
         | MirStmt::Drop { place, .. } => {
             if let PlaceBase::Local(id) | PlaceBase::Deref(id) = place.base {
                 zero_set.remove(&id);
@@ -746,21 +745,6 @@ fn rvalue_mentions_local_or_indirection(rv: &Rvalue, target: MirLocalId) -> bool
         Rvalue::ListTryReserve { place, cap, .. } => {
             place_mentions_local_or_indirection(place, target)
                 || operand_mentions_local_or_indirection(cap, target)
-        }
-        Rvalue::TrySort { place, less, .. } => {
-            place_mentions_local_or_indirection(place, target)
-                || less
-                    .as_ref()
-                    .is_some_and(|op| operand_mentions_local_or_indirection(op, target))
-        }
-        Rvalue::BinarySearch {
-            place, target: val, ..
-        }
-        | Rvalue::LowerBound {
-            place, target: val, ..
-        } => {
-            place_mentions_local_or_indirection(place, target)
-                || operand_mentions_local_or_indirection(val, target)
         }
         Rvalue::AtomicAdd { place, delta, .. } => {
             place_mentions_local_or_indirection(place, target)

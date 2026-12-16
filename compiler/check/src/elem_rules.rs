@@ -400,7 +400,6 @@ fn stmt_clobbers(stmt: &MirStmt, tracked_operand: Option<&Operand>, rule: &MirEl
                 rvalue.as_ref(),
                 Rvalue::ListTryPush { place: collection, .. }
                     | Rvalue::ListTryInsert { place: collection, .. }
-                    | Rvalue::TrySort { place: collection, .. }
                     | Rvalue::Replace { place: collection, .. }
                     if writes(collection)
             ) || writes(place)
@@ -410,7 +409,6 @@ fn stmt_clobbers(stmt: &MirStmt, tracked_operand: Option<&Operand>, rule: &MirEl
         | MirStmt::AtomicStore { place, .. }
         | MirStmt::LockSet { place, .. } => writes(place),
         MirStmt::Swap { a, b, .. } => writes(a) || writes(b),
-        MirStmt::Sort { place, .. } => writes(place),
         MirStmt::Call { dest, args, .. }
         | MirStmt::CallIndirect { dest, args, .. }
         | MirStmt::ConceptCall { dest, args, .. } => {
@@ -1554,9 +1552,7 @@ impl<'a> ElemRuleChecker<'a> {
                     facts.insert(id, LocalFacts::Empty);
                 }
             }
-            MirStmt::ListTruncate { place, .. }
-            | MirStmt::ListReserve { place, .. }
-            | MirStmt::Sort { place, .. } => {
+            MirStmt::ListTruncate { place, .. } | MirStmt::ListReserve { place, .. } => {
                 kill_clobbered_rules(facts, place);
             }
             MirStmt::Swap { a, b, .. } => {
@@ -1608,12 +1604,6 @@ impl<'a> ElemRuleChecker<'a> {
         } = rvalue
         {
             self.transfer_list_append_like(pos, collection, value, facts);
-        }
-        if let Rvalue::TrySort {
-            place: collection, ..
-        } = rvalue
-        {
-            kill_clobbered_rules(facts, collection);
         }
         if let Rvalue::Replace {
             place: target,

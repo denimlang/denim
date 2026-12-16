@@ -1115,46 +1115,6 @@ impl<'a> KeyBuilder<'a> {
                 self.hash_type(ty);
                 self.hash_operand(value);
             }
-            Rvalue::TrySort {
-                place,
-                container,
-                elem_ty,
-                less,
-                err_enum,
-            } => {
-                self.h.write_u8(53);
-                self.hash_place(place);
-                self.hash_index_container(*container);
-                self.hash_type(elem_ty);
-                self.h.write_bool(less.is_some());
-                if let Some(op) = less {
-                    self.hash_operand(op);
-                }
-                self.note_enum(*err_enum);
-            }
-            Rvalue::BinarySearch {
-                place,
-                container,
-                elem_ty,
-                target,
-            }
-            | Rvalue::LowerBound {
-                place,
-                container,
-                elem_ty,
-                target,
-            } => {
-                self.h
-                    .write_u8(if matches!(rv, Rvalue::BinarySearch { .. }) {
-                        54
-                    } else {
-                        55
-                    });
-                self.hash_place(place);
-                self.hash_index_container(*container);
-                self.hash_type(elem_ty);
-                self.hash_operand(target);
-            }
             Rvalue::StdIntrinsic { kind, args, ret_ty } => {
                 self.h.write_u8(46);
                 self.hash_std_intrinsic(*kind);
@@ -1552,24 +1512,6 @@ impl<'a> KeyBuilder<'a> {
                 self.hash_type(elem_ty);
                 self.hash_operand(index);
                 self.hash_operand(value);
-            }
-            MirStmt::Sort {
-                place,
-                container,
-                elem_ty,
-                stable,
-                less,
-                ..
-            } => {
-                self.h.write_u8(22);
-                self.hash_place(place);
-                self.hash_index_container(*container);
-                self.hash_type(elem_ty);
-                self.h.write_bool(*stable);
-                self.h.write_bool(less.is_some());
-                if let Some(op) = less {
-                    self.hash_operand(op);
-                }
             }
             _ => unreachable!("handled in hash_stmt"),
         }

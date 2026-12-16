@@ -32,8 +32,7 @@ pub fn build_call_graph(functions: &[MirFn], mode: CallGraphEdges) -> Vec<Vec<us
     let mut adj: Vec<Vec<usize>> = vec![Vec::new(); n];
     for (u, func) in functions.iter().enumerate() {
         let mut callees = BTreeSet::new();
-        if (mode == CallGraphEdges::CallsAndFnRefs || func.rule_check_struct.is_some())
-            && let Some(inst) = &func.instantiated_from
+        if let Some(inst) = &func.instantiated_from
             && inst.template_fn.0 < n
         {
             callees.insert(inst.template_fn.0);
@@ -141,9 +140,6 @@ fn collect_stmt_edges(
         }
         MirStmt::ListPush { value, .. }
         | MirStmt::ListInsert { value, .. }
-        | MirStmt::Sort {
-            less: Some(value), ..
-        }
         | MirStmt::LockSet { value, .. }
             if mode == CallGraphEdges::CallsAndFnRefs =>
         {

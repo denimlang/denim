@@ -392,12 +392,6 @@ fn classify_stmt_uses(
             collect_place_locals(a, real_seeds);
             collect_place_locals(b, real_seeds);
         }
-        MirStmt::Sort { place, less, .. } => {
-            collect_place_locals(place, real_seeds);
-            if let Some(op) = less {
-                collect_operand_locals(op, real_seeds);
-            }
-        }
         MirStmt::Print { parts, .. } => {
             for p in parts {
                 if let MirPrintPart::Value { operand, .. } = p {
@@ -477,7 +471,6 @@ fn rvalue_is_impure(rv: &Rvalue) -> bool {
         | Rvalue::ListTryPush { .. }
         | Rvalue::ListTryInsert { .. }
         | Rvalue::ListTryReserve { .. }
-        | Rvalue::TrySort { .. }
         | Rvalue::AtomicAdd { .. }
         | Rvalue::LockReplace { .. }
         | Rvalue::RefMakeMut { .. }

@@ -762,3 +762,88 @@ fn main() {
         "73:7:5:3:3"
     );
 }
+
+#[test]
+fn denim_fix_rewrites_sort_and_search_methods() {
+    let dir = common::temp_dir("denim_fix_sort_search_methods");
+    let path = dir.join("sort_fix.den");
+    fs::write(
+        &path,
+        r#"const FIXED = [10, 20, 30]
+
+fn sort_view(mut xs: []int) -> Result[void, AllocError] {
+    xs.try_sort()?
+    xs.try_sort_by((a, b) => a < b)?
+    return
+}
+
+fn main() -> Result[u8, AllocError] {
+    mut a := list(3, 1, 2)
+    a.sort()
+    a.sort_by((x, y) => {
+        return x < y
+    })
+    a.sort_unstable()
+    a.sort_unstable_by((x, y) => x < y)
+    sort_view(mut a)?
+    idx := a.binary_search(2) or -1
+    lb := FIXED.lower_bound(20)
+    print("{a[0]}:{idx}:{lb}")
+    return 0
+}
+"#,
+    )
+    .expect("write sort_fix.den");
+
+    let fix_out = common::denim_cmd()
+        .current_dir(&dir)
+        .args(["fix", "sort_fix.den"])
+        .output()
+        .expect("denim fix sort_fix.den");
+    assert!(
+        fix_out.status.success(),
+        "denim fix failed:\n{}",
+        String::from_utf8_lossy(&fix_out.stderr)
+    );
+
+    let fixed = fs::read_to_string(&path).expect("read fixed sort_fix.den");
+    for expected in [
+        "try_sort(mut xs)?",
+        "try_sort_by(mut xs, (a, b) => a < b)?",
+        "sort(mut a)",
+        "sort_by(mut a, (x, y) => {",
+        "sort_unstable(mut a)",
+        "sort_unstable_by(mut a, (x, y) => x < y)",
+        "binary_search(a, 2)",
+        "lower_bound(FIXED, 20)",
+    ] {
+        assert!(
+            fixed.contains(expected),
+            "expected `{expected}` after denim fix:\n{fixed}"
+        );
+    }
+
+    let fix_again = common::denim_cmd()
+        .current_dir(&dir)
+        .args(["fix", "sort_fix.den"])
+        .output()
+        .expect("second denim fix");
+    assert!(fix_again.status.success());
+    assert_eq!(
+        fs::read_to_string(&path).unwrap(),
+        fixed,
+        "second denim fix must be a no-op"
+    );
+
+    let run_out = common::denim_cmd()
+        .current_dir(&dir)
+        .args(["run", "sort_fix.den"])
+        .output()
+        .expect("denim run sort_fix.den");
+    assert!(
+        run_out.status.success(),
+        "denim run failed:\n{}",
+        String::from_utf8_lossy(&run_out.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&run_out.stdout).trim(), "1:1:1");
+}

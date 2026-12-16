@@ -32,7 +32,6 @@ Weak
 AtomicAdd
 AtomicLoad
 AtomicStore
-BinarySearch
 CloneIn
 ConceptDispatched
 ListAppend
@@ -52,7 +51,6 @@ ListTryReserve
 LockGet
 LockReplace
 LockSet
-LowerBound
 MemReplace
 RefClone
 RefGet
@@ -60,14 +58,8 @@ RefMakeMut
 RefTryMakeMut
 ResultIsErr
 ResultIsOk
-Sort
-SortBy
-SortUnstable
-SortUnstableBy
 Take
 TryCloneIn
-TrySort
-TrySortBy
 User
 UserGeneric
 ValueClone
@@ -252,7 +244,6 @@ LoanEnd
 LoanStart
 LockSet
 Print
-Sort
 Swap
 
 [Rvalue]
@@ -264,7 +255,6 @@ AtomicAdd
 AtomicLoad
 AtomicNew
 Binary
-BinarySearch
 CloneIn
 ConstFloat
 Convert
@@ -284,7 +274,6 @@ ListZero
 LockGet
 LockNew
 LockReplace
-LowerBound
 MakeClosure
 OptionNone
 OptionSome
@@ -307,7 +296,6 @@ StdIntrinsic
 StructLit
 TryCloneIn
 TryListLit
-TrySort
 Unary
 Use
 ValueClone

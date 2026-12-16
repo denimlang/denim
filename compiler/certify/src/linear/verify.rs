@@ -368,6 +368,15 @@ fn certify_group<'a>(
         }
     }
 
+    for &fn_idx in members {
+        if let Some(inst) = &fns[fn_idx].instantiated_from
+            && !has_non_template_checks(&fns[fn_idx], fns)
+            && let Some(&tpl_sum) = certified_sums.get(&inst.template_fn.0)
+        {
+            certified_sums.insert(fns[fn_idx].id.0, tpl_sum);
+        }
+    }
+
     for (fn_idx, verdict) in verdicts {
         apply_verdict(mir, &mut fns[fn_idx], &verdict, report);
     }

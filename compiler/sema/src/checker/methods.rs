@@ -78,24 +78,23 @@ impl<'a> Checker<'a> {
             Type::List(elem) => {
                 self.check_list_method_call(hir_recv, *elem, method, args, span, ctx)
             }
-            Type::View(elem)
+            Type::View(elem) if method.name == "swap" => {
+                self.check_list_mut_method(hir_recv, *elem, method, args, span, ctx)
+            }
+            Type::View(_) | Type::Array { .. }
                 if matches!(
                     method.name.as_str(),
-                    "swap"
-                        | "sort"
+                    "sort"
                         | "sort_by"
                         | "try_sort"
                         | "try_sort_by"
                         | "sort_unstable"
                         | "sort_unstable_by"
+                        | "binary_search"
+                        | "lower_bound"
                 ) =>
             {
-                self.check_list_mut_method(hir_recv, *elem, method, args, span, ctx)
-            }
-            Type::View(elem) | Type::Array { elem, .. }
-                if matches!(method.name.as_str(), "binary_search" | "lower_bound") =>
-            {
-                self.check_seq_search_method(hir_recv, *elem, method, args, span, ctx)
+                self.report_sort_search_method_rewrite(&hir_recv, method, args, span, ctx)
             }
             Type::Option(_) => self.check_option_method_call(hir_recv, method, args, span, ctx),
             Type::Result { .. } => self.check_result_method_call(hir_recv, method, args, span, ctx),

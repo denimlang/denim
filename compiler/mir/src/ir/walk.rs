@@ -44,9 +44,6 @@ impl Rvalue {
             | Self::ListTryPush { place, .. }
             | Self::ListTryInsert { place, .. }
             | Self::ListTryReserve { place, .. }
-            | Self::TrySort { place, .. }
-            | Self::BinarySearch { place, .. }
-            | Self::LowerBound { place, .. }
             | Self::ListClone { place, .. }
             | Self::ListTryClone { place, .. }
             | Self::ValueClone { place, .. }

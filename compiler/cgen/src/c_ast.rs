@@ -123,9 +123,6 @@ pub enum StdRuntimeHelper {
     FloatPrintFixed,
     FloatParseF64,
     FmtFloatBuf,
-    SortStable,
-    SortUnstable,
-    SeqSearch,
     HashSip13,
 }
 

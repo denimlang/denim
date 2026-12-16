@@ -112,7 +112,7 @@ Prepares MIR for code generation once checking and proof certification finish.
 Lowers MIR to a safe C11 syntax tree (`src/c_ast.rs`) and pretty-prints strict ISO C11 (`src/print/`).
 
 - Emission (`src/emit/`): lowers types, statements, expressions, closures, clones, equality, formatting, lists, ARC/locks, and `std` intrinsics. Runs local liveness pruning (`src/emit/liveness.rs`) so generated C has no unused locals or labels.
-- On-demand runtime helpers (`src/print/runtime_*.rs`): emits only the C helpers a program actually uses (allocators, formatting, sorting, OS/IO/FS wrappers, and vendored Ryu/Wuffs float conversion).
+- On-demand runtime helpers (`src/print/runtime_*.rs`): emits only the C helpers a program actually uses (allocators, formatting, OS/IO/FS wrappers, and vendored Ryu/Wuffs float conversion).
 - Strict C namespaces avoid collisions:
   - `denim_rt_` for runtime helpers and internal containers
   - `denim_fn_` for user functions and length-prefixed methods

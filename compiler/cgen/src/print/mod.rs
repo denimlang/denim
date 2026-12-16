@@ -6,7 +6,6 @@ mod runtime_float;
 mod runtime_fmt;
 mod runtime_mem;
 mod runtime_ryu;
-mod runtime_sort;
 mod runtime_std;
 mod runtime_wuffs;
 mod stmt;
@@ -68,7 +67,6 @@ pub fn print_c_file(file: &CFile) -> String {
     runtime_std::print_std_runtime(&mut out, file);
     runtime_float::print_float_runtime(&mut out, file);
     runtime_fmt::print_fmt_runtime(&mut out, file);
-    runtime_sort::print_sort_runtime(&mut out, file);
     print_globals_and_protos(&mut out, file);
 
     // On-demand runtime helpers (equality, drop, move, clone, list/ref/weak/lock/atomic/closure)

@@ -113,12 +113,6 @@ pub(super) fn verify_and_step_stmt(
             check_place_access(ctx, a, true, pos, span, line);
             check_place_access(ctx, b, true, pos, span, line);
         }
-        MirStmt::Sort { place, less, .. } => {
-            check_place_access(ctx, place, true, pos, span, line);
-            if let Some(op) = less {
-                check_operand_use(ctx, op, pos, span, line);
-            }
-        }
         MirStmt::AtomicStore { place, value, .. } => {
             check_place_access(ctx, place, false, pos, span, line);
             check_operand_use(ctx, value, pos, span, line);
@@ -274,7 +268,6 @@ fn verify_assign(
     | Rvalue::ListTryPush { place: lp, .. }
     | Rvalue::ListTryInsert { place: lp, .. }
     | Rvalue::ListTryReserve { place: lp, .. }
-    | Rvalue::TrySort { place: lp, .. }
     | Rvalue::Replace { place: lp, .. } = rvalue
     {
         check_place_access(ctx, lp, true, pos, span, line);
@@ -566,7 +559,6 @@ fn check_rvalue_uses(ctx: &mut VerifyCtx<'_>, rv: &Rvalue, pos: Pos, span: Span,
         | Rvalue::IntFits { operand: op, .. }
         | Rvalue::AtomicNew { value: op, .. }
         | Rvalue::ListTryReserve { cap: op, .. }
-        | Rvalue::TrySort { less: Some(op), .. }
         | Rvalue::AtomicAdd { delta: op, .. } => check_operand_use(ctx, op, pos, span, line),
         Rvalue::OptionSome(op)
         | Rvalue::ResultErr(op)
@@ -579,10 +571,6 @@ fn check_rvalue_uses(ctx: &mut VerifyCtx<'_>, rv: &Rvalue, pos: Pos, span: Span,
         | Rvalue::ListTryPush { value: op, .. } => {
             check_operand_use(ctx, op, pos, span, line);
             check_owning_sink_operand(ctx, op, span, line);
-        }
-        Rvalue::BinarySearch { place, target, .. } | Rvalue::LowerBound { place, target, .. } => {
-            check_place_access(ctx, place, false, pos, span, line);
-            check_operand_use(ctx, target, pos, span, line);
         }
         Rvalue::ListTryInsert { index, value, .. } => {
             check_operand_use(ctx, index, pos, span, line);
@@ -673,8 +661,7 @@ fn check_rvalue_uses(ctx: &mut VerifyCtx<'_>, rv: &Rvalue, pos: Pos, span: Span,
         | Rvalue::ArrayZero { .. }
         | Rvalue::ListZero { .. }
         | Rvalue::OptionNone
-        | Rvalue::ResultOk(None)
-        | Rvalue::TrySort { less: None, .. } => {}
+        | Rvalue::ResultOk(None) => {}
     }
 }
 

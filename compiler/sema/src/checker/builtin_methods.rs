@@ -157,12 +157,12 @@ impl<'a> Checker<'a> {
             }
             "take" => self.check_take_method(hir_recv, args, span, ctx),
             "push" | "try_push" | "insert" | "try_insert" | "append" | "try_append" | "pop"
-            | "clear" | "truncate" | "reserve" | "try_reserve" | "swap" | "sort" | "sort_by"
-            | "try_sort" | "try_sort_by" | "sort_unstable" | "sort_unstable_by" => {
+            | "clear" | "truncate" | "reserve" | "try_reserve" | "swap" => {
                 self.check_list_mut_method(hir_recv, elem_ty, method, args, span, ctx)
             }
-            "binary_search" | "lower_bound" => {
-                self.check_seq_search_method(hir_recv, elem_ty, method, args, span, ctx)
+            "sort" | "sort_by" | "try_sort" | "try_sort_by" | "sort_unstable"
+            | "sort_unstable_by" | "binary_search" | "lower_bound" => {
+                self.report_sort_search_method_rewrite(&hir_recv, method, args, span, ctx)
             }
             "utf8" | "raw_str" if *elem_ty.peel_alias() == Type::Int(IntKind::U8) => {
                 self.check_bytes_method_call(hir_recv, method, args, span, ctx)
@@ -726,45 +726,6 @@ impl<'a> Checker<'a> {
                 HirMethod::ListTryReserve,
                 vec![read_int("cap")],
                 alloc_result(self),
-            ),
-            "sort" => {
-                self.check_concept_bound(
-                    crate::types::ConceptBound::Ordered,
-                    &elem_ty,
-                    method.span,
-                );
-                (HirMethod::Sort, Vec::new(), Type::Void)
-            }
-            "try_sort" => {
-                self.check_concept_bound(
-                    crate::types::ConceptBound::Ordered,
-                    &elem_ty,
-                    method.span,
-                );
-                (HirMethod::TrySort, Vec::new(), alloc_result(self))
-            }
-            "sort_unstable" => {
-                self.check_concept_bound(
-                    crate::types::ConceptBound::Ordered,
-                    &elem_ty,
-                    method.span,
-                );
-                (HirMethod::SortUnstable, Vec::new(), Type::Void)
-            }
-            "sort_by" => (
-                HirMethod::SortBy,
-                vec![sort_less_param(elem_ty, method.span)],
-                Type::Void,
-            ),
-            "try_sort_by" => (
-                HirMethod::TrySortBy,
-                vec![sort_less_param(elem_ty, method.span)],
-                alloc_result(self),
-            ),
-            "sort_unstable_by" => (
-                HirMethod::SortUnstableBy,
-                vec![sort_less_param(elem_ty, method.span)],
-                Type::Void,
             ),
             _ => unreachable!(),
         }
@@ -1400,59 +1361,49 @@ impl<'a> Checker<'a> {
             span,
         }
     }
-    pub(super) fn check_seq_search_method(
+    pub(super) fn report_sort_search_method_rewrite(
         &mut self,
-        hir_recv: HirExpr,
-        elem_ty: Type,
+        hir_recv: &HirExpr,
         method: &Ident,
         args: &[CallArg],
         span: Span,
         ctx: &mut FnContext,
     ) -> HirExpr {
-        self.check_concept_bound(crate::types::ConceptBound::Ordered, &elem_ty, method.span);
-        let params = vec![ParamSig::plain(
-            ParamMode::Read,
-            "target",
-            elem_ty,
-            method.span,
-        )];
-        let hir_args = self.check_call_args(&method.name, &params, args, span, ctx);
-        let (hir_method, ty) = match method.name.as_str() {
-            "binary_search" => (
-                HirMethod::BinarySearch,
-                Type::Option(Box::new(Type::Int(IntKind::Int))),
-            ),
-            "lower_bound" => (HirMethod::LowerBound, Type::Int(IntKind::Int)),
+        self.mark_call_args_used(args, ctx);
+        let name = method.name.as_str();
+        let recv_src = self.slice(hir_recv.span).trim();
+        let (is_mut, expected_arity) = match name {
+            "sort" | "try_sort" | "sort_unstable" => (true, 0usize),
+            "sort_by" | "try_sort_by" | "sort_unstable_by" => (true, 1usize),
+            "binary_search" | "lower_bound" => (false, 1usize),
             _ => unreachable!(),
         };
-        HirExpr {
-            kind: HirExprKind::MethodCall {
-                receiver: Box::new(hir_recv),
-                method: hir_method,
-                args: hir_args,
-            },
-            ty,
-            span,
+        let recv_arg = if is_mut {
+            format!("mut {recv_src}")
+        } else {
+            recv_src.to_string()
+        };
+        let mut err = SemaError::new(format!("`{name}` is a function, not a method"), method.span);
+        if args.len() == expected_arity {
+            let (fix_span, replacement) = if expected_arity == 0 {
+                (span, format!("{name}({recv_arg})"))
+            } else {
+                let prefix_span = Span::new(hir_recv.span.start, args[0].span.start);
+                (prefix_span, format!("{name}({recv_arg}, "))
+            };
+            err = err.with_safe_fix(
+                fix_span,
+                replacement,
+                format!("rewrote `.{name}(...)` to `{name}(...)`"),
+            );
+        } else if expected_arity == 0 {
+            err = err.with_fix(format!("call `{name}({recv_arg})`"));
+        } else {
+            err = err.with_fix(format!("call `{name}({recv_arg}, ...)`"));
         }
+        self.errors.push(err);
+        hir_error(span)
     }
-}
-
-fn sort_less_param(elem_ty: Type, span: Span) -> ParamSig {
-    let less_ty = Type::Fn {
-        is_mut: false,
-        params: vec![
-            crate::types::FnParamType {
-                mode: ParamMode::Read,
-                ty: elem_ty.clone(),
-            },
-            crate::types::FnParamType {
-                mode: ParamMode::Read,
-                ty: elem_ty,
-            },
-        ],
-        ret: Box::new(Type::Bool),
-    };
-    ParamSig::plain(ParamMode::Read, "less", less_ty, span)
 }
 
 /// `swap(mut self, i: int, j: int)` on a list or a mutable view.

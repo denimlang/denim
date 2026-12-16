@@ -98,22 +98,6 @@ impl FnBuilder<'_, '_> {
                 self.lower_swap(receiver, args, span, hir_fn);
                 true
             }
-            HirMethod::Sort => {
-                self.lower_sort_void(receiver, true, None, span, hir_fn);
-                true
-            }
-            HirMethod::SortBy => {
-                self.lower_sort_void(receiver, true, Some(&args[0].value), span, hir_fn);
-                true
-            }
-            HirMethod::SortUnstable => {
-                self.lower_sort_void(receiver, false, None, span, hir_fn);
-                true
-            }
-            HirMethod::SortUnstableBy => {
-                self.lower_sort_void(receiver, false, Some(&args[0].value), span, hir_fn);
-                true
-            }
             HirMethod::AtomicStore => {
                 let place = self.lower_place(receiver, hir_fn);
                 let inner_ty = atomic_inner_ty(&place.ty);
@@ -185,92 +169,6 @@ impl FnBuilder<'_, '_> {
         self.mark_place_write_for_structs(&base, span, hir_fn);
     }
 
-    fn lower_sort_void(
-        &mut self,
-        receiver: &HirExpr,
-        stable: bool,
-        less_expr: Option<&HirExpr>,
-        span: Span,
-        hir_fn: &HirFn,
-    ) {
-        let place = self.lower_place(receiver, hir_fn);
-        let less = less_expr.map(|e| self.lower_expr_operand(e, hir_fn));
-        if self.terminated {
-            return;
-        }
-        let (container, elem_ty) = seq_container_and_elem(&place.ty);
-        self.emit(MirStmt::Sort {
-            place: place.clone(),
-            container,
-            elem_ty,
-            stable,
-            less,
-            span,
-            line: self.current_line,
-        });
-        self.mark_place_write_for_structs(&place, span, hir_fn);
-    }
-
-    fn lower_try_sort(
-        &mut self,
-        dest: Place,
-        receiver: &HirExpr,
-        less_expr: Option<&HirExpr>,
-        span: Span,
-        hir_fn: &HirFn,
-    ) {
-        let place = self.lower_place(receiver, hir_fn);
-        let less = less_expr.map(|e| self.lower_expr_operand(e, hir_fn));
-        if self.terminated {
-            return;
-        }
-        let (container, elem_ty) = seq_container_and_elem(&place.ty);
-        let err_enum = result_err_enum(&dest.ty);
-        self.emit_assign(
-            dest,
-            Rvalue::TrySort {
-                place: place.clone(),
-                container,
-                elem_ty,
-                less,
-                err_enum,
-            },
-        );
-        self.mark_place_write_for_structs(&place, span, hir_fn);
-    }
-
-    fn lower_seq_search(
-        &mut self,
-        dest: Place,
-        receiver: &HirExpr,
-        arg: &HirExpr,
-        is_binary_search: bool,
-        hir_fn: &HirFn,
-    ) {
-        let place = self.lower_as_addressable_place(receiver, hir_fn);
-        let target = self.lower_expr_operand(arg, hir_fn);
-        if self.terminated {
-            return;
-        }
-        let (container, elem_ty) = seq_container_and_elem(&place.ty);
-        let rvalue = if is_binary_search {
-            Rvalue::BinarySearch {
-                place,
-                container,
-                elem_ty,
-                target,
-            }
-        } else {
-            Rvalue::LowerBound {
-                place,
-                container,
-                elem_ty,
-                target,
-            }
-        };
-        self.emit_assign(dest, rvalue);
-    }
-
     fn lower_lock_set(
         &mut self,
         receiver: &HirExpr,
@@ -315,18 +213,6 @@ impl FnBuilder<'_, '_> {
             HirMethod::MemReplace => {
                 self.lower_mem_replace_method(dest, receiver, args, span, hir_fn);
             }
-            HirMethod::TrySort => {
-                self.lower_try_sort(dest, receiver, None, span, hir_fn);
-            }
-            HirMethod::TrySortBy => {
-                self.lower_try_sort(dest, receiver, Some(&args[0].value), span, hir_fn);
-            }
-            HirMethod::BinarySearch => {
-                self.lower_seq_search(dest, receiver, &args[0].value, true, hir_fn);
-            }
-            HirMethod::LowerBound => {
-                self.lower_seq_search(dest, receiver, &args[0].value, false, hir_fn);
-            }
             HirMethod::ListTryPush
             | HirMethod::ListTryInsert
             | HirMethod::ListTryAppend
@@ -364,10 +250,6 @@ impl FnBuilder<'_, '_> {
             | HirMethod::ListTruncate
             | HirMethod::ListReserve
             | HirMethod::ListSwap
-            | HirMethod::Sort
-            | HirMethod::SortBy
-            | HirMethod::SortUnstable
-            | HirMethod::SortUnstableBy
             | HirMethod::AtomicStore
             | HirMethod::LockSet => {
                 let _ = self.lower_builtin_void_method(receiver, method, args, span, hir_fn);
@@ -1127,15 +1009,6 @@ impl FnBuilder<'_, '_> {
             );
             self.terminate(Terminator::Goto(header_bb));
         }
-    }
-}
-
-fn seq_container_and_elem(ty: &MirType) -> (IndexContainer, MirType) {
-    match ty {
-        MirType::List { elem } => (IndexContainer::List, (**elem).clone()),
-        MirType::View { elem } => (IndexContainer::View, (**elem).clone()),
-        MirType::Array { len, elem } => (IndexContainer::FixedArray(*len), (**elem).clone()),
-        other => unreachable!("expected sequence type, got {other:?}"),
     }
 }
 

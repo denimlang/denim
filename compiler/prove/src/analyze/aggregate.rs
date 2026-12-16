@@ -56,7 +56,6 @@ enum PostAggregate {
     },
     TagExact(i128, VariantFacts),
     TagCopy(Sym, Interval, Option<VariantFacts>),
-    TagVariants(VariantFacts),
     StructFields(Vec<FieldFact>),
 }
 
@@ -412,78 +411,8 @@ fn compute_post_aggregate(
         } => compute_read_payload_aggregate_post(
             variants, dest_pk, &place.ty, src_place, *kind, *field_idx, env,
         ),
-        Rvalue::BinarySearch {
-            place: src_place,
-            container,
-            ..
-        } => compute_binary_search_post(core, dest_pk, src_place, *container, env),
         _ => PostAggregate::None,
     }
-}
-
-fn compute_binary_search_post(
-    core: &CoreState,
-    dest_pk: &PlaceKey,
-    src_place: &Place,
-    container: IndexContainer,
-    env: &FnEnv<'_>,
-) -> PostAggregate {
-    let psym = Sym::Payload {
-        place: dest_pk.clone(),
-        variant: PayloadVariant::OptionSome,
-        field_idx: 0,
-        subfields: Vec::new(),
-        leaf: SymLeaf::Value,
-    };
-    let mut vf = VariantFacts::new();
-    let some_state = match container {
-        IndexContainer::FixedArray(0) => VariantState::Unreachable,
-        IndexContainer::FixedArray(n) => {
-            let mut vc = CoreState::new();
-            let hi = i128::try_from(n).unwrap_or(0) - 1;
-            let _ = vc.tighten_interval(
-                &psym,
-                Interval {
-                    lo: Some(0),
-                    hi: Some(hi),
-                },
-                env,
-            );
-            VariantState::Reachable(Box::new(vc))
-        }
-        IndexContainer::View | IndexContainer::List | IndexContainer::String => {
-            let mut vc = CoreState::new();
-            let _ = vc.tighten_interval(&psym, Interval::at_least(0), env);
-            if let Some(src_pk) = PlaceKey::from_place(src_place) {
-                let len_sym = Sym::Len(src_pk);
-                let len_iv = core.interval_of(&len_sym, env);
-                if len_iv.hi.is_some_and(|h| h <= 0) {
-                    vf.entries
-                        .insert(PayloadVariant::OptionSome, VariantState::Unreachable);
-                    return PostAggregate::TagVariants(vf);
-                }
-                if let Some(h) = len_iv.hi {
-                    let _ = vc.tighten_interval(
-                        &psym,
-                        Interval {
-                            lo: Some(0),
-                            hi: Some(h - 1),
-                        },
-                        env,
-                    );
-                }
-                if !len_sym
-                    .place_key()
-                    .is_some_and(|pk| pk.overlaps_write(dest_pk))
-                {
-                    let _ = vc.add_diff(psym, len_sym, -1, env);
-                }
-            }
-            VariantState::Reachable(Box::new(vc))
-        }
-    };
-    vf.entries.insert(PayloadVariant::OptionSome, some_state);
-    PostAggregate::TagVariants(vf)
 }
 
 fn compute_tagged_post(
@@ -873,11 +802,6 @@ fn apply_post_aggregate(
                 && let Some(vf) = opt_vf
                 && !vf.is_empty()
             {
-                variants.insert(dest_pk.clone(), vf);
-            }
-        }
-        PostAggregate::TagVariants(vf) => {
-            if !vf.is_empty() {
                 variants.insert(dest_pk.clone(), vf);
             }
         }
