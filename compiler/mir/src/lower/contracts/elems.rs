@@ -163,7 +163,7 @@ impl FnBuilder<'_, '_> {
         };
         for (proj_idx, proj) in place.projections.iter().enumerate() {
             match proj {
-                Projection::RefDeref { .. } => {}
+                Projection::RefDeref { .. } | Projection::PtrDeref { .. } => {}
                 Projection::Field {
                     struct_id,
                     field_idx,

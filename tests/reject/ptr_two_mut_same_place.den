@@ -1,0 +1,10 @@
+// error-line: 7
+// error-contains: borrowed
+
+fn main() {
+    mut x := 1
+    a := MutPtr(x)
+    b := MutPtr(x)
+    *a = 2
+    *b = 3
+}

@@ -96,12 +96,15 @@ impl<'a> Checker<'a> {
             | Type::Never
             | Type::Error
             | Type::Cap(_) => None,
-            Type::Ref(_) | Type::Weak(_) | Type::Fn { .. } | Type::TypeParam { .. } => {
-                Some(NoZeroReason {
-                    leaf: NoZeroLeaf::NonZeroable(self.type_name(ty)),
-                    steps: Vec::new(),
-                })
-            }
+            Type::Ref(_)
+            | Type::Weak(_)
+            | Type::Ptr(_)
+            | Type::MutPtr(_)
+            | Type::Fn { .. }
+            | Type::TypeParam { .. } => Some(NoZeroReason {
+                leaf: NoZeroLeaf::NonZeroable(self.type_name(ty)),
+                steps: Vec::new(),
+            }),
             Type::Atomic(inner) | Type::Lock(inner) => {
                 self.find_no_zero_value_inner(inner, visited)
             }

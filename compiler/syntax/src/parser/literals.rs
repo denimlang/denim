@@ -265,6 +265,7 @@ impl Parser<'_> {
                         target: expr,
                         op,
                         op_span,
+                        value_mut: false,
                         value,
                     },
                     span: sspan,
@@ -729,10 +730,15 @@ impl Parser<'_> {
         {
             let field_name = self.expect_ident("a field name")?;
             self.expect(&TokenKind::Colon, "`:` after field name")?;
+            let mutable = self.at(&TokenKind::Mut) && !self.looks_like_mut_closure();
+            if mutable {
+                self.advance_span();
+            }
             let value = self.parse_expr_bp(0, true)?;
             let field_span = Span::new(field_name.span.start, value.span.end);
             fields.push(FieldInit {
                 name: field_name,
+                mutable,
                 value,
                 span: field_span,
             });

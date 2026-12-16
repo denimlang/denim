@@ -1,0 +1,22 @@
+// error-line: 14
+// error-contains: mut
+
+struct Database {
+    count: int
+}
+
+struct Tx {
+    db: MutPtr[Database]
+}
+
+impl Tx {
+    fn clear_tables(self) {
+        self.db.count = 0
+    }
+}
+
+fn main() {
+    mut db := Database{count: 1}
+    tx := Tx{db: mut db}
+    tx.clear_tables()
+}

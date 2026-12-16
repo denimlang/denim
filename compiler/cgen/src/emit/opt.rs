@@ -95,6 +95,7 @@ pub(super) fn approx_type_bytes(mir: &MirModule, ty: &MirType, depth: usize) -> 
         MirType::Float(denim_sema::FloatKind::F32) => 4,
         MirType::Float(denim_sema::FloatKind::F64) => 8,
         MirType::Ptr(_)
+        | MirType::ViewPtr { .. }
         | MirType::Ref { .. }
         | MirType::Weak { .. }
         | MirType::Atomic { .. }
@@ -346,6 +347,7 @@ fn visit_rvalue_for_disqualified(rv: &Rvalue, bad: &mut HashSet<MirLocalId>) {
         }
         // Any other place-taking Rvalue may take a non-const pointer or mutate:
         Rvalue::ArrayToView { place, .. }
+        | Rvalue::ViewAddrOf { place, .. }
         | Rvalue::Slice { place, .. }
         | Rvalue::AddrOfPayload { place, .. }
         | Rvalue::ListToView { place, .. }
@@ -400,6 +402,7 @@ fn visit_rvalue_for_disqualified(rv: &Rvalue, bad: &mut HashSet<MirLocalId>) {
         | Rvalue::RefNew { .. }
         | Rvalue::RefTryNew { .. }
         | Rvalue::RefSame { .. }
+        | Rvalue::PtrSame { .. }
         | Rvalue::AtomicNew { .. }
         | Rvalue::LockNew { .. }
         | Rvalue::StdIntrinsic { .. }
@@ -411,5 +414,12 @@ fn visit_rvalue_for_disqualified(rv: &Rvalue, bad: &mut HashSet<MirLocalId>) {
 fn visit_check_for_addr(fact: &CheckFact, bad: &mut HashSet<MirLocalId>) {
     for op in fact.operands() {
         visit_operand_for_addr(op, bad);
+    }
+    if let CheckFact::Panic { parts } | CheckFact::Assert { message: parts, .. } = fact {
+        for p in parts {
+            if let denim_mir::MirPrintPart::Value { operand, .. } = p {
+                visit_operand_for_addr(operand, bad);
+            }
+        }
     }
 }

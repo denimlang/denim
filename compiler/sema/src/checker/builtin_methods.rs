@@ -277,6 +277,26 @@ impl<'a> Checker<'a> {
         ) {
             return self.check_generic_clone_method(hir_recv, method, args, span, ctx);
         }
+        if method.name == "split"
+            && args.len() == 1
+            && matches!(
+                &args[0].value.kind,
+                denim_syntax::ast::ExprKind::StringLit(s) if s.is_empty()
+            )
+        {
+            let tail_span = Span::new(method.span.start, span.end);
+            let mut err = SemaError::new(
+                "`split(\"\")` cannot split on an empty separator; use `.chars()` instead",
+                span,
+            );
+            if !self.slice(tail_span).contains('\n') {
+                err = err.with_code_fix(tail_span, "chars()");
+            } else {
+                err = err.with_fix("use `.chars()` to iterate over characters");
+            }
+            self.errors.push(err);
+            return hir_error(span);
+        }
         self.ensure_core_loaded();
         if self
             .method_map

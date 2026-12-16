@@ -193,6 +193,7 @@ fn is_cap_acting_intrinsic(kind: StdIntrinsic) -> bool {
     matches!(
         kind,
         StdIntrinsic::FsExists
+            | StdIntrinsic::FsIsDir
             | StdIntrinsic::FsStat
             | StdIntrinsic::FsRead
             | StdIntrinsic::FsWrite
@@ -211,14 +212,22 @@ fn is_cap_acting_intrinsic(kind: StdIntrinsic) -> bool {
             | StdIntrinsic::FsCopy
             | StdIntrinsic::FsCopyAll
             | StdIntrinsic::FsLink
+            | StdIntrinsic::FsReadLink
+            | StdIntrinsic::FsSetMode
+            | StdIntrinsic::FsRealPath
+            | StdIntrinsic::FsTempDir
+            | StdIntrinsic::FsMakeTempDir
             | StdIntrinsic::ProcRun
+            | StdIntrinsic::ProcStatus
             | StdIntrinsic::OsExit
             | StdIntrinsic::OsCwd
             | StdIntrinsic::OsVar
             | StdIntrinsic::OsVars
+            | StdIntrinsic::OsEuid
             | StdIntrinsic::StreamWrite
             | StdIntrinsic::StreamRead
             | StdIntrinsic::StreamClose
+            | StdIntrinsic::StreamIsTty
     )
 }
 

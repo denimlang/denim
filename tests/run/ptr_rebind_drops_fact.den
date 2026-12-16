@@ -1,0 +1,13 @@
+// trap: ptr_rebind_drops_fact.den:11
+// trap-contains: out of bounds
+
+fn main() {
+    a := 0
+    b := 99
+    mut p := Ptr(a)
+    xs := list(10, 20)
+    if *p == 0 {
+        p = Ptr(b)
+        print(xs[*p])
+    }
+}

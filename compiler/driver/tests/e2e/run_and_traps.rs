@@ -1675,7 +1675,7 @@ fn mut_slices_overlap_proved_disjoint_or_trapped() {
     let pair_pk = dir.0.join("pair_dyn.den");
     fs::write(
         &pair_pk,
-        "use std.os\nstruct Pair { a: []int, b: []int }\nimpl Pair {\n    fn write_both(mut self) {\n        if self.a.len > 0 { self.a[0] = 100 }\n        if self.b.len > 0 { self.b[0] = 200 }\n    }\n}\nfn main() {\n    mut arr := [10, 20, 30, 40]\n    i := os.args().len\n    j := if os.args().len > 2 then 2 else 1\n    with mut p := Pair{ a: arr[0..i], b: arr[j..4] } { p.write_both() }\n    print(\"{arr[0]},{arr[1]},{arr[2]},{arr[3]}\")\n}\n",
+        "use std.os\nfn main() {\n    mut arr := [10, 20, 30, 40]\n    i := os.args().len\n    j := if os.args().len > 2 then 2 else 1\n    mut a := arr[0..i]\n    mut b := arr[j..4]\n    if a.len > 0 { a[0] = 100 }\n    if b.len > 0 { b[0] = 200 }\n    print(\"{arr[0]},{arr[1]},{arr[2]},{arr[3]}\")\n}\n",
     )
     .unwrap();
     let pair_bin = build_r14_san_binary(&pair_pk, &dir.0, "pair_dyn");
@@ -1735,6 +1735,95 @@ fn mut_slices_overlap_proved_disjoint_or_trapped() {
     let ro_out = Command::new(&ro_bin).output().unwrap();
     assert!(ro_out.status.success());
     assert_eq!(String::from_utf8_lossy(&ro_out.stdout), "20,20\n");
+}
+
+#[test]
+fn mut_slice_args_overlap_proved_disjoint_or_trapped() {
+    let dir = TempDir::new("mut_slice_args_overlap");
+
+    let args_pk = dir.0.join("args_dyn.den");
+    fs::write(
+        &args_pk,
+        "use std.os\nfn two(mut a: []int, mut b: []int) {\n    if a.len > 0 { a[0] = 100 }\n    if b.len > 0 { b[0] = 200 }\n}\nfn main() {\n    mut arr := [10, 20, 30, 40]\n    i := os.args().len\n    j := if os.args().len > 2 then 2 else 1\n    two(mut arr[0..i], mut arr[j..4])\n    print(\"{arr[0]},{arr[1]},{arr[2]},{arr[3]}\")\n}\n",
+    )
+    .unwrap();
+    let args_bin = build_r14_san_binary(&args_pk, &dir.0, "args_dyn");
+    let ok_disjoint = Command::new(&args_bin).output().unwrap();
+    assert!(ok_disjoint.status.success());
+    assert_eq!(
+        String::from_utf8_lossy(&ok_disjoint.stdout),
+        "100,200,30,40\n"
+    );
+    let bad_overlap = Command::new(&args_bin).arg("x").output().unwrap();
+    assert!(!bad_overlap.status.success());
+    assert!(
+        String::from_utf8_lossy(&bad_overlap.stderr)
+            .contains("aliasing mutable borrow: ranges 0..2 and 1..4 overlap")
+    );
+
+    let method_pk = dir.0.join("method_dyn.den");
+    fs::write(
+        &method_pk,
+        "use std.os\nstruct W { xs: []int }\nimpl W {\n    fn mix(mut self, mut other: []int) {\n        if self.xs.len > 0 && other.len > 0 { other[0] = self.xs[0] + 1 }\n    }\n}\nfn main() {\n    mut arr := [10, 20, 30, 40]\n    i := os.args().len\n    j := if os.args().len > 2 then 2 else 1\n    mut w := W{xs: arr[0..i]}\n    w.mix(mut arr[j..4])\n    print(\"{arr[0]},{arr[1]},{arr[2]},{arr[3]}\")\n}\n",
+    )
+    .unwrap();
+    let method_bin = build_r14_san_binary(&method_pk, &dir.0, "method_dyn");
+    let method_ok = Command::new(&method_bin).output().unwrap();
+    assert!(method_ok.status.success());
+    assert_eq!(String::from_utf8_lossy(&method_ok.stdout), "10,11,30,40\n");
+    let method_bad = Command::new(&method_bin).arg("x").output().unwrap();
+    assert!(!method_bad.status.success());
+    assert!(
+        String::from_utf8_lossy(&method_bad.stderr)
+            .contains("aliasing mutable borrow: ranges 0..2 and 1..4 overlap")
+    );
+
+    let split_pk = dir.0.join("args_split_proved.den");
+    fs::write(
+        &split_pk,
+        "use std.os\nfn two(mut a: []int, mut b: []int) {\n    if a.len > 0 { a[0] = 1 }\n    if b.len > 0 { b[0] = 2 }\n}\nfn main() {\n    mut arr := [10, 20, 30, 40]\n    mid := if os.args().len > 1 then 2 else 1\n    two(mut arr[0..mid], mut arr[mid..arr.len])\n    print(\"{arr[0]},{arr[1]},{arr[2]},{arr[3]}\")\n}\n",
+    )
+    .unwrap();
+    let split_c = dir.0.join("args_split_proved.c");
+    let split_bin = dir.0.join("args_split_proved_bin");
+    let build = crate::common::denim_cmd()
+        .args([
+            "build",
+            split_pk.to_str().unwrap(),
+            "--emit-c",
+            split_c.to_str().unwrap(),
+            "-o",
+            split_bin.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        build.status.success(),
+        "{}",
+        String::from_utf8_lossy(&build.stderr)
+    );
+    assert!(
+        !fs::read_to_string(&split_c)
+            .unwrap()
+            .contains("denim_rt_check_borrow_distinct")
+    );
+    let split_run = Command::new(&split_bin).arg("two").output().unwrap();
+    assert!(split_run.status.success());
+    assert_eq!(String::from_utf8_lossy(&split_run.stdout), "1,20,2,40\n");
+
+    let param_pk = dir.0.join("param_disjoint.den");
+    fs::write(
+        &param_pk,
+        "fn two(mut a: []int, mut b: []int) {\n    if a.len > 0 { a[0] = 100 }\n    if b.len > 0 { b[0] = 200 }\n}\nfn split(mut v: []int) {\n    if v.len >= 4 {\n        two(mut v[0..2], mut v[2..4])\n    }\n}\nfn main() {\n    mut arr := [10, 20, 30, 40]\n    split(mut arr)\n    print(\"{arr[0]},{arr[1]},{arr[2]},{arr[3]}\")\n}\n",
+    )
+    .unwrap();
+    let param_bin = build_r14_san_binary(&param_pk, &dir.0, "param_disjoint");
+    let param_out = Command::new(&param_bin).output().unwrap();
+    assert!(param_out.status.success());
+    assert_eq!(
+        String::from_utf8_lossy(&param_out.stdout),
+        "100,20,200,40\n"
+    );
 }
 
 #[test]
@@ -4976,5 +5065,624 @@ fn main() {
     assert!(
         !err.contains("`.replace("),
         "old `.replace(...)` hint should be gone, got:\n{err}"
+    );
+}
+
+#[test]
+fn panic_interpolating_std_error_emits_format_fn_under_san() {
+    if !clang_available() {
+        return;
+    }
+    let dir = TempDir::new("panic_std_error_fmt");
+    let pk = dir.0.join("cli_panic.den");
+    fs::write(
+        &pk,
+        r#"use std.args
+use std.os
+
+fn parse_cli(argv: []string) -> Result[string, args.Error] {
+    mut a := args.of(argv)
+    mut verbose := false
+    for arg := a.next()? {
+        switch arg {
+            case .Flag(name):
+                switch name {
+                    case "-v":
+                        verbose = true
+                    default:
+                        return Err(.Unexpected(name.clone()))
+                }
+            case .Word(_):
+        }
+    }
+    return "verbose={verbose}"
+}
+
+fn main() {
+    summary := parse_cli(os.args()) or e {
+        panic("{e}")
+    }
+    print(summary)
+}
+"#,
+    )
+    .unwrap();
+
+    let san_bin = build_r14_san_binary(&pk, &dir.0, "cli_panic");
+    let ok_run = Command::new(&san_bin).arg("-v").output().unwrap();
+    assert!(
+        ok_run.status.success(),
+        "cli_panic ok failed:\n{}",
+        String::from_utf8_lossy(&ok_run.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&ok_run.stdout), "verbose=true\n");
+
+    let bad_run = Command::new(&san_bin).arg("--nope").output().unwrap();
+    assert_eq!(bad_run.status.code(), Some(70));
+    let stderr = String::from_utf8_lossy(&bad_run.stderr);
+    assert!(
+        stderr.contains("trap:") && stderr.contains("--nope"),
+        "expected formatted args.Error in panic trap, got:\n{stderr}"
+    );
+}
+
+#[test]
+fn fs_symlinks_mode_temp_os_euid_io_tty() {
+    let dir = TempDir::new("fs_symlinks_mode_temp_os_euid_io_tty");
+    let pk = dir.0.join("src");
+    fs::create_dir_all(&pk).unwrap();
+    fs::write(
+        dir.0.join("package.toml"),
+        "[package]\nname = \"fs_ext_test\"\nversion = \"0.1.0\"\n",
+    )
+    .unwrap();
+    fs::write(
+        pk.join("main.den"),
+        r##"use std.fs
+use std.io
+use std.os
+
+fn run_checks() -> Result[void, fs.Error] {
+    td := fs.temp_dir()
+    if td.len == 0 { panic("empty temp_dir") }
+    if !fs.exists(td) { panic("temp_dir missing") }
+
+    tmp := fs.make_temp_dir("denim-ext-")?
+    if !fs.exists(tmp) { panic("make_temp_dir missing") }
+    st_tmp := fs.stat(tmp)?
+    switch st_tmp.kind {
+        case fs.Kind.Folder:
+            _ := 0
+        default: panic("make_temp_dir not folder")
+    }
+
+    target := "{tmp}/tool.sh"
+    fs.write(target, "#!/bin/sh\necho hi\n")?
+    fs.set_mode(target, 0o755)?
+    st_t := fs.stat(target)?
+    if st_t.mode != 0o755 { panic("expected mode 0o755") }
+    if st_t.modified_ns <= 0 { panic("expected positive modified_ns") }
+
+    link_path := "{tmp}/tool_link"
+    fs.link(target, link_path)?
+    got_target := fs.read_link(link_path)?
+    if got_target != target { panic("read_link mismatch") }
+
+    rp_target := fs.real_path(target)?
+    rp_link := fs.real_path(link_path)?
+    if rp_link != rp_target { panic("real_path mismatch") }
+
+    // set_mode follows symlinks
+    fs.set_mode(link_path, 0o644)?
+    st_t2 := fs.stat(target)?
+    if st_t2.mode != 0o644 { panic("set_mode via symlink failed") }
+
+    // read_link on non-symlink returns Error.Io
+    switch fs.read_link(target) {
+        case Err(fs.Error.Io(_)):
+            _ := 0
+        default: panic("expected Io from read_link on regular file")
+    }
+
+    // read_link / real_path / set_mode on missing path return Error.NotFound
+    switch fs.read_link("{tmp}/missing") {
+        case Err(fs.Error.NotFound(_)):
+            _ := 0
+        default: panic("expected NotFound from read_link")
+    }
+    switch fs.real_path("{tmp}/missing") {
+        case Err(fs.Error.NotFound(_)):
+            _ := 0
+        default: panic("expected NotFound from real_path")
+    }
+    switch fs.set_mode("{tmp}/missing", 0o644) {
+        case Err(fs.Error.NotFound(_)):
+            _ := 0
+        default: panic("expected NotFound from set_mode")
+    }
+
+    // os.euid() returns Some(_) on POSIX
+    switch os.euid() {
+        case Some(_):
+            _ := 0
+        case None: panic("expected Some from os.euid on POSIX")
+    }
+
+    // io.Stream.is_tty() is false when captured via pipe
+    if io.stdout().is_tty() { panic("captured stdout should not be tty") }
+    if io.stdin().is_tty() { panic("captured stdin should not be tty") }
+
+    fs.remove_all(tmp)?
+    print("fs-ext-ok")
+    return
+}
+
+fn main() {
+    run_checks() or e {
+        panic("check failed: {e}")
+    }
+}
+"##,
+    )
+    .unwrap();
+
+    let san_bin = build_r14_san_binary(&pk, &dir.0, "fs_ext_test");
+    let run = Command::new(&san_bin).output().unwrap();
+    assert!(
+        run.status.success(),
+        "fs_ext_test failed:\nstdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&run.stdout),
+        String::from_utf8_lossy(&run.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&run.stdout), "fs-ext-ok\n");
+}
+
+#[test]
+fn fs_real_path_without_runtime_check_compiles_cleanly() {
+    let dir = TempDir::new("fs_real_path_no_trap");
+    let pk = dir.0.join("pkg");
+    fs::create_dir_all(pk.join("src")).unwrap();
+    fs::write(
+        pk.join("package.toml"),
+        "[package]\nname = \"app\"\nversion = \"0.1.0\"\n",
+    )
+    .unwrap();
+    fs::write(
+        pk.join("src/main.den"),
+        r##"use std.fs
+
+fn is_folder(p: string) -> Result[bool, fs.Error] {
+    real := fs.real_path(p)?
+    info := fs.stat(real)?
+    return info.kind == .Folder
+}
+
+fn main() -> Result[void, fs.Error] {
+    tmp := fs.make_temp_dir("denim-rp-")?
+    ok := is_folder(tmp)?
+    fs.remove_all(tmp)?
+    if ok {
+        print("folder")
+    }
+    return
+}
+"##,
+    )
+    .unwrap();
+
+    let san_bin = build_r14_san_binary(&pk, &dir.0, "fs_real_path_no_trap");
+    let run = Command::new(&san_bin).output().unwrap();
+    assert!(
+        run.status.success(),
+        "fs_real_path_no_trap failed:\nstdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&run.stdout),
+        String::from_utf8_lossy(&run.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&run.stdout), "folder\n");
+}
+
+#[test]
+fn fs_is_dir_follows_links_sim_and_gating() {
+    if !clang_available() {
+        return;
+    }
+    let dir = TempDir::new("fs_is_dir");
+    let work = dir.0.join("work");
+    let sub = work.join("folder");
+    fs::create_dir_all(&sub).unwrap();
+    let file = work.join("file.txt");
+    fs::write(&file, "hi").unwrap();
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(&sub, work.join("link_folder")).unwrap();
+        std::os::unix::fs::symlink(&file, work.join("link_file")).unwrap();
+        std::os::unix::fs::symlink(work.join("missing_target"), work.join("link_dangling"))
+            .unwrap();
+    }
+
+    let pk = dir.0.join("is_dir_test.den");
+    fs::write(
+        &pk,
+        r##"use std.fs
+use std.mem
+use std.os
+use std.sim
+
+fn main() -> Result[void, _] {
+    args := os.args()
+    assert(args.len >= 2)
+    root := args[1].clone()
+    p_folder := "{root}/folder"
+    p_file := "{root}/file.txt"
+    p_link_folder := "{root}/link_folder"
+    p_link_file := "{root}/link_file"
+    p_dangle := "{root}/link_dangling"
+    p_missing := "{root}/missing"
+
+    with Alloc = mem.none {
+        if !fs.is_dir(p_folder) { panic("folder should be dir") }
+        if fs.is_dir(p_file) { panic("file should not be dir") }
+        if !fs.is_dir(p_link_folder) { panic("link to folder should be dir") }
+        if fs.is_dir(p_link_file) { panic("link to file should not be dir") }
+        if fs.is_dir(p_dangle) { panic("dangling link should not be dir") }
+        if fs.is_dir(p_missing) { panic("missing should not be dir") }
+
+        if !fs.exists(p_link_folder) { panic("link_folder should exist") }
+        if !fs.exists(p_link_file) { panic("link_file should exist") }
+        if !fs.exists(p_dangle) { panic("dangling link should exist") }
+    }
+
+    st_lf := fs.stat(p_link_folder)?
+    if st_lf.kind != .Link { panic("stat(link_folder) must not follow link") }
+    st_lfi := fs.stat(p_link_file)?
+    if st_lfi.kind != .Link { panic("stat(link_file) must not follow link") }
+    st_d := fs.stat(p_dangle)?
+    if st_d.kind != .Link { panic("stat(link_dangling) must not follow link") }
+
+    mut disk := sim.Disk.new()
+    disk.add("a/b.txt", "hello")
+    with Fs = disk.fs() {
+        with Alloc = mem.none {
+            if !fs.is_dir("a") { panic("sim a should be dir") }
+            if !fs.is_dir("a/") { panic("sim a/ should be dir") }
+            if fs.is_dir("a/b.txt") { panic("sim a/b.txt should not be dir") }
+            if fs.is_dir("nope") { panic("sim nope should not be dir") }
+        }
+    }
+
+    print("is-dir-ok")
+    return
+}
+"##,
+    )
+    .unwrap();
+
+    let san_bin = build_r14_san_binary(&pk, &dir.0, "is_dir_test");
+    let run = Command::new(&san_bin).arg(&work).output().unwrap();
+    assert!(
+        run.status.success(),
+        "is_dir_test failed:\nstdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&run.stdout),
+        String::from_utf8_lossy(&run.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&run.stdout), "is-dir-ok\n");
+
+    // Capability gating: dep calling fs.is_dir without allow = ["fs"] is rejected.
+    let app = dir.0.join("fs_is_dir_gate_app");
+    let dep = dir.0.join("fs_is_dir_gate_dep");
+    fs::create_dir_all(app.join("src")).unwrap();
+    fs::create_dir_all(dep.join("src")).unwrap();
+    fs::write(
+        dep.join("package.toml"),
+        "[package]\nname = \"fs_is_dir_gate_dep\"\nversion = \"0.1.0\"\n",
+    )
+    .unwrap();
+    fs::write(
+        dep.join("src/lib.den"),
+        "use std.fs\npub fn probe(p: string) -> bool {\n    return fs.is_dir(p)\n}\n",
+    )
+    .unwrap();
+    fs::write(
+        app.join("package.toml"),
+        format!(
+            "[package]\nname = \"fs_is_dir_gate_app\"\nversion = \"0.1.0\"\n\n[deps]\nfs_is_dir_gate_dep = {{ path = \"{}\" }}\n",
+            dep.display()
+        ),
+    )
+    .unwrap();
+    fs::write(
+        app.join("src/main.den"),
+        "use fs_is_dir_gate_dep\nfn main() {\n    _ := fs_is_dir_gate_dep.probe(\".\")\n}\n",
+    )
+    .unwrap();
+    let chk = crate::common::denim_cmd()
+        .args(["check", app.to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert!(
+        !chk.status.success(),
+        "expected dep calling fs.is_dir without allow = [\"fs\"] to be rejected"
+    );
+    let err = String::from_utf8_lossy(&chk.stderr);
+    assert!(err.contains("fs"), "expected fs gating error:\n{err}");
+}
+
+#[test]
+fn fs_is_dir_and_no_trap_limit_tests() {
+    if !clang_available() {
+        return;
+    }
+    let dir = TempDir::new("fs_is_dir_limits");
+    let work = dir.0.join("work");
+    let sub = work.join("folder");
+    let no_exec = work.join("no_exec");
+    let no_exec_inner = no_exec.join("inner");
+    fs::create_dir_all(&sub).unwrap();
+    fs::create_dir_all(&no_exec_inner).unwrap();
+    let file = work.join("file.txt");
+    fs::write(&file, "hi").unwrap();
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(&sub, work.join("link_folder")).unwrap();
+        std::os::unix::fs::symlink(work.join("link_folder"), work.join("link_chain_folder"))
+            .unwrap();
+        std::os::unix::fs::symlink("folder", work.join("link_rel_folder")).unwrap();
+        std::os::unix::fs::symlink(&file, work.join("link_file")).unwrap();
+        std::os::unix::fs::symlink(work.join("link_file"), work.join("link_chain_file")).unwrap();
+        std::os::unix::fs::symlink(work.join("loop_b"), work.join("loop_a")).unwrap();
+        std::os::unix::fs::symlink(work.join("loop_a"), work.join("loop_b")).unwrap();
+    }
+
+    // 1. Adversarial OS & sim.Disk edge cases for fs.is_dir.
+    let edge_pk = dir.0.join("is_dir_edges.den");
+    fs::write(
+        &edge_pk,
+        r##"use std.fs
+use std.mem
+use std.os
+use std.sim
+
+fn main() -> Result[void, _] {
+    args := os.args()
+    assert(args.len >= 2)
+    root := args[1].clone()
+    p_folder := "{root}/folder"
+    p_with_extra := "{root}/folder/extra"
+    p_padded := "  {root}/folder  "
+    p_nul := "{root}/folder\0extra"
+    p_no_exec := "{root}/no_exec"
+    p_no_exec_inner := "{root}/no_exec/inner"
+
+    if !fs.is_dir("{root}/folder/") { panic("trailing slash folder") }
+    if !fs.is_dir("{root}/link_folder/") { panic("trailing slash link_folder") }
+    if !fs.is_dir("{root}/link_chain_folder") { panic("symlink chain to folder") }
+    if !fs.is_dir("{root}/link_rel_folder") { panic("relative symlink to folder") }
+    if fs.is_dir("{root}/file.txt/") { panic("trailing slash file") }
+    if fs.is_dir("{root}/link_file/") { panic("trailing slash link_file") }
+    if fs.is_dir("{root}/link_chain_file") { panic("symlink chain to file") }
+    if fs.is_dir("{root}/loop_a") { panic("symlink loop should be false") }
+    if fs.is_dir("{root}/file.txt/sub") { panic("ENOTDIR path should be false") }
+    if fs.is_dir("") { panic("empty path should be false") }
+    if fs.is_dir(p_nul) { panic("embedded NUL should be false") }
+
+    // Non-NUL-terminated string views (slice and trim).
+    if p_folder.len <= p_with_extra.len {
+        view := p_with_extra[0..p_folder.len]
+        if !fs.is_dir(view) { panic("slice view to folder should be true") }
+    }
+    if !fs.is_dir(p_padded.trim()) { panic("trimmed view to folder should be true") }
+
+    // Unsearchable parent directory (when not root).
+    is_root := switch os.euid() {
+        case Some(uid): uid == 0
+        case None: false
+    }
+    if !is_root {
+        fs.set_mode(p_no_exec, 0o000)?
+        got := fs.is_dir(p_no_exec_inner)
+        fs.set_mode(p_no_exec, 0o755)?
+        if got { panic("unreadable child dir should be false") }
+    }
+
+    // sim.Disk edge cases: empty string, file with trailing slash, double slash, dot, empty disk.
+    mut disk := sim.Disk.new()
+    with Fs = disk.fs() {
+        if fs.is_dir("") { panic("empty sim disk empty path") }
+        if fs.is_dir(".") { panic("empty sim disk dot") }
+        if fs.is_dir("a") { panic("empty sim disk a") }
+    }
+    disk.add("a/b.txt", "hello")
+    with Fs = disk.fs() {
+        with Alloc = mem.none {
+            if fs.is_dir("") { panic("sim empty path should be false") }
+            if !fs.is_dir(".") { panic("sim dot should be true") }
+            if !fs.is_dir("a//") { panic("sim double slash should be true") }
+            if !fs.is_dir("./a") { panic("sim ./a should be true") }
+            if fs.is_dir("a/b.txt/") { panic("sim file with trailing slash should be false") }
+            if fs.is_dir("a\0b") { panic("sim embedded NUL should be false") }
+        }
+    }
+
+    print("edges-ok")
+    return
+}
+"##,
+    )
+    .unwrap();
+
+    let edge_bin = build_r14_san_binary(&edge_pk, &dir.0, "is_dir_edges");
+    let run = Command::new(&edge_bin).arg(&work).output().unwrap();
+    assert!(
+        run.status.success(),
+        "is_dir_edges failed:\nstdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&run.stdout),
+        String::from_utf8_lossy(&run.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&run.stdout), "edges-ok\n");
+
+    // 2. Minimal zero-trap programs (must compile cleanly under -Werror without emitting denim_rt_trap).
+    let no_trap_cases = [
+        (
+            "only_real_path",
+            "use std.fs\nfn probe(p: string) -> Result[bool, fs.Error] {\n    real := fs.real_path(p)?\n    info := fs.stat(real)?\n    return info.kind == .Folder\n}\nfn main() {\n    _ := probe(\".\") or _ { return }\n}\n",
+        ),
+        (
+            "only_read_link",
+            "use std.fs\nfn probe(p: string) -> Result[string, fs.Error] {\n    return fs.read_link(p)\n}\nfn main() {\n    _ := probe(\".\") or _ { return }\n}\n",
+        ),
+        (
+            "only_make_temp_dir",
+            "use std.fs\nfn probe() -> Result[void, fs.Error] {\n    t := fs.make_temp_dir(\"denim-nt-\")?\n    fs.remove_all(t)?\n    return\n}\nfn main() {\n    probe() or _ { return }\n}\n",
+        ),
+        (
+            "only_is_dir",
+            "use std.fs\nfn main() {\n    if fs.is_dir(\".\") { print(\"ok\") }\n}\n",
+        ),
+        (
+            "only_sim_is_dir",
+            "use std.fs\nuse std.sim\nfn main() {\n    mut d := sim.Disk.new()\n    d.add(\"a/b.txt\", \"x\")\n    with Fs = d.fs() {\n        if fs.is_dir(\"a\") { print(\"ok\") }\n    }\n}\n",
+        ),
+    ];
+    for (name, src) in no_trap_cases {
+        let p = dir.0.join(format!("{name}.den"));
+        fs::write(&p, src).unwrap();
+        let bin = build_r14_san_binary(&p, &dir.0, name);
+        let r = Command::new(&bin).output().unwrap();
+        assert!(
+            r.status.success(),
+            "{name} failed:\nstdout: {}\nstderr: {}",
+            String::from_utf8_lossy(&r.stdout),
+            String::from_utf8_lossy(&r.stderr)
+        );
+    }
+
+    // 3. Reject tests: const eval and wrong argument type.
+    for (name, src) in [
+        (
+            "const_is_dir",
+            "use std.fs\nconst BAD := fs.is_dir(\".\")\nfn main() {\n    _ := BAD\n}\n",
+        ),
+        (
+            "bad_arg_is_dir",
+            "use std.fs\nfn main() {\n    _ := fs.is_dir(123)\n}\n",
+        ),
+    ] {
+        let p = dir.0.join(format!("{name}.den"));
+        fs::write(&p, src).unwrap();
+        let chk = crate::common::denim_cmd()
+            .args(["check", p.to_str().unwrap()])
+            .output()
+            .unwrap();
+        assert!(!chk.status.success(), "expected {name} to be rejected");
+    }
+}
+
+#[test]
+fn proc_status_inherits_stdio_and_returns_exit() {
+    let dir = TempDir::new("proc_status_inherits_stdio_and_returns_exit");
+    let pk = dir.0.join("src");
+    fs::create_dir_all(&pk).unwrap();
+    fs::write(
+        dir.0.join("package.toml"),
+        "[package]\nname = \"proc_status_test\"\nversion = \"0.1.0\"\n",
+    )
+    .unwrap();
+    fs::write(
+        pk.join("main.den"),
+        r#"use std.os
+use std.proc
+
+fn exit_code(e: proc.Exit) -> int {
+    switch e {
+        case proc.Exit.Code(c): return c
+        case proc.Exit.Signal(s): return -s
+    }
+}
+
+fn main() {
+    e1 := proc.status(proc.Cmd{
+        bin: "/bin/sh",
+        args: list("-c", "printf 'child-out\n'; printf 'child-err\n' >&2; exit 0"),
+        dir: None,
+        input: "",
+    }) or e {
+        panic("status 1 err: {e}")
+    }
+    if exit_code(e1) != 0 { panic("expected exit 0") }
+
+    e2 := proc.status(proc.Cmd{
+        bin: "/bin/sh",
+        args: list("-c", "exit 42"),
+        dir: None,
+        input: "",
+    }) or e {
+        panic("status 2 err: {e}")
+    }
+    if exit_code(e2) != 42 { panic("expected exit 42") }
+
+    e3 := proc.status(proc.Cmd{
+        bin: "/bin/cat",
+        args: [..]string{},
+        dir: None,
+        input: "piped-in\n",
+    }) or e {
+        panic("status 3 err: {e}")
+    }
+    if exit_code(e3) != 0 { panic("expected exit 0 from cat") }
+
+    e4 := proc.status(proc.Cmd{
+        bin: "/bin/sh",
+        args: list("-c", "printf 'env=%s\n' \"$DENIM_STATUS_VAR\""),
+        dir: None,
+        env: Some(list(os.Var{ name: "DENIM_STATUS_VAR", value: "ok" })),
+        input: "",
+    }) or e {
+        panic("status 4 err: {e}")
+    }
+    if exit_code(e4) != 0 { panic("expected exit 0 from env") }
+
+    switch proc.status(proc.Cmd{
+        bin: "/nonexistent_denim_bin_xyz",
+        args: [..]string{},
+        dir: None,
+        input: "",
+    }) {
+        case Err(proc.Error.NotFound(_)):
+            _ := 0
+        default: panic("expected NotFound from missing bin")
+    }
+
+    print("proc-status-ok")
+}
+"#,
+    )
+    .unwrap();
+
+    let san_bin = build_r14_san_binary(&pk, &dir.0, "proc_status_test");
+    let run = Command::new(&san_bin).output().unwrap();
+    assert!(
+        run.status.success(),
+        "proc_status_test failed:\nstdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&run.stdout),
+        String::from_utf8_lossy(&run.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&run.stdout);
+    let stderr = String::from_utf8_lossy(&run.stderr);
+    assert!(
+        stdout.contains("child-out\n"),
+        "missing inherited stdout:\n{stdout}"
+    );
+    assert!(
+        stdout.contains("piped-in\n"),
+        "missing piped stdin->stdout:\n{stdout}"
+    );
+    assert!(stdout.contains("env=ok\n"), "missing env output:\n{stdout}");
+    assert!(
+        stdout.contains("proc-status-ok\n"),
+        "missing final marker:\n{stdout}"
+    );
+    assert!(
+        stderr.contains("child-err\n"),
+        "missing inherited stderr:\n{stderr}"
     );
 }

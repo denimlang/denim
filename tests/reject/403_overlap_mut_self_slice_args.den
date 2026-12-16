@@ -1,0 +1,13 @@
+// error-line: 12
+// error-contains: overlapping
+struct W { xs: []int }
+impl W {
+    fn mix(mut self, mut other: []int) {
+        other[0] = self.xs[1]
+    }
+}
+fn main() {
+    mut arr := [10, 20, 30]
+    mut w := W{xs: arr[0..2]}
+    w.mix(mut arr[1..3])
+}

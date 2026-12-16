@@ -13,16 +13,19 @@ pub struct PlacePath {
 impl PlacePath {
     #[must_use]
     pub fn from_place(place: &Place) -> Option<Self> {
-        let (deref, local) = match place.base {
+        let (mut deref, local) = match place.base {
             PlaceBase::Local(id) => (false, id.0),
             PlaceBase::Deref(id) => (true, id.0),
             PlaceBase::Global(_) => return None,
         };
         let mut fields = Vec::with_capacity(place.projections.len());
-        for proj in &place.projections {
+        for (idx, proj) in place.projections.iter().enumerate() {
             match proj {
                 Projection::Field { field_idx, .. } => fields.push(*field_idx),
-                Projection::Index { .. } | Projection::RefDeref { .. } => return None,
+                Projection::PtrDeref { .. } if idx == 0 && !deref => deref = true,
+                Projection::Index { .. }
+                | Projection::RefDeref { .. }
+                | Projection::PtrDeref { .. } => return None,
             }
         }
         Some(Self {
@@ -138,31 +141,76 @@ impl BaseVar {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct Var {
+pub struct AtomVar {
     pub base: BaseVar,
     pub version: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Var {
+    Single(AtomVar),
+    Prod(Box<(AtomVar, AtomVar)>),
 }
 
 impl Var {
     #[must_use]
     pub const fn new(base: BaseVar, version: u32) -> Self {
-        Self { base, version }
+        Self::Single(AtomVar { base, version })
+    }
+
+    #[must_use]
+    pub fn prod(a: &Self, b: &Self) -> Option<Self> {
+        let (Self::Single(va), Self::Single(vb)) = (a, b) else {
+            return None;
+        };
+        let pair = if va <= vb {
+            (va.clone(), vb.clone())
+        } else {
+            (vb.clone(), va.clone())
+        };
+        Some(Self::Prod(Box::new(pair)))
+    }
+
+    #[must_use]
+    pub const fn is_prod(&self) -> bool {
+        matches!(self, Self::Prod(_))
+    }
+
+    #[must_use]
+    pub const fn as_single(&self) -> Option<&AtomVar> {
+        match self {
+            Self::Single(atom) => Some(atom),
+            Self::Prod(_) => None,
+        }
+    }
+
+    #[must_use]
+    pub fn as_prod(&self) -> Option<(&AtomVar, &AtomVar)> {
+        match self {
+            Self::Single(_) => None,
+            Self::Prod(pair) => Some((&pair.0, &pair.1)),
+        }
+    }
+
+    #[must_use]
+    pub const fn is_min_or_max(&self) -> bool {
+        matches!(
+            self,
+            Self::Single(AtomVar {
+                base: BaseVar::MinInt | BaseVar::MaxInt,
+                ..
+            })
+        )
     }
 
     #[must_use]
     pub const fn max_int() -> Self {
-        Self {
-            base: BaseVar::MaxInt,
-            version: 0,
-        }
+        Self::new(BaseVar::MaxInt, 0)
     }
 
     #[must_use]
     pub const fn min_int() -> Self {
-        Self {
-            base: BaseVar::MinInt,
-            version: 0,
-        }
+        Self::new(BaseVar::MinInt, 0)
     }
 }
 

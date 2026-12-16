@@ -47,11 +47,13 @@ impl<'a> Checker<'a> {
             return static_res;
         }
 
+        self.emit_redundant_deref_hint(receiver);
         let hir_recv = self.check_expr(receiver, None, ctx);
         if hir_recv.ty.is_error() {
             self.mark_call_args_used(args, ctx);
             return hir_error(span);
         }
+        let hir_recv = self.auto_deref_ptr(hir_recv);
 
         let err_before = self.errors.len();
         let res = match hir_recv.ty.peel_alias().clone() {
@@ -829,6 +831,7 @@ impl<'a> Checker<'a> {
     ) -> Option<HirExpr> {
         match (type_name, method_name) {
             ("ref", "same") => Some(self.check_ref_same_call(args, span, ctx)),
+            ("Ptr", "same") => Some(self.check_ptr_same_call(args, span, ctx)),
             ("ref", "new") => Some(self.check_ref_new_call(false, args, span, ctx)),
             ("ref", "try_new") => Some(self.check_ref_new_call(true, args, span, ctx)),
             ("Atomic", "new") => Some(self.check_atomic_new_call(args, span, ctx)),

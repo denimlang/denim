@@ -197,6 +197,10 @@ impl<'a> Checker<'a> {
         for &(_, sid, decl) in &decls.structs {
             self.resolve_struct_contracts(sid, decl);
         }
+        for &(_, eid, decl) in &decls.enums {
+            self.resolve_enum_contracts(eid, decl);
+        }
+        self.propagate_instantiated_contracts();
 
         let exports = collect_std_pkg_exports(&decls);
         for (file_idx, fid, decl) in decls.free_fns.into_iter().chain(method_ast) {
@@ -243,7 +247,7 @@ impl<'a> Checker<'a> {
         {
             self.struct_defs[sid.0].is_resource = true;
         }
-        if (pkg == StdPkg::Core && matches!(name, "Split" | "Lines"))
+        if (pkg == StdPkg::Core && matches!(name, "Split" | "Lines" | "Chars"))
             || (pkg == StdPkg::Path && name == "PathParts")
             || (pkg == StdPkg::Fs && name == "Dir")
             || (pkg == StdPkg::Utf8 && name == "Runes")
@@ -345,12 +349,13 @@ impl<'a> Checker<'a> {
                 .copied()
                 .map_or(Type::Error, Type::Struct)
         };
-        let local_err = || {
+        let local_enum = |name: &str| {
             self.enum_map
-                .get("Error")
+                .get(name)
                 .copied()
                 .map_or(Type::Error, Type::Enum)
         };
+        let local_err = || local_enum("Error");
         let local_struct = |name: &str| {
             self.struct_map
                 .get(name)
@@ -386,6 +391,9 @@ impl<'a> Checker<'a> {
                 vec![p("stream", ParamMode::Own, io_stream())],
                 res(Type::Void, local_err()),
             ),
+            StdIntrinsic::StreamIsTty => {
+                (vec![r("fd", int_ty.clone()), r("sim", int_ty)], Type::Bool)
+            }
             StdIntrinsic::OsArgs => (Vec::new(), Type::View(Box::new(Type::String))),
             StdIntrinsic::OsCwd => (Vec::new(), Type::String),
             StdIntrinsic::OsVar => (
@@ -393,8 +401,10 @@ impl<'a> Checker<'a> {
                 Type::Option(Box::new(Type::String)),
             ),
             StdIntrinsic::OsVars => (Vec::new(), Type::List(Box::new(local_struct("Var")))),
+            StdIntrinsic::OsEuid => (Vec::new(), Type::Option(Box::new(Type::Int(IntKind::U32)))),
             StdIntrinsic::OsExit => (vec![r("code", int_ty)], Type::Never),
             StdIntrinsic::FsExists
+            | StdIntrinsic::FsIsDir
             | StdIntrinsic::FsStat
             | StdIntrinsic::FsRead
             | StdIntrinsic::FsWrite
@@ -412,10 +422,19 @@ impl<'a> Checker<'a> {
             | StdIntrinsic::FsRename
             | StdIntrinsic::FsCopy
             | StdIntrinsic::FsCopyAll
-            | StdIntrinsic::FsLink => self.std_fs_intrinsic_sig(kind, span),
+            | StdIntrinsic::FsLink
+            | StdIntrinsic::FsReadLink
+            | StdIntrinsic::FsSetMode
+            | StdIntrinsic::FsRealPath
+            | StdIntrinsic::FsTempDir
+            | StdIntrinsic::FsMakeTempDir => self.std_fs_intrinsic_sig(kind, span),
             StdIntrinsic::ProcRun => (
                 vec![r("cmd", local_struct("Cmd"))],
                 res(local_struct("Output"), local_err()),
+            ),
+            StdIntrinsic::ProcStatus => (
+                vec![r("cmd", local_struct("Cmd"))],
+                res(local_enum("Exit"), local_err()),
             ),
             StdIntrinsic::SimDiskNew => (Vec::new(), int_ty),
             StdIntrinsic::SimDiskAdd => (
@@ -514,7 +533,9 @@ impl<'a> Checker<'a> {
             err: Box::new(local_err.clone()),
         };
         match kind {
-            StdIntrinsic::FsExists => (vec![r("path", Type::String)], Type::Bool),
+            StdIntrinsic::FsExists | StdIntrinsic::FsIsDir => {
+                (vec![r("path", Type::String)], Type::Bool)
+            }
             StdIntrinsic::FsStat => (vec![r("path", Type::String)], res(local_struct("Info"))),
             StdIntrinsic::FsRead => (vec![r("path", Type::String)], res(Type::String)),
             StdIntrinsic::FsWrite => (
@@ -549,6 +570,15 @@ impl<'a> Checker<'a> {
                 vec![r("target", Type::String), r("at", Type::String)],
                 res(Type::Void),
             ),
+            StdIntrinsic::FsReadLink | StdIntrinsic::FsRealPath => {
+                (vec![r("path", Type::String)], res(Type::String))
+            }
+            StdIntrinsic::FsSetMode => (
+                vec![r("path", Type::String), r("mode", Type::Int(IntKind::U32))],
+                res(Type::Void),
+            ),
+            StdIntrinsic::FsTempDir => (Vec::new(), Type::String),
+            StdIntrinsic::FsMakeTempDir => (vec![r("prefix", Type::String)], res(Type::String)),
             _ => unreachable!("unexpected fs intrinsic: {kind:?}"),
         }
     }

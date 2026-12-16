@@ -1,0 +1,8 @@
+// error-line: 6
+// error-contains: mut
+
+fn main() {
+    x := 1
+    mp := MutPtr(x)
+    *mp = 2
+}

@@ -1,4 +1,5 @@
 use super::facts::{Affine, FactBank, Ineq, LinExpr};
+use super::vars::Var;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FactRef {
@@ -14,6 +15,7 @@ pub enum Step {
         fact: usize,
         guard_proofs: Vec<FactRef>,
     },
+    Mul(FactRef, FactRef),
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -259,6 +261,7 @@ fn run_steps(bank: &FactBank, steps: &[Step]) -> Option<Vec<DerivedFact>> {
             Step::Add(terms) => eval_add(bank, &derived, terms)?,
             Step::Round(fref) => eval_round(bank, &derived, *fref)?,
             Step::Use { fact, guard_proofs } => eval_use(bank, &derived, *fact, guard_proofs)?,
+            Step::Mul(a, b) => eval_mul(bank, &derived, *a, *b)?,
         };
         derived.push(next);
     }
@@ -354,6 +357,34 @@ fn eval_use(
     Some(DerivedFact {
         ineq: fact.body.clone(),
         is_eq: fact.is_eq,
+    })
+}
+
+fn eval_mul(
+    bank: &FactBank,
+    derived: &[DerivedFact],
+    a_ref: FactRef,
+    b_ref: FactRef,
+) -> Option<DerivedFact> {
+    let fa = lookup_unguarded(bank, derived, a_ref)?;
+    let fb = lookup_unguarded(bank, derived, b_ref)?;
+    if fa.ineq.lhs.terms.keys().any(Var::is_prod) || fb.ineq.lhs.terms.keys().any(Var::is_prod) {
+        return None;
+    }
+    let rhs = fa.ineq.rhs.checked_mul(fb.ineq.rhs)?;
+    let mut lhs = LinExpr::zero();
+    lhs.add_scaled(&fa.ineq.lhs, fb.ineq.rhs)?;
+    lhs.add_scaled(&fb.ineq.lhs, fa.ineq.rhs)?;
+    for (va, &ca) in &fa.ineq.lhs.terms {
+        for (vb, &cb) in &fb.ineq.lhs.terms {
+            let prod_var = Var::prod(va, vb)?;
+            let neg_coeff = ca.checked_mul(cb)?.checked_neg()?;
+            lhs.add_term(prod_var, neg_coeff)?;
+        }
+    }
+    Some(DerivedFact {
+        ineq: Ineq::new(lhs, rhs),
+        is_eq: false,
     })
 }
 

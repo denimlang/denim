@@ -1,0 +1,10 @@
+// error-line: 9
+// error-contains: cannot create
+
+struct Database {
+    count: int
+}
+
+fn main() {
+    _ := Ptr[Database]{}
+}

@@ -592,8 +592,34 @@ impl<'a> Checker<'a> {
             };
 
             self.record_def(f_init.name.span, fdef.span);
+            if !Self::type_expects_ptr(&fdef.ty) {
+                self.emit_redundant_deref_hint(&f_init.value);
+            }
+            let prev_mut_span = ctx.mut_prefix_allowed_span;
+            ctx.mut_prefix_allowed_span = Some(f_init.value.span);
             let val = self.check_expr(&f_init.value, Some(&fdef.ty), ctx);
-            let coerced = self.coerce_or_error(val, &fdef.ty);
+            ctx.mut_prefix_allowed_span = prev_mut_span;
+            if f_init.mutable && !Self::type_expects_mut_ptr(&fdef.ty) && !fdef.ty.is_error() {
+                self.errors.push(
+                    SemaError::new(
+                        "`mut` on a struct field initializer is only for `MutPtr` fields",
+                        f_init.span,
+                    )
+                    .with_fix("remove `mut`"),
+                );
+            }
+            let coerced = if let Some(ptr_coerced) =
+                self.try_coerce_into_ptr(val.clone(), &fdef.ty, f_init.mutable, ctx)
+            {
+                ptr_coerced
+            } else {
+                let val = if !Self::type_expects_ptr(&fdef.ty) {
+                    self.auto_deref_ptr(val)
+                } else {
+                    val
+                };
+                self.coerce_or_error(val, &fdef.ty)
+            };
             init_fields.push((idx, coerced));
         }
 

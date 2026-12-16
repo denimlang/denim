@@ -1111,7 +1111,7 @@ impl<'a> ElemRuleChecker<'a> {
         for (projection_idx, projection) in place.projections.iter().enumerate() {
             let readonly = is_readonly_role(&current);
             match projection {
-                Projection::RefDeref { .. } => {}
+                Projection::RefDeref { .. } | Projection::PtrDeref { .. } => {}
                 Projection::Field {
                     struct_id,
                     field_idx,
@@ -2029,7 +2029,7 @@ impl<'a> ElemRuleChecker<'a> {
         while idx > 0 {
             idx -= 1;
             match &src.projections[idx] {
-                Projection::RefDeref { .. } => {}
+                Projection::RefDeref { .. } | Projection::PtrDeref { .. } => {}
                 Projection::Index { .. } => {
                     needed = wrap_nested_rule(needed);
                 }

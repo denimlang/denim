@@ -15,6 +15,7 @@ use super::lift::{peel_for_none, peel_lift_target};
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum PendingKind {
     IntLit,
+    ForRangeLit,
     FloatLit,
     NoneLit,
     EmptyList,
@@ -162,6 +163,17 @@ impl<'a> Checker<'a> {
                     _ => None,
                 }
             }
+            PendingKind::ForRangeLit => {
+                let target = if allow_lift {
+                    peel_lift_target(expected)
+                } else {
+                    expected
+                };
+                match target.peel_alias() {
+                    Type::Int(k) if !IntKind::Int.can_widen_to(*k) => Some(Type::Int(*k)),
+                    _ => None,
+                }
+            }
             PendingKind::FloatLit => {
                 let target = if allow_lift {
                     peel_lift_target(expected)
@@ -233,6 +245,24 @@ impl<'a> Checker<'a> {
                 }
             }
         }
+    }
+
+    pub(super) fn note_local_binary_use(
+        &self,
+        lid: LocalId,
+        other_ty: &Type,
+        use_span: Span,
+        allow_lift: bool,
+        ctx: &mut FnContext,
+    ) {
+        if let Some(pend) = ctx.pending_locals.get(&lid)
+            && pend.kind == PendingKind::ForRangeLit
+            && let Type::Int(k) = other_ty.peel_alias()
+            && IntKind::common_widened(IntKind::Int, *k).is_some()
+        {
+            return;
+        }
+        self.note_local_use_expected(lid, other_ty, use_span, allow_lift, ctx);
     }
 
     pub(super) fn note_list_local_elem_use(
@@ -338,7 +368,7 @@ impl<'a> Checker<'a> {
                 continue;
             }
             match pend.kind {
-                PendingKind::IntLit | PendingKind::FloatLit => {}
+                PendingKind::IntLit | PendingKind::ForRangeLit | PendingKind::FloatLit => {}
                 PendingKind::NoneLit => {
                     self.errors.push(
                         SemaError::new(

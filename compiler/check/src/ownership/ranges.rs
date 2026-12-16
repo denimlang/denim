@@ -171,6 +171,27 @@ pub(super) fn collect_slice_origins(
             }
         }
     }
+    let mut assign_counts = vec![0usize; func.locals.len()];
+    for bb in &func.blocks {
+        for stmt in &bb.stmts {
+            if let MirStmt::Assign { place, .. } = stmt
+                && place.projections.is_empty()
+                && let PlaceBase::Local(dst) = place.base
+                && let Some(c) = assign_counts.get_mut(dst.0)
+            {
+                *c += 1;
+            }
+        }
+    }
+    for (&dst, entry) in &mut origins {
+        if entry.len() > 1
+            || (!func.locals[dst.0].is_temp && assign_counts.get(dst.0).copied().unwrap_or(0) > 1)
+        {
+            for orig in entry.iter_mut() {
+                orig.range = None;
+            }
+        }
+    }
     (origins, write_counts)
 }
 
@@ -226,6 +247,21 @@ fn rvalue_slice_origins(
                         },
                     );
                 }
+            } else {
+                let range = (operand_is_stable(func, write_counts, start)
+                    && operand_is_stable(func, write_counts, end))
+                .then(|| SliceRange {
+                    start: start.clone(),
+                    end: end.clone(),
+                    inclusive: *inclusive,
+                });
+                push_unique_origin(
+                    &mut out,
+                    SliceOrigin {
+                        place: place.clone(),
+                        range,
+                    },
+                );
             }
         }
         Rvalue::ArrayToView { place, len, .. } => {

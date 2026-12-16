@@ -168,7 +168,7 @@ impl<'a> Checker<'a> {
                         Some(ik) if !ik.is_signed() => ik.wrap_value(!v),
                         _ => !v,
                     },
-                    UnaryOp::Not => return None,
+                    UnaryOp::Not | UnaryOp::Deref => return None,
                 };
                 Some((out, k))
             }
@@ -825,7 +825,7 @@ impl<'a> Checker<'a> {
                             Some(k.wrap_value(!v))
                         }
                     }
-                    UnaryOp::Not => None,
+                    UnaryOp::Not | UnaryOp::Deref => None,
                 }
             }
             HirExprKind::Binary { op, lhs, rhs } => {

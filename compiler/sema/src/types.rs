@@ -620,13 +620,16 @@ pub enum StdIntrinsic {
     StreamWrite,
     StreamRead,
     StreamClose,
+    StreamIsTty,
     OsArgs,
     OsCwd,
     OsVar,
     OsVars,
+    OsEuid,
     OsExit,
     TargetOs,
     FsExists,
+    FsIsDir,
     FsStat,
     FsRead,
     FsWrite,
@@ -645,7 +648,13 @@ pub enum StdIntrinsic {
     FsCopy,
     FsCopyAll,
     FsLink,
+    FsReadLink,
+    FsSetMode,
+    FsRealPath,
+    FsTempDir,
+    FsMakeTempDir,
     ProcRun,
+    ProcStatus,
     SimDiskNew,
     SimDiskAdd,
     SimDiskFs,
@@ -731,12 +740,15 @@ impl StdIntrinsic {
             "__rt_stream_write" => Some(Self::StreamWrite),
             "__rt_stream_read" => Some(Self::StreamRead),
             "__rt_stream_close" => Some(Self::StreamClose),
+            "__rt_stream_is_tty" => Some(Self::StreamIsTty),
             "__rt_os_args" => Some(Self::OsArgs),
             "__rt_os_cwd" => Some(Self::OsCwd),
             "__rt_os_var" => Some(Self::OsVar),
             "__rt_os_vars" => Some(Self::OsVars),
+            "__rt_os_euid" => Some(Self::OsEuid),
             "__rt_os_exit" => Some(Self::OsExit),
             "__rt_fs_exists" => Some(Self::FsExists),
+            "__rt_fs_is_dir" => Some(Self::FsIsDir),
             "__rt_fs_stat" => Some(Self::FsStat),
             "__rt_fs_read" => Some(Self::FsRead),
             "__rt_fs_write" => Some(Self::FsWrite),
@@ -755,7 +767,13 @@ impl StdIntrinsic {
             "__rt_fs_copy" => Some(Self::FsCopy),
             "__rt_fs_copy_all" => Some(Self::FsCopyAll),
             "__rt_fs_link" => Some(Self::FsLink),
+            "__rt_fs_read_link" => Some(Self::FsReadLink),
+            "__rt_fs_set_mode" => Some(Self::FsSetMode),
+            "__rt_fs_real_path" => Some(Self::FsRealPath),
+            "__rt_fs_temp_dir" => Some(Self::FsTempDir),
+            "__rt_fs_make_temp_dir" => Some(Self::FsMakeTempDir),
             "__rt_proc_run" => Some(Self::ProcRun),
+            "__rt_proc_status" => Some(Self::ProcStatus),
             "__rt_sim_disk_new" => Some(Self::SimDiskNew),
             "__rt_sim_disk_add" => Some(Self::SimDiskAdd),
             "__rt_sim_disk_fs" => Some(Self::SimDiskFs),
@@ -803,6 +821,10 @@ pub enum Type {
         elem: Box<Type>,
     },
     View(Box<Type>),
+    /// Read-only borrowed pointer to one value (`Ptr[T]`).
+    Ptr(Box<Type>),
+    /// Exclusive mutable borrowed pointer to one value (`MutPtr[T]`).
+    MutPtr(Box<Type>),
     /// Growable owned heap list (`[..]T`).
     List(Box<Type>),
     /// ARC-managed shared reference (`ref T`).
@@ -861,6 +883,8 @@ impl PartialEq for Type {
                 matches!(other, Self::Array { len: l2, elem: e2 } if l1 == l2 && e1 == e2)
             }
             Self::View(a) => matches!(other, Self::View(b) if a == b),
+            Self::Ptr(a) => matches!(other, Self::Ptr(b) if a == b),
+            Self::MutPtr(a) => matches!(other, Self::MutPtr(b) if a == b),
             Self::List(a) => matches!(other, Self::List(b) if a == b),
             Self::Ref(a) => matches!(other, Self::Ref(b) if a == b),
             Self::Weak(a) => matches!(other, Self::Weak(b) if a == b),
@@ -952,6 +976,26 @@ impl Type {
         self.as_float().is_some()
     }
 
+    /// Returns `Some((inner, is_mut))` if `self` is `Ptr[T]` or `MutPtr[T]`.
+    #[must_use]
+    pub fn ptr_inner(&self) -> Option<(&Self, bool)> {
+        match self.peel_alias() {
+            Self::Ptr(inner) => Some((inner, false)),
+            Self::MutPtr(inner) => Some((inner, true)),
+            _ => None,
+        }
+    }
+
+    #[must_use]
+    pub fn is_ptr(&self) -> bool {
+        self.ptr_inner().is_some()
+    }
+
+    #[must_use]
+    pub fn is_mut_ptr(&self) -> bool {
+        matches!(self.peel_alias(), Self::MutPtr(_))
+    }
+
     /// Returns `true` if `self` is or contains any `Type::TypeParam`.
     #[must_use]
     pub fn contains_type_param(&self) -> bool {
@@ -959,6 +1003,8 @@ impl Type {
             Self::TypeParam { .. } => true,
             Self::Array { elem, .. }
             | Self::View(elem)
+            | Self::Ptr(elem)
+            | Self::MutPtr(elem)
             | Self::List(elem)
             | Self::Ref(elem)
             | Self::Weak(elem)
@@ -997,6 +1043,14 @@ impl Type {
             Self::View(elem) => format!(
                 "[]{}",
                 elem.display(struct_names, enum_names, distinct_names)
+            ),
+            Self::Ptr(inner) => format!(
+                "Ptr[{}]",
+                inner.display(struct_names, enum_names, distinct_names)
+            ),
+            Self::MutPtr(inner) => format!(
+                "MutPtr[{}]",
+                inner.display(struct_names, enum_names, distinct_names)
             ),
             Self::List(elem) => format!(
                 "[..]{}",

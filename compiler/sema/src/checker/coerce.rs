@@ -657,6 +657,22 @@ impl<'a> Checker<'a> {
                 }
                 Ok(())
             }
+            HirExprKind::Deref(object) => {
+                if object.ty.is_mut_ptr() {
+                    Ok(())
+                } else {
+                    Err(Box::new(
+                        SemaError::new(
+                            format!(
+                                "cannot mutate through `{}` because `Ptr` is read-only",
+                                self.type_name(&object.ty)
+                            ),
+                            expr.span,
+                        )
+                        .with_fix("use `MutPtr` to mutate through a pointer"),
+                    ))
+                }
+            }
             HirExprKind::RefDeref(object) => {
                 let ref_raw = self.slice(object.span).trim();
                 let target = if ref_raw.is_empty() || ref_raw.contains('\n') {

@@ -53,25 +53,54 @@ pub fn int_kind_specializations(
 }
 
 /// Key matching a check in a generic template with the corresponding check in a copy.
-pub type TemplateCheckKey = (Span, CheckKind, u32);
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum TemplateCheckKey {
+    Indexed(Span, CheckKind, u32),
+    RuleInvariant { call_span: Span, rule_span: Span },
+}
 
-/// Collects `(bb_idx, stmt_idx) -> TemplateCheckKey` for all checks with `template_check_idx.is_some()`.
+/// Collects `(bb_idx, stmt_idx, TemplateCheckKey)` for template-originated checks in `func`.
 #[must_use]
 pub fn collect_template_check_keys(func: &MirFn) -> Vec<(usize, usize, TemplateCheckKey)> {
+    use super::AssertOrigin;
     use std::collections::HashMap;
     let mut counts: HashMap<(Span, CheckKind), u32> = HashMap::new();
     let mut out = Vec::new();
     for (bi, bb) in func.blocks.iter().enumerate() {
         for (si, stmt) in bb.stmts.iter().enumerate() {
-            if let MirStmt::Check {
+            let MirStmt::Check {
                 kind,
                 span,
-                template_check_idx: Some(_),
+                fact,
+                template_check_idx,
                 ..
             } = stmt
+            else {
+                continue;
+            };
+            if let CheckFact::Assert {
+                origin:
+                    AssertOrigin::StructInvariant { rule_span, .. }
+                    | AssertOrigin::ElemRule { rule_span },
+                ..
+            } = fact.as_ref()
+                && (template_check_idx.is_some()
+                    || func.is_generic_template
+                    || func.instantiated_from.is_some())
             {
+                out.push((
+                    bi,
+                    si,
+                    TemplateCheckKey::RuleInvariant {
+                        call_span: *span,
+                        rule_span: *rule_span,
+                    },
+                ));
+                continue;
+            }
+            if template_check_idx.is_some() {
                 let occ = counts.entry((*span, *kind)).or_insert(0);
-                let key = (*span, *kind, *occ);
+                let key = TemplateCheckKey::Indexed(*span, *kind, *occ);
                 *occ += 1;
                 out.push((bi, si, key));
             }
@@ -168,7 +197,8 @@ fn subst_mir_type(ty: &mut MirType, mapping: &[(TypeParamId, IntKind)]) {
         | MirType::Atomic { inner: elem }
         | MirType::Lock { inner: elem }
         | MirType::Option(elem)
-        | MirType::Ptr(elem) => subst_mir_type(elem, mapping),
+        | MirType::Ptr(elem)
+        | MirType::ViewPtr { inner: elem, .. } => subst_mir_type(elem, mapping),
         MirType::Result { ok, err } => {
             subst_mir_type(ok, mapping);
             subst_mir_type(err, mapping);
@@ -496,6 +526,13 @@ fn specialize_rvalue_tail(rv: &mut Rvalue, mapping: &[(TypeParamId, IntKind)]) {
             subst_operand(lhs, mapping);
             subst_operand(rhs, mapping);
             subst_mir_type(inner_ty, mapping);
+        }
+        Rvalue::ViewAddrOf { place, .. } => {
+            subst_place(place, mapping);
+        }
+        Rvalue::PtrSame { lhs, rhs } => {
+            subst_operand(lhs, mapping);
+            subst_operand(rhs, mapping);
         }
         Rvalue::Slice {
             place, start, end, ..

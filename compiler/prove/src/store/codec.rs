@@ -4,12 +4,12 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use denim_certify::linear::{
     BaseVar, CheckCert, EdgeCert, FactProof, FactRef, LinearBlockCert, LinearFnCert, LinearSummary,
-    NeProof, PlacePath, Recipe, ReturnCert, StateAtom, StateFact, StateIneq, StateNe, Step,
-    SummaryFact, SummaryIneq, SummaryVar, VarLeaf, WriteEffect,
+    NeProof, PlacePath, Recipe, ReturnCert, StateAtom, StateFact, StateIneq, StateNe, StateTerm,
+    Step, SummaryFact, SummaryIneq, SummaryVar, VarLeaf, WriteEffect,
 };
 
 const MAGIC: [u8; 4] = *b"PRTC";
-pub const CERT_FORMAT_VERSION: u32 = 1;
+pub const CERT_FORMAT_VERSION: u32 = 2;
 /// Upper bound on any decoded collection length so corrupt files never trigger huge allocations.
 const MAX_DECODE_LEN: usize = 1 << 20;
 
@@ -140,10 +140,24 @@ impl Encoder {
         }
     }
 
+    fn write_state_term(&mut self, term: &StateTerm) {
+        match term {
+            StateTerm::Var(v) => {
+                self.write_u8(0);
+                self.write_base_var(v);
+            }
+            StateTerm::Prod(pair) => {
+                self.write_u8(1);
+                self.write_base_var(&pair.0);
+                self.write_base_var(&pair.1);
+            }
+        }
+    }
+
     fn write_state_ineq(&mut self, ineq: &StateIneq) {
         self.write_usize(ineq.terms.len());
         for (v, &c) in &ineq.terms {
-            self.write_base_var(v);
+            self.write_state_term(v);
             self.write_i128(c);
         }
         self.write_i128(ineq.rhs);
@@ -214,6 +228,11 @@ impl Encoder {
                 for &g in guard_proofs {
                     self.write_fact_ref(g);
                 }
+            }
+            Step::Mul(a, b) => {
+                self.write_u8(3);
+                self.write_fact_ref(*a);
+                self.write_fact_ref(*b);
             }
         }
     }
@@ -574,11 +593,23 @@ impl<'a> Decoder<'a> {
         }
     }
 
+    fn read_state_term(&mut self) -> Option<StateTerm> {
+        match self.read_u8()? {
+            0 => Some(StateTerm::Var(self.read_base_var()?)),
+            1 => {
+                let a = self.read_base_var()?;
+                let b = self.read_base_var()?;
+                Some(StateTerm::prod(a, b))
+            }
+            _ => None,
+        }
+    }
+
     fn read_state_ineq(&mut self) -> Option<StateIneq> {
         let len = self.read_len()?;
         let mut terms = BTreeMap::new();
         for _ in 0..len {
-            let v = self.read_base_var()?;
+            let v = self.read_state_term()?;
             let c = self.read_i128()?;
             terms.insert(v, c);
         }
@@ -648,6 +679,7 @@ impl<'a> Decoder<'a> {
                 }
                 Some(Step::Use { fact, guard_proofs })
             }
+            3 => Some(Step::Mul(self.read_fact_ref()?, self.read_fact_ref()?)),
             _ => None,
         }
     }

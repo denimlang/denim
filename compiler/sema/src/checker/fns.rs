@@ -282,6 +282,28 @@ impl<'a> Checker<'a> {
                     changed = true;
                 }
             }
+            if !changed
+                && ctx.pending_locals.values().any(|p| {
+                    p.decided.is_none()
+                        && matches!(
+                            p.kind,
+                            super::first_use::PendingKind::EmptyList
+                                | super::first_use::PendingKind::NoneLit
+                        )
+                })
+            {
+                for pend in ctx.pending_locals.values() {
+                    if pend.decided.is_none()
+                        && pend.kind == super::first_use::PendingKind::ForRangeLit
+                    {
+                        predecided.insert(
+                            pend.decl_span,
+                            (Type::Int(crate::types::IntKind::Int), pend.decl_span),
+                        );
+                        changed = true;
+                    }
+                }
+            }
             if changed && pass + 1 < 8 {
                 self.errors.truncate(err_len);
                 self.hints.truncate(hint_len);

@@ -49,6 +49,9 @@ pub struct CoreState {
     /// Upper bounds `a + b - c <= bound` (with `a <= b`), preserved across dead-temp pruning
     /// for subtraction guards such as `if n > out.len - start`.
     pub sum_bounds: BTreeMap<(Sym, Sym, Sym), i128>,
+    /// Upper bounds `a * b - c <= bound` (with `a <= b`), preserved across dead-temp pruning
+    /// for product guards such as `if buf.len < n * stride`.
+    pub prod_bounds: BTreeMap<(Sym, Sym, Sym), i128>,
     /// Compact sparse linear bounds `sum(c_i * s_i) <= rhs` (sorted by `Sym`, non-zero `c_i`,
     /// at most 5 terms), used for loop-stepped counters and additive growth.
     pub lin_bounds: BTreeMap<Vec<(Sym, i128)>, i128>,
@@ -67,6 +70,7 @@ impl PartialEq for CoreState {
             && self.diseqs_sym == other.diseqs_sym
             && self.expr_defs == other.expr_defs
             && self.sum_bounds == other.sum_bounds
+            && self.prod_bounds == other.prod_bounds
             && self.lin_bounds == other.lin_bounds
             && self.prefix_bounds == other.prefix_bounds
     }
@@ -533,6 +537,18 @@ impl CoreState {
             .or_insert(bound);
     }
 
+    /// Records `a * b - c <= bound` (with `a <= b`), keeping the tighter bound.
+    pub fn add_prod_bound(&mut self, a: Sym, b: Sym, c: Sym, bound: i128) {
+        if self.prod_bounds.len() >= 128 {
+            return;
+        }
+        let (x, y) = ordered_pair(a, b);
+        self.prod_bounds
+            .entry((x, y, c))
+            .and_modify(|cur| *cur = (*cur).min(bound))
+            .or_insert(bound);
+    }
+
     /// Canonicalizes and records a sparse linear bound `sum(c_i * s_i) <= rhs`.
     pub fn add_lin_bound(&mut self, terms: Vec<(Sym, i128)>, rhs: i128) {
         if self.lin_bounds.len() >= 64 {
@@ -879,6 +895,8 @@ impl CoreState {
             .retain(|k, def| k != sym && !def.mentions(&|s| s == sym));
         self.sum_bounds
             .retain(|(a, b, c), _| a != sym && b != sym && c != sym);
+        self.prod_bounds
+            .retain(|(a, b, c), _| a != sym && b != sym && c != sym);
         self.prefix_bounds
             .retain(|(g, _, t), _| g != sym && t != sym);
 
@@ -967,6 +985,20 @@ impl CoreState {
             }
             if let Some(v) = nb {
                 self.sum_bounds.insert((a, b, c), v);
+            }
+        }
+        let old_prods = std::mem::take(&mut self.prod_bounds);
+        for ((a, b, c), bound) in old_prods {
+            if &a == sym || &b == sym {
+                continue;
+            }
+            let nb = if &c == sym {
+                bound.checked_sub(delta)
+            } else {
+                Some(bound)
+            };
+            if let Some(v) = nb {
+                self.prod_bounds.insert((a, b, c), v);
             }
         }
         let old_lins = std::mem::take(&mut self.lin_bounds);
@@ -1064,6 +1096,8 @@ impl CoreState {
         self.expr_defs
             .retain(|k, def| !pred(k) && !def.mentions(&pred));
         self.sum_bounds
+            .retain(|(a, b, c), _| !pred(a) && !pred(b) && !pred(c));
+        self.prod_bounds
             .retain(|(a, b, c), _| !pred(a) && !pred(b) && !pred(c));
         self.lin_bounds
             .retain(|terms, _| terms.iter().all(|(s, _)| !pred(s)));

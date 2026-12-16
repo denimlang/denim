@@ -1,0 +1,9 @@
+// error-line: 8
+// error-contains: overlapping
+fn mix(mut a: []int, b: []int) {
+    a[1] = b[0]
+}
+fn main() {
+    mut arr := [10, 20, 30]
+    mix(mut arr[0..2], arr[1..3])
+}

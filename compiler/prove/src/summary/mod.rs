@@ -525,6 +525,7 @@ pub struct InferredNeed {
     pub span: denim_mir::Span,
     pub line: u32,
     pub rule_msg: Option<String>,
+    pub rule_span: Option<denim_mir::Span>,
 }
 
 /// Layer 1 summary of a reachable returning function.

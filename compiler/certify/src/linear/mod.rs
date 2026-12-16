@@ -14,7 +14,7 @@ mod tests_verify;
 
 pub use facts::{
     Affine, Fact, FactBank, Ineq, LinExpr, NeFact, StateAtom, StateFact, StateIneq, StateNe,
-    VarSnapshot,
+    StateTerm, VarSnapshot,
 };
 pub use goals::{CheckCert, Goal, check_goal, verify_check_cert};
 pub use recipe::{
@@ -24,7 +24,7 @@ pub use recipe::{
 pub use summary::{
     LinearSummary, ReturnCert, SummaryFact, SummaryIneq, SummaryLookup, SummaryVar, WriteEffect,
 };
-pub use vars::{BaseVar, MIN_MAXINT, PlacePath, Var, VarLeaf, payload_tag};
+pub use vars::{AtomVar, BaseVar, MIN_MAXINT, PlacePath, Var, VarLeaf, payload_tag};
 pub use verify::{
     EdgeCert, IntSpecCerts, LinearBlockCert, LinearCertRejection, LinearCertReport, LinearFnCert,
     LinearModuleCert, certify_linear_module, corrupt_first_linear_fact,

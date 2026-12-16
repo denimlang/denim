@@ -1,0 +1,13 @@
+// error-line: 8
+// error-contains: borrowed
+
+fn main() {
+    mut x := 1
+    mut opt := Some(MutPtr(x))
+    if p := opt {
+        if q := opt {
+            *q = 2
+        }
+        *p = 3
+    }
+}

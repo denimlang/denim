@@ -116,7 +116,7 @@ fn fmt_place(f: &MirFn, p: &Place) -> String {
             Projection::Index { index, .. } => {
                 s.push_str(&format!("[{}]", fmt_operand(f, index)));
             }
-            Projection::RefDeref { .. } => {
+            Projection::RefDeref { .. } | Projection::PtrDeref { .. } => {
                 s.push_str(".*");
             }
         }

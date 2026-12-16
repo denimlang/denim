@@ -248,6 +248,11 @@ impl Emitter<'_> {
             MirType::View { elem } => format!("[]{}", self.format_mir_type_name(elem)),
             MirType::List { elem } => format!("[..]{}", self.format_mir_type_name(elem)),
             MirType::Ref { inner } => format!("ref {}", self.format_mir_type_name(inner)),
+            MirType::ViewPtr { inner, mutable } => format!(
+                "{}[{}]",
+                if *mutable { "MutPtr" } else { "Ptr" },
+                self.format_mir_type_name(inner)
+            ),
             MirType::Weak { inner } => format!("weak {}", self.format_mir_type_name(inner)),
             MirType::Atomic { inner } => format!("Atomic[{}]", self.format_mir_type_name(inner)),
             MirType::Lock { inner } => format!("Lock[{}]", self.format_mir_type_name(inner)),

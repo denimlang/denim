@@ -184,7 +184,7 @@ fn build_constructed_variant_facts(
     let projected = ctx.vc_core.project_anchored(Sym::is_payload);
     if !projected.is_empty() {
         vf.entries
-            .insert(constructed, VariantState::Reachable(projected));
+            .insert(constructed, VariantState::Reachable(Box::new(projected)));
     }
     vf
 }
@@ -449,7 +449,7 @@ fn compute_binary_search_post(
                 },
                 env,
             );
-            VariantState::Reachable(vc)
+            VariantState::Reachable(Box::new(vc))
         }
         IndexContainer::View | IndexContainer::List | IndexContainer::String => {
             let mut vc = CoreState::new();
@@ -479,7 +479,7 @@ fn compute_binary_search_post(
                     let _ = vc.add_diff(psym, len_sym, -1, env);
                 }
             }
-            VariantState::Reachable(vc)
+            VariantState::Reachable(Box::new(vc))
         }
     };
     vf.entries.insert(PayloadVariant::OptionSome, some_state);

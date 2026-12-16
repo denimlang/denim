@@ -42,6 +42,8 @@ impl<'a> Checker<'a> {
             | HirExprKind::Weak(inner)
             | HirExprKind::Own(inner)
             | HirExprKind::RefDeref(inner)
+            | HirExprKind::AddrOf { place: inner, .. }
+            | HirExprKind::Deref(inner)
             | HirExprKind::OptionSome(inner)
             | HirExprKind::ResultErr(inner)
             | HirExprKind::Try { expr: inner, .. }
@@ -51,7 +53,8 @@ impl<'a> Checker<'a> {
                 object: lhs,
                 index: rhs,
             }
-            | HirExprKind::RefSame { lhs, rhs } => {
+            | HirExprKind::RefSame { lhs, rhs }
+            | HirExprKind::PtrSame { lhs, rhs } => {
                 self.check_assert_purity(lhs);
                 self.check_assert_purity(rhs);
             }
@@ -521,6 +524,8 @@ impl<'a> Checker<'a> {
             | HirExprKind::Weak(operand)
             | HirExprKind::Own(operand)
             | HirExprKind::RefDeref(operand)
+            | HirExprKind::AddrOf { place: operand, .. }
+            | HirExprKind::Deref(operand)
             | HirExprKind::AtomicNew(operand)
             | HirExprKind::LockNew(operand)
             | HirExprKind::OptionSome(operand)
@@ -534,7 +539,8 @@ impl<'a> Checker<'a> {
                 object: lhs,
                 index: rhs,
             }
-            | HirExprKind::RefSame { lhs, rhs } => {
+            | HirExprKind::RefSame { lhs, rhs }
+            | HirExprKind::PtrSame { lhs, rhs } => {
                 Self::scan_expr_impurity(lhs, is_impure, called);
                 Self::scan_expr_impurity(rhs, is_impure, called);
             }
@@ -687,6 +693,8 @@ impl<'a> Checker<'a> {
             | HirExprKind::Weak(operand)
             | HirExprKind::Own(operand)
             | HirExprKind::RefDeref(operand)
+            | HirExprKind::AddrOf { place: operand, .. }
+            | HirExprKind::Deref(operand)
             | HirExprKind::OptionSome(operand)
             | HirExprKind::ResultErr(operand)
             | HirExprKind::Try { expr: operand, .. } => {
@@ -698,7 +706,8 @@ impl<'a> Checker<'a> {
                 object: lhs,
                 index: rhs,
             }
-            | HirExprKind::RefSame { lhs, rhs } => {
+            | HirExprKind::RefSame { lhs, rhs }
+            | HirExprKind::PtrSame { lhs, rhs } => {
                 self.check_expr_assert_callees(lhs, impure);
                 self.check_expr_assert_callees(rhs, impure);
             }

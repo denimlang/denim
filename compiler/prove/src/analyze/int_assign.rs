@@ -411,6 +411,9 @@ fn apply_computed_int(
         core.expr_defs.insert(dest_sym.clone(), def);
     }
     if ok {
+        for (a, b, c, bound) in computed.sum_bounds {
+            core.add_sum_bound(a, b, c, bound);
+        }
         for (terms, rhs) in computed.lin_bounds {
             core.add_lin_bound(terms, rhs);
         }
@@ -507,6 +510,8 @@ struct ComputedInt {
     lower_diffs: Vec<(Sym, i128)>,
     /// `dest != c`
     neq_consts: Vec<i128>,
+    /// Extra sum bounds `a + b - c <= bound` to record after invalidating `dest`.
+    sum_bounds: Vec<(Sym, Sym, Sym, i128)>,
     /// Extra sparse linear bounds to record after invalidating `dest`.
     lin_bounds: Vec<(Vec<(Sym, i128)>, i128)>,
     expr_def: Option<ExprDef>,
@@ -703,7 +708,7 @@ fn compute_int_unary(
                 ComputedInt::top()
             }
         }
-        UnaryOp::Not => ComputedInt::top(),
+        UnaryOp::Not | UnaryOp::Deref => ComputedInt::top(),
     }
 }
 
@@ -782,10 +787,6 @@ fn compute_int_mul(
     rhs: &Operand,
     env: &FnEnv<'_>,
 ) -> ComputedInt {
-    // Gap 4 (M5d): linear certify tracks `a * b` only when one side is a compile-time constant.
-    if !is_const_int_op(lhs, env) && !is_const_int_op(rhs, env) {
-        return ComputedInt::top();
-    }
     let a = eval_operand(core, lhs, env);
     let b = eval_operand(core, rhs, env);
     let math_iv = a.iv.mul(b.iv);
@@ -810,12 +811,81 @@ fn compute_int_mul(
     } else {
         None
     };
-    if let Some((src, k)) = scaled_sym
-        && k > 0
+    if let Some((src, k)) = scaled_sym {
+        if k > 0 {
+            record_scaled_mul_bounds(core, dest_sym, src, k, env, &mut out);
+        }
+    } else if let (Some(sa), Some(sb)) = (a.sym.as_ref(), b.sym.as_ref())
+        && sa != dest_sym
+        && sb != dest_sym
     {
-        record_scaled_mul_bounds(core, dest_sym, src, k, env, &mut out);
+        let (x, y) = if sa <= sb {
+            (sa.clone(), sb.clone())
+        } else {
+            (sb.clone(), sa.clone())
+        };
+        out.expr_def = Some(ExprDef::Mul(x, y));
+        record_var_mul_bounds(core, dest_sym, sa, sb, env, &mut out);
     }
     out
+}
+
+fn record_var_mul_bounds(
+    core: &CoreState,
+    dest_sym: &Sym,
+    sa: &Sym,
+    sb: &Sym,
+    env: &FnEnv<'_>,
+    out: &mut ComputedInt,
+) {
+    let ordered = if sa <= sb {
+        (sa.clone(), sb.clone())
+    } else {
+        (sb.clone(), sa.clone())
+    };
+    for ((pa, pb, c), &d) in &core.prod_bounds {
+        if c == dest_sym {
+            continue;
+        }
+        if *pa == ordered.0 && *pb == ordered.1 {
+            out.upper_diffs.push((c.clone(), d));
+            continue;
+        }
+        for (changing, shared) in [(sa, sb), (sb, sa)] {
+            let other = if shared == pa {
+                pb
+            } else if shared == pb {
+                pa
+            } else {
+                continue;
+            };
+            let Some(s_lo) = core.interval_of(shared, env).lo else {
+                continue;
+            };
+            if s_lo < 0 {
+                continue;
+            }
+            let Some(k) = core.diff_bound(changing, other, env) else {
+                continue;
+            };
+            if k > 0 {
+                continue;
+            }
+            if let Some(ks) = k.checked_mul(s_lo)
+                && let Some(bound) = d.checked_add(ks)
+            {
+                out.upper_diffs.push((c.clone(), bound));
+            }
+            if k <= -1
+                && shared != dest_sym
+                && let Some(extra) = (k + 1).checked_mul(s_lo)
+                && let Some(sum_bound) = d.checked_add(extra)
+            {
+                out.sum_bounds
+                    .push((dest_sym.clone(), shared.clone(), c.clone(), sum_bound));
+            }
+        }
+    }
 }
 
 fn record_scaled_mul_bounds(

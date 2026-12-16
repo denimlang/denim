@@ -226,8 +226,12 @@ fn arith_overflow_goal(
         BinaryOp::Mul => {
             if let Some(k) = operand_const_int(lhs, mir) {
                 b.checked_scale(k)?
+            } else if let Some(k) = operand_const_int(rhs, mir) {
+                a.checked_scale(k)?
             } else {
-                a.checked_scale(operand_const_int(rhs, mir)?)?
+                let va = a.as_single_var()?;
+                let vb = b.as_single_var()?;
+                Affine::var(Var::prod(va, vb)?)
             }
         }
         _ => return None,

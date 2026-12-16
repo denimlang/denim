@@ -26,10 +26,29 @@ pub(crate) fn fn_can_infer_reqs(func: &MirFn, entry_fn: Option<FnId>) -> bool {
         && !func.is_test
         && !func.is_closure
         && !func.is_global_init
-        && !func.is_generic_template
-        && func.instantiated_from.is_none()
+        && (func.rule_check_struct.is_some()
+            || (!func.is_generic_template && func.instantiated_from.is_none()))
         && !func.name.starts_with("__req_wrap_")
         && Some(func.id) != entry_fn
+}
+
+fn is_template_struct_rule_fn(func: &MirFn) -> bool {
+    func.is_generic_template && func.rule_check_struct.is_some()
+}
+
+fn template_rule_target_ids(callee: &MirFn, functions: &[MirFn]) -> Vec<FnId> {
+    let mut targets = vec![callee.id];
+    if is_template_struct_rule_fn(callee) {
+        for f in functions {
+            if f.instantiated_from
+                .as_ref()
+                .is_some_and(|i| i.template_fn == callee.id)
+            {
+                targets.push(f.id);
+            }
+        }
+    }
+    targets
 }
 
 /// Filters `needs` down to the leading prefix of checks whose needs can all be validly
@@ -44,20 +63,29 @@ pub(crate) fn filter_materializable_needs(
 ) -> Vec<InferredNeed> {
     let callee = &functions[callee_idx];
     let callee_id = callee.id;
-    if !has_any_caller(callee_id, functions) && !any_fn_ref_to(functions, callee_id) {
+    let is_tpl_rule = is_template_struct_rule_fn(callee);
+    let target_ids = template_rule_target_ids(callee, functions);
+    if !has_any_caller(&target_ids, functions, is_tpl_rule) && !any_fn_ref_to(functions, callee_id)
+    {
         return Vec::new();
     }
     let mut valid = Vec::new();
     let mut i = 0;
     while i < needs.len() {
-        let origin = (needs[i].span, needs[i].line);
+        let origin = (needs[i].span, needs[i].line, needs[i].rule_span);
         let mut end = i + 1;
-        while end < needs.len() && (needs[end].span, needs[end].line) == origin {
+        while end < needs.len()
+            && (needs[end].span, needs[end].line, needs[end].rule_span) == origin
+        {
             end += 1;
         }
         let all_ok = needs[i..end].iter().all(|item| {
             need_valid_for_callee(mir, callee, &item.need)
-                && all_call_sites_resolvable(mir, callee_id, functions, &item.need)
+                && target_ids
+                    .iter()
+                    .skip(1)
+                    .all(|tid| need_valid_for_callee(mir, &functions[tid.0], &item.need))
+                && all_call_sites_resolvable(mir, &target_ids, functions, is_tpl_rule, &item.need)
         });
         if !all_ok {
             break;
@@ -68,14 +96,14 @@ pub(crate) fn filter_materializable_needs(
     valid
 }
 
-fn has_any_caller(callee_id: FnId, functions: &[MirFn]) -> bool {
+fn has_any_caller(target_ids: &[FnId], functions: &[MirFn], include_templates: bool) -> bool {
     functions.iter().any(|func| {
         !func.blocks.is_empty()
-            && !func.is_generic_template
+            && (include_templates || !func.is_generic_template)
             && func.blocks.iter().any(|bb| {
-                bb.stmts
-                    .iter()
-                    .any(|s| matches!(s, MirStmt::Call { callee, .. } if *callee == callee_id))
+                bb.stmts.iter().any(
+                    |s| matches!(s, MirStmt::Call { callee, .. } if target_ids.contains(callee)),
+                )
             })
     })
 }
@@ -91,6 +119,34 @@ pub(crate) fn apply_inferred_needs(
     if needs.is_empty() {
         return;
     }
+    if is_template_struct_rule_fn(&functions[callee_idx]) {
+        let tpl_id = functions[callee_idx].id;
+        let copy_indices: Vec<usize> = functions
+            .iter()
+            .enumerate()
+            .filter_map(|(i, f)| {
+                f.instantiated_from
+                    .as_ref()
+                    .is_some_and(|inst| inst.template_fn == tpl_id)
+                    .then_some(i)
+            })
+            .collect();
+        apply_inferred_needs_to_one(mir, callee_idx, needs, functions, true);
+        for copy_idx in copy_indices {
+            apply_inferred_needs_to_one(mir, copy_idx, needs, functions, false);
+        }
+        return;
+    }
+    apply_inferred_needs_to_one(mir, callee_idx, needs, functions, false);
+}
+
+fn apply_inferred_needs_to_one(
+    mir: &MirModule,
+    callee_idx: usize,
+    needs: &[InferredNeed],
+    functions: &mut [MirFn],
+    template_callers_only: bool,
+) {
     let callee_id = functions[callee_idx].id;
     let callee_name = functions[callee_idx].name.clone();
     let callee_span = functions[callee_idx].span;
@@ -141,7 +197,7 @@ pub(crate) fn apply_inferred_needs(
 
     // 2. Insert `CallerReq` checks right before every direct call to `callee_id`.
     for caller in functions.iter_mut() {
-        if caller.blocks.is_empty() || caller.is_generic_template {
+        if caller.blocks.is_empty() || caller.is_generic_template != template_callers_only {
             continue;
         }
         insert_caller_reqs_in_fn(
@@ -329,18 +385,19 @@ fn len_container_of(ty: &MirType) -> Option<LenContainer> {
 
 fn all_call_sites_resolvable(
     mir: &MirModule,
-    callee_id: FnId,
+    target_ids: &[FnId],
     functions: &[MirFn],
+    include_templates: bool,
     need: &ParamNeed,
 ) -> bool {
     for func in functions {
-        if func.blocks.is_empty() || func.is_generic_template {
+        if func.blocks.is_empty() || (!include_templates && func.is_generic_template) {
             continue;
         }
         for bb in &func.blocks {
             for stmt in &bb.stmts {
                 if let MirStmt::Call { callee, args, .. } = stmt
-                    && *callee == callee_id
+                    && target_ids.contains(callee)
                     && !need_syms_resolvable_in_args(mir, args, need)
                 {
                     return false;
@@ -908,7 +965,7 @@ fn build_caller_req_message_and_origin(
             vec![MirPrintPart::Literal(msg)],
             AssertOrigin::StructInvariant {
                 struct_id: sid,
-                rule_span: item.span,
+                rule_span: item.rule_span.unwrap_or(item.span),
             },
         );
     }
@@ -940,7 +997,7 @@ fn build_caller_req_message_and_origin(
         return (
             parts,
             AssertOrigin::ElemRule {
-                rule_span: item.span,
+                rule_span: item.rule_span.unwrap_or(item.span),
             },
         );
     }

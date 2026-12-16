@@ -1032,6 +1032,18 @@ impl Emitter<'_> {
                 self.std_helpers.insert(StdRuntimeHelper::FmtCstr);
                 self.build_dbg_ref_body(inner, body);
             }
+            MirType::ViewPtr { inner, .. } => {
+                let inner_fn = self.ensure_dbg_helper(inner);
+                body.push(CStmt::Expr(CExpr::Call {
+                    callee: inner_fn,
+                    args: vec![
+                        w,
+                        CExpr::Deref(Box::new(v)),
+                        CExpr::Ident("indent".to_string()),
+                        CExpr::Ident("one_line".to_string()),
+                    ],
+                }));
+            }
             MirType::Atomic { inner } | MirType::Lock { inner } => {
                 let label = if matches!(ty, MirType::Atomic { .. }) {
                     "Atomic("

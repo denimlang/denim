@@ -7,7 +7,8 @@ use std::collections::{BTreeMap, BTreeSet, HashSet, VecDeque};
 use denim_certify::linear::{
     Affine, BaseVar, CheckCert, EdgeCert, Fact, FactBank, FactProof, Goal, Ineq, LinearBlockCert,
     LinearFnCert, LinearSummary, NeProof, PlacePath, ReturnCert, StateAtom, StateFact, StateIneq,
-    StateNe, SummaryFact, SummaryIneq, SummaryLookup, SummaryVar, VarLeaf, WriteEffect, check_goal,
+    StateNe, StateTerm, SummaryFact, SummaryIneq, SummaryLookup, SummaryVar, VarLeaf, WriteEffect,
+    check_goal,
     goals::operand_affine,
     meaning::{build_entry_bank, collect_addr_taken_locals, step_stmt, step_terminator_edges},
     summary::{resolve_return_var, verify_write_effects},
@@ -646,16 +647,19 @@ fn seed_live_facts_from_edge_bank(
         let Some((var, &coeff)) = fact.body.lhs.terms.iter().next() else {
             continue;
         };
-        if edge_bank.current_var(&var.base) != *var {
+        let Some(atom) = var.as_single() else {
+            continue;
+        };
+        if edge_bank.current_var(&atom.base) != *var {
             continue;
         }
-        let Some(path) = var.base.place_path() else {
+        let Some(path) = atom.base.place_path() else {
             continue;
         };
         if !succ_needed.contains(&MirLocalId(path.local)) {
             continue;
         }
-        let body = StateIneq::new([(var.base.clone(), coeff)], fact.body.rhs);
+        let body = StateIneq::new([(atom.base.clone(), coeff)], fact.body.rhs);
         let sf = StateFact::guarded(Vec::new(), body, fact.is_eq);
         if seen.insert(OrdStateFact(sf.clone())) {
             seeded.push(sf);
@@ -1304,7 +1308,7 @@ fn append_variant_state_facts(
                 VariantState::Unreachable => {
                     insert_fact(
                         out,
-                        StateFact::guarded(guards, StateIneq::new([], -1), false),
+                        StateFact::guarded(guards, StateIneq::constant(-1), false),
                     );
                 }
                 VariantState::Reachable(cv) => {
@@ -1334,7 +1338,7 @@ fn append_const_spec_block_facts(
             AbsState::Bottom => {
                 insert_fact(
                     out,
-                    StateFact::guarded(spec_guards, StateIneq::new([], -1), false),
+                    StateFact::guarded(spec_guards, StateIneq::constant(-1), false),
                 );
             }
             AbsState::Live { core, variants, .. } => {
@@ -1445,6 +1449,19 @@ fn append_core_expr_and_sum_facts(
             insert_fact(out, StateFact::guarded(guards.to_vec(), body, false));
         }
     }
+    for ((a, b, c), &bound) in &core.prod_bounds {
+        if sym_needed(a, needed)
+            && sym_needed(b, needed)
+            && sym_needed(c, needed)
+            && let (Some(ba), Some(bb), Some(bc)) = (conv_sym(a), conv_sym(b), conv_sym(c))
+        {
+            let body = StateIneq::new(
+                [(StateTerm::prod(ba, bb), 1), (StateTerm::Var(bc), -1)],
+                bound,
+            );
+            insert_fact(out, StateFact::guarded(guards.to_vec(), body, false));
+        }
+    }
     for (terms, &rhs) in &core.lin_bounds {
         if !terms.iter().all(|(s, _)| sym_needed(s, needed)) {
             continue;
@@ -1502,6 +1519,16 @@ fn append_expr_def_fact(
                 && let (Some(ba), Some(bb)) = (conv_sym(a), conv_sym(b))
             {
                 let body = StateIneq::new([(bs, 1), (ba, -1), (bb, 1)], 0);
+                insert_fact(out, StateFact::guarded(guards.to_vec(), body, true));
+            }
+        }
+        ExprDef::Mul(a, b) => {
+            if sym_needed(a, needed)
+                && sym_needed(b, needed)
+                && let (Some(ba), Some(bb)) = (conv_sym(a), conv_sym(b))
+            {
+                let body =
+                    StateIneq::new([(StateTerm::Var(bs), 1), (StateTerm::prod(ba, bb), -1)], 0);
                 insert_fact(out, StateFact::guarded(guards.to_vec(), body, true));
             }
         }
@@ -1776,7 +1803,7 @@ fn expand_needed_bridges(core: &CoreState, needed: &mut HashSet<MirLocalId>) {
                     && sym_local(u).is_some_and(|w| w != id && needed.contains(&w)))
         })
     };
-    for (a, b, c) in core.sum_bounds.keys() {
+    for (a, b, c) in core.sum_bounds.keys().chain(core.prod_bounds.keys()) {
         let locals = [sym_local(a), sym_local(b), sym_local(c)];
         if let Some(id) = single_missing_bridge(locals, needed)
             && is_linked_to_needed(id)

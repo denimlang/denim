@@ -37,12 +37,12 @@ fn main() {
                 n_split += 1
             }
         }
-        for ch in "abc" .split("") {
+        for ch in "abc" .chars() {
             if ch.len == 1 {
                 n_empty_sep += 1
             }
         }
-        for _ in "" .split("") {
+        for _ in "" .chars() {
             n_empty_in += 1
         }
         for line in "one\ntwo\r\nthree\n" .lines() {

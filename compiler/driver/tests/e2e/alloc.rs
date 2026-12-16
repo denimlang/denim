@@ -2261,3 +2261,120 @@ fn main() {
         "expected read-only view write error, got:\n{stderr2}"
     );
 }
+
+#[test]
+fn view_struct_mut_binding_rejects_field_writes_and_allows_if_mut_rebind() {
+    let dir = temp_dir("view_struct_mut_edges");
+
+    // Passing a view struct's read-only view field as `mut []u8`, iterating `for mut`,
+    // and mutating `self.src[0]` inside a `mut self` method must all be rejected.
+    for (name, body) in [
+        (
+            "bad_pass_mut_field.den",
+            r#"struct Lexer { src: []u8 }
+fn touch(mut s: []u8) { s[0] = 1 }
+fn main() {
+    mut data := [u8(10), 20]
+    mut lx := Lexer{src: data[..]}
+    touch(mut lx.src)
+}
+"#,
+        ),
+        (
+            "bad_for_mut_field.den",
+            r#"struct Lexer { src: []u8 }
+fn main() {
+    mut data := [u8(10), 20]
+    mut lx := Lexer{src: data[..]}
+    for mut b in lx.src { b = 1 }
+}
+"#,
+        ),
+        (
+            "bad_method_write_field.den",
+            r#"struct Lexer { src: []u8 }
+impl Lexer {
+    fn clobber(mut self) {
+        if self.src.len > 0 { self.src[0] = 99 }
+    }
+}
+fn main() {
+    mut data := [u8(10), 20]
+    mut lx := Lexer{src: data[..]}
+    lx.clobber()
+}
+"#,
+        ),
+    ] {
+        let p = dir.join(name);
+        fs::write(&p, body).expect("write reject case");
+        let out = denim_cmd()
+            .args(["check", p.to_str().unwrap()])
+            .output()
+            .expect("check reject case");
+        assert!(
+            !out.status.success(),
+            "expected {name} to be rejected, but it succeeded"
+        );
+    }
+
+    // `if mut lx := ...` also lends its origin read-only, and rebinding `lx.src = other[..]` works.
+    let if_mut_path = dir.join("if_mut_rebind.den");
+    fs::write(
+        &if_mut_path,
+        r#"struct Lexer {
+    src: []u8
+    pos: int in 0..=src.len
+}
+
+impl Lexer {
+    fn maybe(src: []u8) -> Option[Lexer] {
+        if src.len == 0 {
+            return None
+        }
+        return Lexer{src: src, pos: 0}
+    }
+
+    fn bump(mut self) -> u8 {
+        if self.pos >= self.src.len {
+            return 0
+        }
+        b := self.src[self.pos]
+        self.pos = self.pos + 1
+        return b
+    }
+}
+
+fn scan_opt(src: []u8, other: []u8) -> int {
+    mut total := 0
+    if mut lx := Lexer.maybe(src) {
+        for lx.pos < src.len {
+            total += int(lx.bump())
+        }
+        lx.src = other
+        lx.pos = 0
+        for lx.pos < other.len {
+            total += int(lx.bump())
+        }
+    }
+    return total
+}
+
+fn main() {
+    a := [u8(10), 20]
+    b := [u8(3), 4]
+    print("{scan_opt(a, b)}")
+}
+"#,
+    )
+    .expect("write if_mut_rebind.den");
+    let (_, run_opt, san_opt) =
+        crate::common::build_emit_and_run_san(&if_mut_path, dir.path(), "if_mut_rebind");
+    assert!(
+        run_opt.status.success() && san_opt.status.success(),
+        "if_mut_rebind failed:\n{}\n{}",
+        String::from_utf8_lossy(&run_opt.stderr),
+        String::from_utf8_lossy(&san_opt.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&san_opt.stdout).trim(), "37");
+}

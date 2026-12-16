@@ -42,6 +42,7 @@ pub(super) struct ActiveLoan {
     pub loan_id: u32,
     pub holder: MirLocalId,
     pub target: Place,
+    pub rule_target: Option<Place>,
     pub mutable: bool,
     pub kind: LoanKind,
     pub(super) slice_range: Option<SliceRange>,
@@ -146,16 +147,26 @@ pub(crate) fn check_fn_ownership(
         return;
     }
 
-    let place_borrows = collect_place_borrows(mir, &mir.functions[fn_idx], summaries, flow_info);
-    let mut_borrowed_places = collect_mut_borrowed_places(&mir.functions[fn_idx]);
+    let (place_borrows, mut_place_borrows) =
+        collect_place_borrows(mir, &mir.functions[fn_idx], summaries, flow_info);
+    let mut mut_borrowed_places = collect_mut_borrowed_places(&mir.functions[fn_idx]);
+    for (h, ps) in &mut_place_borrows {
+        let entry = mut_borrowed_places.entry(*h).or_default();
+        for p in ps {
+            if !entry.contains(p) {
+                entry.push(p.clone());
+            }
+        }
+    }
+    let (slice_origins, write_counts) = collect_slice_origins(&mir.functions[fn_idx]);
     let (synthetic_loans, extra_tracked) = collect_synthetic_view_loans(
         mir,
         &mir.functions[fn_idx],
         summaries,
         flow_info,
         &place_borrows,
+        &mut_borrowed_places,
     );
-    let (slice_origins, write_counts) = collect_slice_origins(&mir.functions[fn_idx]);
     let view_live_before = compute_view_holder_liveness(&mir.functions[fn_idx], &extra_tracked);
     let in_states = compute_block_entry_states(
         source,
@@ -625,6 +636,7 @@ fn step_state_only(
                     loan_id: *loan_id,
                     holder: *holder,
                     target: target.clone(),
+                    rule_target: None,
                     mutable: *mutable,
                     kind: *kind,
                     slice_range: holder_slice_range_for_target(slice_origins, *holder, target),

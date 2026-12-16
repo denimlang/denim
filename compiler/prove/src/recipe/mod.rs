@@ -9,12 +9,13 @@
 
 mod diff_graph;
 mod fourier_motzkin;
+mod mul;
 
 use std::borrow::Cow;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use denim_certify::linear::{
-    Affine, BaseVar, Fact, FactBank, FactProof, FactRef, Ineq, LinExpr, NeProof, Recipe, Step, Var,
+    Affine, Fact, FactBank, FactProof, FactRef, Ineq, LinExpr, NeProof, Recipe, Step, Var,
 };
 
 use self::diff_graph::DiffGraph;
@@ -61,10 +62,10 @@ impl RawCombination {
 
 /// Maps one available fact slot back to its inequality, equality flag, and `FactRef`.
 #[derive(Debug, Clone)]
-struct FactSlot<'a> {
-    ineq: Cow<'a, Ineq>,
-    is_eq: bool,
-    fact_ref: FactRef,
+pub(in crate::recipe) struct FactSlot<'a> {
+    pub(in crate::recipe) ineq: Cow<'a, Ineq>,
+    pub(in crate::recipe) is_eq: bool,
+    pub(in crate::recipe) fact_ref: FactRef,
 }
 
 /// Reusable recipe finder over one immutable `FactBank` snapshot.
@@ -74,17 +75,19 @@ struct FactSlot<'a> {
 /// shares that work.
 pub(crate) struct RecipeFinder<'a> {
     bank: &'a FactBank,
-    slots: Vec<FactSlot<'a>>,
+    pub(in crate::recipe) slots: Vec<FactSlot<'a>>,
     opened_bank: Vec<bool>,
     /// Shared DAG of steps emitted while opening guarded bank facts (plus derived axioms).
-    guard_steps: Vec<Step>,
-    diff_graph: DiffGraph,
+    pub(in crate::recipe) guard_steps: Vec<Step>,
+    pub(in crate::recipe) diff_graph: DiffGraph,
     /// Open equality slots with 3+ variables (e.g. `d == a + b`, `t == at - d`).
     non_diff_eq_slots: Vec<usize>,
     /// True if any open fact other than the `MININT + MAXINT == -1` axiom is non-difference.
     has_general_non_diff: bool,
     /// Cached result of non-difference contradiction search (`None` = not yet checked).
     cached_fm_contradiction: Option<Option<RawCombination>>,
+    /// Product terms `Var::Prod(a, b)` for which `Step::Mul` facts have already been seeded.
+    pub(in crate::recipe) mul_seeded: BTreeSet<Var>,
     fm_cap: usize,
 }
 
@@ -107,6 +110,7 @@ impl<'a> RecipeFinder<'a> {
             non_diff_eq_slots: Vec::new(),
             has_general_non_diff: false,
             cached_fm_contradiction: None,
+            mul_seeded: BTreeSet::new(),
             fm_cap,
         };
         for (idx, fact) in bank.facts.iter().enumerate() {
@@ -127,7 +131,13 @@ impl<'a> RecipeFinder<'a> {
     /// Finds a compact `Recipe` proving `goal` (or a contradiction `0 <= -1`).
     #[must_use]
     pub(crate) fn prove_ineq(&mut self, goal: &Ineq) -> Option<Recipe> {
-        let combo = self.find_combination(goal, true, true)?;
+        let combo = match self.find_combination(goal, true, true) {
+            Some(c) => c,
+            None if mul::seed_mul_facts_for_goal(self, goal) => {
+                self.find_combination(goal, true, true)?
+            }
+            None => return None,
+        };
         let recipe = self.materialize_recipe(&combo);
         debug_assert!(
             denim_certify::linear::check_recipe(self.bank, &recipe, goal),
@@ -260,7 +270,12 @@ impl<'a> RecipeFinder<'a> {
         self.register_slot(Cow::Borrowed(&fact.body), fact.is_eq, fact_ref);
     }
 
-    fn register_slot(&mut self, ineq: Cow<'a, Ineq>, is_eq: bool, fact_ref: FactRef) {
+    pub(in crate::recipe) fn register_slot(
+        &mut self,
+        ineq: Cow<'a, Ineq>,
+        is_eq: bool,
+        fact_ref: FactRef,
+    ) {
         let id = self.slots.len();
         if !is_diff_shape(&ineq) {
             if is_eq {
@@ -589,7 +604,7 @@ impl<'a> RecipeFinder<'a> {
     }
 
     /// Appends steps for a guard proof into `self.guard_steps` and returns the resulting `FactRef`.
-    fn append_guard_combo(&mut self, combo: &RawCombination) -> FactRef {
+    pub(in crate::recipe) fn append_guard_combo(&mut self, combo: &RawCombination) -> FactRef {
         if !combo.needs_round && combo.weights.len() == 1 && combo.weights[0].1 == 1 {
             return self.slots[combo.weights[0].0].fact_ref;
         }
@@ -935,6 +950,10 @@ impl<'a> RecipeFinder<'a> {
                     guard_proofs: mapped,
                 }
             }
+            Step::Mul(a, b) => Step::Mul(
+                self.compact_ref(*a, remap, out_steps),
+                self.compact_ref(*b, remap, out_steps),
+            ),
         };
         let new_idx = out_steps.len();
         out_steps.push(cloned);
@@ -997,19 +1016,11 @@ fn is_diff_shape(ineq: &Ineq) -> bool {
 }
 
 fn mentions_min_max(ineq: &Ineq) -> bool {
-    ineq.lhs
-        .terms
-        .keys()
-        .any(|v| matches!(v.base, BaseVar::MinInt | BaseVar::MaxInt))
+    ineq.lhs.terms.keys().any(Var::is_min_or_max)
 }
 
 fn is_min_max_axiom(ineq: &Ineq) -> bool {
-    !ineq.lhs.terms.is_empty()
-        && ineq
-            .lhs
-            .terms
-            .keys()
-            .all(|v| matches!(v.base, BaseVar::MinInt | BaseVar::MaxInt))
+    !ineq.lhs.terms.is_empty() && ineq.lhs.terms.keys().all(Var::is_min_or_max)
 }
 
 fn single_ineq_meets(derived: &Ineq, goal: &Ineq) -> bool {

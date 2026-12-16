@@ -1,0 +1,9 @@
+// error-line: 6
+// error-contains: borrowed
+fn main() {
+    mut s := "a-{1}"
+    for c in s.chars() {
+        s = "b-{2}"
+        print(c)
+    }
+}

@@ -269,6 +269,8 @@ impl<'a> Checker<'a> {
             Type::List(elem) => format!("list_{}", self.type_mangle_key(elem)),
             Type::Ref(inner) => format!("ref_{}", self.type_mangle_key(inner)),
             Type::Weak(inner) => format!("weak_{}", self.type_mangle_key(inner)),
+            Type::Ptr(inner) => format!("Ptr_{}", self.type_mangle_key(inner)),
+            Type::MutPtr(inner) => format!("MutPtr_{}", self.type_mangle_key(inner)),
             Type::Atomic(inner) => format!("Atomic_{}", self.type_mangle_key(inner)),
             Type::Lock(inner) => format!("Lock_{}", self.type_mangle_key(inner)),
             Type::Option(inner) => format!("Option_{}", self.type_mangle_key(inner)),
@@ -446,7 +448,9 @@ impl<'a> Checker<'a> {
             Type::View(el) | Type::List(el) | Type::Array { elem: el, .. } | Type::Option(el) => {
                 self.find_non_key_reason(el, vs, ve)
             }
-            Type::Ref(inner) => self.find_non_key_reason(inner, vs, ve),
+            Type::Ref(inner) | Type::Ptr(inner) | Type::MutPtr(inner) => {
+                self.find_non_key_reason(inner, vs, ve)
+            }
             Type::Result { ok, err } => self
                 .find_non_key_reason(ok, vs, ve)
                 .or_else(|| self.find_non_key_reason(err, vs, ve)),
@@ -757,41 +761,21 @@ impl<'a> Checker<'a> {
             .iter()
             .map(|f| {
                 let ty = self.substitute_type(&f.ty, &subst, span);
-                let elem_rule = f
-                    .elem_rule
-                    .as_ref()
-                    .map(|r| self.substitute_rule(r, &subst, span))
-                    .or_else(|| self.collection_type_elem_rule(&ty));
                 HirFieldDef {
                     vis: f.vis,
                     name: f.name.clone(),
                     ty,
-                    rule: f
-                        .rule
-                        .as_ref()
-                        .map(|r| self.substitute_rule(r, &subst, span)),
-                    elem_rule,
-                    rule_deps: f.rule_deps.clone(),
+                    rule: None,
+                    elem_rule: None,
+                    rule_deps: Vec::new(),
                     read_only_outside: f.read_only_outside,
-                    enters_type_param: f.ty.contains_type_param(),
+                    enters_type_param: !Self::type_expects_ptr(&f.ty) && f.ty.contains_type_param(),
                     span: f.span,
                 }
             })
             .collect();
-        let invariants: Vec<HirStructInvariant> = tmpl
-            .invariants
-            .iter()
-            .map(|inv| HirStructInvariant {
-                is_test: inv.is_test,
-                cond: self.substitute_hir_expr_types(&inv.cond, &subst, span),
-                referenced_fields: inv.referenced_fields.clone(),
-                walks_list: inv.walks_list,
-                text: inv.text.clone(),
-                span: inv.span,
-            })
-            .collect();
         self.struct_defs[new_id.0].fields = fields;
-        self.struct_defs[new_id.0].invariants = invariants;
+        self.populate_instantiated_struct_contracts(new_id, span);
         self.recompute_single_struct_copy_drop(new_id);
         new_id
     }
@@ -860,11 +844,9 @@ impl<'a> Checker<'a> {
                     .map(|f| HirEnumField {
                         name: f.name.clone(),
                         ty: self.substitute_type(&f.ty, &subst, span),
-                        rule: f
-                            .rule
-                            .as_ref()
-                            .map(|r| self.substitute_rule(r, &subst, span)),
-                        enters_type_param: f.ty.contains_type_param(),
+                        rule: None,
+                        enters_type_param: !Self::type_expects_ptr(&f.ty)
+                            && f.ty.contains_type_param(),
                         span: f.span,
                     })
                     .collect(),
@@ -872,8 +854,115 @@ impl<'a> Checker<'a> {
             })
             .collect();
         self.enum_defs[new_id.0].variants = variants;
+        self.populate_instantiated_enum_contracts(new_id, span);
         self.recompute_single_enum_copy_drop(new_id);
         new_id
+    }
+
+    /// Backfills field rules, element rules, `read_only_outside`, and struct invariants
+    /// onto generic struct and enum instantiations created before contract resolution ran.
+    pub(super) fn propagate_instantiated_contracts(&mut self) {
+        let struct_len = self.struct_defs.len();
+        for idx in 0..struct_len {
+            if self.struct_defs[idx].template.is_some() {
+                let span = self.struct_defs[idx].span;
+                self.populate_instantiated_struct_contracts(StructId(idx), span);
+            }
+        }
+        let enum_len = self.enum_defs.len();
+        for idx in 0..enum_len {
+            if self.enum_defs[idx].template.is_some() {
+                let span = self.enum_defs[idx].span;
+                self.populate_instantiated_enum_contracts(EnumId(idx), span);
+            }
+        }
+    }
+
+    fn populate_instantiated_struct_contracts(&mut self, inst_id: StructId, span: Span) {
+        let Some((template_id, type_args)) = self.struct_defs[inst_id.0].template.clone() else {
+            return;
+        };
+        let tmpl = self.struct_defs[template_id.0].clone();
+        let subst: Vec<(TypeParamId, Type)> =
+            tmpl.type_params.iter().copied().zip(type_args).collect();
+        let self_map = Some((template_id, inst_id));
+        let mut any_rule = tmpl.has_rules;
+        let field_count = tmpl
+            .fields
+            .len()
+            .min(self.struct_defs[inst_id.0].fields.len());
+        for idx in 0..field_count {
+            let tf = &tmpl.fields[idx];
+            let inst_ty = self.struct_defs[inst_id.0].fields[idx].ty.clone();
+            let rule = tf
+                .rule
+                .as_ref()
+                .map(|r| self.substitute_rule_with_self(r, &subst, self_map, span))
+                .or_else(|| self.scalar_type_rule(&inst_ty));
+            let elem_rule = tf
+                .elem_rule
+                .as_ref()
+                .map(|r| self.substitute_rule_with_self(r, &subst, self_map, span))
+                .or_else(|| self.collection_type_elem_rule(&inst_ty));
+            if rule.is_some() || elem_rule.is_some() {
+                any_rule = true;
+            }
+            let fdef = &mut self.struct_defs[inst_id.0].fields[idx];
+            fdef.rule = rule;
+            fdef.elem_rule = elem_rule;
+            fdef.rule_deps.clone_from(&tf.rule_deps);
+            fdef.read_only_outside |=
+                tf.read_only_outside || fdef.rule.is_some() || fdef.elem_rule.is_some();
+        }
+        let invariants: Vec<HirStructInvariant> = tmpl
+            .invariants
+            .iter()
+            .map(|inv| HirStructInvariant {
+                is_test: inv.is_test,
+                cond: self.substitute_rule_expr(&inv.cond, &subst, self_map, span),
+                referenced_fields: inv.referenced_fields.clone(),
+                walks_list: inv.walks_list,
+                text: inv.text.clone(),
+                span: inv.span,
+            })
+            .collect();
+        if !invariants.is_empty() {
+            any_rule = true;
+        }
+        let sdef = &mut self.struct_defs[inst_id.0];
+        sdef.invariants = invariants;
+        sdef.has_rules = any_rule;
+    }
+
+    fn populate_instantiated_enum_contracts(&mut self, inst_id: EnumId, span: Span) {
+        let Some((template_id, type_args)) = self.enum_defs[inst_id.0].template.clone() else {
+            return;
+        };
+        let tmpl = self.enum_defs[template_id.0].clone();
+        let subst: Vec<(TypeParamId, Type)> =
+            tmpl.type_params.iter().copied().zip(type_args).collect();
+        let v_count = tmpl
+            .variants
+            .len()
+            .min(self.enum_defs[inst_id.0].variants.len());
+        for v_idx in 0..v_count {
+            let f_count = tmpl.variants[v_idx]
+                .fields
+                .len()
+                .min(self.enum_defs[inst_id.0].variants[v_idx].fields.len());
+            for f_idx in 0..f_count {
+                let tf = &tmpl.variants[v_idx].fields[f_idx];
+                let inst_ty = self.enum_defs[inst_id.0].variants[v_idx].fields[f_idx]
+                    .ty
+                    .clone();
+                let rule = tf
+                    .rule
+                    .as_ref()
+                    .map(|r| self.substitute_rule(r, &subst, span))
+                    .or_else(|| self.scalar_type_rule(&inst_ty));
+                self.enum_defs[inst_id.0].variants[v_idx].fields[f_idx].rule = rule;
+            }
+        }
     }
 
     pub(super) fn recompute_single_struct_copy_drop(&mut self, sid: StructId) {
@@ -916,6 +1005,8 @@ impl<'a> Checker<'a> {
             Type::List(el) => Type::List(Box::new(self.substitute_type(el, subst, span))),
             Type::Ref(inner) => Type::Ref(Box::new(self.substitute_type(inner, subst, span))),
             Type::Weak(inner) => Type::Weak(Box::new(self.substitute_type(inner, subst, span))),
+            Type::Ptr(inner) => Type::Ptr(Box::new(self.substitute_type(inner, subst, span))),
+            Type::MutPtr(inner) => Type::MutPtr(Box::new(self.substitute_type(inner, subst, span))),
             Type::Atomic(inner) => Type::Atomic(Box::new(self.substitute_type(inner, subst, span))),
             Type::Lock(inner) => Type::Lock(Box::new(self.substitute_type(inner, subst, span))),
             Type::Option(inner) => Type::Option(Box::new(self.substitute_type(inner, subst, span))),
@@ -1017,15 +1108,25 @@ impl<'a> Checker<'a> {
         subst: &[(TypeParamId, Type)],
         span: Span,
     ) -> HirRule {
+        self.substitute_rule_with_self(rule, subst, None, span)
+    }
+
+    fn substitute_rule_with_self(
+        &mut self,
+        rule: &HirRule,
+        subst: &[(TypeParamId, Type)],
+        self_map: Option<(StructId, StructId)>,
+        span: Span,
+    ) -> HirRule {
         let kind = match &rule.kind {
             HirRuleKind::Range { lo, hi, inclusive } => HirRuleKind::Range {
-                lo: Box::new(self.substitute_hir_expr_types(lo, subst, span)),
-                hi: Box::new(self.substitute_hir_expr_types(hi, subst, span)),
+                lo: Box::new(self.substitute_rule_expr(lo, subst, self_map, span)),
+                hi: Box::new(self.substitute_rule_expr(hi, subst, self_map, span)),
                 inclusive: *inclusive,
             },
             HirRuleKind::Cmp { op, rhs } => HirRuleKind::Cmp {
                 op: *op,
-                rhs: Box::new(self.substitute_hir_expr_types(rhs, subst, span)),
+                rhs: Box::new(self.substitute_rule_expr(rhs, subst, self_map, span)),
             },
         };
         HirRule {
@@ -1053,14 +1154,153 @@ impl<'a> Checker<'a> {
         }
     }
 
-    pub(super) fn substitute_hir_expr_types(
+    fn substitute_rule_expr(
         &mut self,
         expr: &HirExpr,
         subst: &[(TypeParamId, Type)],
+        self_map: Option<(StructId, StructId)>,
         span: Span,
     ) -> HirExpr {
+        use crate::hir::HirExprKind;
         let mut out = expr.clone();
+        if let (HirExprKind::SelfRef, Some((tmpl_sid, inst_sid))) = (&out.kind, self_map)
+            && out.ty == Type::Struct(tmpl_sid)
+        {
+            out.ty = Type::Struct(inst_sid);
+            return out;
+        }
         out.ty = self.substitute_type(&expr.ty, subst, span);
+        match &mut out.kind {
+            HirExprKind::Unary { expr: inner, .. }
+            | HirExprKind::Widen { expr: inner, .. }
+            | HirExprKind::DistinctCast(inner)
+            | HirExprKind::ArrayToView(inner)
+            | HirExprKind::ListToView(inner)
+            | HirExprKind::Ref(inner)
+            | HirExprKind::RefTryNew(inner)
+            | HirExprKind::Weak(inner)
+            | HirExprKind::Own(inner)
+            | HirExprKind::RefDeref(inner)
+            | HirExprKind::AddrOf { place: inner, .. }
+            | HirExprKind::Deref(inner)
+            | HirExprKind::AtomicNew(inner)
+            | HirExprKind::LockNew(inner)
+            | HirExprKind::OptionSome(inner)
+            | HirExprKind::ResultErr(inner)
+            | HirExprKind::Try { expr: inner, .. } => {
+                **inner = self.substitute_rule_expr(inner, subst, self_map, span);
+            }
+            HirExprKind::Convert {
+                expr: inner, rule, ..
+            } => {
+                **inner = self.substitute_rule_expr(inner, subst, self_map, span);
+                if let Some(boxed) = rule {
+                    boxed.1 = self.substitute_rule_with_self(&boxed.1, subst, self_map, span);
+                }
+            }
+            HirExprKind::FloatConv {
+                expr: inner,
+                from,
+                to,
+            } => {
+                **inner = self.substitute_rule_expr(inner, subst, self_map, span);
+                *from = self.substitute_type(from, subst, span);
+                *to = self.substitute_type(to, subst, span);
+            }
+            HirExprKind::ResultOk(Some(inner)) => {
+                **inner = self.substitute_rule_expr(inner, subst, self_map, span);
+            }
+            HirExprKind::Binary { lhs, rhs, .. }
+            | HirExprKind::RefSame { lhs, rhs }
+            | HirExprKind::PtrSame { lhs, rhs } => {
+                **lhs = self.substitute_rule_expr(lhs, subst, self_map, span);
+                **rhs = self.substitute_rule_expr(rhs, subst, self_map, span);
+            }
+            HirExprKind::Field { object, .. } => {
+                **object = self.substitute_rule_expr(object, subst, self_map, span);
+            }
+            HirExprKind::Index { object, index, .. } => {
+                **object = self.substitute_rule_expr(object, subst, self_map, span);
+                **index = self.substitute_rule_expr(index, subst, self_map, span);
+            }
+            HirExprKind::Slice {
+                object, start, end, ..
+            } => {
+                **object = self.substitute_rule_expr(object, subst, self_map, span);
+                if let Some(s) = start {
+                    **s = self.substitute_rule_expr(s, subst, self_map, span);
+                }
+                if let Some(e) = end {
+                    **e = self.substitute_rule_expr(e, subst, self_map, span);
+                }
+            }
+            HirExprKind::ArrayLit(elems) | HirExprKind::ListLit { elems, .. } => {
+                for e in elems {
+                    *e = self.substitute_rule_expr(e, subst, self_map, span);
+                }
+            }
+            HirExprKind::ArrayZero {
+                elem, elem_rule, ..
+            }
+            | HirExprKind::ListZero { elem, elem_rule } => {
+                *elem = self.substitute_type(elem, subst, span);
+                if let Some(r) = elem_rule {
+                    **r = self.substitute_rule_with_self(r, subst, self_map, span);
+                }
+            }
+            HirExprKind::StructLit { struct_id, fields } => {
+                if let Some((tmpl_sid, inst_sid)) = self_map
+                    && *struct_id == tmpl_sid
+                {
+                    *struct_id = inst_sid;
+                }
+                for (_, val) in fields {
+                    *val = self.substitute_rule_expr(val, subst, self_map, span);
+                }
+            }
+            HirExprKind::EnumVariant { args, .. } => {
+                for a in args {
+                    *a = self.substitute_rule_expr(a, subst, self_map, span);
+                }
+            }
+            HirExprKind::Call { args, .. } => {
+                for a in args {
+                    a.value = self.substitute_rule_expr(&a.value, subst, self_map, span);
+                }
+            }
+            HirExprKind::CallIndirect { callee, args } => {
+                **callee = self.substitute_rule_expr(callee, subst, self_map, span);
+                for a in args {
+                    a.value = self.substitute_rule_expr(&a.value, subst, self_map, span);
+                }
+            }
+            HirExprKind::GenericCall {
+                type_args, args, ..
+            } => {
+                for ta in type_args {
+                    *ta = self.substitute_type(ta, subst, span);
+                }
+                for a in args {
+                    a.value = self.substitute_rule_expr(&a.value, subst, self_map, span);
+                }
+            }
+            HirExprKind::MethodCall { receiver, args, .. }
+            | HirExprKind::ConceptMethodCall { receiver, args, .. } => {
+                **receiver = self.substitute_rule_expr(receiver, subst, self_map, span);
+                for a in args {
+                    a.value = self.substitute_rule_expr(&a.value, subst, self_map, span);
+                }
+            }
+            HirExprKind::If(if_expr) => {
+                for br in &mut if_expr.branches {
+                    br.cond = self.substitute_rule_expr(&br.cond, subst, self_map, span);
+                    br.value = self.substitute_rule_expr(&br.value, subst, self_map, span);
+                }
+                if_expr.else_expr =
+                    self.substitute_rule_expr(&if_expr.else_expr, subst, self_map, span);
+            }
+            _ => {}
+        }
         out
     }
 
@@ -1214,10 +1454,16 @@ impl<'a> Checker<'a> {
             | (Type::View(p), Type::Array { elem: a, .. })
             | (Type::Ref(p), Type::Ref(a))
             | (Type::Weak(p), Type::Weak(a))
+            | (Type::Ptr(p), Type::Ptr(a))
+            | (Type::Ptr(p), Type::MutPtr(a))
+            | (Type::MutPtr(p), Type::MutPtr(a))
             | (Type::Atomic(p), Type::Atomic(a))
             | (Type::Lock(p), Type::Lock(a))
             | (Type::Option(p), Type::Option(a))
             | (Type::Array { elem: p, .. }, Type::Array { elem: a, .. }) => {
+                self.unify_type_pattern(u.0, u.1, p, a, u.2, u.3, bindings)
+            }
+            (Type::Ptr(p), a) | (Type::MutPtr(p), a) => {
                 self.unify_type_pattern(u.0, u.1, p, a, u.2, u.3, bindings)
             }
             (Type::Result { ok: po, err: pe }, Type::Result { ok: ao, err: ae }) => {

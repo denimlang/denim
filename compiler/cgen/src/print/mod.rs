@@ -95,6 +95,7 @@ fn needs_fs_dir_hdr(file: &CFile) -> bool {
 
 fn needs_fs_stat_hdr(file: &CFile) -> bool {
     file.std_helpers.contains(&StdRuntimeHelper::FsExists)
+        || file.std_helpers.contains(&StdRuntimeHelper::FsIsDir)
         || file.std_helpers.contains(&StdRuntimeHelper::FsStat)
         || file.std_helpers.contains(&StdRuntimeHelper::FsMkdir)
         || file.std_helpers.contains(&StdRuntimeHelper::FsMkdirAll)
@@ -102,18 +103,25 @@ fn needs_fs_stat_hdr(file: &CFile) -> bool {
         || file.std_helpers.contains(&StdRuntimeHelper::FsRename)
         || file.std_helpers.contains(&StdRuntimeHelper::FsCopy)
         || file.std_helpers.contains(&StdRuntimeHelper::FsLink)
+        || file.std_helpers.contains(&StdRuntimeHelper::FsSetMode)
 }
 
 fn needs_unistd_hdr(file: &CFile) -> bool {
     file.needs_unistd_h
+        || file.std_helpers.contains(&StdRuntimeHelper::StreamIsTty)
         || file.std_helpers.contains(&StdRuntimeHelper::ProcRun)
+        || file.std_helpers.contains(&StdRuntimeHelper::ProcStatus)
         || file.std_helpers.contains(&StdRuntimeHelper::OsVars)
         || file.std_helpers.contains(&StdRuntimeHelper::OsCwd)
+        || file.std_helpers.contains(&StdRuntimeHelper::OsEuid)
         || file.std_helpers.contains(&StdRuntimeHelper::FsOpen)
         || file.std_helpers.contains(&StdRuntimeHelper::FsRemove)
         || file.std_helpers.contains(&StdRuntimeHelper::FsRemoveAll)
         || file.std_helpers.contains(&StdRuntimeHelper::FsCopyAll)
         || file.std_helpers.contains(&StdRuntimeHelper::FsLink)
+        || file.std_helpers.contains(&StdRuntimeHelper::FsReadLink)
+        || file.std_helpers.contains(&StdRuntimeHelper::FsRealPath)
+        || file.std_helpers.contains(&StdRuntimeHelper::FsMakeTempDir)
 }
 
 fn print_includes(out: &mut String, file: &CFile) {
@@ -180,7 +188,9 @@ fn print_posix_and_trap_includes(out: &mut String, file: &CFile) {
         || file.std_helpers.contains(&StdRuntimeHelper::FmtStdout)
         || file.std_helpers.contains(&StdRuntimeHelper::FmtStderr)
         || file.needs_fmt_stream;
-    if file.std_helpers.contains(&StdRuntimeHelper::ProcRun) {
+    if file.std_helpers.contains(&StdRuntimeHelper::ProcRun)
+        || file.std_helpers.contains(&StdRuntimeHelper::ProcStatus)
+    {
         out.push_str(
             "#include <fcntl.h>\n\
              #include <poll.h>\n\

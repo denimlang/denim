@@ -3638,3 +3638,123 @@ fn targets_64_bit_manifest_and_cross_package_rules() {
         "unexpected stderr:\n{stderr}"
     );
 }
+
+#[test]
+fn variable_stride_products_prove_with_zero_runtime_checks_and_trap_when_unbounded() {
+    let dir = temp_dir("var_stride_products");
+    let pkg = dir.join("stride_pkg");
+    fs::create_dir_all(pkg.join("src")).expect("mkdir src");
+    fs::write(
+        pkg.join("package.toml"),
+        "[package]\nname = \"stride_pkg\"\nversion = \"0.1.0\"\n\n[checks]\nunproved = \"error\"\n",
+    )
+    .expect("write package.toml");
+    let main_path = pkg.join("src/main.den");
+    fs::write(
+        &main_path,
+        r#"fn probe2b_var_stride(buf: []u8, n: int, stride: int) -> w32 {
+    if stride <= 0 || stride > 16 || n < 0 || n > 1024 || buf.len < n * stride {
+        return w32(0)
+    }
+    mut acc := w32(0)
+    for i in 0..n {
+        acc = acc ^ w32(buf[i * stride])
+    }
+    return acc
+}
+
+fn var_stride_last_and_offset(buf: []u8, n: int, stride: int, off: int) -> w32 {
+    if stride <= 0 || stride > 16 || n < 0 || n > 1024 || buf.len < n * stride {
+        return w32(0)
+    }
+    if off < 0 || off >= stride {
+        return w32(0)
+    }
+    mut acc := w32(0)
+    for i in 0..n {
+        acc = acc ^ w32(buf[i * stride + (stride - 1)])
+        acc = acc ^ w32(buf[i * stride + off])
+    }
+    return acc
+}
+
+fn main() {
+    sample := "ABCD1234EFGH5678"
+    r1 := probe2b_var_stride(sample, 4, 4)
+    r2 := var_stride_last_and_offset(sample, 4, 4, 1)
+    print("{u32(r1)} {u32(r2)}")
+}
+"#,
+    )
+    .expect("write main.den");
+
+    // Must pass strict `unproved = "error"` and report 0 runtime checks.
+    let chk = denim_cmd()
+        .args(["check", pkg.to_str().unwrap()])
+        .output()
+        .expect("denim check stride_pkg");
+    assert!(
+        chk.status.success(),
+        "expected stride_pkg to pass unproved=error:\nstdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&chk.stdout),
+        String::from_utf8_lossy(&chk.stderr)
+    );
+    let rep = denim_cmd()
+        .args(["report", "--short", pkg.to_str().unwrap()])
+        .output()
+        .expect("denim report stride_pkg");
+    assert!(
+        rep.status.success(),
+        "denim report failed:\n{}",
+        String::from_utf8_lossy(&rep.stderr)
+    );
+    let rep_out = String::from_utf8_lossy(&rep.stdout);
+    assert!(
+        rep_out.contains("0 run at runtime"),
+        "expected zero runtime checks for variable-stride products, got:\n{rep_out}"
+    );
+
+    let (c_text, run, san_run) = build_emit_and_run_san(&main_path, dir.path(), "stride_bin");
+    assert!(
+        run.status.success(),
+        "run failed:\n{}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+    assert!(
+        san_run.status.success(),
+        "san run failed:\n{}",
+        String::from_utf8_lossy(&san_run.stderr)
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&run.stdout),
+        String::from_utf8_lossy(&san_run.stdout)
+    );
+    assert!(
+        !c_text.contains("denim_rt_trap"),
+        "expected zero runtime traps in emitted C"
+    );
+
+    // Unbounded product must keep its overflow check and trap at runtime on overflow.
+    let bad_path = dir.join("unbounded_mul.den");
+    fs::write(
+        &bad_path,
+        r#"fn mul_checked(a: i32, b: i32) -> i32 {
+    return a * b
+}
+
+fn main() {
+    big := i32(100000)
+    print("{mul_checked(big, big)}")
+}
+"#,
+    )
+    .expect("write unbounded_mul.den");
+    let (_, bad_run, bad_san) = build_emit_and_run_san(&bad_path, dir.path(), "unbounded_mul");
+    assert_eq!(bad_run.status.code(), Some(70));
+    assert_eq!(bad_san.status.code(), Some(70));
+    assert!(
+        String::from_utf8_lossy(&bad_san.stderr).contains("overflow"),
+        "expected overflow trap, got:\n{}",
+        String::from_utf8_lossy(&bad_san.stderr)
+    );
+}

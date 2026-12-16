@@ -343,11 +343,12 @@ fn seed_origins(mir: &MirModule, func: &MirFn) -> FlowInfo {
             let is_view = mir.is_view_type(pty)
                 || matches!(pty, MirType::Cap(_))
                 || (is_fn_type(pty) && mode != ParamMode::Own);
-            let min_sink = if matches!(pty, MirType::Fn { is_mut: true, .. }) {
-                Some(0)
-            } else {
-                None
-            };
+            let min_sink =
+                if matches!(pty, MirType::Fn { is_mut: true, .. }) || mir.contains_mut_ptr(pty) {
+                    Some(0)
+                } else {
+                    None
+                };
             origins.insert(
                 pid,
                 Origin {
@@ -371,11 +372,12 @@ fn seed_origins(mir: &MirModule, func: &MirFn) -> FlowInfo {
             let is_view = mir.is_view_type(cty)
                 || matches!(cty, MirType::Cap(_))
                 || (is_fn_type(cty) && !cap.by_move);
-            let min_sink = if matches!(cty, MirType::Fn { is_mut: true, .. }) {
-                Some(0)
-            } else {
-                None
-            };
+            let min_sink =
+                if matches!(cty, MirType::Fn { is_mut: true, .. }) || mir.contains_mut_ptr(cty) {
+                    Some(0)
+                } else {
+                    None
+                };
             origins.insert(
                 cap.local,
                 Origin {
@@ -492,21 +494,33 @@ fn join_place_write_origin(
     orig: &Origin,
     info: &mut FlowInfo,
 ) -> bool {
+    let through_ptr = place
+        .projections
+        .iter()
+        .any(|p| matches!(p, Projection::PtrDeref { .. }));
+    let eff_orig = if through_ptr {
+        Origin {
+            min_sink: None,
+            ..orig.clone()
+        }
+    } else {
+        orig.clone()
+    };
     let mut changed = false;
     match place.base {
         PlaceBase::Local(dest_id) => {
             if !owns_nothing(mir, &func.locals[dest_id.0].ty) {
-                changed |= update_origin(func, dest_id, orig, &mut info.origins);
+                changed |= update_origin(func, dest_id, &eff_orig, &mut info.origins);
             }
         }
         PlaceBase::Deref(ptr_id) => {
             if !owns_nothing(mir, &func.locals[ptr_id.0].ty) {
-                changed |= update_origin(func, ptr_id, orig, &mut info.origins);
+                changed |= update_origin(func, ptr_id, &eff_orig, &mut info.origins);
             }
             if let Some(&root_id) = info.loan_roots.get(&ptr_id)
                 && !owns_nothing(mir, &func.locals[root_id.0].ty)
             {
-                changed |= update_origin(func, root_id, orig, &mut info.origins);
+                changed |= update_origin(func, root_id, &eff_orig, &mut info.origins);
             }
         }
         PlaceBase::Global(_) => {}
@@ -1052,6 +1066,27 @@ pub(super) fn write_dest_depth(
     }
 }
 
+pub(super) fn write_dest_depth_with_origins(
+    func: &MirFn,
+    place: &Place,
+    loan_roots: &HashMap<MirLocalId, MirLocalId>,
+    origins: &HashMap<MirLocalId, Origin>,
+) -> u32 {
+    if place
+        .projections
+        .iter()
+        .any(|p| matches!(p, Projection::PtrDeref { .. }))
+    {
+        return match place.base {
+            PlaceBase::Local(id) | PlaceBase::Deref(id) => {
+                origins.get(&id).and_then(|o| o.min_sink).unwrap_or(0)
+            }
+            PlaceBase::Global(_) => 0,
+        };
+    }
+    write_dest_depth(func, place, loan_roots)
+}
+
 fn update_origin(
     func: &MirFn,
     dst: MirLocalId,
@@ -1143,6 +1178,7 @@ fn type_contains_rc_inner(
         }
         MirType::List { elem }
         | MirType::View { elem }
+        | MirType::ViewPtr { inner: elem, .. }
         | MirType::Array { elem, .. }
         | MirType::Option(elem)
         | MirType::Lock { inner: elem }
@@ -1231,9 +1267,12 @@ pub(super) fn rvalue_origin(
             operand_origin(mir, func, op, info)
         }
         Rvalue::ResultOk(Some(op)) => operand_origin(mir, func, op, info),
-        Rvalue::OptionNone | Rvalue::ResultOk(None) => Origin::empty(),
+        Rvalue::OptionNone | Rvalue::ResultOk(None) | Rvalue::PtrSame { .. } => Origin::empty(),
         Rvalue::ArrayToView { place, .. } | Rvalue::ListToView { place, .. } => {
             place_borrow_origin(mir, func, place, info)
+        }
+        Rvalue::ViewAddrOf { place, mutable } => {
+            view_addr_of_origin(mir, func, place, *mutable, info)
         }
         Rvalue::ReadString(place) => read_string_origin(mir, func, place, stmt_span, info),
         Rvalue::Slice {
@@ -1394,6 +1433,7 @@ fn std_intrinsic_origin(
         | StdIntrinsic::OsExit
         | StdIntrinsic::TargetOs
         | StdIntrinsic::FsExists
+        | StdIntrinsic::FsIsDir
         | StdIntrinsic::IntSatAdd
         | StdIntrinsic::IntSatSub
         | StdIntrinsic::IntSatMul
@@ -1445,7 +1485,13 @@ fn std_intrinsic_origin(
         | StdIntrinsic::FsCopy
         | StdIntrinsic::FsCopyAll
         | StdIntrinsic::FsLink
-        | StdIntrinsic::ProcRun => cur_alloc_origin(func, cur_arena, stmt_span),
+        | StdIntrinsic::FsReadLink
+        | StdIntrinsic::FsSetMode
+        | StdIntrinsic::FsRealPath
+        | StdIntrinsic::FsTempDir
+        | StdIntrinsic::FsMakeTempDir
+        | StdIntrinsic::ProcRun
+        | StdIntrinsic::ProcStatus => cur_alloc_origin(func, cur_arena, stmt_span),
         StdIntrinsic::SimDiskFs
         | StdIntrinsic::MemArenaAlloc
         | StdIntrinsic::MemFixedAlloc
@@ -1459,7 +1505,9 @@ fn std_intrinsic_origin(
         | StdIntrinsic::StreamWrite
         | StdIntrinsic::StreamRead
         | StdIntrinsic::StreamClose
+        | StdIntrinsic::StreamIsTty
         | StdIntrinsic::OsVar
+        | StdIntrinsic::OsEuid
         | StdIntrinsic::SimDiskNew
         | StdIntrinsic::SimDiskAdd
         | StdIntrinsic::MemArenaNew
@@ -1728,7 +1776,10 @@ pub(super) fn place_origin(mir: &MirModule, place: &Place, info: &FlowInfo) -> O
         }
         PlaceBase::Global(_) => Origin::empty(),
     };
-    if matches!(strip_ptr(&place.ty), MirType::View { .. }) {
+    if matches!(
+        strip_ptr(&place.ty),
+        MirType::View { .. } | MirType::ViewPtr { .. }
+    ) {
         orig.may_own = false;
     }
     orig
@@ -1788,6 +1839,7 @@ fn type_always_owns_storage_inner(
         | MirType::Bool
         | MirType::Void
         | MirType::View { .. }
+        | MirType::ViewPtr { .. }
         | MirType::String
         | MirType::Cap(_)
         | MirType::Fn { .. }
@@ -1797,9 +1849,10 @@ fn type_always_owns_storage_inner(
 
 pub(crate) fn place_traverses_view(func: &MirFn, place: &Place) -> bool {
     let base_is_view = match place.base {
-        PlaceBase::Local(id) | PlaceBase::Deref(id) => {
-            matches!(strip_ptr(&func.locals[id.0].ty), MirType::View { .. })
-        }
+        PlaceBase::Local(id) | PlaceBase::Deref(id) => matches!(
+            strip_ptr(&func.locals[id.0].ty),
+            MirType::View { .. } | MirType::ViewPtr { .. }
+        ),
         PlaceBase::Global(_) => false,
     };
     if base_is_view {
@@ -1810,9 +1863,13 @@ pub(crate) fn place_traverses_view(func: &MirFn, place: &Place) -> bool {
             Projection::Index {
                 container: IndexContainer::View,
                 ..
-            } => return true,
+            }
+            | Projection::PtrDeref { .. } => return true,
             Projection::Field { field_ty, .. }
-                if matches!(strip_ptr(field_ty), MirType::View { .. }) =>
+                if matches!(
+                    strip_ptr(field_ty),
+                    MirType::View { .. } | MirType::ViewPtr { .. }
+                ) =>
             {
                 return true;
             }
@@ -1820,6 +1877,90 @@ pub(crate) fn place_traverses_view(func: &MirFn, place: &Place) -> bool {
         }
     }
     false
+}
+
+fn place_derefs_heap(place: &Place) -> bool {
+    place.projections.iter().any(|p| {
+        matches!(
+            p,
+            Projection::Index {
+                container: IndexContainer::List | IndexContainer::View,
+                ..
+            } | Projection::RefDeref { .. }
+                | Projection::PtrDeref { .. }
+        )
+    })
+}
+
+fn view_addr_of_origin(
+    mir: &MirModule,
+    func: &MirFn,
+    place: &Place,
+    mutable: bool,
+    info: &FlowInfo,
+) -> Origin {
+    if place_traverses_view(func, place) {
+        let mut orig = match place.base {
+            PlaceBase::Local(id) | PlaceBase::Deref(id) => {
+                info.origins.get(&id).cloned().unwrap_or_else(Origin::empty)
+            }
+            PlaceBase::Global(_) => Origin::empty(),
+        };
+        orig.is_view = true;
+        orig.may_own = false;
+        if mutable {
+            let sink = write_dest_depth_with_origins(func, place, &info.loan_roots, &info.origins);
+            orig.min_sink = Some(orig.min_sink.map_or(sink, |prev| prev.min(sink)));
+        }
+        return orig;
+    }
+    let mut orig = place_origin(mir, place, info);
+    orig.is_view = true;
+    orig.may_own = false;
+    if let Some(root_id) = root_local_of_place(place, &info.loan_roots) {
+        let loc = &func.locals[root_id.0];
+        let d = loc.decl_depth;
+        if d > 0 {
+            let borrow = Origin {
+                sources: BTreeSet::new(),
+                max_scope: d,
+                cause: Some(ScopeCause::Borrow {
+                    local: root_id,
+                    span: loc.decl_span,
+                    is_closure: false,
+                    copy: BorrowCopy::None,
+                    read_string_span: None,
+                }),
+                is_view: true,
+                may_own: false,
+                min_sink: None,
+            };
+            orig = orig.join(&borrow);
+        } else if loc.is_param && loc.mode != ParamMode::Mut && !place_derefs_heap(place) {
+            let borrow = Origin {
+                sources: BTreeSet::new(),
+                max_scope: 1,
+                cause: Some(ScopeCause::Borrow {
+                    local: root_id,
+                    span: loc.decl_span,
+                    is_closure: false,
+                    copy: BorrowCopy::None,
+                    read_string_span: None,
+                }),
+                is_view: true,
+                may_own: false,
+                min_sink: None,
+            };
+            orig = orig.join(&borrow);
+        } else if let Some(src) = local_param_source(func, root_id) {
+            orig.sources.insert(src);
+        }
+    }
+    if mutable {
+        let sink = write_dest_depth_with_origins(func, place, &info.loan_roots, &info.origins);
+        orig.min_sink = Some(orig.min_sink.map_or(sink, |prev| prev.min(sink)));
+    }
+    orig
 }
 
 fn local_param_source(func: &MirFn, id: MirLocalId) -> Option<OriginSource> {

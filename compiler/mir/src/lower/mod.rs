@@ -634,6 +634,14 @@ pub(super) fn lower_type(ty: &Type, distincts: &[HirDistinct]) -> MirType {
         Type::Weak(inner) => MirType::Weak {
             inner: Box::new(lower_type(inner, distincts)),
         },
+        Type::Ptr(inner) => MirType::ViewPtr {
+            inner: Box::new(lower_type(inner, distincts)),
+            mutable: false,
+        },
+        Type::MutPtr(inner) => MirType::ViewPtr {
+            inner: Box::new(lower_type(inner, distincts)),
+            mutable: true,
+        },
         Type::Atomic(inner) => MirType::Atomic {
             inner: Box::new(lower_type(inner, distincts)),
         },

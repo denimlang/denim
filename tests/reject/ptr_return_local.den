@@ -1,0 +1,9 @@
+// error-line: 6
+// error-contains: freed
+
+fn bad() -> Ptr[int] {
+    x := 42
+    return Ptr(x)
+}
+
+fn main() {}

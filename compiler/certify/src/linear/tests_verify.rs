@@ -10,7 +10,7 @@ use denim_mir::{
 };
 use denim_sema::{BinaryOp, FnId, IntKind, ParamMode, StructId};
 
-use super::facts::{FactBank, Ineq, LinExpr, StateFact, StateIneq};
+use super::facts::{FactBank, Ineq, LinExpr, StateFact, StateIneq, StateTerm};
 use super::goals::{CheckCert, verify_check_cert};
 use super::recipe::{FactProof, FactRef, Recipe, Step, check_dead, check_recipe};
 use super::summary::{
@@ -231,6 +231,138 @@ fn recipe_add_round_use_and_rejections() {
     let f_big = bank.add_ineq(Ineq::var_le(x, i128::MAX));
     let overflow_recipe = Recipe::from_steps(vec![Step::Add(vec![(FactRef::Bank(f_big), 2)])]);
     assert!(!check_recipe(&bank, &overflow_recipe, &Ineq::constant(0)));
+}
+
+#[test]
+fn recipe_mul_step_and_rejections() {
+    let mir = empty_mir();
+    let mut bank = FactBank::new();
+    let n = var0(bval(0));
+    let stride = var0(bval(1));
+    let i = var0(bval(2));
+    let len = var0(bval(3));
+
+    let f_n_ge0 = bank.add_ineq(Ineq::var_ge(n.clone(), 0).unwrap());
+    let f_n_le1024 = bank.add_ineq(Ineq::var_le(n.clone(), 1024));
+    let f_s_ge1 = bank.add_ineq(Ineq::var_ge(stride.clone(), 1).unwrap());
+    let f_s_le16 = bank.add_ineq(Ineq::var_le(stride.clone(), 16));
+    let f_i_lt_n = bank.add_ineq(Ineq::diff_le(i.clone(), n.clone(), -1));
+
+    let ns = Var::prod(&n, &stride).unwrap();
+    let is = Var::prod(&i, &stride).unwrap();
+    let f_ns_le_len = bank.add_ineq(Ineq::diff_le(ns.clone(), len.clone(), 0));
+
+    // (n >= 0) * (stride - 1 >= 0) => -(n * stride) + n <= 0; add -(n) <= 0 => -(n * stride) <= 0.
+    let ns_ge0 = Recipe::from_steps(vec![
+        Step::Mul(FactRef::Bank(f_n_ge0), FactRef::Bank(f_s_ge1)),
+        Step::Add(vec![(FactRef::Step(0), 1), (FactRef::Bank(f_n_ge0), 1)]),
+    ]);
+    assert!(check_recipe(
+        &bank,
+        &ns_ge0,
+        &Ineq::var_ge(ns.clone(), 0).unwrap()
+    ));
+
+    // (1024 - n >= 0) * (stride - 1 >= 0) => ns - n - 1024*s <= -1024;
+    // add (n <= 1024) and 1024*(s <= 16) => ns <= 16384.
+    let ns_le16384 = Recipe::from_steps(vec![
+        Step::Mul(FactRef::Bank(f_n_le1024), FactRef::Bank(f_s_ge1)),
+        Step::Add(vec![
+            (FactRef::Step(0), 1),
+            (FactRef::Bank(f_n_le1024), 1),
+            (FactRef::Bank(f_s_le16), 1024),
+        ]),
+    ]);
+    assert!(check_recipe(
+        &bank,
+        &ns_le16384,
+        &Ineq::var_le(ns.clone(), 16_384)
+    ));
+
+    // ArithNoOverflow for `n * stride` on `int` verifies directly via `Step::Mul`.
+    let f_max_ge = 0; // bank[0]: -MaxInt <= -2^31 + 1
+    let f_sum_eq = 1; // bank[1]: MinInt + MaxInt == -1
+    let lo_recipe = Recipe::from_steps(vec![
+        Step::Mul(FactRef::Bank(f_n_ge0), FactRef::Bank(f_s_ge1)),
+        Step::Add(vec![
+            (FactRef::Step(0), 1),
+            (FactRef::Bank(f_n_ge0), 1),
+            (FactRef::Bank(f_sum_eq), 1),
+            (FactRef::Bank(f_max_ge), 1),
+        ]),
+    ]);
+    let hi_recipe = Recipe::from_steps(vec![
+        Step::Mul(FactRef::Bank(f_n_le1024), FactRef::Bank(f_s_ge1)),
+        Step::Add(vec![
+            (FactRef::Step(0), 1),
+            (FactRef::Bank(f_n_le1024), 1),
+            (FactRef::Bank(f_s_le16), 1024),
+            (FactRef::Bank(f_max_ge), 1),
+        ]),
+    ]);
+    assert!(verify_check_cert(
+        &bank,
+        &CheckFact::ArithNoOverflow {
+            op: BinaryOp::Mul,
+            kind: IntKind::Int,
+            lhs: Operand::Copy(int_place(0)),
+            rhs: Operand::Copy(int_place(1)),
+        },
+        &CheckCert::all(vec![lo_recipe, hi_recipe]),
+        &mir,
+    ));
+
+    // (n - 1 - i >= 0) * (stride - 1 >= 0):
+    // Step 0: Mul(i - n <= -1, -s <= -1) => (i*s) - (n*s) + s - i + n <= 1
+    // Step 1: Add(Step 0, i - n <= -1, ns - len <= 0) => is + s - len <= 0
+    // Step 2: Add(Step 1, -s <= -1) => is - len <= -1
+    let is_lt_len = Recipe::from_steps(vec![
+        Step::Mul(FactRef::Bank(f_i_lt_n), FactRef::Bank(f_s_ge1)),
+        Step::Add(vec![
+            (FactRef::Step(0), 1),
+            (FactRef::Bank(f_i_lt_n), 1),
+            (FactRef::Bank(f_ns_le_len), 1),
+        ]),
+        Step::Add(vec![(FactRef::Step(1), 1), (FactRef::Bank(f_s_ge1), 1)]),
+    ]);
+    assert!(check_recipe(
+        &bank,
+        &is_lt_len,
+        &Ineq::diff_le(is.clone(), len.clone(), -1)
+    ));
+
+    // Rejection 1: multiplying a fact that already contains a product term (degree >= 3) must fail.
+    let bad_cubic = Recipe::from_steps(vec![Step::Mul(
+        FactRef::Bank(f_ns_le_len),
+        FactRef::Bank(f_s_ge1),
+    )]);
+    assert!(!check_recipe(&bank, &bad_cubic, &Ineq::constant(0)));
+
+    // Rejection 2: multiplying a guarded bank fact directly must fail.
+    let f_guarded = bank.add_guarded(
+        vec![Ineq::var_ge(i.clone(), 0).unwrap()],
+        Ineq::var_le(i.clone(), 5),
+        false,
+    );
+    let bad_guarded = Recipe::from_steps(vec![Step::Mul(
+        FactRef::Bank(f_guarded),
+        FactRef::Bank(f_s_ge1),
+    )]);
+    assert!(!check_recipe(&bank, &bad_guarded, &Ineq::constant(0)));
+
+    // Rejection 3: checked i128 overflow in `Step::Mul` must reject cleanly without panicking.
+    let f_huge = bank.add_ineq(Ineq::var_le(n.clone(), i128::MAX));
+    let bad_overflow = Recipe::from_steps(vec![Step::Mul(
+        FactRef::Bank(f_huge),
+        FactRef::Bank(f_huge),
+    )]);
+    assert!(!check_recipe(&bank, &bad_overflow, &Ineq::constant(0)));
+
+    // Soundness: mutating `n` bumps its version so `StateTerm::prod(n, stride)` resolves to a fresh product var.
+    let st = StateIneq::new([(StateTerm::prod(bval(0), bval(1)), 1)], 16_384);
+    bank.forget_path(&PlacePath::local(0));
+    let after_write = st.resolve(|b| bank.current_var(b));
+    assert!(!check_recipe(&bank, &ns_le16384, &after_write));
 }
 
 // ===========================================================================

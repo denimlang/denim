@@ -342,7 +342,7 @@ fn no_space_after(prev: &TokenKind, prev_prev: Option<&TokenKind>) -> bool {
         | TokenKind::DotDotEq
         | TokenKind::Bang
         | TokenKind::Tilde => true,
-        TokenKind::Minus => is_unary_minus_ctx(prev_prev),
+        TokenKind::Minus | TokenKind::Star => is_unary_minus_ctx(prev_prev),
         _ => false,
     }
 }

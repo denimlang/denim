@@ -97,7 +97,7 @@ pub enum VariantState {
     /// This variant is provably impossible for this place at this program point (Bottom).
     Unreachable,
     /// Whenever `Tag(place) == variant.tag_value()`, these payload-anchored facts hold.
-    Reachable(CoreState),
+    Reachable(Box<CoreState>),
 }
 
 /// Per-variant payload facts for a tagged place (`Option`, `Result`, `Enum`).
@@ -141,7 +141,7 @@ impl VariantFacts {
                     let remapped = remap_core_payload_place(core, src_pk, dst_pk);
                     if !remapped.is_empty() {
                         out.entries
-                            .insert(variant, VariantState::Reachable(remapped));
+                            .insert(variant, VariantState::Reachable(Box::new(remapped)));
                     }
                 }
             }
@@ -261,7 +261,8 @@ fn combine_variant_facts(
             (Some(VariantState::Reachable(fa)), Some(VariantState::Reachable(fb))) => {
                 let merged = combine(fa, fb);
                 if !merged.is_empty() {
-                    out.entries.insert(v, VariantState::Reachable(merged));
+                    out.entries
+                        .insert(v, VariantState::Reachable(Box::new(merged)));
                 }
             }
             // Either side is Top -> result is Top (omitted).

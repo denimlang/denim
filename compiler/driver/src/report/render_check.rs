@@ -1026,7 +1026,7 @@ fn format_simple_place(place: &Place, func: &MirFn, module: &MirModule) -> Strin
                 }
             }
             Projection::Index { .. } => s.push_str("[_]"),
-            Projection::RefDeref { .. } => {}
+            Projection::RefDeref { .. } | Projection::PtrDeref { .. } => {}
         }
     }
     s
@@ -1079,7 +1079,9 @@ fn place_has_unnamed_temp(p: &Place, ctx: &ReportCtx<'_>) -> bool {
     }
     p.projections.iter().any(|proj| match proj {
         Projection::Index { index, .. } => operand_has_unnamed_temp(index, ctx),
-        Projection::Field { .. } | Projection::RefDeref { .. } => false,
+        Projection::Field { .. } | Projection::RefDeref { .. } | Projection::PtrDeref { .. } => {
+            false
+        }
     })
 }
 
@@ -1869,7 +1871,7 @@ fn fmt_place(p: &Place, ctx: &ReportCtx<'_>) -> String {
             Projection::Index { index, .. } => {
                 s.push_str(&format!("[{}]", fmt_operand(index, ctx)));
             }
-            Projection::RefDeref { .. } => {}
+            Projection::RefDeref { .. } | Projection::PtrDeref { .. } => {}
         }
     }
     s

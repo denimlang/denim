@@ -112,7 +112,9 @@ impl Emitter<'_> {
 
     pub(super) fn option_layout(&self, inner: &MirType) -> OptionLayout {
         match inner {
-            MirType::Ref { .. } | MirType::Weak { .. } => OptionLayout::NullPtr,
+            MirType::Ref { .. } | MirType::Weak { .. } | MirType::ViewPtr { .. } => {
+                OptionLayout::NullPtr
+            }
             MirType::View { .. } => OptionLayout::NullView,
             MirType::Fn { .. } => OptionLayout::NullFn,
             MirType::Enum(eid) => OptionLayout::EnumNiche(*eid),
@@ -328,6 +330,11 @@ impl Emitter<'_> {
                 format!("res_{}_{}_{}", ok_m.len(), ok_m, err_m)
             }
             MirType::Ptr(inner) => format!("ptr_{}", self.type_mangle(inner)),
+            MirType::ViewPtr { inner, mutable } => format!(
+                "{}_{}",
+                if *mutable { "mptr" } else { "vptr" },
+                self.type_mangle(inner)
+            ),
             MirType::Cap(kind) => format!("cap_{}", kind.name()),
             MirType::TypeParam { id, .. } => format!("tp_{}", id.0),
         }
@@ -383,7 +390,9 @@ impl Emitter<'_> {
                 )
             }
             MirType::Fn { params, ret, .. } => self.lower_fn_type(ty, params, ret),
-            MirType::Ptr(inner) => CType::Ptr(Box::new(self.lower_type(inner))),
+            MirType::Ptr(inner) | MirType::ViewPtr { inner, .. } => {
+                CType::Ptr(Box::new(self.lower_type(inner)))
+            }
             MirType::Cap(kind) => {
                 self.mark_cap_context_needed();
                 CType::Named(format!("denim_rt_cap_{}", kind.name()))

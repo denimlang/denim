@@ -16,12 +16,17 @@ pub(super) fn build_fn_env<'a>(module: &'a MirModule, func: &'a MirFn) -> FnEnv<
         .params
         .iter()
         .copied()
-        .filter(|pid| matches!(func.locals[pid.0].ty, MirType::Ptr(_)))
+        .filter(|pid| {
+            matches!(
+                func.locals[pid.0].ty,
+                MirType::Ptr(_) | MirType::ViewPtr { .. }
+            )
+        })
         .collect();
     let ptr_local_count = func
         .locals
         .iter()
-        .filter(|l| matches!(l.ty, MirType::Ptr(_)))
+        .filter(|l| matches!(l.ty, MirType::Ptr(_) | MirType::ViewPtr { .. }))
         .count();
 
     for bb in &func.blocks {
@@ -216,7 +221,8 @@ fn mir_type_contains_mut_fn_inner(
         | MirType::View { elem }
         | MirType::List { elem }
         | MirType::Option(elem)
-        | MirType::Ptr(elem) => {
+        | MirType::Ptr(elem)
+        | MirType::ViewPtr { inner: elem, .. } => {
             mir_type_contains_mut_fn_inner(module, elem, visited_structs, visited_enums)
         }
         MirType::Ref { inner }
@@ -270,7 +276,7 @@ fn scan_operand_addr_of(op: &Operand, out: &mut HashSet<MirLocalId>) {
 
 fn scan_rvalue_addr_of(rv: &Rvalue, out: &mut HashSet<MirLocalId>) {
     rv.visit_operands(|op| scan_operand_addr_of(op, out));
-    if let Rvalue::AddrOfPayload { place, .. } = rv
+    if let Rvalue::AddrOfPayload { place, .. } | Rvalue::ViewAddrOf { place, .. } = rv
         && let PlaceBase::Local(id) | PlaceBase::Deref(id) = place.base
     {
         out.insert(id);

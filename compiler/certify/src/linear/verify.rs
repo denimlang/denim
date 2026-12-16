@@ -439,24 +439,24 @@ fn verify_int_template_fn(
 
 fn propagate_template_certs(fns: &mut [MirFn]) {
     let mut all_by_template: HashMap<usize, HashSet<TemplateCheckKey>> = HashMap::new();
-    let mut verified_by_template: HashMap<usize, HashSet<TemplateCheckKey>> = HashMap::new();
+    let mut unverified_by_template: HashMap<usize, HashSet<TemplateCheckKey>> = HashMap::new();
     for tpl in fns.iter().filter(|f| f.is_generic_template) {
         let mut all_keys = HashSet::new();
-        let mut keys = HashSet::new();
+        let mut unverified = HashSet::new();
         for (bi, si, key) in collect_template_check_keys(tpl) {
-            if matches!(
+            if !matches!(
                 tpl.blocks[bi].stmts[si],
                 MirStmt::Check {
                     certified: true,
                     ..
                 }
             ) {
-                keys.insert(key);
+                unverified.insert(key);
             }
             all_keys.insert(key);
         }
         all_by_template.insert(tpl.id.0, all_keys);
-        verified_by_template.insert(tpl.id.0, keys);
+        unverified_by_template.insert(tpl.id.0, unverified);
     }
 
     for copy in fns.iter_mut() {
@@ -464,7 +464,7 @@ fn propagate_template_certs(fns: &mut [MirFn]) {
             continue;
         };
         let all_tpl = all_by_template.get(&inst.template_fn.0);
-        let verified = verified_by_template.get(&inst.template_fn.0);
+        let unverified = unverified_by_template.get(&inst.template_fn.0);
         let keys = collect_template_check_keys(copy);
         for (bi, si, key) in keys {
             if all_tpl.is_some_and(|set| set.contains(&key))
@@ -472,7 +472,7 @@ fn propagate_template_certs(fns: &mut [MirFn]) {
                     proved, certified, ..
                 } = &mut copy.blocks[bi].stmts[si]
             {
-                if verified.is_some_and(|set| set.contains(&key)) {
+                if unverified.is_none_or(|set| !set.contains(&key)) {
                     *proved = true;
                     *certified = true;
                 } else {

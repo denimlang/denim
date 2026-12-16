@@ -1,0 +1,62 @@
+# Tools and Scripts
+
+This guide covers the developer tools in `tools/`, helper scripts in `scripts/`, and useful debugging flags on the `denim` CLI.
+
+For how these fit into the compiler and test workflow, see [compiler.md](compiler.md), [tests.md](tests.md), and [README.md](README.md).
+
+## `tools/codemap`
+
+`codemap` is a small Rust CLI in this workspace that reads the compiler's own Rust source (via `syn`) and prints a live map of crates, files, doc summaries, and item locations. Use it to explore the compiler without opening huge files or grepping blindly.
+
+Build or rebuild the release binary (especially after editing `tools/codemap/`):
+
+```sh
+cargo build --release -p codemap
+```
+
+The four modes:
+
+```sh
+./target/release/codemap                     # whole workspace overview grouped by crate
+./target/release/codemap compiler/mir/src/ir/mod.rs   # item signatures without bodies
+./target/release/codemap --find <name>       # exact item definition with file and line range
+./target/release/codemap --check             # check that .rs files have a top //! doc line
+```
+
+Notes on `codemap`:
+
+- Passing a single file to `codemap <file>` is usually more useful than passing a whole crate directory.
+- Under `codemap --check`, files inside the trusted core (`compiler/check/`, `compiler/certify/`, `compiler/lower/src/delete_checks.rs`) have few comments, so missing `//!` lines there are expected.
+
+## `scripts/`
+
+### `scripts/bench_ports.py` [TO REMOVE]
+
+Benchmarks the Denim ports in `tests/ports/` (`jsmn` and `puff`) directly against their original C implementations (`jsmn.h`, `puff.c`). It generates deterministic ~1 MiB inputs, compiles both C and Denim (`denim build --emit-c`) with `clang` at each requested optimization level, checks that both print identical checksums, and reports median time per iteration.
+
+Commands:
+
+```sh
+python3 scripts/bench_ports.py                                # all ports, -O0 and -O2
+python3 scripts/bench_ports.py --port puff --opt -O2 -O3 --runs 7
+python3 scripts/bench_ports.py --denim ./target/release/denim
+```
+
+## Useful `denim` CLI flags for compiler work
+
+When debugging compiler behavior, `denim` includes several built-in inspection options (see `denim help <command>` for full details):
+
+- `-v` / `--verbose` - prints each compiler stage and its timing to stderr
+- `--profile` - prints an aggregated per-stage timing breakdown
+- `denim build --emit-c <file.den>` - writes out the generated C11 so you can inspect `cgen` output directly
+- `denim report <path>` - prints checks that could not be proved statically, with source excerpts and fix hints
+- `denim fmt <path>` - formats `.den` source files
+- `denim fix <path>` - applies safe automatic rewrites
+- `denim check --json <path>` - structured diagnostics (and `--hover`, `--definition`, `--complete` for editor tooling)
+
+## Related docs
+
+- [README.md](README.md) - repository overview and contributor quickstart
+- [compiler.md](compiler.md) - compiler stages and crate map
+- [std.md](std.md) - standard library layout
+- [tests.md](tests.md) - running unit, corpus, e2e, port, and tidy tests

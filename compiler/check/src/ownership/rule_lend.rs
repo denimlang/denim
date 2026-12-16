@@ -54,6 +54,14 @@ pub(super) fn rule_field_targets(
             }
             prefix.push(proj.clone());
         }
+        if let MirType::Struct(struct_id) = p.ty
+            && mir
+                .structs
+                .get(struct_id.0)
+                .is_some_and(|s| s.rule_check_fn.is_some())
+        {
+            per_place.push((p.clone(), struct_id.0));
+        }
         for item in per_place.into_iter().rev() {
             if !out.contains(&item) {
                 out.push(item);
@@ -72,9 +80,13 @@ fn active_mut_loan_covers(
 ) -> bool {
     state.loans.values().any(|loan| {
         loan.mutable
-            && rule_field_targets(mir, &loan.target, place_borrows)
-                .into_iter()
-                .any(|(sp, sid)| sp == *struct_place && sid == struct_idx)
+            && rule_field_targets(
+                mir,
+                loan.rule_target.as_ref().unwrap_or(&loan.target),
+                place_borrows,
+            )
+            .into_iter()
+            .any(|(sp, sid)| sp == *struct_place && sid == struct_idx)
     })
 }
 
@@ -105,7 +117,11 @@ pub(super) fn record_ended_mut_loan(
     if !loan.mutable {
         return;
     }
-    for (struct_place, struct_idx) in rule_field_targets(mir, &loan.target, place_borrows) {
+    for (struct_place, struct_idx) in rule_field_targets(
+        mir,
+        loan.rule_target.as_ref().unwrap_or(&loan.target),
+        place_borrows,
+    ) {
         if active_mut_loan_covers(mir, state, place_borrows, &struct_place, struct_idx) {
             continue;
         }
@@ -130,6 +146,7 @@ pub(super) fn record_temp_mut_call_ends(
     func: &MirFn,
     state: &FlowState,
     place_borrows: &HashMap<MirLocalId, Vec<Place>>,
+    mut_borrowed_places: &HashMap<MirLocalId, Vec<Place>>,
     args: &[Operand],
     param_modes: &[ParamMode],
     bb_idx: usize,
@@ -139,24 +156,35 @@ pub(super) fn record_temp_mut_call_ends(
     out: &mut Vec<PendingRuleCheck>,
 ) {
     for (arg, mode) in args.iter().zip(param_modes.iter()) {
-        if *mode != ParamMode::Mut {
-            continue;
-        }
-        let Operand::AddrOf(p) = arg else {
-            continue;
-        };
-        if !p.projections.is_empty() {
-            continue;
-        }
-        let PlaceBase::Local(tmp) = p.base else {
+        let (tmp, borrowed) = if *mode == ParamMode::Mut {
+            let Operand::AddrOf(p) = arg else {
+                continue;
+            };
+            if !p.projections.is_empty() {
+                continue;
+            }
+            let PlaceBase::Local(tmp) = p.base else {
+                continue;
+            };
+            let Some(borrowed) = place_borrows.get(&tmp) else {
+                continue;
+            };
+            (tmp, borrowed)
+        } else if let Operand::Copy(p) | Operand::Move(p) = arg
+            && p.projections.is_empty()
+            && let PlaceBase::Local(tmp) = p.base
+            && mir.contains_mut_ptr(&func.locals[tmp.0].ty)
+        {
+            let Some(borrowed) = mut_borrowed_places.get(&tmp) else {
+                continue;
+            };
+            (tmp, borrowed)
+        } else {
             continue;
         };
         if !func.locals[tmp.0].is_temp {
             continue;
         }
-        let Some(borrowed) = place_borrows.get(&tmp) else {
-            continue;
-        };
         for bp in borrowed {
             for (struct_place, struct_idx) in rule_field_targets(mir, bp, place_borrows) {
                 if active_mut_loan_covers(mir, state, place_borrows, &struct_place, struct_idx) {

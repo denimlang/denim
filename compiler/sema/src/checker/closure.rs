@@ -355,6 +355,7 @@ impl<'a> Checker<'a> {
             | HirExprKind::Index { object, .. }
             | HirExprKind::Slice { object, .. }
             | HirExprKind::RefDeref(object)
+            | HirExprKind::Deref(object)
             | HirExprKind::ArrayToView(object)
             | HirExprKind::ListToView(object) => self.mark_capture_mutated(object, ctx),
             _ => {}
@@ -387,7 +388,10 @@ impl<'a> Checker<'a> {
                 }
                 self.mark_capture_mutated(expr, ctx);
             }
-            HirExprKind::Field { .. } | HirExprKind::Index { .. } | HirExprKind::RefDeref(_) => {
+            HirExprKind::Field { .. }
+            | HirExprKind::Index { .. }
+            | HirExprKind::RefDeref(_)
+            | HirExprKind::Deref(_) => {
                 if let Err(err) = self.check_place_mutability(expr, ctx) {
                     let hint = err
                         .hint

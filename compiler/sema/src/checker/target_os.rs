@@ -291,6 +291,8 @@ impl<'a> Checker<'a> {
             | HirExprKind::Weak(inner)
             | HirExprKind::Own(inner)
             | HirExprKind::RefDeref(inner)
+            | HirExprKind::AddrOf { place: inner, .. }
+            | HirExprKind::Deref(inner)
             | HirExprKind::AtomicNew(inner)
             | HirExprKind::LockNew(inner)
             | HirExprKind::OptionSome(inner)
@@ -300,7 +302,9 @@ impl<'a> Checker<'a> {
                 self.check_target_os_expr(inner, allowed, locals);
             }
             HirExprKind::ResultOk(Some(inner)) => self.check_target_os_expr(inner, allowed, locals),
-            HirExprKind::Binary { lhs, rhs, .. } | HirExprKind::RefSame { lhs, rhs } => {
+            HirExprKind::Binary { lhs, rhs, .. }
+            | HirExprKind::RefSame { lhs, rhs }
+            | HirExprKind::PtrSame { lhs, rhs } => {
                 self.check_target_os_expr(lhs, allowed, locals);
                 self.check_target_os_expr(rhs, allowed, locals);
             }

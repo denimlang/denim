@@ -314,7 +314,9 @@ fn mark_ruled_enclosing_dirty_with_precheck(
                     prefix.push(*field_idx);
                 }
             }
-            Projection::Index { .. } | Projection::RefDeref { .. } => {
+            Projection::Index { .. }
+            | Projection::RefDeref { .. }
+            | Projection::PtrDeref { .. } => {
                 behind_indirect = true;
             }
         }
@@ -352,7 +354,9 @@ fn mark_ruled_enclosing_dirty(mir: &MirModule, place: &Place, state: &mut DirtyS
                     prefix.push(*field_idx);
                 }
             }
-            Projection::Index { .. } | Projection::RefDeref { .. } => {
+            Projection::Index { .. }
+            | Projection::RefDeref { .. }
+            | Projection::PtrDeref { .. } => {
                 behind_indirect = true;
             }
         }
@@ -457,7 +461,9 @@ fn step_stmt(
                 if let Some(Operand::Copy(p) | Operand::Move(p) | Operand::AddrOf(p)) = args.first()
                 {
                     if let Some(pk) = struct_key_of_place(p) {
-                        state.direct.remove(&pk);
+                        if state.direct.remove(&pk).is_none() {
+                            state.indirect.remove(&sid.0);
+                        }
                     } else {
                         state.indirect.remove(&sid.0);
                     }

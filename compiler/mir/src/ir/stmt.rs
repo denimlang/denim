@@ -78,6 +78,8 @@ pub enum Projection {
     },
     /// Dereference of a `ref T` handle to access inner fields/value.
     RefDeref { inner_ty: MirType },
+    /// Dereference of a user `Ptr[T]` or `MutPtr[T]` handle.
+    PtrDeref { inner_ty: MirType },
 }
 
 /// A value operand used by MIR statements and terminators.
@@ -344,6 +346,16 @@ pub enum Rvalue {
         rhs: Operand,
         inner_ty: MirType,
     },
+    /// Take a `Ptr[T]` or `MutPtr[T]` pointer to `place`.
+    ViewAddrOf {
+        place: Place,
+        mutable: bool,
+    },
+    /// Identity comparison on two `Ptr[T]` / `MutPtr[T]` handles (`Ptr.same(a, b)`).
+    PtrSame {
+        lhs: Operand,
+        rhs: Operand,
+    },
     /// Create a weak handle from `ref T` (`weak r`).
     WeakNew {
         place: Place,
@@ -450,7 +462,12 @@ impl Rvalue {
                         | StdIntrinsic::FsRead
                         | StdIntrinsic::FsWrite
                         | StdIntrinsic::FsList
-                        | StdIntrinsic::ProcRun,
+                        | StdIntrinsic::FsReadLink
+                        | StdIntrinsic::FsRealPath
+                        | StdIntrinsic::FsTempDir
+                        | StdIntrinsic::FsMakeTempDir
+                        | StdIntrinsic::ProcRun
+                        | StdIntrinsic::ProcStatus,
                     ..
                 }
                 | Self::MakeClosure { is_own: true, .. }
@@ -484,7 +501,9 @@ impl Rvalue {
             | Self::TrySort { less: Some(op), .. }
             | Self::BinarySearch { target: op, .. }
             | Self::LowerBound { target: op, .. } => visit(op),
-            Self::Binary { lhs, rhs, .. } | Self::RefSame { lhs, rhs, .. } => {
+            Self::Binary { lhs, rhs, .. }
+            | Self::RefSame { lhs, rhs, .. }
+            | Self::PtrSame { lhs, rhs } => {
                 visit(lhs);
                 visit(rhs);
             }
@@ -535,6 +554,7 @@ impl Rvalue {
             | Self::ReadTag(_)
             | Self::ReadPayload { .. }
             | Self::AddrOfPayload { .. }
+            | Self::ViewAddrOf { .. }
             | Self::TrySort { less: None, .. } => {}
         }
     }
@@ -582,6 +602,7 @@ impl Rvalue {
             | Self::Slice { place, .. }
             | Self::ReadPayload { place, .. }
             | Self::AddrOfPayload { place, .. }
+            | Self::ViewAddrOf { place, .. }
             | Self::ListPop { place, .. }
             | Self::RefClone { place, .. }
             | Self::RefGet { place, .. }

@@ -618,6 +618,8 @@ pub(super) fn for_each_child_expr<'a>(expr: &'a HirExpr, f: &mut dyn FnMut(&'a H
         | HirExprKind::Weak(operand)
         | HirExprKind::Own(operand)
         | HirExprKind::RefDeref(operand)
+        | HirExprKind::AddrOf { place: operand, .. }
+        | HirExprKind::Deref(operand)
         | HirExprKind::AtomicNew(operand)
         | HirExprKind::LockNew(operand)
         | HirExprKind::Field {
@@ -629,6 +631,7 @@ pub(super) fn for_each_child_expr<'a>(expr: &'a HirExpr, f: &mut dyn FnMut(&'a H
         | HirExprKind::Try { expr: operand, .. } => f(operand),
         HirExprKind::Binary { lhs, rhs, .. }
         | HirExprKind::RefSame { lhs, rhs }
+        | HirExprKind::PtrSame { lhs, rhs }
         | HirExprKind::Index {
             object: lhs,
             index: rhs,
@@ -720,7 +723,13 @@ fn std_intrinsic_alloc_label(kind: StdIntrinsic) -> Option<&'static str> {
         StdIntrinsic::FsCopy => Some("`fs.copy` allocation"),
         StdIntrinsic::FsCopyAll => Some("`fs.copy_all` allocation"),
         StdIntrinsic::FsLink => Some("`fs.link` allocation"),
+        StdIntrinsic::FsReadLink => Some("`fs.read_link` allocation"),
+        StdIntrinsic::FsSetMode => Some("`fs.set_mode` allocation"),
+        StdIntrinsic::FsRealPath => Some("`fs.real_path` allocation"),
+        StdIntrinsic::FsTempDir => Some("`fs.temp_dir` allocation"),
+        StdIntrinsic::FsMakeTempDir => Some("`fs.make_temp_dir` allocation"),
         StdIntrinsic::ProcRun => Some("`proc.run` allocation"),
+        StdIntrinsic::ProcStatus => Some("`proc.status` allocation"),
         StdIntrinsic::MemArenaNew => Some("`mem.Arena.new` allocation"),
         StdIntrinsic::MemFixedNew => Some("`mem.FixedBuf.new` allocation"),
         StdIntrinsic::MemLimitNew => Some("`mem.Limit.new` allocation"),

@@ -115,7 +115,9 @@ fn split_place_field_prefix(place: &Place) -> (Vec<usize>, bool) {
     for proj in &place.projections {
         match proj {
             Projection::Field { field_idx, .. } => prefix.push(*field_idx),
-            Projection::Index { .. } | Projection::RefDeref { .. } => return (prefix, true),
+            Projection::Index { .. }
+            | Projection::RefDeref { .. }
+            | Projection::PtrDeref { .. } => return (prefix, true),
         }
     }
     (prefix, false)

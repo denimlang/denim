@@ -47,6 +47,8 @@ impl UsedItems {
             | Type::Option(elem)
             | Type::Ref(elem)
             | Type::Weak(elem)
+            | Type::Ptr(elem)
+            | Type::MutPtr(elem)
             | Type::Atomic(elem)
             | Type::Lock(elem) => self.record_type(elem),
             Type::Result { ok, err } => {

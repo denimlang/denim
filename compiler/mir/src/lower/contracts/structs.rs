@@ -536,12 +536,45 @@ pub(in crate::lower) fn build_struct_rule_check_fns(
         }
     }
     let mut built: Vec<(StructId, FnId, Vec<MirStructRule>)> = Vec::new();
+    let mut template_rule_fns: HashMap<StructId, FnId> = HashMap::new();
     for s in &hir.structs {
-        if !s.has_rules || s.is_generic_template {
+        if !s.has_rules || !s.is_generic_template || s.template.is_some() {
             continue;
         }
         let (mut mf, rules) = build_struct_rule_check_fn(
             s,
+            true,
+            None,
+            hir,
+            source,
+            structs,
+            enums,
+            line_index,
+            fn_sigs,
+            base_fn_count,
+            extra_fns,
+            wrapper_map,
+            elem_rule_fns,
+            next_loan_id,
+        );
+        let fn_id = FnId(base_fn_count + extra_fns.len());
+        mf.id = fn_id;
+        extra_fns.push(mf);
+        template_rule_fns.insert(s.id, fn_id);
+        built.push((s.id, fn_id, rules));
+    }
+    for s in &hir.structs {
+        if !s.has_rules || s.is_generic_template {
+            continue;
+        }
+        let template_fn = s
+            .template
+            .as_ref()
+            .and_then(|(tid, _)| template_rule_fns.get(tid).copied());
+        let (mut mf, rules) = build_struct_rule_check_fn(
+            s,
+            false,
+            template_fn,
             hir,
             source,
             structs,
@@ -567,17 +600,30 @@ pub(in crate::lower) fn build_struct_rule_check_fns(
     }
 }
 
-fn make_struct_rule_hir_fn(s: &HirStruct, int_width: denim_sema::IntWidth) -> HirFn {
+fn make_struct_rule_hir_fn(
+    s: &HirStruct,
+    is_template: bool,
+    template_fn: Option<FnId>,
+    int_width: denim_sema::IntWidth,
+) -> HirFn {
     HirFn {
         id: FnId(0),
         vis: Visibility::Private,
         pkg: s.pkg.clone(),
         owner: None,
         name: format!("__check_rule_{}", s.name),
-        type_params: Vec::new(),
-        is_generic_template: false,
+        type_params: if is_template {
+            s.type_params.clone()
+        } else {
+            Vec::new()
+        },
+        is_generic_template: is_template,
         c_name: s.c_name.as_ref().map(|c| format!("__check_rule_{c}")),
-        instantiated_from: None,
+        instantiated_from: template_fn.map(|tf| denim_sema::hir::HirInstantiation {
+            template_fn: tf,
+            type_args: Vec::new(),
+            call_span: s.span,
+        }),
         receiver: None,
         params: vec![HirParam {
             local_id: LocalId(0),
@@ -607,6 +653,8 @@ fn make_struct_rule_hir_fn(s: &HirStruct, int_width: denim_sema::IntWidth) -> Hi
 #[allow(clippy::too_many_arguments)]
 fn build_struct_rule_check_fn(
     s: &HirStruct,
+    is_template: bool,
+    template_fn: Option<FnId>,
     hir: &HirModule,
     source: &str,
     structs: &[MirStruct],
@@ -620,7 +668,7 @@ fn build_struct_rule_check_fn(
     next_loan_id: &mut u32,
 ) -> (MirFn, Vec<MirStructRule>) {
     let int_width = super::super::pkg_int_width(hir, s.pkg.as_deref());
-    let synthetic_hir = make_struct_rule_hir_fn(s, int_width);
+    let synthetic_hir = make_struct_rule_hir_fn(s, is_template, template_fn, int_width);
     let mut builder = FnBuilder::new(
         &synthetic_hir,
         hir,
@@ -648,16 +696,29 @@ fn build_struct_rule_check_fn(
     if !builder.terminated {
         builder.terminate(Terminator::Return(None));
     }
+    let type_params = if is_template {
+        s.type_params
+            .iter()
+            .filter_map(|id| hir.type_params.get(id.0).cloned())
+            .collect()
+    } else {
+        Vec::new()
+    };
+    let instantiated_from = template_fn.map(|tf| crate::ir::MirInstantiation {
+        template_fn: tf,
+        call_span: s.span,
+        call_line: line_index.line_of(s.span.start),
+    });
     let mf = MirFn {
         id: FnId(0),
         vis_pub: false,
         pkg: s.pkg.clone(),
         name: synthetic_hir.name,
         owner: None,
-        is_generic_template: false,
-        type_params: Vec::new(),
+        is_generic_template: is_template,
+        type_params,
         c_name: s.c_name.as_ref().map(|c| format!("__check_rule_{c}")),
-        instantiated_from: None,
+        instantiated_from,
         params: builder.params,
         param_modes: builder.param_modes,
         param_enters_type_param: builder.param_enters_type_param,

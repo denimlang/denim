@@ -1,0 +1,14 @@
+// error-line: 11
+// error-contains: cannot outlive
+
+fn main() {
+    mut out := "hi"
+    if true {
+        mp := MutPtr(out)
+        n := 42
+        local_s := "val={n}"
+        sub := local_s[0..3]
+        *mp = sub
+    }
+    print(out)
+}

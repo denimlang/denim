@@ -7,5 +7,5 @@ fn bump_global() -> int {
 }
 fn main() {
     g := bump_global()
-    test assert(g > 0)
+    assert(g > 0)
 }

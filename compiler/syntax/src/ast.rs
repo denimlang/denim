@@ -354,6 +354,7 @@ pub enum StmtKind {
         target: Expr,
         op: AssignOp,
         op_span: Span,
+        value_mut: bool,
         value: Expr,
     },
     /// Conditional statement: `if cond { ... } [else if ...] [else { ... }]`.
@@ -836,6 +837,7 @@ pub struct CallArg {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FieldInit {
     pub name: Ident,
+    pub mutable: bool,
     pub value: Expr,
     pub span: Span,
 }
@@ -846,6 +848,7 @@ pub enum UnaryOp {
     Neg,
     Not,
     BitNot,
+    Deref,
 }
 
 /// Binary operators (precedence follows C; mixing bit ops with other ops requires parens).

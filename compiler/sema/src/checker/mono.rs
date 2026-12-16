@@ -689,6 +689,8 @@ impl<'a> Checker<'a> {
             | HirExprKind::Weak(operand)
             | HirExprKind::Own(operand)
             | HirExprKind::RefDeref(operand)
+            | HirExprKind::AddrOf { place: operand, .. }
+            | HirExprKind::Deref(operand)
             | HirExprKind::AtomicNew(operand)
             | HirExprKind::LockNew(operand)
             | HirExprKind::Field {
@@ -712,6 +714,7 @@ impl<'a> Checker<'a> {
             }
             HirExprKind::Binary { lhs, rhs, .. }
             | HirExprKind::RefSame { lhs, rhs }
+            | HirExprKind::PtrSame { lhs, rhs }
             | HirExprKind::Index {
                 object: lhs,
                 index: rhs,

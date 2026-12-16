@@ -307,6 +307,17 @@ impl<'a> Checker<'a> {
                     Some(cur) if is_opt_or_res(&e.ty) && self.can_lift_to(cur, &e.ty) => {
                         joined = Some(e.ty.clone());
                     }
+                    Some(cur) if cur.ptr_inner().is_some() => {
+                        if let Some((c_in, c_mut)) = cur.ptr_inner() {
+                            if let Some((e_in, e_mut)) = e.ty.ptr_inner() {
+                                if c_in == e_in && c_mut != e_mut {
+                                    joined = Some(Type::Ptr(Box::new(c_in.clone())));
+                                }
+                            } else if !is_opt_or_res(&e.ty) {
+                                joined = Some(c_in.clone());
+                            }
+                        }
+                    }
                     _ => {}
                 },
                 PendingArm::None(_) => saw_none = true,
@@ -371,7 +382,32 @@ impl<'a> Checker<'a> {
                     return e;
                 }
                 match joined {
-                    Some(target) if !target.is_error() => self.coerce_or_error(e, target),
+                    Some(target) if !target.is_error() => {
+                        if let Type::Ptr(t_in) = target.peel_alias()
+                            && let Type::MutPtr(e_in) = e.ty.peel_alias().clone()
+                            && t_in == &e_in
+                        {
+                            let span = e.span;
+                            let deref = HirExpr {
+                                kind: HirExprKind::Deref(Box::new(e)),
+                                ty: *e_in,
+                                span,
+                            };
+                            HirExpr {
+                                kind: HirExprKind::AddrOf {
+                                    place: Box::new(deref),
+                                    mutable: false,
+                                },
+                                ty: target.clone(),
+                                span,
+                            }
+                        } else if !Self::type_expects_ptr(target) && e.ty.is_ptr() {
+                            let derefed = self.auto_deref_ptr(e);
+                            self.coerce_or_error(derefed, target)
+                        } else {
+                            self.coerce_or_error(e, target)
+                        }
+                    }
                     _ => e,
                 }
             }

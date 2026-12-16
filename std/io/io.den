@@ -65,6 +65,10 @@ impl Stream {
         return n
     }
 
+    pub fn is_tty(self) -> bool {
+        return __rt_stream_is_tty(self.fd, self.sim)
+    }
+
     pub fn close(own self) -> Result[void, Error] {
         return __rt_stream_close(own self)
     }

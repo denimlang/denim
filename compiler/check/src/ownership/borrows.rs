@@ -20,7 +20,30 @@ use super::ranges::{
 use super::verify::{VerifyCtx, check_operand_use, check_place_access};
 use super::{ActiveLoan, FlowState, MovePath, Pos};
 
-pub(super) type SyntheticLoanMap = HashMap<(BlockId, usize), Vec<(u32, MirLocalId, Place)>>;
+pub(super) type SyntheticLoanMap =
+    HashMap<(BlockId, usize), Vec<(u32, MirLocalId, Place, Option<Place>, bool)>>;
+
+fn is_element_place(place: &Place) -> bool {
+    place
+        .projections
+        .iter()
+        .any(|p| matches!(p, Projection::Index { .. }))
+}
+
+fn widen_element_place(place: &Place) -> Place {
+    let Some(idx) = place
+        .projections
+        .iter()
+        .position(|p| matches!(p, Projection::Index { .. }))
+    else {
+        return place.clone();
+    };
+    Place {
+        base: place.base,
+        projections: place.projections[..idx].to_vec(),
+        ty: place.ty.clone(),
+    }
+}
 
 #[derive(Debug, Clone)]
 pub(super) struct Access {
@@ -90,19 +113,27 @@ pub(super) fn collect_place_borrows(
     func: &MirFn,
     summaries: &[FnEscapeSummary],
     flow_info: Option<&FlowInfo>,
-) -> HashMap<MirLocalId, Vec<Place>> {
+) -> (
+    HashMap<MirLocalId, Vec<Place>>,
+    HashMap<MirLocalId, Vec<Place>>,
+) {
     let loan_roots = collect_mut_loan_roots(func);
     let mut borrows: HashMap<MirLocalId, Vec<Place>> = HashMap::new();
+    let mut mut_borrows: HashMap<MirLocalId, Vec<Place>> = HashMap::new();
     for bb in &func.blocks {
         for stmt in &bb.stmts {
             if let MirStmt::LoanStart {
                 holder,
                 target,
+                mutable,
                 kind: LoanKind::View | LoanKind::With,
                 ..
             } = stmt
             {
                 push_unique_place(borrows.entry(*holder).or_default(), target.clone());
+                if *mutable {
+                    push_unique_place(mut_borrows.entry(*holder).or_default(), target.clone());
+                }
             }
         }
     }
@@ -119,6 +150,7 @@ pub(super) fn collect_place_borrows(
                     flow_info,
                     &loan_roots,
                     &mut borrows,
+                    &mut mut_borrows,
                 ) {
                     changed = true;
                 }
@@ -128,7 +160,7 @@ pub(super) fn collect_place_borrows(
             break;
         }
     }
-    borrows
+    (borrows, mut_borrows)
 }
 
 fn join_borrows_into(
@@ -149,6 +181,7 @@ fn join_borrows_into(
     changed
 }
 
+#[allow(clippy::too_many_arguments)]
 fn step_place_borrows_stmt(
     mir: &MirModule,
     func: &MirFn,
@@ -157,6 +190,7 @@ fn step_place_borrows_stmt(
     flow_info: Option<&FlowInfo>,
     loan_roots: &HashMap<MirLocalId, MirLocalId>,
     borrows: &mut HashMap<MirLocalId, Vec<Place>>,
+    mut_borrows: &mut HashMap<MirLocalId, Vec<Place>>,
 ) -> bool {
     let mut changed = false;
     match stmt {
@@ -164,16 +198,21 @@ fn step_place_borrows_stmt(
             let is_ptr_init = place.projections.is_empty()
                 && matches!(place.base, PlaceBase::Local(_))
                 && matches!(place.ty, MirType::Ptr(_));
-            if is_ptr_init {
-                if let PlaceBase::Local(dest_id) = place.base {
-                    let found =
-                        rvalue_borrowed_places(mir, func, rvalue, &place.ty, flow_info, borrows);
-                    changed |= join_borrows_into(dest_id, found, borrows);
+            let target_id = if is_ptr_init {
+                match place.base {
+                    PlaceBase::Local(id) => Some(id),
+                    _ => None,
                 }
-            } else if let Some(dest_id) = root_local_of_place(place, loan_roots) {
+            } else {
+                root_local_of_place(place, loan_roots)
+            };
+            if let Some(dest_id) = target_id {
                 let found =
                     rvalue_borrowed_places(mir, func, rvalue, &place.ty, flow_info, borrows);
                 changed |= join_borrows_into(dest_id, found, borrows);
+                let mut_found =
+                    rvalue_mut_borrowed_places(mir, rvalue, &place.ty, borrows, mut_borrows);
+                changed |= join_borrows_into(dest_id, mut_found, mut_borrows);
             }
             if let Rvalue::ListTryPush {
                 place: lp, value, ..
@@ -186,6 +225,9 @@ fn step_place_borrows_stmt(
                 let mut found = Vec::new();
                 collect_operand_existing_borrows(mir, value, borrows, &mut found);
                 changed |= join_borrows_into(dest_id, found, borrows);
+                let mut mfound = Vec::new();
+                collect_operand_existing_borrows(mir, value, mut_borrows, &mut mfound);
+                changed |= join_borrows_into(dest_id, mfound, mut_borrows);
             }
         }
         MirStmt::ListPush { place, value, .. } | MirStmt::ListInsert { place, value, .. } => {
@@ -208,6 +250,7 @@ fn step_place_borrows_stmt(
                 flow_info,
                 loan_roots,
                 borrows,
+                mut_borrows,
             );
         }
         MirStmt::CallIndirect {
@@ -242,6 +285,7 @@ fn step_direct_call_borrows(
     flow_info: Option<&FlowInfo>,
     loan_roots: &HashMap<MirLocalId, MirLocalId>,
     borrows: &mut HashMap<MirLocalId, Vec<Place>>,
+    mut_borrows: &mut HashMap<MirLocalId, Vec<Place>>,
 ) -> bool {
     let (Some(cf), Some(csum)) = (mir.functions.get(callee_idx), summaries.get(callee_idx)) else {
         return false;
@@ -260,6 +304,9 @@ fn step_direct_call_borrows(
             flow_info,
             borrows,
         );
+        if mir.contains_mut_ptr(&d.ty) {
+            changed |= join_borrows_into(dest_id, found.clone(), mut_borrows);
+        }
         changed |= join_borrows_into(dest_id, found, borrows);
     }
     for (k, mo) in csum.mut_write_origins.iter().enumerate() {
@@ -298,7 +345,7 @@ fn indirect_call_dest_borrows(
     for (idx, arg) in args.iter().enumerate() {
         let mode = arg_modes.get(idx).copied().unwrap_or(ParamMode::Read);
         if mode != ParamMode::Own && is_view_dest {
-            collect_arg_borrowed_places(mir, func, arg, flow_info, borrows, &mut found);
+            collect_arg_borrowed_places(mir, func, arg, mode, flow_info, borrows, &mut found);
         } else {
             collect_operand_existing_borrows(mir, arg, borrows, &mut found);
         }
@@ -323,7 +370,7 @@ fn summary_origin_borrowed_places(
         let Some(arg) = args.get(j) else { continue };
         let mode = param_modes.get(j).copied().unwrap_or(ParamMode::Read);
         if mode != ParamMode::Own && orig.is_view {
-            collect_arg_borrowed_places(mir, func, arg, flow_info, borrows, &mut out);
+            collect_arg_borrowed_places(mir, func, arg, mode, flow_info, borrows, &mut out);
         } else {
             collect_operand_existing_borrows(mir, arg, borrows, &mut out);
         }
@@ -331,27 +378,40 @@ fn summary_origin_borrowed_places(
     out
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(super) fn collect_synthetic_view_loans(
     mir: &MirModule,
     func: &MirFn,
     summaries: &[FnEscapeSummary],
     flow_info: Option<&FlowInfo>,
     borrows: &HashMap<MirLocalId, Vec<Place>>,
+    mut_borrows: &HashMap<MirLocalId, Vec<Place>>,
 ) -> (SyntheticLoanMap, HashSet<MirLocalId>) {
     let loan_roots = collect_mut_loan_roots(func);
     let mut max_loan_id = 0u32;
     let mut existing_pairs: HashMap<MirLocalId, Vec<Place>> = HashMap::new();
+    let mut assign_counts = vec![0usize; func.locals.len()];
     for bb in &func.blocks {
         for stmt in &bb.stmts {
-            if let MirStmt::LoanStart {
-                loan_id,
-                holder,
-                target,
-                ..
-            } = stmt
-            {
-                max_loan_id = max_loan_id.max(*loan_id);
-                push_unique_place(existing_pairs.entry(*holder).or_default(), target.clone());
+            match stmt {
+                MirStmt::LoanStart {
+                    loan_id,
+                    holder,
+                    target,
+                    ..
+                } => {
+                    max_loan_id = max_loan_id.max(*loan_id);
+                    push_unique_place(existing_pairs.entry(*holder).or_default(), target.clone());
+                }
+                MirStmt::Assign { place, .. }
+                    if place.projections.is_empty()
+                        && let PlaceBase::Local(dst) = place.base =>
+                {
+                    if let Some(c) = assign_counts.get_mut(dst.0) {
+                        *c += 1;
+                    }
+                }
+                _ => {}
             }
         }
     }
@@ -371,7 +431,19 @@ pub(super) fn collect_synthetic_view_loans(
                 borrows,
             );
             let mut entries = Vec::new();
-            for (holder, target) in pairs {
+            for (holder, mut target) in pairs {
+                let is_mut = mut_borrows
+                    .get(&holder)
+                    .is_some_and(|ms| ms.contains(&target))
+                    || is_mut_view_holder(func, holder);
+                let mut rule_target = None;
+                if is_element_place(&target)
+                    && (assign_counts.get(holder.0).copied().unwrap_or(0) > 1
+                        || borrows.get(&holder).is_some_and(|ps| ps.len() > 1))
+                {
+                    rule_target = Some(target.clone());
+                    target = widen_element_place(&target);
+                }
                 let already_loaned = existing_pairs
                     .get(&holder)
                     .is_some_and(|ps| ps.contains(&target));
@@ -381,14 +453,15 @@ pub(super) fn collect_synthetic_view_loans(
                 {
                     continue;
                 }
-                if !entries
-                    .iter()
-                    .any(|&(_, h, ref t): &(u32, MirLocalId, Place)| h == holder && t == &target)
-                {
+                if !entries.iter().any(
+                    |&(_, h, ref t, ref rt, _): &(u32, MirLocalId, Place, Option<Place>, bool)| {
+                        h == holder && t == &target && rt == &rule_target
+                    },
+                ) {
                     let id = next_id;
                     next_id = next_id.saturating_add(1);
                     extra_tracked.insert(holder);
-                    entries.push((id, holder, target));
+                    entries.push((id, holder, target, rule_target, is_mut));
                 }
             }
             if !entries.is_empty() {
@@ -545,11 +618,14 @@ pub(super) fn insert_synthetic_loans(
     let Some(entries) = synthetic_loans.get(&(pos.bb, pos.stmt_idx)) else {
         return;
     };
-    for (loan_id, holder, target) in entries {
-        let dup = state
-            .loans
-            .values()
-            .any(|l| l.kind == LoanKind::View && l.holder == *holder && l.target == *target);
+    let _ = func;
+    for (loan_id, holder, target, rule_target, is_mut) in entries {
+        let dup = state.loans.values().any(|l| {
+            l.kind == LoanKind::View
+                && l.holder == *holder
+                && l.target == *target
+                && l.rule_target == *rule_target
+        });
         if !dup {
             state.loans.insert(
                 *loan_id,
@@ -557,7 +633,8 @@ pub(super) fn insert_synthetic_loans(
                     loan_id: *loan_id,
                     holder: *holder,
                     target: target.clone(),
-                    mutable: is_mut_view_holder(func, *holder),
+                    rule_target: rule_target.clone(),
+                    mutable: *is_mut,
                     kind: LoanKind::View,
                     slice_range: holder_slice_range_for_target(slice_origins, *holder, target),
                     start_pos: pos,
@@ -632,6 +709,7 @@ fn collect_arg_borrowed_places(
     mir: &MirModule,
     func: &MirFn,
     arg: &Operand,
+    mode: ParamMode,
     flow_info: Option<&FlowInfo>,
     borrows: &HashMap<MirLocalId, Vec<Place>>,
     out: &mut Vec<Place>,
@@ -651,7 +729,7 @@ fn collect_arg_borrowed_places(
             },
             |info| place_may_own(mir, func, p, info),
         );
-        if may_own {
+        if may_own || mode == ParamMode::Mut {
             push_unique_place(out, p.clone());
         }
     }
@@ -706,7 +784,7 @@ fn collect_use_place_borrows(
         if is_view_copy || !owns_nothing(mir, dest_ty) {
             collect_place_existing_borrows(mir, p, borrows, out);
         }
-        if matches!(dest_ty, MirType::Ptr(_)) {
+        if matches!(dest_ty, MirType::Ptr(_)) || mir.contains_mut_ptr(dest_ty) {
             push_unique_place(out, p.clone());
         }
     } else if is_view_copy || matches!(dest_ty, MirType::Ptr(_)) {
@@ -755,12 +833,29 @@ fn rvalue_borrowed_places(
             collect_place_existing_borrows(mir, place, borrows, &mut out);
             push_unique_place(&mut out, place.clone());
         }
+        Rvalue::ViewAddrOf { place, .. } => {
+            if let PlaceBase::Local(id) | PlaceBase::Deref(id) = place.base
+                && let Some(sources) = borrows.get(&id)
+            {
+                for s in sources {
+                    push_unique_place(&mut out, s.clone());
+                }
+            }
+            push_unique_place(&mut out, place.clone());
+        }
         Rvalue::OptionSome(op) | Rvalue::ResultOk(Some(op)) | Rvalue::ResultErr(op) => {
             collect_operand_existing_borrows(mir, op, borrows, &mut out);
         }
         Rvalue::StructLit { fields, .. } => {
             for (_, op) in fields {
                 collect_operand_existing_borrows(mir, op, borrows, &mut out);
+            }
+            if out.len() > 1 {
+                for p in &mut out {
+                    if is_element_place(p) {
+                        *p = widen_element_place(p);
+                    }
+                }
             }
         }
         Rvalue::ListLit { elems, .. }
@@ -771,8 +866,13 @@ fn rvalue_borrowed_places(
                 collect_operand_existing_borrows(mir, op, borrows, &mut out);
             }
         }
-        Rvalue::ReadPayload { place, .. }
-        | Rvalue::AddrOfPayload { place, .. }
+        Rvalue::ReadPayload { place, .. } if !owns_nothing(mir, dest_ty) => {
+            collect_place_existing_borrows(mir, place, borrows, &mut out);
+            if mir.contains_mut_ptr(dest_ty) {
+                push_unique_place(&mut out, place.clone());
+            }
+        }
+        Rvalue::AddrOfPayload { place, .. }
         | Rvalue::ListPop { place, .. }
         | Rvalue::Replace { place, .. }
             if !owns_nothing(mir, dest_ty) =>
@@ -821,6 +921,105 @@ fn rvalue_borrowed_places(
         _ => {}
     }
     out
+}
+
+fn rvalue_mut_borrowed_places(
+    mir: &MirModule,
+    rv: &Rvalue,
+    dest_ty: &MirType,
+    borrows: &HashMap<MirLocalId, Vec<Place>>,
+    mut_borrows: &HashMap<MirLocalId, Vec<Place>>,
+) -> Vec<Place> {
+    let mut out = Vec::new();
+    match rv {
+        Rvalue::ViewAddrOf {
+            place,
+            mutable: true,
+        } => {
+            if let PlaceBase::Local(id) | PlaceBase::Deref(id) = place.base
+                && let Some(sources) = borrows.get(&id)
+            {
+                for s in sources {
+                    push_unique_place(&mut out, s.clone());
+                }
+            }
+            push_unique_place(&mut out, place.clone());
+        }
+        Rvalue::ReadPayload { place, .. } if mir.contains_mut_ptr(dest_ty) => {
+            collect_place_existing_borrows(mir, place, mut_borrows, &mut out);
+            collect_place_existing_borrows(mir, place, borrows, &mut out);
+            push_unique_place(&mut out, place.clone());
+        }
+        Rvalue::OptionSome(op) | Rvalue::ResultOk(Some(op)) | Rvalue::ResultErr(op) => {
+            collect_operand_existing_borrows(mir, op, mut_borrows, &mut out);
+        }
+        Rvalue::StructLit { fields, .. } => {
+            for (_, op) in fields {
+                collect_operand_existing_borrows(mir, op, mut_borrows, &mut out);
+            }
+        }
+        Rvalue::ListLit { elems, .. }
+        | Rvalue::TryListLit { elems, .. }
+        | Rvalue::ArrayLit { elems, .. }
+        | Rvalue::EnumLit { args: elems, .. } => {
+            for op in elems {
+                collect_operand_existing_borrows(mir, op, mut_borrows, &mut out);
+            }
+        }
+        Rvalue::MakeClosure {
+            is_own: false,
+            captures,
+            ..
+        } => {
+            for c in captures {
+                if c.mutated {
+                    collect_place_existing_borrows(mir, &c.outer_place, borrows, &mut out);
+                    push_unique_place(&mut out, c.outer_place.clone());
+                } else {
+                    collect_place_existing_borrows(mir, &c.outer_place, mut_borrows, &mut out);
+                }
+            }
+        }
+        Rvalue::Use(op) if mir.contains_mut_ptr(dest_ty) => {
+            collect_operand_existing_borrows(mir, op, mut_borrows, &mut out);
+            if let Operand::Copy(p) | Operand::Move(p) = op
+                && !p.projections.is_empty()
+            {
+                push_unique_place(&mut out, p.clone());
+            }
+        }
+        _ => {}
+    }
+    out
+}
+
+pub(super) fn check_aggregate_aliasing(
+    ctx: &mut VerifyCtx<'_>,
+    rvalue: &Rvalue,
+    span: Span,
+    line: u32,
+) {
+    let ops: Vec<Operand> = match rvalue {
+        Rvalue::StructLit { fields, .. } => fields.iter().map(|(_, op)| op.clone()).collect(),
+        Rvalue::EnumLit { args, .. }
+        | Rvalue::ArrayLit { elems: args, .. }
+        | Rvalue::ListLit { elems: args, .. }
+        | Rvalue::TryListLit { elems: args, .. } => args.clone(),
+        _ => return,
+    };
+    if ops.len() < 2 {
+        return;
+    }
+    let accesses = collect_call_accesses(ctx, &ops, &[], &[], span, line);
+    for i in 0..accesses.len() {
+        for j in (i + 1)..accesses.len() {
+            if accesses[i].arg_idx != accesses[j].arg_idx
+                && (accesses[i].is_write || accesses[j].is_write)
+            {
+                check_pair_conflict(ctx, &accesses[i], &accesses[j]);
+            }
+        }
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -941,7 +1140,12 @@ fn collect_call_accesses(
         let Some(p) = operand_place(arg) else {
             continue;
         };
-        let is_write = mode == ParamMode::Mut || matches!(arg, Operand::AddrOf(_));
+        let base_arg_ty = match &p.ty {
+            MirType::Ptr(inner) => inner.as_ref(),
+            other => other,
+        };
+        let has_mut_ptr = ctx.mir.contains_mut_ptr(base_arg_ty);
+        let is_write = mode == ParamMode::Mut || matches!(arg, Operand::AddrOf(_)) || has_mut_ptr;
         accesses.push(Access {
             arg_idx: idx,
             place: p.clone(),
@@ -952,20 +1156,46 @@ fn collect_call_accesses(
         });
         if (p.projections.is_empty() || !owns_nothing(ctx.mir, &p.ty))
             && let PlaceBase::Local(id) | PlaceBase::Deref(id) = p.base
-            && let Some(borrowed) = ctx.place_borrows.get(&id)
         {
-            let mut_targets = ctx.mut_borrowed_places.get(&id);
-            for bp in borrowed {
-                let bp_is_write =
-                    is_write && mut_targets.is_some_and(|ms| ms.iter().any(|m| m == bp));
-                accesses.push(Access {
-                    arg_idx: idx,
-                    place: bp.clone(),
-                    is_write: bp_is_write,
-                    slice_range: holder_slice_range_for_target(ctx.slice_origins, id, bp),
-                    span: arg_span,
-                    line,
-                });
+            let mut active: Vec<&crate::ownership::ActiveLoan> = ctx
+                .state
+                .loans
+                .values()
+                .filter(|loan| loan.holder == id)
+                .collect();
+            if !active.is_empty() {
+                active.sort_by_key(|loan| loan.loan_id);
+                let view_write = is_write && is_view_or_opt_view(&p.ty);
+                for loan in active {
+                    let bp_is_write = view_write || (loan.mutable && (is_write || has_mut_ptr));
+                    let slice_range = loan.slice_range.clone().or_else(|| {
+                        holder_slice_range_for_target(ctx.slice_origins, id, &loan.target)
+                    });
+                    accesses.push(Access {
+                        arg_idx: idx,
+                        place: loan.target.clone(),
+                        is_write: bp_is_write,
+                        slice_range,
+                        span: arg_span,
+                        line,
+                    });
+                }
+            } else if let Some(borrowed) = ctx.place_borrows.get(&id) {
+                let mut_targets = ctx.mut_borrowed_places.get(&id);
+                let view_write = is_write && is_view_or_opt_view(&p.ty);
+                for bp in borrowed {
+                    let bp_is_write = view_write
+                        || ((is_write || has_mut_ptr)
+                            && mut_targets.is_some_and(|ms| ms.iter().any(|m| m == bp)));
+                    accesses.push(Access {
+                        arg_idx: idx,
+                        place: bp.clone(),
+                        is_write: bp_is_write,
+                        slice_range: holder_slice_range_for_target(ctx.slice_origins, id, bp),
+                        span: arg_span,
+                        line,
+                    });
+                }
             }
         }
         if p.projections.is_empty()
@@ -985,6 +1215,14 @@ fn collect_call_accesses(
         }
     }
     accesses
+}
+
+fn is_view_or_opt_view(ty: &MirType) -> bool {
+    match ty {
+        MirType::View { .. } => true,
+        MirType::Option(inner) => matches!(inner.as_ref(), MirType::View { .. }),
+        _ => false,
+    }
 }
 
 pub(super) fn check_pair_conflict(ctx: &mut VerifyCtx<'_>, a: &Access, b: &Access) {
@@ -1146,7 +1384,8 @@ pub(super) fn places_overlap(_func: &MirFn, a: &Place, b: &Place) -> Overlap {
                 return Overlap::Disjoint;
             }
             (Projection::Field { .. }, Projection::Field { .. })
-            | (Projection::RefDeref { .. }, Projection::RefDeref { .. }) => {}
+            | (Projection::RefDeref { .. }, Projection::RefDeref { .. })
+            | (Projection::PtrDeref { .. }, Projection::PtrDeref { .. }) => {}
             (Projection::Index { index: ia, .. }, Projection::Index { index: ib, .. }) => {
                 if let (Operand::ConstInt(ca, _), Operand::ConstInt(cb, _)) = (ia, ib) {
                     if ca != cb {

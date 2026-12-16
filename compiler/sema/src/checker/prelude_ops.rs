@@ -141,7 +141,11 @@ impl<'a> Checker<'a> {
             return hir_error(span);
         }
         let val = if let Some(target) = exp_inner {
-            self.coerce_or_error(raw, target)
+            if let Some(coerced) = self.try_coerce_into_ptr(raw.clone(), target, arg.mutable, ctx) {
+                coerced
+            } else {
+                self.coerce_or_error(raw, target)
+            }
         } else {
             if raw.ty == Type::Void {
                 self.errors.push(

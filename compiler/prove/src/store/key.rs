@@ -469,6 +469,11 @@ impl<'a> KeyBuilder<'a> {
                 self.h.write_usize(id.0);
                 self.h.write_bool(*is_copy);
             }
+            MirType::ViewPtr { inner, mutable } => {
+                self.h.write_u8(20);
+                self.h.write_bool(*mutable);
+                self.hash_type(inner);
+            }
         }
     }
 
@@ -591,6 +596,10 @@ impl<'a> KeyBuilder<'a> {
                     self.h.write_u8(2);
                     self.hash_type(inner_ty);
                 }
+                Projection::PtrDeref { inner_ty } => {
+                    self.h.write_u8(3);
+                    self.hash_type(inner_ty);
+                }
             }
         }
         self.hash_type(&p.ty);
@@ -681,6 +690,7 @@ impl<'a> KeyBuilder<'a> {
             UnaryOp::Neg => 0,
             UnaryOp::Not => 1,
             UnaryOp::BitNot => 2,
+            UnaryOp::Deref => 3,
         };
         self.h.write_u8(tag);
     }
@@ -1181,6 +1191,16 @@ impl<'a> KeyBuilder<'a> {
                 self.h.write_u8(48);
                 self.hash_format_kind(kind);
                 self.hash_print_parts(parts);
+            }
+            Rvalue::ViewAddrOf { place, mutable } => {
+                self.h.write_u8(56);
+                self.hash_place(place);
+                self.h.write_bool(*mutable);
+            }
+            Rvalue::PtrSame { lhs, rhs } => {
+                self.h.write_u8(57);
+                self.hash_operand(lhs);
+                self.hash_operand(rhs);
             }
             _ => unreachable!("handled in hash_rvalue / hash_rvalue_rest"),
         }

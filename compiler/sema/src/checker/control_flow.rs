@@ -606,11 +606,13 @@ fn analyze_expr_self_rec_tail(expr: &HirExpr, target: SelfTarget<'_>) -> PathOut
         | HirExprKind::Ref(inner)
         | HirExprKind::RefTryNew(inner)
         | HirExprKind::RefDeref(inner)
+        | HirExprKind::AddrOf { place: inner, .. }
+        | HirExprKind::Deref(inner)
         | HirExprKind::Weak(inner)
         | HirExprKind::Own(inner)
         | HirExprKind::AtomicNew(inner)
         | HirExprKind::LockNew(inner) => analyze_expr_self_rec(inner, target),
-        HirExprKind::RefSame { lhs, rhs } => {
+        HirExprKind::RefSame { lhs, rhs } | HirExprKind::PtrSame { lhs, rhs } => {
             analyze_expr_seq_self_rec([lhs.as_ref(), rhs.as_ref()], target)
         }
         HirExprKind::Index { object, index } => {

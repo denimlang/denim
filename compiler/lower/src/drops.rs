@@ -664,7 +664,7 @@ fn place_mentions_local_or_indirection(p: &Place, target: MirLocalId) -> bool {
                     return true;
                 }
             }
-            Projection::RefDeref { .. } => return true,
+            Projection::RefDeref { .. } | Projection::PtrDeref { .. } => return true,
             Projection::Field { .. } => {}
         }
     }
@@ -698,12 +698,15 @@ fn rvalue_mentions_local_or_indirection(rv: &Rvalue, target: MirLocalId) -> bool
         | Rvalue::AtomicNew { value: op, .. }
         | Rvalue::LockNew { value: op, .. } => operand_mentions_local_or_indirection(op, target),
         Rvalue::ResultOk(Some(op)) => operand_mentions_local_or_indirection(op, target),
-        Rvalue::Binary { lhs, rhs, .. } | Rvalue::RefSame { lhs, rhs, .. } => {
+        Rvalue::Binary { lhs, rhs, .. }
+        | Rvalue::RefSame { lhs, rhs, .. }
+        | Rvalue::PtrSame { lhs, rhs } => {
             operand_mentions_local_or_indirection(lhs, target)
                 || operand_mentions_local_or_indirection(rhs, target)
         }
         Rvalue::ArrayToView { place, .. }
         | Rvalue::ListToView { place, .. }
+        | Rvalue::ViewAddrOf { place, .. }
         | Rvalue::ReadString(place)
         | Rvalue::Len { place, .. }
         | Rvalue::ReadTag(place)

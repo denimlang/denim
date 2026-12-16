@@ -611,6 +611,18 @@ pub enum HirExprKind {
         lhs: Box<HirExpr>,
         rhs: Box<HirExpr>,
     },
+    /// Borrow the address of a place as `Ptr[T]` or `MutPtr[T]`.
+    AddrOf {
+        place: Box<HirExpr>,
+        mutable: bool,
+    },
+    /// Dereference a `Ptr[T]` or `MutPtr[T]` (explicit `*p` or reach-through).
+    Deref(Box<HirExpr>),
+    /// Address identity comparison on two `Ptr[T]` / `MutPtr[T]` values (`Ptr.same(a, b)`).
+    PtrSame {
+        lhs: Box<HirExpr>,
+        rhs: Box<HirExpr>,
+    },
     /// Dereference a `ref T` to access its inner value/fields.
     RefDeref(Box<HirExpr>),
     /// `Atomic.new(val)`.
@@ -1043,8 +1055,10 @@ fn compute_type_is_copy(
         | Type::Void
         | Type::Never
         | Type::View(_)
+        | Type::Ptr(_)
         | Type::Error => true,
         Type::String
+        | Type::MutPtr(_)
         | Type::List(_)
         | Type::Ref(_)
         | Type::Weak(_)
@@ -1107,8 +1121,10 @@ pub fn is_copy_type(
         | Type::Void
         | Type::Never
         | Type::View(_)
+        | Type::Ptr(_)
         | Type::Error => true,
         Type::String
+        | Type::MutPtr(_)
         | Type::List(_)
         | Type::Ref(_)
         | Type::Weak(_)
@@ -1192,7 +1208,7 @@ fn is_view_type_inner(
     visited_e: &mut std::collections::HashSet<EnumId>,
 ) -> bool {
     match ty.peel_alias() {
-        Type::View(_) => true,
+        Type::View(_) | Type::Ptr(_) | Type::MutPtr(_) => true,
         Type::Array { elem, .. }
         | Type::Option(elem)
         | Type::List(elem)
@@ -1235,7 +1251,7 @@ fn is_view_type_inner(
     }
 }
 
-/// Returns `true` if struct `sid` is a view struct (holds a `[]T` directly or transitively).
+/// Returns `true` if struct `sid` is a view struct (holds a `[]T`, `Ptr[T]`, or `MutPtr[T]`).
 #[must_use]
 pub fn is_view_struct(
     sid: StructId,
@@ -1244,6 +1260,118 @@ pub fn is_view_struct(
     distincts: &[HirDistinct],
 ) -> bool {
     is_view_type(&Type::Struct(sid), structs, enums, distincts)
+}
+
+/// Returns `true` if `ty` is `MutPtr[T]` or contains a `MutPtr` transitively.
+#[must_use]
+pub fn contains_mut_ptr(
+    ty: &Type,
+    structs: &[HirStruct],
+    enums: &[HirEnum],
+    distincts: &[HirDistinct],
+) -> bool {
+    let mut visited_s = std::collections::HashSet::new();
+    let mut visited_e = std::collections::HashSet::new();
+    contains_mut_ptr_inner(
+        ty,
+        structs,
+        enums,
+        distincts,
+        &mut visited_s,
+        &mut visited_e,
+    )
+}
+
+fn contains_mut_ptr_inner(
+    ty: &Type,
+    structs: &[HirStruct],
+    enums: &[HirEnum],
+    distincts: &[HirDistinct],
+    visited_s: &mut std::collections::HashSet<StructId>,
+    visited_e: &mut std::collections::HashSet<EnumId>,
+) -> bool {
+    match ty.peel_alias() {
+        Type::MutPtr(_) => true,
+        Type::Array { elem, .. }
+        | Type::Option(elem)
+        | Type::List(elem)
+        | Type::Ref(elem)
+        | Type::Weak(elem)
+        | Type::Lock(elem)
+        | Type::Atomic(elem)
+        | Type::View(elem)
+        | Type::Ptr(elem) => {
+            contains_mut_ptr_inner(elem, structs, enums, distincts, visited_s, visited_e)
+        }
+        Type::Result { ok, err } => {
+            contains_mut_ptr_inner(ok, structs, enums, distincts, visited_s, visited_e)
+                || contains_mut_ptr_inner(err, structs, enums, distincts, visited_s, visited_e)
+        }
+        Type::Struct(sid) => {
+            if !visited_s.insert(*sid) {
+                return false;
+            }
+            structs.get(sid.0).is_some_and(|s| {
+                s.fields.iter().any(|f| {
+                    contains_mut_ptr_inner(&f.ty, structs, enums, distincts, visited_s, visited_e)
+                })
+            })
+        }
+        Type::Enum(eid) => {
+            if !visited_e.insert(*eid) {
+                return false;
+            }
+            enums.get(eid.0).is_some_and(|e| {
+                e.variants.iter().any(|v| {
+                    v.fields.iter().any(|f| {
+                        contains_mut_ptr_inner(
+                            &f.ty, structs, enums, distincts, visited_s, visited_e,
+                        )
+                    })
+                })
+            })
+        }
+        Type::Distinct(did) => distincts.get(did.0).is_some_and(|d| {
+            contains_mut_ptr_inner(&d.repr_ty, structs, enums, distincts, visited_s, visited_e)
+        }),
+        _ => false,
+    }
+}
+
+/// Returns `true` if `ty` is `Ptr`/`MutPtr` or holds one outside an `Option` (no zero value).
+#[must_use]
+pub fn requires_ptr_init(ty: &Type, structs: &[HirStruct], distincts: &[HirDistinct]) -> bool {
+    let mut visited_s = std::collections::HashSet::new();
+    requires_ptr_init_inner(ty, structs, distincts, &mut visited_s)
+}
+
+fn requires_ptr_init_inner(
+    ty: &Type,
+    structs: &[HirStruct],
+    distincts: &[HirDistinct],
+    visited_s: &mut std::collections::HashSet<StructId>,
+) -> bool {
+    match ty.peel_alias() {
+        Type::Ptr(_) | Type::MutPtr(_) => true,
+        Type::Option(_) => false,
+        Type::Array { len, elem } => {
+            *len > 0 && requires_ptr_init_inner(elem, structs, distincts, visited_s)
+        }
+        Type::Struct(sid) => {
+            if !visited_s.insert(*sid) {
+                return false;
+            }
+            structs.get(sid.0).is_some_and(|s| {
+                s.fields
+                    .iter()
+                    .any(|f| requires_ptr_init_inner(&f.ty, structs, distincts, visited_s))
+            })
+        }
+        Type::Distinct(did) => distincts
+            .get(did.0)
+            .is_some_and(|d| requires_ptr_init_inner(&d.repr_ty, structs, distincts, visited_s)),
+        _ => false,
+    }
 }
 
 /// Returns `true` if `ty` contains a function/closure type (disallowed in `==`).
@@ -1280,6 +1408,8 @@ fn contains_fn_or_sync_inner(
         Type::Atomic(_) => Some("`Atomic`"),
         Type::Array { elem, .. }
         | Type::View(elem)
+        | Type::Ptr(elem)
+        | Type::MutPtr(elem)
         | Type::List(elem)
         | Type::Ref(elem)
         | Type::Weak(elem)

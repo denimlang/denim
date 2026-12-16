@@ -1239,7 +1239,7 @@ fn main() {
             count += 1
         }
     }
-    for _ in \"ab\".split(\"\") {
+    for _ in \"ab\".chars() {
         if count < 1000 {
             count += 1
         }
@@ -2892,5 +2892,62 @@ fn large_const_table_and_large_switch_check_quickly() {
     assert!(
         switch_elapsed.as_secs() < 15,
         "1,500-arm switch took too long to check: {switch_elapsed:?}"
+    );
+}
+
+#[test]
+fn for_range_literal_u8_inclusive_runs_256_passes_under_san() {
+    let dir = temp_dir("for-range-u8-256");
+    let src = dir.join("main.den");
+    fs::write(
+        &src,
+        "\
+fn id_u8(b: u8) -> u8 {
+    return b
+}
+
+fn takes_i64(v: i64) -> bool {
+    return v >= 0
+}
+
+fn main() {
+    mut passes := 0
+    mut sum := 0
+    for i in 0..=255 {
+        sum += int(id_u8(i))
+        passes += 1
+    }
+
+    mut ws_count := 0
+    for i in 8..33 {
+        if id_u8(i) >= 8 {
+            ws_count += 1
+        }
+    }
+
+    xs := [10, 20, 30]
+    mut xs_sum := 0
+    for i in 0..3 {
+        if takes_i64(i) {
+            xs_sum += xs[i]
+        }
+    }
+
+    print(\"{passes} {sum} {ws_count} {xs_sum}\")
+}
+",
+    )
+    .expect("write main.den");
+
+    let (_, run, san_run) = build_emit_and_run_san(&src, &dir, "for_range_u8_256");
+    assert!(run.status.success());
+    assert!(san_run.status.success());
+    assert_eq!(
+        String::from_utf8_lossy(&run.stdout).trim(),
+        "256 32640 25 60"
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&san_run.stdout).trim(),
+        "256 32640 25 60"
     );
 }

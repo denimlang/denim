@@ -9,8 +9,8 @@ use std::time::Duration;
 
 use denim_certify::linear::{
     BaseVar, CheckCert, EdgeCert, FactProof, FactRef, LinearBlockCert, LinearFnCert, LinearSummary,
-    NeProof, PlacePath, Recipe, ReturnCert, StateAtom, StateFact, StateIneq, StateNe, Step,
-    SummaryFact, SummaryIneq, SummaryVar, VarLeaf, WriteEffect,
+    NeProof, PlacePath, Recipe, ReturnCert, StateAtom, StateFact, StateIneq, StateNe, StateTerm,
+    Step, SummaryFact, SummaryIneq, SummaryVar, VarLeaf, WriteEffect,
 };
 
 use super::codec::{decode_cert_bundle, encode_cert_bundle};
@@ -59,32 +59,39 @@ fn sample_full_cert() -> LinearFnCert {
         fields: vec![0, 1],
     };
     let mut terms = BTreeMap::new();
-    terms.insert(BaseVar::MaxInt, 1);
-    terms.insert(BaseVar::MinInt, -1);
+    terms.insert(StateTerm::Var(BaseVar::MaxInt), 1);
+    terms.insert(StateTerm::Var(BaseVar::MinInt), -1);
     terms.insert(
-        BaseVar::Place {
+        StateTerm::Var(BaseVar::Place {
             path: path.clone(),
             leaf: VarLeaf::Len,
-        },
+        }),
         2,
     );
     terms.insert(
-        BaseVar::Payload {
+        StateTerm::Var(BaseVar::Payload {
             path,
             tag: 1,
             field_idx: 0,
             subfields: vec![3],
             leaf: VarLeaf::Tag,
-        },
+        }),
         -3,
     );
     terms.insert(
-        BaseVar::EntryParam {
+        StateTerm::Var(BaseVar::EntryParam {
             param_idx: 0,
             fields: vec![1],
             leaf: VarLeaf::Value,
-        },
+        }),
         4,
+    );
+    terms.insert(
+        StateTerm::prod(
+            BaseVar::place_val(PlacePath::local(0)),
+            BaseVar::place_val(PlacePath::local(1)),
+        ),
+        5,
     );
     let ineq = StateIneq { terms, rhs: -7 };
     let recipe = Recipe {
@@ -95,8 +102,9 @@ fn sample_full_cert() -> LinearFnCert {
                 fact: 3,
                 guard_proofs: vec![FactRef::Step(1)],
             },
+            Step::Mul(FactRef::Bank(0), FactRef::Step(1)),
         ],
-        result: Some(FactRef::Step(2)),
+        result: Some(FactRef::Step(3)),
     };
     LinearFnCert {
         blocks: vec![
@@ -417,7 +425,7 @@ fn proof_store_enforces_size_cap_by_evicting_oldest_entries() {
         let mut facts = Vec::new();
         for i in 0..n {
             let mut terms = BTreeMap::new();
-            terms.insert(BaseVar::place_val(PlacePath::local(i)), 1);
+            terms.insert(StateTerm::Var(BaseVar::place_val(PlacePath::local(i))), 1);
             facts.push(StateFact::ineq(StateIneq {
                 terms,
                 rhs: i as i128,

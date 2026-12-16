@@ -36,6 +36,15 @@ impl FnBuilder<'_, '_> {
                 base.ty = inner_ty;
                 base
             }
+            HirExprKind::Deref(inner) => {
+                let mut base = self.lower_as_addressable_place(inner, hir_fn);
+                let inner_ty = self.lower_ty(&expr.ty);
+                base.projections.push(Projection::PtrDeref {
+                    inner_ty: inner_ty.clone(),
+                });
+                base.ty = inner_ty;
+                base
+            }
             HirExprKind::SelfRef => {
                 let (mir_id, is_mut, ty) = self
                     .self_local
@@ -107,6 +116,7 @@ impl FnBuilder<'_, '_> {
             | HirExprKind::Global(_)
             | HirExprKind::SelfRef
             | HirExprKind::RefDeref(_)
+            | HirExprKind::Deref(_)
             | HirExprKind::Field {
                 field: HirField::StructField(_),
                 ..
@@ -129,8 +139,11 @@ impl FnBuilder<'_, '_> {
 
     pub(super) fn is_view_or_opt_view(&self, ty: &MirType) -> bool {
         match ty {
-            MirType::View { .. } | MirType::Cap(_) => true,
-            MirType::Option(inner) => matches!(inner.as_ref(), MirType::View { .. }),
+            MirType::View { .. } | MirType::ViewPtr { .. } | MirType::Cap(_) => true,
+            MirType::Option(inner) => matches!(
+                inner.as_ref(),
+                MirType::View { .. } | MirType::ViewPtr { .. }
+            ),
             MirType::Struct(sid) => self.structs[sid.0]
                 .fields
                 .iter()
@@ -381,12 +394,16 @@ pub(super) fn expr_may_mutate(expr: &HirExpr) -> bool {
         | HirExprKind::Weak(inner)
         | HirExprKind::Own(inner)
         | HirExprKind::RefDeref(inner)
+        | HirExprKind::AddrOf { place: inner, .. }
+        | HirExprKind::Deref(inner)
         | HirExprKind::AtomicNew(inner)
         | HirExprKind::LockNew(inner)
         | HirExprKind::Field { object: inner, .. }
         | HirExprKind::OptionSome(inner)
         | HirExprKind::ResultErr(inner) => expr_may_mutate(inner),
-        HirExprKind::RefSame { lhs, rhs } => expr_may_mutate(lhs) || expr_may_mutate(rhs),
+        HirExprKind::RefSame { lhs, rhs } | HirExprKind::PtrSame { lhs, rhs } => {
+            expr_may_mutate(lhs) || expr_may_mutate(rhs)
+        }
         HirExprKind::ResultOk(opt) => opt.as_deref().is_some_and(expr_may_mutate),
         HirExprKind::Binary { lhs, rhs, .. } => expr_may_mutate(lhs) || expr_may_mutate(rhs),
         HirExprKind::Index { object, index } => expr_may_mutate(object) || expr_may_mutate(index),

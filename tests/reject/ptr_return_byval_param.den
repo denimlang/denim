@@ -1,0 +1,8 @@
+// error-line: 5
+// error-contains: cannot return a view borrowing
+
+fn bad(x: int) -> Ptr[int] {
+    return Ptr(x)
+}
+
+fn main() {}

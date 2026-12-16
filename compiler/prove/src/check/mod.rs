@@ -618,13 +618,6 @@ fn check_arith_no_overflow(
     if kind.is_wrapping() {
         return true;
     }
-    // Gap 4 (M5d): linear certify only checks `a * b` when at least one side is a compile-time constant.
-    if op == BinaryOp::Mul
-        && !is_const_int_operand(lhs, env.module)
-        && !is_const_int_operand(rhs, env.module)
-    {
-        return false;
-    }
     let a = eval_operand(core, lhs, env);
     let b = eval_operand(core, rhs, env);
     let guar_min = env.int_min(kind);
@@ -872,6 +865,58 @@ fn check_mul_no_overflow(
                 {
                     return true;
                 }
+            }
+        }
+    }
+    if a.iv.lo.is_some_and(|l| l >= 0)
+        && b.iv.lo.is_some_and(|l| l >= 0)
+        && let (Some(sa), Some(sb)) = (a.sym.as_ref(), b.sym.as_ref())
+        && prod_bounded_by_valid(core, sa, sb, kind, env)
+    {
+        return true;
+    }
+    false
+}
+
+fn prod_bounded_by_valid(
+    core: &CoreState,
+    sa: &Sym,
+    sb: &Sym,
+    kind: IntKind,
+    env: &FnEnv<'_>,
+) -> bool {
+    let ordered = if sa <= sb {
+        (sa.clone(), sb.clone())
+    } else {
+        (sb.clone(), sa.clone())
+    };
+    for ((pa, pb, c), &d) in &core.prod_bounds {
+        if !env.is_target_valid_for(c, kind) {
+            continue;
+        }
+        if *pa == ordered.0 && *pb == ordered.1 && d <= 0 {
+            return true;
+        }
+        for (changing, shared) in [(sa, sb), (sb, sa)] {
+            let other = if shared == pa {
+                pb
+            } else if shared == pb {
+                pa
+            } else {
+                continue;
+            };
+            let Some(s_lo) = core.interval_of(shared, env).lo else {
+                continue;
+            };
+            if s_lo < 0 {
+                continue;
+            }
+            if let Some(k) = core.diff_bound(changing, other, env)
+                && k <= 0
+                && let Some(ks) = k.checked_mul(s_lo)
+                && d.checked_add(ks).is_some_and(|bound| bound <= 0)
+            {
+                return true;
             }
         }
     }

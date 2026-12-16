@@ -278,16 +278,13 @@ impl<'a> Checker<'a> {
         let method_ast =
             self.collect_and_resolve_impl_methods_with_imports(&pkg.files, &file_imports);
 
-        // Pass 2e & 2f: Check constants and synchronized globals.
+        // Pass 2e: Check constants.
         let pkg_consts = self.check_all_consts(&decls.consts, &declared_const_tys, &file_imports);
         all_consts.extend(pkg_consts);
-        for &(f_idx, gid, decl) in &decls.globals {
-            self.activate_file(&file_imports, f_idx);
-            all_globals.push(self.check_global_decl(gid, decl));
-        }
 
-        // Pass 2g: Resolve struct field rules, struct `assert(...)` invariants, and enum
-        // variant field rules now that all fields, consts, and function signatures are known.
+        // Pass 2f: Resolve struct field rules, struct `assert(...)` invariants, and enum
+        // variant field rules now that all fields, consts, and function signatures are known,
+        // and backfill any generic instantiations created during signature or const resolution.
         for &(f_idx, sid, decl) in &decls.structs {
             self.activate_file(&file_imports, f_idx);
             self.resolve_struct_contracts(sid, decl);
@@ -295,6 +292,13 @@ impl<'a> Checker<'a> {
         for &(f_idx, eid, decl) in &decls.enums {
             self.activate_file(&file_imports, f_idx);
             self.resolve_enum_contracts(eid, decl);
+        }
+        self.propagate_instantiated_contracts();
+
+        // Pass 2g: Check synchronized globals.
+        for &(f_idx, gid, decl) in &decls.globals {
+            self.activate_file(&file_imports, f_idx);
+            all_globals.push(self.check_global_decl(gid, decl));
         }
 
         // Pass 3: Check function and method bodies (in callee-first order so `Result[T, _]`

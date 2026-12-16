@@ -38,16 +38,22 @@ pub struct PlaceKey {
 impl PlaceKey {
     #[must_use]
     pub fn from_place(place: &Place) -> Option<Self> {
-        let base = match place.base {
+        let mut base = match place.base {
             PlaceBase::Local(id) => PlaceBaseKey::Local(id.0),
             PlaceBase::Deref(id) => PlaceBaseKey::Deref(id.0),
             PlaceBase::Global(_) => return None,
         };
         let mut fields = Vec::new();
-        for proj in &place.projections {
+        for (idx, proj) in place.projections.iter().enumerate() {
             match proj {
                 Projection::Field { field_idx, .. } => fields.push(*field_idx),
-                Projection::Index { .. } | Projection::RefDeref { .. } => return None,
+                Projection::PtrDeref { .. } if idx == 0 => match base {
+                    PlaceBaseKey::Local(id) => base = PlaceBaseKey::Deref(id),
+                    PlaceBaseKey::Deref(_) => return None,
+                },
+                Projection::Index { .. }
+                | Projection::RefDeref { .. }
+                | Projection::PtrDeref { .. } => return None,
             }
         }
         Some(Self { base, fields })
@@ -213,6 +219,8 @@ pub enum ExprDef {
     Add(Sym, Sym),
     /// `sym == a - b` (exact mathematical difference).
     Sub(Sym, Sym),
+    /// `sym == a * b` (exact mathematical product, `a <= b`).
+    Mul(Sym, Sym),
     /// `sym == a / k` (exact truncating division by constant `k >= 2`).
     DivConst(Sym, i128),
 }
@@ -221,7 +229,7 @@ impl ExprDef {
     #[must_use]
     pub fn mentions(&self, pred: &impl Fn(&Sym) -> bool) -> bool {
         match self {
-            Self::Add(a, b) | Self::Sub(a, b) => pred(a) || pred(b),
+            Self::Add(a, b) | Self::Sub(a, b) | Self::Mul(a, b) => pred(a) || pred(b),
             Self::DivConst(a, _) => pred(a),
         }
     }
@@ -320,7 +328,7 @@ impl<'a> FnEnv<'a> {
         let cur: &'a MirType = match pk.base {
             PlaceBaseKey::Local(_) => &loc.ty,
             PlaceBaseKey::Deref(_) => match &loc.ty {
-                MirType::Ptr(inner) => inner.as_ref(),
+                MirType::Ptr(inner) | MirType::ViewPtr { inner, .. } => inner.as_ref(),
                 other => other,
             },
         };
@@ -550,6 +558,7 @@ fn type_may_contain_pred(
         MirType::Array { elem, .. }
         | MirType::Option(elem)
         | MirType::Ptr(elem)
+        | MirType::ViewPtr { inner: elem, .. }
         | MirType::List { elem }
         | MirType::Ref { inner: elem }
         | MirType::Lock { inner: elem } => type_may_contain_pred(elem, module, depth - 1, pred),

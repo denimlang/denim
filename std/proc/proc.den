@@ -189,3 +189,7 @@ pub fn quote_for(system: os.Kind, cmd: Cmd) -> string {
 pub fn run(cmd: Cmd) -> Result[Output, Error] {
     return __rt_proc_run(cmd)
 }
+
+pub fn status(cmd: Cmd) -> Result[Exit, Error] {
+    return __rt_proc_status(cmd)
+}

@@ -32,7 +32,7 @@ pub fn build_call_graph(functions: &[MirFn], mode: CallGraphEdges) -> Vec<Vec<us
     let mut adj: Vec<Vec<usize>> = vec![Vec::new(); n];
     for (u, func) in functions.iter().enumerate() {
         let mut callees = BTreeSet::new();
-        if mode == CallGraphEdges::CallsAndFnRefs
+        if (mode == CallGraphEdges::CallsAndFnRefs || func.rule_check_struct.is_some())
             && let Some(inst) = &func.instantiated_from
             && inst.template_fn.0 < n
         {
@@ -113,6 +113,29 @@ fn collect_stmt_edges(
                     && fid.0 < fn_count
                 {
                     out.insert(fid.0);
+                }
+            }
+        }
+        MirStmt::Check {
+            fact, certified, ..
+        } if !*certified => {
+            if let super::stmt::CheckFact::Panic { parts }
+            | super::stmt::CheckFact::Assert { message: parts, .. } = fact.as_ref()
+            {
+                for p in parts {
+                    if let super::stmt::MirPrintPart::Value {
+                        operand, format_fn, ..
+                    } = p
+                    {
+                        if let Some(fid) = format_fn
+                            && fid.0 < fn_count
+                        {
+                            out.insert(fid.0);
+                        }
+                        if mode == CallGraphEdges::CallsAndFnRefs {
+                            record_op(operand, out);
+                        }
+                    }
                 }
             }
         }

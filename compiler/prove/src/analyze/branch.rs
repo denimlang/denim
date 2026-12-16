@@ -336,6 +336,16 @@ fn refine_le(
     {
         refine_add_le(core, &x, &y, sb, offset, env);
     }
+    if ok
+        && let Some(sa) = &a.sym
+        && let Some(sb) = &b.sym
+        && let Some(ExprDef::Mul(x, y)) = core.expr_defs.get(sa).cloned()
+    {
+        let cx = resolve_non_temp_alias(core, &x, env);
+        let cy = resolve_non_temp_alias(core, &y, env);
+        let csb = resolve_non_temp_alias(core, sb, env);
+        core.add_prod_bound(cx, cy, csb, offset);
+    }
     if ok && let (Some(sa), Some(sb)) = (&a.sym, &b.sym) {
         refine_scaled_le(core, sa, sb, offset, env);
     }

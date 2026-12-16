@@ -137,7 +137,7 @@ impl MirModule {
         ve: &mut HashSet<EnumId>,
     ) -> bool {
         match ty {
-            MirType::View { .. } => true,
+            MirType::View { .. } | MirType::ViewPtr { .. } => true,
             MirType::Ptr(inner)
             | MirType::Array { elem: inner, .. }
             | MirType::Option(inner)
@@ -187,6 +187,59 @@ impl MirModule {
     #[must_use]
     pub fn is_view_struct(&self, sid: StructId) -> bool {
         self.is_view_type(&MirType::Struct(sid))
+    }
+
+    /// Returns `true` if `ty` is a `MutPtr[T]` or contains one transitively.
+    #[must_use]
+    pub fn contains_mut_ptr(&self, ty: &MirType) -> bool {
+        let mut vs = HashSet::new();
+        let mut ve = HashSet::new();
+        self.contains_mut_ptr_inner(ty, &mut vs, &mut ve)
+    }
+
+    fn contains_mut_ptr_inner(
+        &self,
+        ty: &MirType,
+        vs: &mut HashSet<StructId>,
+        ve: &mut HashSet<EnumId>,
+    ) -> bool {
+        match ty {
+            MirType::ViewPtr { mutable: true, .. } => true,
+            MirType::Ptr(inner)
+            | MirType::Array { elem: inner, .. }
+            | MirType::Option(inner)
+            | MirType::List { elem: inner }
+            | MirType::Ref { inner }
+            | MirType::Weak { inner }
+            | MirType::Lock { inner }
+            | MirType::Atomic { inner } => self.contains_mut_ptr_inner(inner, vs, ve),
+            MirType::Result { ok, err } => {
+                self.contains_mut_ptr_inner(ok, vs, ve) || self.contains_mut_ptr_inner(err, vs, ve)
+            }
+            MirType::Struct(sid) => {
+                if !vs.insert(*sid) {
+                    return false;
+                }
+                self.structs.get(sid.0).is_some_and(|s| {
+                    s.fields
+                        .iter()
+                        .any(|f| self.contains_mut_ptr_inner(&f.ty, vs, ve))
+                })
+            }
+            MirType::Enum(eid) => {
+                if !ve.insert(*eid) {
+                    return false;
+                }
+                self.enums.get(eid.0).is_some_and(|e| {
+                    e.variants.iter().any(|v| {
+                        v.fields
+                            .iter()
+                            .any(|f| self.contains_mut_ptr_inner(&f.ty, vs, ve))
+                    })
+                })
+            }
+            _ => false,
+        }
     }
 
     /// Collects all functions transitively called or referenced from `roots` and global initializers.
@@ -597,6 +650,11 @@ pub enum MirType {
     },
     /// Mutable borrow pointer used for `mut` parameters, `mut self`, and `for mut` bindings.
     Ptr(Box<MirType>),
+    /// User-level borrowed pointer (`Ptr[T]` when `mutable == false`, `MutPtr[T]` when `true`).
+    ViewPtr {
+        inner: Box<MirType>,
+        mutable: bool,
+    },
     /// Built-in capability handle (`Fs`, `Net`, `Proc`, `Vars`, `Clock`, `Random`, `Alloc`).
     Cap(CapKind),
     /// Generic type parameter (appears only inside `is_generic_template` functions).
@@ -620,7 +678,8 @@ impl MirType {
             | Self::Atomic { inner }
             | Self::Lock { inner }
             | Self::Option(inner)
-            | Self::Ptr(inner) => inner.contains_type_param(),
+            | Self::Ptr(inner)
+            | Self::ViewPtr { inner, .. } => inner.contains_type_param(),
             Self::Result { ok, err } => ok.contains_type_param() || err.contains_type_param(),
             Self::Fn { params, ret, .. } => {
                 params.iter().any(|p| p.ty.contains_type_param()) || ret.contains_type_param()
@@ -643,7 +702,8 @@ impl MirType {
             | Self::Atomic { inner }
             | Self::Lock { inner }
             | Self::Option(inner)
-            | Self::Ptr(inner) => inner.contains_fn_or_cap(),
+            | Self::Ptr(inner)
+            | Self::ViewPtr { inner, .. } => inner.contains_fn_or_cap(),
             Self::Result { ok, err } => ok.contains_fn_or_cap() || err.contains_fn_or_cap(),
             _ => false,
         }
@@ -675,7 +735,9 @@ impl MirType {
             | Self::Bool
             | Self::Void
             | Self::View { .. }
-            | Self::Ptr(_) => true,
+            | Self::Ptr(_)
+            | Self::ViewPtr { mutable: false, .. } => true,
+            Self::ViewPtr { mutable: true, .. } => false,
             Self::String
             | Self::List { .. }
             | Self::Ref { .. }

@@ -16,7 +16,7 @@ use calls::{
 };
 use origin::{
     BorrowCopy, ScopeCause, is_fn_type, is_owned_slot_place, operand_origin, place_origin,
-    propagate_origins, rvalue_origin, strip_ptr, type_has_weak, write_dest_depth,
+    propagate_origins, rvalue_origin, strip_ptr, type_has_weak,
 };
 pub(crate) use origin::{
     FlowInfo, Origin, OriginSource, collect_mut_loan_roots, owns_nothing, place_may_own,
@@ -183,7 +183,12 @@ fn check_list_push_escapes(
             report_view_in_owned_slot(ctx, span, *cur_line);
         }
     }
-    let dest_depth = write_dest_depth(ctx.func, place, &ctx.info.loan_roots);
+    let dest_depth = origin::write_dest_depth_with_origins(
+        ctx.func,
+        place,
+        &ctx.info.loan_roots,
+        &ctx.info.origins,
+    );
     if dest_depth < vo.max_scope {
         report_scope_escape(
             ctx,
@@ -272,7 +277,12 @@ fn check_assign_escapes(
     let is_unprojected_temp = place.projections.is_empty()
         && matches!(place.base, PlaceBase::Local(id) if ctx.func.locals[id.0].is_temp);
     if !is_unprojected_temp {
-        let dest_depth = write_dest_depth(ctx.func, place, &ctx.info.loan_roots);
+        let dest_depth = origin::write_dest_depth_with_origins(
+            ctx.func,
+            place,
+            &ctx.info.loan_roots,
+            &ctx.info.origins,
+        );
         if dest_depth < rv_orig.max_scope {
             report_scope_escape(
                 ctx,
@@ -296,7 +306,12 @@ fn check_assign_escapes(
             place: lp, value, ..
         } => {
             let vo = operand_origin(ctx.mir, ctx.func, value, ctx.info);
-            let dest_depth = write_dest_depth(ctx.func, lp, &ctx.info.loan_roots);
+            let dest_depth = origin::write_dest_depth_with_origins(
+                ctx.func,
+                lp,
+                &ctx.info.loan_roots,
+                &ctx.info.origins,
+            );
             if dest_depth < vo.max_scope {
                 report_scope_escape(
                     ctx,
@@ -320,7 +335,12 @@ fn check_assign_escapes(
             place: lp, value, ..
         } => {
             let vo = operand_origin(ctx.mir, ctx.func, value, ctx.info);
-            let dest_depth = write_dest_depth(ctx.func, lp, &ctx.info.loan_roots);
+            let dest_depth = origin::write_dest_depth_with_origins(
+                ctx.func,
+                lp,
+                &ctx.info.loan_roots,
+                &ctx.info.origins,
+            );
             if dest_depth < vo.max_scope {
                 report_scope_escape(
                     ctx,
@@ -909,7 +929,7 @@ fn report_place_borrow_escape(
     }
 
     if let Some(rid) = root {
-        let dest_name = &ctx.func.locals[rid.0].name;
+        let dest_name = resolve_dest_display_name(ctx.func, rid);
         let mut err = if is_fn {
             CheckError::new(
                 format!(
@@ -1014,4 +1034,49 @@ fn place_root_name(func: &MirFn, place: &Place) -> String {
         }
         PlaceBase::Global(_) => "this global".to_string(),
     }
+}
+
+fn resolve_dest_display_name(func: &MirFn, start: MirLocalId) -> String {
+    let mut cur = start;
+    for _ in 0..8 {
+        let loc = &func.locals[cur.0];
+        if !loc.is_temp {
+            return loc.name.clone();
+        }
+        if let Some(ref expr) = loc.source_expr {
+            return expr.clone();
+        }
+        let mut next = None;
+        for bb in &func.blocks {
+            for stmt in &bb.stmts {
+                if let MirStmt::Assign { place, rvalue, .. } = stmt
+                    && place.projections.is_empty()
+                    && place.base == PlaceBase::Local(cur)
+                {
+                    let src = match rvalue.as_ref() {
+                        Rvalue::ViewAddrOf { place: p, .. }
+                        | Rvalue::Use(Operand::AddrOf(p) | Operand::Copy(p) | Operand::Move(p)) => {
+                            Some(p)
+                        }
+                        _ => None,
+                    };
+                    if let Some(p) = src
+                        && let PlaceBase::Local(id) | PlaceBase::Deref(id) = p.base
+                        && id != cur
+                    {
+                        next = Some(id);
+                        break;
+                    }
+                }
+            }
+            if next.is_some() {
+                break;
+            }
+        }
+        match next {
+            Some(id) => cur = id,
+            None => break,
+        }
+    }
+    func.locals[start.0].name.clone()
 }

@@ -428,4 +428,81 @@ test "impure call result read only by test assert" {
         "unexpected test output:\n{}",
         String::from_utf8_lossy(&out.stdout)
     );
+
+    // Non-test `denim build` + sanitizer run on a regular function whose local is read only by
+    // `test assert` must also build cleanly (C11 `-Werror`) without classifying it as a ghost.
+    let fn_ta_path = dir.join("fn_test_assert_non_ghost.den");
+    fs::write(
+        &fn_ta_path,
+        r#"enum VmErr { BadOp }
+struct Vm { steps: int }
+impl Vm {
+    fn exec(mut self, code: int) -> Result[int, VmErr] {
+        self.steps += 1
+        if code < 0 { return Err(VmErr.BadOp) }
+        return code + self.steps
+    }
+}
+
+fn run_step(mut vm: Vm) -> int {
+    r := vm.exec(-1)
+    test assert(r.is_err())
+    return vm.steps
+}
+
+fn main() {
+    mut vm := Vm{steps: 0}
+    steps := run_step(mut vm)
+    print("{steps}")
+}
+"#,
+    )
+    .expect("write fn_test_assert_non_ghost.den");
+    let (_, run_fn, san_fn) =
+        crate::common::build_emit_and_run_san(&fn_ta_path, dir.path(), "fn_test_assert_non_ghost");
+    assert!(
+        run_fn.status.success() && san_fn.status.success(),
+        "expected non-test build with test assert to succeed:\n{}\n{}",
+        String::from_utf8_lossy(&run_fn.stderr),
+        String::from_utf8_lossy(&san_fn.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&san_fn.stdout).trim(), "1");
+
+    // Plain `assert` reading an impure call result MUST still be rejected as an impure ghost.
+    let bad_plain_assert = dir.join("plain_assert_impure_ghost.den");
+    fs::write(
+        &bad_plain_assert,
+        r#"enum VmErr { BadOp }
+struct Vm { steps: int }
+impl Vm {
+    fn exec(mut self, code: int) -> Result[int, VmErr] {
+        self.steps += 1
+        if code < 0 { return Err(VmErr.BadOp) }
+        return code + self.steps
+    }
+}
+
+fn run_bad(mut vm: Vm) -> int {
+    r := vm.exec(-1)
+    assert(r.is_err())
+    return vm.steps
+}
+
+fn main() {
+    mut vm := Vm{steps: 0}
+    steps := run_bad(mut vm)
+    print("{steps}")
+}
+"#,
+    )
+    .expect("write plain_assert_impure_ghost.den");
+    let bad_out = crate::common::denim_cmd()
+        .args(["check", bad_plain_assert.to_str().unwrap()])
+        .output()
+        .expect("check plain_assert_impure_ghost");
+    let bad_stderr = String::from_utf8_lossy(&bad_out.stderr);
+    assert!(
+        !bad_out.status.success() && bad_stderr.contains("ghost variable"),
+        "expected plain assert on impure call to remain a ghost error, got:\n{bad_stderr}"
+    );
 }

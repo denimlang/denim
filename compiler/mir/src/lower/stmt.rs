@@ -495,7 +495,8 @@ impl FnBuilder<'_, '_> {
             self.hir_local_map.insert(binding, (id, false));
             id
         };
-        let move_out = !ty.is_copy(self.structs, self.enums);
+        let move_out = !ty.is_copy(self.structs, self.enums)
+            && !matches!(ty, MirType::ViewPtr { mutable: true, .. });
         let dest_place = Place::local(mir_id, ty.clone());
         self.emit_assign(
             dest_place.clone(),
@@ -512,7 +513,8 @@ impl FnBuilder<'_, '_> {
         self.check_hover_probe(info.span);
         if self.is_view_or_opt_view(&ty) {
             let borrowed = self.extract_view_borrow_places(opt_expr, hir_fn);
-            let loan_mutable = info.mutable && !matches!(ty, MirType::Struct(_));
+            let loan_mutable = (info.mutable && !matches!(ty, MirType::Struct(_)))
+                || matches!(ty, MirType::ViewPtr { mutable: true, .. });
             for bp in borrowed {
                 let loan_id = self.fresh_loan_id();
                 self.emit(MirStmt::LoanStart {

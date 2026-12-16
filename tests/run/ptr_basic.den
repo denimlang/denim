@@ -1,0 +1,104 @@
+// expect: 42
+// expect: 100
+// expect: true
+// expect: false
+// expect: 7
+// expect: 99
+// expect: hello
+// expect: 10
+// expect: 20
+// expect: 30
+
+struct Config {
+    port: int
+}
+
+struct Database {
+    count: int
+}
+
+struct Context {
+    cfg: Ptr[Config]
+    db: MutPtr[Database]
+}
+
+struct Range {
+    lo: int in 0..=50
+    hi: int in 0..=100
+}
+
+struct Pool[T] {
+    slots: [..]T
+}
+
+impl Pool[T] {
+    fn get(self, idx: int) -> Option[Ptr[T]] {
+        if idx >= 0 && idx < self.slots.len {
+            return Some(self.slots[idx])
+        }
+        return None
+    }
+}
+
+fn read_ptr(p: Ptr[int]) -> int {
+    return p
+}
+
+fn pass_by_val(x: int) -> int {
+    return read_ptr(x)
+}
+
+fn borrow_mut_int(mut x: int) -> Ptr[int] {
+    return x
+}
+
+fn borrow_str(p: Ptr[string]) -> string {
+    return p
+}
+
+fn main() {
+    cfg := Config{port: 42}
+    mut db := Database{count: 10}
+    mut ctx := Context{cfg: cfg, db: mut db}
+    print(cfg.port)
+    ctx.db.count = 100
+    print(ctx.db.count)
+
+    a := 7
+    b := 7
+    pa := Ptr(a)
+    pa2 := Ptr(a)
+    pb := Ptr(b)
+    print(Ptr.same(pa, pa2))
+    print(Ptr.same(pa, pb))
+
+    print(pass_by_val(7))
+
+    mut n := 99
+    pn := borrow_mut_int(mut n)
+    print(*pn)
+
+    s := "hello"
+    sv := borrow_str(s)
+    print(sv)
+
+    cond := true
+    opt_p := if cond then pa else None
+    if v := opt_p {
+        let_val := if cond then v else 0
+        _ := let_val
+    }
+
+    mut r := Range{lo: 1, hi: 50}
+    mp := MutPtr(r)
+    mp.lo = 10
+    print(mp.lo)
+
+    mut pool := Pool[int]{slots: list(20, 30)}
+    if p0 := pool.get(0) {
+        print(*p0)
+    }
+    if p1 := pool.get(1) {
+        print(*p1)
+    }
+}

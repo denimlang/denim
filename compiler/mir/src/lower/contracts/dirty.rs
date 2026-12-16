@@ -60,8 +60,22 @@ impl FnBuilder<'_, '_> {
             PlaceBase::Local(rid) | PlaceBase::Deref(rid) => rid,
             PlaceBase::Global(_) => return,
         };
+        let skip_leading_ptr_deref = matches!(resolved.base, PlaceBase::Local(_))
+            && matches!(
+                self.locals[rid.0].ty,
+                MirType::ViewPtr { mutable: true, .. }
+            )
+            && matches!(
+                resolved.projections.first(),
+                Some(Projection::PtrDeref { .. })
+            );
+        let projs = if skip_leading_ptr_deref {
+            &resolved.projections[1..]
+        } else {
+            resolved.projections.as_slice()
+        };
         let mut field_prefix: Vec<usize> = Vec::new();
-        for proj in &resolved.projections {
+        for proj in projs {
             match proj {
                 Projection::Field {
                     struct_id,
@@ -78,7 +92,9 @@ impl FnBuilder<'_, '_> {
                     }
                     field_prefix.push(*field_idx);
                 }
-                Projection::Index { .. } | Projection::RefDeref { .. } => break,
+                Projection::Index { .. }
+                | Projection::RefDeref { .. }
+                | Projection::PtrDeref { .. } => break,
             }
         }
     }
@@ -160,7 +176,11 @@ impl FnBuilder<'_, '_> {
         };
         let mut immediate_checks: Vec<(StructId, Place, usize)> = Vec::new();
 
-        for proj in &place.projections {
+        let base_is_mut_view_ptr = matches!(
+            place.base,
+            PlaceBase::Local(id) if matches!(self.locals[id.0].ty, MirType::ViewPtr { mutable: true, .. })
+        );
+        for (proj_idx, proj) in place.projections.iter().enumerate() {
             match proj {
                 Projection::Field {
                     struct_id,
@@ -187,6 +207,13 @@ impl FnBuilder<'_, '_> {
                 }
                 Projection::RefDeref { inner_ty } => {
                     behind_indirect = true;
+                    cur_place.projections.push(proj.clone());
+                    cur_place.ty = inner_ty.clone();
+                }
+                Projection::PtrDeref { inner_ty } => {
+                    if proj_idx > 0 || !base_is_mut_view_ptr {
+                        behind_indirect = true;
+                    }
                     cur_place.projections.push(proj.clone());
                     cur_place.ty = inner_ty.clone();
                 }
@@ -457,11 +484,28 @@ impl FnBuilder<'_, '_> {
         prefix: &[usize],
     ) -> Option<(StructId, Place)> {
         let loc_ty = &self.locals.get(root.0)?.ty;
-        let (base, mut cur_ty) = match loc_ty {
-            MirType::Ptr(inner) => (PlaceBase::Deref(root), (**inner).clone()),
-            other => (PlaceBase::Local(root), other.clone()),
+        let (base, mut projs, mut cur_ty) = match loc_ty {
+            MirType::Ptr(inner) => (
+                PlaceBase::Deref(root),
+                Vec::with_capacity(prefix.len()),
+                (**inner).clone(),
+            ),
+            MirType::ViewPtr {
+                inner,
+                mutable: true,
+            } => {
+                let mut v = Vec::with_capacity(prefix.len() + 1);
+                v.push(Projection::PtrDeref {
+                    inner_ty: (**inner).clone(),
+                });
+                (PlaceBase::Local(root), v, (**inner).clone())
+            }
+            other => (
+                PlaceBase::Local(root),
+                Vec::with_capacity(prefix.len()),
+                other.clone(),
+            ),
         };
-        let mut projs = Vec::with_capacity(prefix.len());
         for &f_idx in prefix {
             let MirType::Struct(sid) = cur_ty else {
                 return None;
@@ -708,7 +752,9 @@ fn place_root_and_field_prefix(place: &Place) -> Option<(MirLocalId, Vec<usize>)
     for p in &place.projections {
         match p {
             Projection::Field { field_idx, .. } => prefix.push(*field_idx),
-            Projection::Index { .. } | Projection::RefDeref { .. } => return None,
+            Projection::Index { .. }
+            | Projection::RefDeref { .. }
+            | Projection::PtrDeref { .. } => return None,
         }
     }
     Some((root, prefix))
@@ -721,11 +767,20 @@ pub(in crate::lower) fn place_root_and_leading_fields(
         PlaceBase::Local(id) | PlaceBase::Deref(id) => id,
         PlaceBase::Global(_) => return None,
     };
+    let projs = if matches!(place.base, PlaceBase::Local(_))
+        && matches!(place.projections.first(), Some(Projection::PtrDeref { .. }))
+    {
+        &place.projections[1..]
+    } else {
+        place.projections.as_slice()
+    };
     let mut prefix = Vec::new();
-    for p in &place.projections {
+    for p in projs {
         match p {
             Projection::Field { field_idx, .. } => prefix.push(*field_idx),
-            Projection::Index { .. } | Projection::RefDeref { .. } => break,
+            Projection::Index { .. }
+            | Projection::RefDeref { .. }
+            | Projection::PtrDeref { .. } => break,
         }
     }
     Some((root, prefix))

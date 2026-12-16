@@ -13,7 +13,7 @@
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
-use denim_certify::linear::{BaseVar, Ineq, LinExpr, Var};
+use denim_certify::linear::{Ineq, LinExpr, Var};
 
 use super::{AvailableFact, RawCombination};
 
@@ -227,7 +227,7 @@ pub(super) fn find_contradiction_with_cap(
 }
 
 fn is_hub_var(var: &Var) -> bool {
-    matches!(var.base, BaseVar::MinInt | BaseVar::MaxInt)
+    var.is_min_or_max()
 }
 
 fn is_hub_only_fact(ineq: &Ineq) -> bool {

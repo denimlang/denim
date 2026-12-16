@@ -1,0 +1,10 @@
+// error-line: 9
+// error-contains: overlapping
+fn two(mut a: []int, mut b: []int) {
+    a[1] = 100
+    b[0] = 200
+}
+fn main() {
+    mut arr := [10, 20, 30]
+    two(mut arr[0..2], mut arr[1..3])
+}

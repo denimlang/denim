@@ -515,7 +515,7 @@ impl<'a, 'b> FnBuilder<'a, 'b> {
                     s.push_str(&idx_s);
                     s.push(']');
                 }
-                Projection::RefDeref { .. } => {}
+                Projection::RefDeref { .. } | Projection::PtrDeref { .. } => {}
             }
         }
         Some(s)
@@ -820,7 +820,12 @@ impl<'a, 'b> FnBuilder<'a, 'b> {
         // Every `mut` parameter (including `mut self`, private or `pub`) must leave with its
         // struct rules holding. Push before user defers so defers run first.
         for (&pid, &mode) in self.params.iter().zip(self.param_modes.iter()) {
-            if mode == ParamMode::Mut {
+            if mode == ParamMode::Mut
+                || matches!(
+                    self.locals[pid.0].ty,
+                    MirType::ViewPtr { mutable: true, .. }
+                )
+            {
                 self.mut_exit_roots.insert(pid);
             }
         }

@@ -25,6 +25,8 @@ impl<'a> Checker<'a> {
         expected: Option<&Type>,
         ctx: &mut FnContext,
     ) -> HirExpr {
+        self.emit_redundant_deref_hint(lhs);
+        self.emit_redundant_deref_hint(rhs);
         let expected = expected.map(peel_lift_target);
         match op {
             BinaryOp::And | BinaryOp::Or => self.check_logical_binary(op, lhs, rhs, span, ctx),
@@ -59,9 +61,11 @@ impl<'a> Checker<'a> {
             let _ = self.check_expr(rhs, None, ctx);
             return hir_error(span);
         }
+        let probe_lhs = self.auto_deref_ptr(probe_lhs);
         if *self.peel_distinct(&probe_lhs.ty) == Type::String {
             let expected_rhs = probe_lhs.ty.clone();
             let h_rhs = self.check_expr(rhs, Some(&expected_rhs), ctx);
+            let h_rhs = self.auto_deref_ptr(h_rhs);
             if h_rhs.ty.is_error() {
                 return hir_error(span);
             }
@@ -140,6 +144,7 @@ impl<'a> Checker<'a> {
         ctx: &mut FnContext,
     ) -> HirExpr {
         let h_lhs = self.check_expr(lhs, Some(&Type::Bool), ctx);
+        let h_lhs = self.auto_deref_ptr(h_lhs);
         let target_bool_ty = if self.distinct_id_of(&h_lhs.ty).is_some()
             && *self.peel_distinct(&h_lhs.ty) == Type::Bool
         {
@@ -148,6 +153,7 @@ impl<'a> Checker<'a> {
             Type::Bool
         };
         let h_rhs = self.check_expr(rhs, Some(&target_bool_ty), ctx);
+        let h_rhs = self.auto_deref_ptr(h_rhs);
         let mut had_err = h_lhs.ty.is_error() || h_rhs.ty.is_error();
         if !had_err && self.check_trailing_op_void_or_never(op, lhs, rhs, &h_rhs.ty) {
             return hir_error(span);
@@ -239,8 +245,10 @@ impl<'a> Checker<'a> {
             self.underlying_int_kind(t).is_some()
                 || matches!(t.peel_alias(), Type::TypeParam { id, .. } if self.type_param_bound(*id) == Some(crate::types::ConceptBound::Int))
         });
-        let mut h_lhs = self.check_expr(lhs, lhs_exp, ctx);
+        let h_lhs = self.check_expr(lhs, lhs_exp, ctx);
+        let mut h_lhs = self.auto_deref_ptr(h_lhs);
         let h_rhs = self.check_expr(rhs, None, ctx);
+        let h_rhs = self.auto_deref_ptr(h_rhs);
 
         if h_lhs.ty.is_error() || h_rhs.ty.is_error() {
             return hir_error(span);
@@ -447,7 +455,9 @@ impl<'a> Checker<'a> {
         span: Span,
         ctx: &mut FnContext,
     ) -> HirExpr {
-        let (mut h_lhs, mut h_rhs) = self.check_equality_operands(lhs, rhs, ctx);
+        let (h_lhs, h_rhs) = self.check_equality_operands(lhs, rhs, ctx);
+        let mut h_lhs = self.auto_deref_ptr(h_lhs);
+        let mut h_rhs = self.auto_deref_ptr(h_rhs);
 
         if h_lhs.ty.is_error() || h_rhs.ty.is_error() {
             return hir_error(span);
@@ -739,12 +749,14 @@ impl<'a> Checker<'a> {
 
         let (l, r) = if lhs_needs_hint && !rhs_needs_hint {
             let r = self.check_expr(rhs, None, ctx);
-            let hint = self.equality_hint_for_other(lhs, &r.ty);
+            let r_val_ty = r.ty.ptr_inner().map_or(&r.ty, |(t, _)| t);
+            let hint = self.equality_hint_for_other(lhs, r_val_ty);
             let l = self.check_expr(lhs, hint.as_ref(), ctx);
             (l, r)
         } else if rhs_needs_hint && !lhs_needs_hint {
             let l = self.check_expr(lhs, None, ctx);
-            let hint = self.equality_hint_for_other(rhs, &l.ty);
+            let l_val_ty = l.ty.ptr_inner().map_or(&l.ty, |(t, _)| t);
+            let hint = self.equality_hint_for_other(rhs, l_val_ty);
             let r = self.check_expr(rhs, hint.as_ref(), ctx);
             (l, r)
         } else {
@@ -768,13 +780,13 @@ impl<'a> Checker<'a> {
             && !super::first_use::is_undecided_or_literal_expr(rhs, ctx)
             && !r.ty.is_error()
         {
-            self.note_local_use_expected(lid, &r.ty, l.span, true, ctx);
+            self.note_local_binary_use(lid, &r.ty, l.span, true, ctx);
         }
         if let HirExprKind::Local(lid) = r.kind
             && !super::first_use::is_undecided_or_literal_expr(lhs, ctx)
             && !l.ty.is_error()
         {
-            self.note_local_use_expected(lid, &l.ty, r.span, true, ctx);
+            self.note_local_binary_use(lid, &l.ty, r.span, true, ctx);
         }
         (l, r)
     }
@@ -841,13 +853,13 @@ impl<'a> Checker<'a> {
             && !super::first_use::is_undecided_or_literal_expr(rhs, ctx)
             && !r.ty.is_error()
         {
-            self.note_local_use_expected(lid, &r.ty, l.span, false, ctx);
+            self.note_local_binary_use(lid, &r.ty, l.span, false, ctx);
         }
         if let HirExprKind::Local(lid) = r.kind
             && !super::first_use::is_undecided_or_literal_expr(lhs, ctx)
             && !l.ty.is_error()
         {
-            self.note_local_use_expected(lid, &l.ty, r.span, false, ctx);
+            self.note_local_binary_use(lid, &l.ty, r.span, false, ctx);
         }
         (l, r)
     }
@@ -868,8 +880,10 @@ impl<'a> Checker<'a> {
             self.underlying_int_kind(t).is_some()
                 || (allow_float && self.peel_distinct(t).is_float())
         });
-        let (mut h_lhs, mut h_rhs) =
+        let (h_lhs, h_rhs) =
             self.check_num_pair_operands(lhs, rhs, hint, hint_ty, allow_float, ctx);
+        let mut h_lhs = self.auto_deref_ptr(h_lhs);
+        let mut h_rhs = self.auto_deref_ptr(h_rhs);
 
         if h_lhs.ty.is_error() || h_rhs.ty.is_error() {
             return (h_lhs, h_rhs, Type::Error);

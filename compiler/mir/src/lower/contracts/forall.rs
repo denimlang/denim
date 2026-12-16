@@ -683,7 +683,9 @@ fn container_type_at(
         match last {
             Projection::Field { field_ty, .. } => field_ty.clone(),
             Projection::Index { elem_ty, .. } => elem_ty.clone(),
-            Projection::RefDeref { inner_ty } => inner_ty.clone(),
+            Projection::RefDeref { inner_ty } | Projection::PtrDeref { inner_ty } => {
+                inner_ty.clone()
+            }
         }
     } else {
         match base {

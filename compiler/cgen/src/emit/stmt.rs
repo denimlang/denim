@@ -1028,6 +1028,9 @@ impl Emitter<'_> {
                         via_ptr: true,
                     };
                 }
+                Projection::PtrDeref { .. } => {
+                    cur = CExpr::Deref(Box::new(cur));
+                }
             }
         }
 

@@ -120,23 +120,56 @@ impl Ineq {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum StateTerm {
+    Var(BaseVar),
+    Prod(Box<(BaseVar, BaseVar)>),
+}
+
+impl StateTerm {
+    #[must_use]
+    pub fn prod(a: BaseVar, b: BaseVar) -> Self {
+        let pair = if a <= b { (a, b) } else { (b, a) };
+        Self::Prod(Box::new(pair))
+    }
+
+    #[must_use]
+    pub fn resolve(&self, mut resolve: impl FnMut(&BaseVar) -> Var) -> Var {
+        match self {
+            Self::Var(base) => resolve(base),
+            Self::Prod(pair) => {
+                let va = resolve(&pair.0);
+                let vb = resolve(&pair.1);
+                Var::prod(&va, &vb).unwrap_or(va)
+            }
+        }
+    }
+}
+
+impl From<BaseVar> for StateTerm {
+    fn from(base: BaseVar) -> Self {
+        Self::Var(base)
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StateIneq {
-    pub terms: BTreeMap<BaseVar, i128>,
+    pub terms: BTreeMap<StateTerm, i128>,
     pub rhs: i128,
 }
 
 impl StateIneq {
     #[must_use]
-    pub fn new(terms: impl IntoIterator<Item = (BaseVar, i128)>, rhs: i128) -> Self {
+    pub fn new(terms: impl IntoIterator<Item = (impl Into<StateTerm>, i128)>, rhs: i128) -> Self {
         let mut map = BTreeMap::new();
         for (v, c) in terms {
             if c != 0 {
-                let next = map.get(&v).copied().unwrap_or(0) + c;
+                let term = v.into();
+                let next = map.get(&term).copied().unwrap_or(0) + c;
                 if next == 0 {
-                    map.remove(&v);
+                    map.remove(&term);
                 } else {
-                    map.insert(v, next);
+                    map.insert(term, next);
                 }
             }
         }
@@ -144,10 +177,18 @@ impl StateIneq {
     }
 
     #[must_use]
+    pub const fn constant(rhs: i128) -> Self {
+        Self {
+            terms: BTreeMap::new(),
+            rhs,
+        }
+    }
+
+    #[must_use]
     pub fn resolve(&self, mut resolve: impl FnMut(&BaseVar) -> Var) -> Ineq {
         let mut lhs = LinExpr::zero();
-        for (base, &coeff) in &self.terms {
-            let var = resolve(base);
+        for (term, &coeff) in &self.terms {
+            let var = term.resolve(&mut resolve);
             let _ = lhs.add_term(var, coeff);
         }
         Ineq::new(lhs, self.rhs)
@@ -335,6 +376,15 @@ impl Affine {
     #[must_use]
     pub fn eq_ineq(&self, other: &Self) -> Option<Ineq> {
         self.le(other)
+    }
+
+    #[must_use]
+    pub fn as_single_var(&self) -> Option<&Var> {
+        if self.constant != 0 || self.expr.terms.len() != 1 {
+            return None;
+        }
+        let (var, &coeff) = self.expr.terms.iter().next()?;
+        (coeff == 1).then_some(var)
     }
 }
 
@@ -569,14 +619,14 @@ impl FactBank {
     pub fn add_ne(&mut self, ne: NeFact) -> usize {
         for g in &ne.guards {
             for var in g.lhs.terms.keys() {
-                self.register_var(&var.base);
+                self.register_term(var);
             }
         }
         for var in ne.lhs.expr.terms.keys() {
-            self.register_var(&var.base);
+            self.register_term(var);
         }
         for var in ne.rhs.expr.terms.keys() {
-            self.register_var(&var.base);
+            self.register_term(var);
         }
         let idx = self.ne_facts.len();
         self.ne_facts.push(ne);
@@ -586,11 +636,11 @@ impl FactBank {
     pub fn add_fact(&mut self, fact: Fact) -> usize {
         for g in &fact.guards {
             for var in g.lhs.terms.keys() {
-                self.register_var(&var.base);
+                self.register_term(var);
             }
         }
         for var in fact.body.lhs.terms.keys() {
-            self.register_var(&var.base);
+            self.register_term(var);
         }
         let idx = self.facts.len();
         self.facts.push(fact);
@@ -719,6 +769,16 @@ impl FactBank {
                 }
                 _ => {}
             },
+        }
+    }
+
+    fn register_term(&mut self, var: &Var) {
+        match var {
+            Var::Single(atom) => self.register_var(&atom.base),
+            Var::Prod(pair) => {
+                self.register_var(&pair.0.base);
+                self.register_var(&pair.1.base);
+            }
         }
     }
 

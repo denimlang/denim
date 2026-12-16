@@ -418,7 +418,7 @@ fn instantiate_ret_variants(
                     let projected = vc_core.project_anchored(Sym::is_payload);
                     if !projected.is_empty() {
                         vf.entries
-                            .insert(variant, VariantState::Reachable(projected));
+                            .insert(variant, VariantState::Reachable(Box::new(projected)));
                     }
                 }
             }
@@ -507,7 +507,9 @@ fn is_pure_indexed_place(place: &Place) -> bool {
     for proj in &place.projections {
         match proj {
             denim_mir::Projection::Index { .. } => saw_index = true,
-            denim_mir::Projection::RefDeref { .. } => return false,
+            denim_mir::Projection::RefDeref { .. } | denim_mir::Projection::PtrDeref { .. } => {
+                return false;
+            }
             denim_mir::Projection::Field { .. } => {}
         }
     }

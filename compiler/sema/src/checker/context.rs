@@ -144,6 +144,8 @@ pub(super) struct FnContext {
     pub(super) string_read_locals: HashSet<LocalId>,
     /// True when checking the direct value of an `own` argument that did not already write `own`.
     pub(super) needs_own_on_unwrap: bool,
+    /// Span of the current direct call argument or struct field initializer where `mut <expr>` syntax is valid.
+    pub(super) mut_prefix_allowed_span: Option<Span>,
     /// Undecided locals initialized from a bare literal, `None`, or `list()`.
     pub(super) pending_locals: HashMap<LocalId, super::first_use::PendingLocal>,
     /// Pre-decided local types carried across first-use inference passes (keyed by decl name span).
@@ -190,6 +192,7 @@ impl FnContext {
             readonly_view_locals: HashSet::new(),
             string_read_locals: HashSet::new(),
             needs_own_on_unwrap: false,
+            mut_prefix_allowed_span: None,
             pending_locals: HashMap::new(),
             predecided_locals: HashMap::new(),
             decided_from_use: HashMap::new(),

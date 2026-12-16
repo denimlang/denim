@@ -249,7 +249,9 @@ fn mut_param_prefix(func: &MirFn, place: &Place) -> Option<(usize, Vec<usize>)> 
     for proj in &place.projections {
         match proj {
             Projection::Field { field_idx, .. } => fields.push(*field_idx),
-            Projection::Index { .. } | Projection::RefDeref { .. } => return None,
+            Projection::Index { .. }
+            | Projection::RefDeref { .. }
+            | Projection::PtrDeref { .. } => return None,
         }
     }
     Some((p_idx, fields))

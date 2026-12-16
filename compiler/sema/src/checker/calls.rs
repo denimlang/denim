@@ -190,6 +190,12 @@ impl<'a> Checker<'a> {
 
         // Prelude constructors and built-in `panic` / `print` (shadowable by locals).
         match ident.name.as_str() {
+            "Ptr" if !is_local => {
+                return Some(self.check_ptr_ctor_call(false, args, span, expected, ctx));
+            }
+            "MutPtr" if !is_local => {
+                return Some(self.check_ptr_ctor_call(true, args, span, expected, ctx));
+            }
             "Some" => return Some(self.check_prelude_some(args, span, expected, ctx)),
             "Ok" => return Some(self.check_prelude_ok(args, span, expected, ctx)),
             "Err" => return Some(self.check_prelude_err(args, span, expected, ctx)),
@@ -1605,7 +1611,15 @@ impl<'a> Checker<'a> {
             }
 
             let checked = if param.mode == ParamMode::Mut {
+                if !Self::type_expects_ptr(&param.ty) {
+                    self.emit_redundant_deref_hint(&arg.value);
+                }
                 let raw = self.check_expr(&arg.value, None, ctx);
+                let raw = if !Self::type_expects_ptr(&param.ty) && raw.ty.is_ptr() {
+                    self.auto_deref_ptr(raw)
+                } else {
+                    raw
+                };
                 if let HirExprKind::Local(lid) = raw.kind {
                     self.note_local_use_expected(lid, &param.ty, arg.value.span, false, ctx);
                 }
@@ -1805,7 +1819,17 @@ impl<'a> Checker<'a> {
                 }
             }
             ParamMode::Read => {
-                if arg.mutable {
+                if arg.mutable && Self::type_expects_mut_ptr(&param.ty) {
+                    if matches!(&arg.value.kind, ExprKind::Ident(id) if id.name == "None") {
+                        self.errors.push(
+                            SemaError::new(
+                                "nothing can change when passing `None`, so remove `mut`",
+                                arg.span,
+                            )
+                            .with_code_fix(arg.span, "None"),
+                        );
+                    }
+                } else if arg.mutable {
                     let mut err = SemaError::new(
                         format!(
                             "`{callee_name}` does not change `{}`, so remove `mut` here",
@@ -1866,10 +1890,26 @@ impl<'a> Checker<'a> {
         arg_text: &str,
         ctx: &mut FnContext,
     ) -> HirExpr {
+        if !Self::type_expects_ptr(&param.ty) && param.mode != ParamMode::Own {
+            self.emit_redundant_deref_hint(&arg.value);
+        }
         let prev_own = ctx.needs_own_on_unwrap;
+        let prev_mut_span = ctx.mut_prefix_allowed_span;
         ctx.needs_own_on_unwrap = param.mode == ParamMode::Own && arg.mode != ParamMode::Own;
+        ctx.mut_prefix_allowed_span = Some(arg.value.span);
         let raw = self.check_expr(&arg.value, Some(&param.ty), ctx);
+        ctx.mut_prefix_allowed_span = prev_mut_span;
         ctx.needs_own_on_unwrap = prev_own;
+        if param.mode == ParamMode::Own
+            && !raw.ty.is_error()
+            && Self::expr_passes_through_ptr_deref(&raw)
+        {
+            self.errors.push(
+                SemaError::new("cannot move out of a pointer", arg.span)
+                    .with_fix("copy or clone the value instead of moving through a pointer"),
+            );
+            return hir_error(arg.span);
+        }
         // Named non-copy variables passed to `own` params require call-site `own`.
         let is_str_index = matches!(raw.kind, HirExprKind::Index { .. })
             && *self.peel_distinct(&raw.ty) == Type::String;
@@ -1949,7 +1989,18 @@ impl<'a> Checker<'a> {
             {
                 self.check_mut_fn_binding(&raw, arg.span, false, ctx);
             }
-            self.coerce_or_error(raw, &param.ty)
+            if let Some(ptr_coerced) =
+                self.try_coerce_into_ptr(raw.clone(), &param.ty, arg.mutable, ctx)
+            {
+                ptr_coerced
+            } else {
+                let raw = if !Self::type_expects_ptr(&param.ty) {
+                    self.auto_deref_ptr(raw)
+                } else {
+                    raw
+                };
+                self.coerce_or_error(raw, &param.ty)
+            }
         }
     }
 

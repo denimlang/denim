@@ -489,3 +489,65 @@ fn field_list() -> int {
         );
     }
 }
+
+#[test]
+fn proves_variable_stride_products_and_rejects_unbounded_products() {
+    let src = "\
+fn probe2b_var_stride(buf: []u8, n: int, stride: int) -> w32 {
+    if stride <= 0 || stride > 16 || n < 0 || n > 1024 || buf.len < n * stride {
+        return w32(0)
+    }
+    mut acc := w32(0)
+    for i in 0..n {
+        acc = acc ^ w32(buf[i * stride])
+    }
+    return acc
+}
+
+fn var_stride_last_byte(buf: []u8, n: int, stride: int) -> w32 {
+    if stride <= 0 || stride > 16 || n < 0 || n > 1024 || buf.len < n * stride {
+        return w32(0)
+    }
+    mut acc := w32(0)
+    for i in 0..n {
+        acc = acc ^ w32(buf[i * stride + (stride - 1)])
+    }
+    return acc
+}
+
+fn signed_bounded_product(a: int, b: int) -> int {
+    if a < -100 || a > 100 || b < -50 || b > 50 {
+        return 0
+    }
+    return a * b
+}
+
+fn unbounded_product_not_proved(a: int, b: int) -> int {
+    if a < 0 || b < 0 {
+        return 0
+    }
+    return a * b
+}
+";
+    let (_, summary) = prove_src("var_stride_products.den", src);
+
+    for fn_name in [
+        "probe2b_var_stride",
+        "var_stride_last_byte",
+        "signed_bounded_product",
+    ] {
+        let checks = checks_in_fn(&summary, fn_name);
+        assert!(
+            !checks.is_empty() && checks.iter().all(|e| e.proved),
+            "expected every check in `{fn_name}` to be proved: {checks:#?}"
+        );
+    }
+
+    let unbounded = checks_in_fn(&summary, "unbounded_product_not_proved");
+    assert!(
+        unbounded
+            .iter()
+            .any(|e| e.kind == CheckKind::Overflow && !e.proved),
+        "expected unbounded `a * b` overflow check to remain unproved: {unbounded:#?}"
+    );
+}

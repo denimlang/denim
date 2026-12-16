@@ -498,12 +498,15 @@ fn intrinsic_is_output_or_cap(kind: StdIntrinsic) -> bool {
             | StdIntrinsic::StreamWrite
             | StdIntrinsic::StreamRead
             | StdIntrinsic::StreamClose
+            | StdIntrinsic::StreamIsTty
             | StdIntrinsic::OsArgs
             | StdIntrinsic::OsCwd
             | StdIntrinsic::OsVar
             | StdIntrinsic::OsVars
+            | StdIntrinsic::OsEuid
             | StdIntrinsic::OsExit
             | StdIntrinsic::FsExists
+            | StdIntrinsic::FsIsDir
             | StdIntrinsic::FsStat
             | StdIntrinsic::FsRead
             | StdIntrinsic::FsWrite
@@ -522,7 +525,13 @@ fn intrinsic_is_output_or_cap(kind: StdIntrinsic) -> bool {
             | StdIntrinsic::FsCopy
             | StdIntrinsic::FsCopyAll
             | StdIntrinsic::FsLink
+            | StdIntrinsic::FsReadLink
+            | StdIntrinsic::FsSetMode
+            | StdIntrinsic::FsRealPath
+            | StdIntrinsic::FsTempDir
+            | StdIntrinsic::FsMakeTempDir
             | StdIntrinsic::ProcRun
+            | StdIntrinsic::ProcStatus
             | StdIntrinsic::SimDiskNew
             | StdIntrinsic::SimDiskAdd
             | StdIntrinsic::SimDiskFs

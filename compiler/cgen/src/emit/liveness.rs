@@ -67,10 +67,13 @@ pub(super) fn rvalue_indexes_zero_array(rv: &Rvalue) -> bool {
         | Rvalue::AtomicNew { value: op, .. }
         | Rvalue::LockNew { value: op, .. } => operand_indexes_zero_array(op),
         Rvalue::ResultOk(opt) => opt.as_ref().is_some_and(operand_indexes_zero_array),
-        Rvalue::Binary { lhs, rhs, .. } | Rvalue::RefSame { lhs, rhs, .. } => {
+        Rvalue::Binary { lhs, rhs, .. }
+        | Rvalue::RefSame { lhs, rhs, .. }
+        | Rvalue::PtrSame { lhs, rhs } => {
             operand_indexes_zero_array(lhs) || operand_indexes_zero_array(rhs)
         }
         Rvalue::ArrayToView { place, .. }
+        | Rvalue::ViewAddrOf { place, .. }
         | Rvalue::ListToView { place, .. }
         | Rvalue::ReadString(place)
         | Rvalue::Len { place, .. }
@@ -217,10 +220,20 @@ pub(super) fn collect_reachable_fns(mir: &MirModule, roots: &[FnId]) -> HashSet<
                     MirStmt::Check {
                         fact, certified, ..
                     } if !*certified => {
-                        if let CheckFact::Panic { parts } = fact.as_ref() {
+                        if let CheckFact::Panic { parts }
+                        | CheckFact::Assert { message: parts, .. } = fact.as_ref()
+                        {
                             for p in parts {
-                                if let MirPrintPart::Value { operand, .. } = p {
+                                if let MirPrintPart::Value {
+                                    operand, format_fn, ..
+                                } = p
+                                {
                                     collect_operand_fn_refs(operand, &reachable, &mut stack);
+                                    if let Some(fid) = format_fn
+                                        && !reachable.contains(fid)
+                                    {
+                                        stack.push(*fid);
+                                    }
                                 }
                             }
                         }

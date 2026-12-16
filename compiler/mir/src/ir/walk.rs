@@ -38,6 +38,7 @@ impl Rvalue {
             | Self::ReadTag(place)
             | Self::ReadPayload { place, .. }
             | Self::AddrOfPayload { place, .. }
+            | Self::ViewAddrOf { place, .. }
             | Self::Slice { place, .. }
             | Self::ListPop { place, .. }
             | Self::ListTryPush { place, .. }
@@ -85,6 +86,7 @@ impl Rvalue {
             | Self::RefNew { .. }
             | Self::RefTryNew { .. }
             | Self::RefSame { .. }
+            | Self::PtrSame { .. }
             | Self::AtomicNew { .. }
             | Self::LockNew { .. }
             | Self::MakeClosure { .. }

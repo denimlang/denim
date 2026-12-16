@@ -53,7 +53,7 @@ impl Parser<'_> {
                 };
                 self.maybe_parse_postfix(base)?
             }
-            TokenKind::Minus | TokenKind::Bang | TokenKind::Tilde => {
+            TokenKind::Minus | TokenKind::Bang | TokenKind::Tilde | TokenKind::Star => {
                 let op = unary_op_from_token(self.peek_kind());
                 let op_span = self.advance_span();
                 if !self.enter_nesting(op_span) {
@@ -930,6 +930,7 @@ fn unary_op_from_token(kind: &TokenKind) -> UnaryOp {
         TokenKind::Minus => UnaryOp::Neg,
         TokenKind::Bang => UnaryOp::Not,
         TokenKind::Tilde => UnaryOp::BitNot,
+        TokenKind::Star => UnaryOp::Deref,
         _ => unreachable!(),
     }
 }

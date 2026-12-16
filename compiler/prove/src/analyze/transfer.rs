@@ -26,23 +26,49 @@ fn invalidate_opaque_call(
     arg_modes: &[ParamMode],
     env: &FnEnv<'_>,
 ) {
+    let mut any_mut_ptr = false;
     for (idx, arg) in args.iter().enumerate() {
         let is_mut_param = arg_modes.get(idx).copied() == Some(ParamMode::Mut);
         match arg {
-            Operand::AddrOf(p) => invalidate_write(state, p, env),
-            Operand::Copy(p) | Operand::Move(p)
-                if is_mut_param || matches!(p.ty, MirType::Ptr(_)) =>
-            {
-                if let (MirType::Ptr(inner), PlaceBase::Local(id)) = (&p.ty, p.base) {
-                    let deref = Place::deref(id, (**inner).clone());
-                    invalidate_write(state, &deref, env);
-                } else {
-                    invalidate_write(state, p, env);
+            Operand::AddrOf(p) => {
+                invalidate_write(state, p, env);
+                let base_ty = match &p.ty {
+                    MirType::Ptr(inner) => inner.as_ref(),
+                    other => other,
+                };
+                if env.module.contains_mut_ptr(base_ty) {
+                    any_mut_ptr = true;
+                }
+            }
+            Operand::Copy(p) | Operand::Move(p) => {
+                let base_ty = match &p.ty {
+                    MirType::Ptr(inner) => inner.as_ref(),
+                    other => other,
+                };
+                let has_mp = env.module.contains_mut_ptr(base_ty);
+                if has_mp {
+                    any_mut_ptr = true;
+                }
+                if is_mut_param || matches!(p.ty, MirType::Ptr(_)) || has_mp {
+                    if let (MirType::Ptr(inner), PlaceBase::Local(id)) = (&p.ty, p.base) {
+                        let deref = Place::deref(id, (**inner).clone());
+                        invalidate_write(state, &deref, env);
+                    } else if let (MirType::ViewPtr { inner, .. }, PlaceBase::Local(id)) =
+                        (&p.ty, p.base)
+                    {
+                        let deref = Place::deref(id, (**inner).clone());
+                        invalidate_write(state, &deref, env);
+                    } else {
+                        invalidate_write(state, p, env);
+                    }
                 }
             }
             _ => {}
         }
         invalidate_mut_fn_operand(state, arg, env);
+    }
+    if any_mut_ptr {
+        invalidate_all_derefs_and_addr_taken(state, env);
     }
     if let Some(c) = callee {
         invalidate_mut_fn_operand(state, c, env);
@@ -112,8 +138,29 @@ pub fn transfer_stmt(
             apply_call_summary(state, dest.as_ref(), *callee, args, env, summaries);
             // Plain `fn(...)` arguments cannot change caller locals, so keep all
             // caller facts; for `mut fn(...)` arguments, forget only their captured places.
+            let mut any_mut_ptr = false;
             for arg in args {
                 invalidate_mut_fn_operand(state, arg, env);
+                if let Operand::AddrOf(p) | Operand::Copy(p) | Operand::Move(p) = arg {
+                    let base_ty = match &p.ty {
+                        MirType::Ptr(inner) => inner.as_ref(),
+                        other => other,
+                    };
+                    if env.module.contains_mut_ptr(base_ty) {
+                        any_mut_ptr = true;
+                        if let (MirType::ViewPtr { inner, .. }, PlaceBase::Local(id)) =
+                            (&p.ty, p.base)
+                        {
+                            let deref = Place::deref(id, (**inner).clone());
+                            invalidate_write(state, &deref, env);
+                        } else {
+                            invalidate_write(state, p, env);
+                        }
+                    }
+                }
+            }
+            if any_mut_ptr {
+                invalidate_all_derefs_and_addr_taken(state, env);
             }
         }
         MirStmt::CallIndirect {
@@ -234,7 +281,7 @@ pub fn invalidate_all_derefs_and_addr_taken(state: &mut AbsState, env: &FnEnv<'_
 fn deref_root_type<'a>(id: usize, env: &FnEnv<'a>) -> Option<&'a MirType> {
     let loc = env.func.locals.get(id)?;
     match &loc.ty {
-        MirType::Ptr(inner) => Some(inner.as_ref()),
+        MirType::Ptr(inner) | MirType::ViewPtr { inner, .. } => Some(inner.as_ref()),
         other => Some(other),
     }
 }
@@ -315,6 +362,9 @@ fn invalidate_place_write(
                 let PlaceBaseKey::Deref(other_id) = spk.base else {
                     return false;
                 };
+                if other_id == id && pk.fields.is_empty() {
+                    return true;
+                }
                 if env.param_ptrs.contains(&MirLocalId(other_id)) {
                     return false;
                 }
@@ -380,7 +430,9 @@ fn invalidate_indexed_write(
 ) {
     let indexed_elem_ty = place.projections.iter().find_map(|proj| match proj {
         Projection::Index { elem_ty, .. } => Some(elem_ty),
-        Projection::Field { .. } | Projection::RefDeref { .. } => None,
+        Projection::Field { .. } | Projection::RefDeref { .. } | Projection::PtrDeref { .. } => {
+            None
+        }
     });
     let sole_deref_field = if env.ptr_local_count == 1
         && env.addr_taken_locals.is_empty()

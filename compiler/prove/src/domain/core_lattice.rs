@@ -44,6 +44,11 @@ impl CoreState {
                 return false;
             }
         }
+        for (key, &c_other) in &other.prod_bounds {
+            if !self.prod_bounds.get(key).is_some_and(|&c| c <= c_other) {
+                return false;
+            }
+        }
         for (key, &c_other) in &other.lin_bounds {
             if !self
                 .implied_lin_bound(key, env)
@@ -70,6 +75,11 @@ impl CoreState {
         for (key, &ca) in &self.sum_bounds {
             if let Some(&cb) = other.sum_bounds.get(key) {
                 out.sum_bounds.insert(key.clone(), ca.max(cb));
+            }
+        }
+        for (key, &ca) in &self.prod_bounds {
+            if let Some(&cb) = other.prod_bounds.get(key) {
+                out.prod_bounds.insert(key.clone(), ca.max(cb));
             }
         }
         for (key, &ca) in &self.lin_bounds {
@@ -286,6 +296,11 @@ impl CoreState {
                 out.sum_bounds.insert(key.clone(), ca);
             }
         }
+        for (key, &ca) in &self.prod_bounds {
+            if next.prod_bounds.get(key).is_some_and(|&cb| cb <= ca) {
+                out.prod_bounds.insert(key.clone(), ca);
+            }
+        }
         for (key, &ca) in &self.lin_bounds {
             if next.lin_bounds.get(key).is_some_and(|&cb| cb <= ca) {
                 out.lin_bounds.insert(key.clone(), ca);
@@ -345,6 +360,9 @@ impl CoreState {
         }
         for ((a, b, c), &bound) in &other.sum_bounds {
             self.add_sum_bound(a.clone(), b.clone(), c.clone(), bound);
+        }
+        for ((a, b, c), &bound) in &other.prod_bounds {
+            self.add_prod_bound(a.clone(), b.clone(), c.clone(), bound);
         }
         for (terms, &rhs) in &other.lin_bounds {
             self.add_lin_bound(terms.clone(), rhs);
@@ -440,6 +458,7 @@ impl CoreState {
             && self.diseqs_sym.is_empty()
             && self.expr_defs.is_empty()
             && self.sum_bounds.is_empty()
+            && self.prod_bounds.is_empty()
             && self.lin_bounds.is_empty()
             && self.prefix_bounds.is_empty()
     }

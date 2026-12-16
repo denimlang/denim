@@ -514,12 +514,13 @@ fn collect_final_report_entries(
         for bb in &f.blocks {
             for stmt in &bb.stmts {
                 if let MirStmt::Call { callee, .. } = stmt
-                    && mir
-                        .functions
-                        .get(callee.0)
-                        .is_some_and(|cf| cf.is_rule_check_fn())
+                    && let Some(cf) = mir.functions.get(callee.0)
+                    && cf.is_rule_check_fn()
                 {
                     called_rule_fns.insert(*callee);
+                    if let Some(inst) = &cf.instantiated_from {
+                        called_rule_fns.insert(inst.template_fn);
+                    }
                 }
             }
         }

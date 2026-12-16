@@ -66,8 +66,9 @@ impl<'a> Checker<'a> {
                 target,
                 op,
                 op_span,
+                value_mut,
                 value,
-            } => self.check_assign_stmt(target, *op, *op_span, value, ctx),
+            } => self.check_assign_stmt(target, *op, *op_span, *value_mut, value, ctx),
             StmtKind::If(if_stmt) => self.check_if_stmt(if_stmt, ctx),
             StmtKind::For(for_stmt) => self.check_for_stmt(for_stmt, ctx),
             StmtKind::Switch(sw) => {
@@ -293,6 +294,7 @@ impl<'a> Checker<'a> {
         target: &Expr,
         op: AssignOp,
         op_span: Span,
+        value_mut: bool,
         value: &Expr,
         ctx: &mut FnContext,
     ) -> HirStmtKind {
@@ -356,6 +358,7 @@ impl<'a> Checker<'a> {
             target_wants_writable_view,
             mut_view_local.as_ref(),
             op,
+            value_mut,
             value,
             ctx,
         );
@@ -477,12 +480,36 @@ impl<'a> Checker<'a> {
         target_ty: &Type,
         target_wants_writable_view: bool,
         mut_view_local: Option<&(String, Option<crate::hir::HirRule>)>,
+        value_mut: bool,
         value: &Expr,
         ctx: &mut FnContext,
     ) -> HirExpr {
+        if !Self::type_expects_ptr(target_ty) {
+            self.emit_redundant_deref_hint(value);
+        }
         let v = self.check_expr(value, Some(target_ty), ctx);
+        if value_mut && !Self::type_expects_mut_ptr(target_ty) && !target_ty.is_error() {
+            self.errors.push(
+                SemaError::new(
+                    "`mut` on assignment right-hand side is only for `MutPtr`",
+                    value.span,
+                )
+                .with_fix("remove `mut`"),
+            );
+        }
         let raw_v = v.clone();
-        let coerced = self.coerce_or_error(v, target_ty);
+        let coerced = if let Some(ptr_coerced) =
+            self.try_coerce_into_ptr(v.clone(), target_ty, value_mut, ctx)
+        {
+            ptr_coerced
+        } else {
+            let v = if !Self::type_expects_ptr(target_ty) {
+                self.auto_deref_ptr(v)
+            } else {
+                v
+            };
+            self.coerce_or_error(v, target_ty)
+        };
         if target_wants_writable_view && !self.expr_is_writable_view_source(&coerced, ctx) {
             let fix = if let Some(ref_text) = self.hir_expr_ref_deref_target(&coerced) {
                 format!("use `with mut s := {ref_text}.make_mut() {{ ... }}`")
@@ -520,6 +547,7 @@ impl<'a> Checker<'a> {
         target_wants_writable_view: bool,
         mut_view_local: Option<&(String, Option<crate::hir::HirRule>)>,
         op: AssignOp,
+        value_mut: bool,
         value: &Expr,
         ctx: &mut FnContext,
     ) -> HirExpr {
@@ -528,6 +556,7 @@ impl<'a> Checker<'a> {
                 target_ty,
                 target_wants_writable_view,
                 mut_view_local,
+                value_mut,
                 value,
                 ctx,
             ),
@@ -941,6 +970,16 @@ impl<'a> Checker<'a> {
             );
             return HirStmtKind::Return(Some(hir_error(expr.span)));
         }
+        if !Self::type_expects_ptr(expected_ret) {
+            self.emit_redundant_deref_hint(expr);
+        }
+        let hir_e = if let Some(ptr_coerced) =
+            self.try_coerce_into_ptr(hir_e.clone(), expected_ret, false, ctx)
+        {
+            ptr_coerced
+        } else {
+            self.try_reach_through_return(hir_e, expected_ret)
+        };
         let hir_e = self.try_lift_result_for_inferred_return(hir_e, expected_ret);
         let coerced = self.coerce_or_error(hir_e, expected_ret);
         HirStmtKind::Return(Some(coerced))
@@ -1414,7 +1453,48 @@ impl<'a> Checker<'a> {
             };
         };
 
-        let (hir_start, hir_end, elem_ty) = self.check_int_pair(start_e, end_e, None, "range", ctx);
+        let both_bare_lits = is_untyped_int_expr(start_e) && is_untyped_int_expr(end_e);
+        let predecided = if both_bare_lits && binding.name != "_" {
+            ctx.predecided_locals.get(&binding.span).cloned()
+        } else {
+            None
+        };
+        let hint = predecided.as_ref().and_then(|(ty, _)| ty.as_int());
+        let err_before = self.errors.len();
+        let (hir_start, hir_end, elem_ty) = self.check_int_pair(start_e, end_e, hint, "range", ctx);
+        if let Some((decided_ty, decide_span)) = &predecided
+            && self.errors.len() > err_before
+        {
+            let ty_name = self.type_name(decided_ty);
+            let end_lit = super::first_use::strip_parens(end_e);
+            let inclusive_fix = if !inclusive
+                && !hir_start.ty.is_error()
+                && let Some(k) = decided_ty.as_int()
+                && let ExprKind::IntLit(v) = end_lit.kind
+                && u128::try_from(k.max_value())
+                    .ok()
+                    .is_some_and(|max| v == max + 1)
+            {
+                let start_src = self.slice(start_e.span).trim();
+                Some(format!("{start_src}..={}", k.max_value()))
+            } else {
+                None
+            };
+            for err in &mut self.errors[err_before..] {
+                if let Some(ref repl) = inclusive_fix
+                    && err.span == end_lit.span
+                {
+                    *err = err
+                        .clone()
+                        .with_code_fix(iter_span, repl.clone())
+                        .with_fix(format!("write `{repl}` for an inclusive range"));
+                }
+                *err = err.clone().with_secondary(
+                    *decide_span,
+                    format!("type `{ty_name}` decided from first use here"),
+                );
+            }
+        }
         if let (Some(lo), Some(hi)) = (
             self.eval_hir_const_int(&hir_start),
             self.eval_hir_const_int(&hir_end),
@@ -1434,6 +1514,22 @@ impl<'a> Checker<'a> {
         }
         ctx.push_scope();
         let local = ctx.declare(binding.name.clone(), false, elem_ty, binding.span);
+        if let Some((decided_ty, decide_span)) = predecided {
+            if decide_span != binding.span {
+                ctx.decided_from_use
+                    .insert(local, (decided_ty, decide_span));
+            }
+        } else if both_bare_lits && binding.name != "_" {
+            ctx.pending_locals.insert(
+                local,
+                super::first_use::PendingLocal {
+                    kind: super::first_use::PendingKind::ForRangeLit,
+                    decl_span: binding.span,
+                    init_span: iter_span,
+                    decided: None,
+                },
+            );
+        }
         if mutable {
             ctx.mark_used(local);
         }

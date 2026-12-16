@@ -1,0 +1,14 @@
+// error-line: 13
+// error-contains: missing
+
+struct Config {
+    port: int
+}
+
+struct Holder {
+    cfg: Ptr[Config]
+}
+
+fn main() {
+    _ := Holder{}
+}

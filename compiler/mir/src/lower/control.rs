@@ -121,7 +121,8 @@ impl FnBuilder<'_, '_> {
                 | HirTryKind::ResultWrap { .. }
                 | HirTryKind::ResultWrapSet { .. } => PayloadKind::ResultOk,
             };
-            let move_ok = !dest.ty.is_copy(self.structs, self.enums);
+            let move_ok = !dest.ty.is_copy(self.structs, self.enums)
+                && !matches!(dest.ty, MirType::ViewPtr { mutable: true, .. });
             self.emit_assign(
                 dest,
                 Rvalue::ReadPayload {
@@ -337,7 +338,8 @@ impl FnBuilder<'_, '_> {
             } else {
                 PayloadKind::ResultOk
             };
-            let move_ok = !dest.ty.is_copy(self.structs, self.enums);
+            let move_ok = !dest.ty.is_copy(self.structs, self.enums)
+                && !matches!(dest.ty, MirType::ViewPtr { mutable: true, .. });
             self.emit_assign(
                 dest.clone(),
                 Rvalue::ReadPayload {

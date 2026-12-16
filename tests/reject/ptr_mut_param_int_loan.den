@@ -1,0 +1,13 @@
+// error-line: 11
+// error-contains: borrowed
+
+fn borrow_mut_int(mut x: int) -> Ptr[int] {
+    return x
+}
+
+fn main() {
+    mut n := 1
+    p := borrow_mut_int(mut n)
+    n = 2
+    print(*p)
+}

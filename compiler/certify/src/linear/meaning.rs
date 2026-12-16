@@ -102,7 +102,11 @@ pub fn collect_addr_taken_locals(func: &MirFn) -> BTreeSet<usize> {
             match stmt {
                 MirStmt::Assign { rvalue, .. } => {
                     rvalue.visit_operands(|op| record_addr_of(op, &mut out));
-                    if let Rvalue::AddrOfPayload { place, .. } = rvalue.as_ref()
+                    if let Rvalue::AddrOfPayload { place, .. }
+                    | Rvalue::ViewAddrOf {
+                        place,
+                        mutable: true,
+                    } = rvalue.as_ref()
                         && let PlaceBase::Local(id) = place.base
                     {
                         out.insert(id.0);
@@ -160,12 +164,19 @@ pub fn step_stmt(
         }
         MirStmt::Call {
             dest, callee, args, ..
-        } => apply_call(bank, dest.as_ref(), callee.0, args, sums, mir),
+        } => {
+            apply_call(bank, dest.as_ref(), callee.0, args, sums, mir);
+            forget_mut_ptr_call_args(bank, args, func, addr_taken, mir);
+        }
         MirStmt::CallIndirect {
             dest, callee, args, ..
-        } => step_call_indirect(bank, dest.as_ref(), callee, args, func, addr_taken, mir),
+        } => {
+            step_call_indirect(bank, dest.as_ref(), callee, args, func, addr_taken, mir);
+            forget_mut_ptr_call_args(bank, args, func, addr_taken, mir);
+        }
         MirStmt::ConceptCall { dest, args, .. } => {
             step_concept_call(bank, dest.as_ref(), args, mir);
+            forget_mut_ptr_call_args(bank, args, func, addr_taken, mir);
         }
         MirStmt::ListReserve { .. }
         | MirStmt::Swap { .. }
@@ -532,8 +543,61 @@ fn step_tagged_rvalue(
     }
 }
 
+fn forget_mut_ptr_call_args(
+    bank: &mut FactBank,
+    args: &[Operand],
+    func: &MirFn,
+    addr_taken: &BTreeSet<usize>,
+    mir: &MirModule,
+) {
+    let mut any_mut_ptr = false;
+    for arg in args {
+        let place = match arg {
+            Operand::AddrOf(p) | Operand::Copy(p) | Operand::Move(p) => p,
+            _ => continue,
+        };
+        let base_ty = match &place.ty {
+            MirType::Ptr(inner) => inner.as_ref(),
+            other => other,
+        };
+        if mir.contains_mut_ptr(base_ty) {
+            any_mut_ptr = true;
+            if let Some(path) = PlacePath::from_place(place) {
+                bank.forget_path(&path);
+                bank.add_type_bounds(&path, &place.ty, mir);
+                if !path.deref && path.fields.is_empty() {
+                    let deref_path = PlacePath::deref(path.local);
+                    bank.forget_path(&deref_path);
+                }
+            }
+        }
+    }
+    if any_mut_ptr {
+        for &id in addr_taken {
+            let path = PlacePath::local(id);
+            bank.forget_path(&path);
+            if let Some(loc) = func.locals.get(id) {
+                bank.add_type_bounds(&path, &loc.ty, mir);
+            }
+        }
+        for &param_id in &func.params {
+            if let Some(loc) = func.locals.get(param_id.0)
+                && let MirType::Ptr(inner) = &loc.ty
+            {
+                let path = PlacePath::deref(param_id.0);
+                bank.forget_path(&path);
+                bank.add_type_bounds(&path, inner, mir);
+            }
+        }
+    }
+}
+
 fn forget_addressed_operands(bank: &mut FactBank, rvalue: &Rvalue, mir: &MirModule) {
-    if let Rvalue::AddrOfPayload { place, .. } = rvalue
+    if let Rvalue::AddrOfPayload { place, .. }
+    | Rvalue::ViewAddrOf {
+        place,
+        mutable: true,
+    } = rvalue
         && let Some(p) = PlacePath::from_place(place)
     {
         bank.forget_path(&p);
@@ -552,6 +616,12 @@ fn forget_addressed_operands(bank: &mut FactBank, rvalue: &Rvalue, mir: &MirModu
 fn reset_dst(bank: &mut FactBank, dst: Option<&PlacePath>, ty: &MirType, mir: &MirModule) {
     if let Some(p) = dst {
         bank.reset_typed_path(p, ty, mir);
+        if !p.deref
+            && p.fields.is_empty()
+            && matches!(ty, MirType::ViewPtr { .. } | MirType::Option(_))
+        {
+            bank.forget_path(&PlacePath::deref(p.local));
+        }
     }
 }
 
@@ -759,6 +829,7 @@ fn step_unary(
     };
     let p = Affine::var(bank.current_var(&BaseVar::place_val(dst.clone())));
     match op {
+        UnaryOp::Deref => {}
         UnaryOp::Neg => {
             let Some(neg_a) = a.checked_scale(-1) else {
                 return;
@@ -820,14 +891,16 @@ fn step_binary(
             }
         }
         BinaryOp::Mul => {
-            let scaled = if let Some(k) = lhs_const {
+            let prod = if let Some(k) = lhs_const {
                 b.checked_scale(k)
             } else if let Some(k) = rhs_const {
                 a.checked_scale(k)
+            } else if let (Some(va), Some(vb)) = (a.as_single_var(), b.as_single_var()) {
+                Var::prod(va, vb).map(Affine::var)
             } else {
                 None
             };
-            if let Some(prod) = scaled {
+            if let Some(prod) = prod {
                 emit_arith_eq(bank, &p, &prod, wrapping);
             }
         }

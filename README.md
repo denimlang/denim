@@ -106,7 +106,8 @@ Rules live in types (`..=` inclusive, `..` exclusive) and struct `assert`s. The 
 
 ## Next
 
-Read [principles.md](https://github.com/Lauel09/denim-notes/blob/main/principles.md) for the identity, constitution, and prover philosophy, or [spec/README.md](https://github.com/Lauel09/denim-notes/blob/main/spec/README.md) for the language specification.
+- Read [docs/README.md](docs/README.md) (or jump straight to [docs/compiler.md](docs/compiler.md)) to see how the compiler, standard library, tests, and tools in this repository are structured and how to contribute.
+- Read [principles.md](https://github.com/Lauel09/denim-notes/blob/main/principles.md) for the identity, constitution, and prover philosophy, or [spec/README.md](https://github.com/Lauel09/denim-notes/blob/main/spec/README.md) for the language specification.
 
 ## Build and run
 

@@ -36,6 +36,8 @@ pub enum Kind {
 pub struct Info {
     pub kind: Kind
     pub size: i64
+    pub mode: u32
+    pub modified_ns: i64
 }
 
 pub struct DirEntry {
@@ -63,6 +65,10 @@ impl Dir {
 
 pub fn exists(path: string) -> bool {
     return __rt_fs_exists(path)
+}
+
+pub fn is_dir(path: string) -> bool {
+    return __rt_fs_is_dir(path)
 }
 
 pub fn stat(path: string) -> Result[Info, Error] {
@@ -127,4 +133,24 @@ pub fn copy_all(from: string, to: string) -> Result[void, Error] {
 
 pub fn link(target: string, at: string) -> Result[void, Error] {
     return __rt_fs_link(target, at)
+}
+
+pub fn read_link(path: string) -> Result[string, Error] {
+    return __rt_fs_read_link(path)
+}
+
+pub fn set_mode(path: string, mode: u32 <= 0o7777) -> Result[void, Error] {
+    return __rt_fs_set_mode(path, mode)
+}
+
+pub fn real_path(path: string) -> Result[string, Error] {
+    return __rt_fs_real_path(path)
+}
+
+pub fn temp_dir() -> string {
+    return __rt_fs_temp_dir()
+}
+
+pub fn make_temp_dir(prefix: string) -> Result[string, Error] {
+    return __rt_fs_make_temp_dir(prefix)
 }

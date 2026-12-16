@@ -389,6 +389,7 @@ fn collect_unproved_param_needs(
         denim_mir::Span,
         u32,
         Option<String>,
+        Option<denim_mir::Span>,
         Vec<ParamNeed>,
     );
     let mut candidates: Vec<ReqCandidate> = Vec::new();
@@ -409,19 +410,29 @@ fn collect_unproved_param_needs(
                     qualify::check_becomes_requirement(func, &state, fact, env, &mutated_val_params)
                 });
                 if let Some(Some(stmt_needs)) = promoted {
-                    let rule_msg = if func.is_rule_check_fn()
-                        && let CheckFact::Assert { message, .. } = fact.as_ref()
+                    let (rule_msg, rule_span) = if func.is_rule_check_fn()
+                        && let CheckFact::Assert {
+                            message, origin, ..
+                        } = fact.as_ref()
                     {
-                        message.first().and_then(|p| match p {
+                        let msg = message.first().and_then(|p| match p {
                             denim_mir::MirPrintPart::Literal(s) => {
                                 Some(s.trim_end_matches(" (").to_string())
                             }
                             _ => None,
-                        })
+                        });
+                        let rspan = match origin {
+                            AssertOrigin::StructInvariant { rule_span, .. }
+                            | AssertOrigin::ElemRule { rule_span } => Some(*rule_span),
+                            _ => None,
+                        };
+                        (msg, rspan)
                     } else {
-                        None
+                        (None, None)
                     };
-                    candidates.push((bb_idx, stmt_idx, *span, *line, rule_msg, stmt_needs));
+                    candidates.push((
+                        bb_idx, stmt_idx, *span, *line, rule_msg, rule_span, stmt_needs,
+                    ));
                 } else {
                     first_staying_check[bb_idx].get_or_insert(stmt_idx);
                 }
@@ -432,7 +443,7 @@ fn collect_unproved_param_needs(
 
     let qualifier = qualifier.with_extra_barriers(func, &first_staying_check);
     let mut needs: Vec<InferredNeed> = Vec::new();
-    for (bb_idx, stmt_idx, span, line, rule_msg, stmt_needs) in candidates {
+    for (bb_idx, stmt_idx, span, line, rule_msg, rule_span, stmt_needs) in candidates {
         if !qualifier.stmt_qualifies(bb_idx, stmt_idx) {
             continue;
         }
@@ -443,6 +454,7 @@ fn collect_unproved_param_needs(
                     span,
                     line,
                     rule_msg: rule_msg.clone(),
+                    rule_span,
                 });
             }
         }

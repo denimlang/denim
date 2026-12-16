@@ -1391,3 +1391,110 @@ fn main() {
         "got:\n{hint_param}"
     );
 }
+
+#[test]
+fn for_range_literal_type_from_body() {
+    // `for i in 8..33 { take_u8(i) }` builds with `i: u8`.
+    let m1 = check_ok(
+        "\
+fn take_u8(b: u8) { _ := b }
+fn main() {
+    for i in 8..33 {
+        take_u8(i)
+    }
+}
+",
+    );
+    let main1 = m1.functions.iter().find(|f| f.name == "main").unwrap();
+    let i1 = main1.locals.iter().find(|l| l.name == "i").unwrap();
+    assert_eq!(i1.ty, crate::types::Type::Int(crate::types::IntKind::U8));
+
+    // `for i in 0..3 { if takes_i64(i) { print(xs[i]) } }` still builds with `i: int`.
+    let m2 = check_ok(
+        "\
+fn takes_i64(v: i64) -> bool { return v >= 0 }
+fn main() {
+    xs := [10, 20, 30]
+    for i in 0..3 {
+        if takes_i64(i) {
+            print(xs[i])
+        }
+    }
+}
+",
+    );
+    let main2 = m2.functions.iter().find(|f| f.name == "main").unwrap();
+    let i2 = main2.locals.iter().find(|l| l.name == "i").unwrap();
+    assert_eq!(i2.ty, crate::types::Type::Int(crate::types::IntKind::Int));
+
+    // `take_u32(i)` then `take_u8(i)` is an error on the second, naming the first.
+    let err_conflict = check_single_error(
+        "\
+fn take_u32(v: u32) { _ := v }
+fn take_u8(v: u8) { _ := v }
+fn main() {
+    for i in 8..33 {
+        take_u32(i)
+        take_u8(i)
+    }
+}
+",
+    );
+    assert!(
+        err_conflict.contains("expected `u8`, got `u32`")
+            && err_conflict.contains("type `u32` decided from first use on line 5"),
+        "got:\n{err_conflict}"
+    );
+
+    // `0..300` as `u8` is a compile error naming both lines.
+    let err_300 = check_single_error(
+        "\
+fn take_u8(v: u8) { _ := v }
+fn main() {
+    for i in 0..300 {
+        take_u8(i)
+    }
+}
+",
+    );
+    assert!(
+        err_300.contains("`300` does not fit in `u8`")
+            && err_300.contains("type `u8` decided from first use on line 4"),
+        "got:\n{err_300}"
+    );
+
+    // `0..256` as `u8` gets the fix `0..=255` and names both lines.
+    let err_256 = check_single_error(
+        "\
+fn take_u8(v: u8) { _ := v }
+fn main() {
+    for i in 0..256 {
+        take_u8(i)
+    }
+}
+",
+    );
+    assert!(
+        err_256.contains("`256` does not fit in `u8`")
+            && err_256.contains("type `u8` decided from first use on line 4")
+            && err_256.contains("0..=255"),
+        "got:\n{err_256}"
+    );
+
+    // Non-bare ends (`8..n`, `u8(8)..33`) are decided by the ends, not the body.
+    let err_non_bare = check_single_error(
+        "\
+fn take_u8(v: u8) { _ := v }
+fn main() {
+    n := 33
+    for i in 8..n {
+        take_u8(i)
+    }
+}
+",
+    );
+    assert!(
+        err_non_bare.contains("expected `u8`, got `int`"),
+        "got:\n{err_non_bare}"
+    );
+}

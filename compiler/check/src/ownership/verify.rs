@@ -9,8 +9,8 @@ use crate::views::FlowInfo;
 use crate::{CheckError, push_unique};
 
 use super::borrows::{
-    Access, Overlap, check_call_aliasing_and_uses, check_pair_conflict, operand_place,
-    places_overlap,
+    Access, Overlap, check_aggregate_aliasing, check_call_aliasing_and_uses, check_pair_conflict,
+    operand_place, places_overlap,
 };
 use super::diag::{
     check_loans_for_access, describe_loan_holder, describe_loan_secondary, find_conflicting_loan,
@@ -204,6 +204,7 @@ fn step_loan_start(
             loan_id,
             holder,
             target: target.clone(),
+            rule_target: None,
             mutable,
             kind,
             slice_range,
@@ -254,6 +255,7 @@ fn verify_assign(
         check_rvalue_uses(ctx, rvalue, pos, span, line);
         ctx.allow_view_string_move = prev_allow;
     }
+    check_aggregate_aliasing(ctx, rvalue, span, line);
     check_mut_aggregate_slice_overlap(ctx, place, rvalue, span, line);
     if let Rvalue::ListPop { place: lp, .. }
     | Rvalue::ListTryPush { place: lp, .. }
@@ -293,6 +295,7 @@ fn verify_direct_call(
         ctx.func,
         ctx.state,
         ctx.place_borrows,
+        ctx.mut_borrowed_places,
         args,
         param_modes,
         pos.bb.0,
@@ -415,6 +418,16 @@ fn drop_place_is_owner(ctx: &VerifyCtx<'_>, place: &Place, ty: &MirType) -> bool
     for proj in &place.projections {
         match proj {
             Projection::RefDeref { .. } => return false,
+            Projection::PtrDeref { .. } => match cur_ty {
+                MirType::ViewPtr {
+                    inner,
+                    mutable: true,
+                } => {
+                    cur_ty = (*inner).clone();
+                    via_mut_view = true;
+                }
+                _ => return false,
+            },
             Projection::Field { field_ty, .. } => {
                 cur_ty = field_ty.clone();
             }
@@ -504,6 +517,7 @@ fn verify_call_indirect(
         ctx.func,
         ctx.state,
         ctx.place_borrows,
+        ctx.mut_borrowed_places,
         args,
         arg_modes,
         pos.bb.0,
@@ -542,7 +556,9 @@ fn check_rvalue_uses(ctx: &mut VerifyCtx<'_>, rv: &Rvalue, pos: Pos, span: Span,
             check_operand_use(ctx, index, pos, span, line);
             check_operand_use(ctx, value, pos, span, line);
         }
-        Rvalue::Binary { lhs, rhs, .. } | Rvalue::RefSame { lhs, rhs, .. } => {
+        Rvalue::Binary { lhs, rhs, .. }
+        | Rvalue::RefSame { lhs, rhs, .. }
+        | Rvalue::PtrSame { lhs, rhs } => {
             check_operand_use(ctx, lhs, pos, span, line);
             check_operand_use(ctx, rhs, pos, span, line);
         }
@@ -554,6 +570,9 @@ fn check_rvalue_uses(ctx: &mut VerifyCtx<'_>, rv: &Rvalue, pos: Pos, span: Span,
         } => check_operand_use(ctx, &Operand::Move(place.clone()), pos, span, line),
         Rvalue::AddrOfPayload { place, .. } => {
             check_place_access(ctx, place, true, pos, span, line)
+        }
+        Rvalue::ViewAddrOf { place, mutable } => {
+            check_place_access(ctx, place, *mutable, pos, span, line)
         }
         Rvalue::ArrayToView { place, .. }
         | Rvalue::ListToView { place, .. }

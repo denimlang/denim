@@ -32,6 +32,7 @@ mod oom_error;
 mod packages;
 mod patterns;
 mod prelude_ops;
+mod ptr;
 mod purity;
 mod std_pkgs;
 mod stmt;

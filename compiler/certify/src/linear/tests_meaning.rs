@@ -396,14 +396,16 @@ fn row_03_linear_arithmetic_and_wrapping_guard() {
     ));
 }
 
-// Row 4: `a * b`, both non-constant (only type range)
+// Row 4: `a * b`, both non-constant (type range plus product-term equality `p == a * b`)
 #[test]
-fn row_04_nonlinear_mul_gives_type_range_only() {
+fn row_04_nonlinear_mul_emits_product_term_equality_and_type_range() {
     let mir = empty_mir();
     let mut bank = FactBank::new();
     let p0 = Place::local(MirLocalId(0), MirType::Int(IntKind::U8));
     let p1 = Place::local(MirLocalId(1), MirType::Int(IntKind::U8));
     let p2 = Place::local(MirLocalId(2), MirType::Int(IntKind::U8));
+    let v0 = val(&bank, 0);
+    let v1 = val(&bank, 1);
     step_one(
         &mut bank,
         &assign(
@@ -420,6 +422,11 @@ fn row_04_nonlinear_mul_gives_type_range_only() {
     );
     assert!(find_bank_fact(&bank, &Ineq::var_le(val(&bank, 2), 255)).is_some());
     assert!(find_bank_fact(&bank, &Ineq::var_ge(val(&bank, 2), 0).unwrap()).is_some());
+    let prod = super::vars::Var::prod(&v0, &v1).unwrap();
+    let eq_prod = Affine::var(val(&bank, 2))
+        .eq_ineq(&Affine::var(prod))
+        .unwrap();
+    assert!(find_bank_fact(&bank, &eq_prod).is_some());
     assert!(find_bank_fact(&bank, &Ineq::diff_le(val(&bank, 2), val(&bank, 0), 0)).is_none());
 }
 

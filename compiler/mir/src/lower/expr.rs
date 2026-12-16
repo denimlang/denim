@@ -88,7 +88,10 @@ impl FnBuilder<'_, '_> {
                     had_field = true;
                     cur = object;
                 }
-                HirExprKind::Global(_) | HirExprKind::RefDeref(_) | HirExprKind::Index { .. } => {
+                HirExprKind::Global(_)
+                | HirExprKind::RefDeref(_)
+                | HirExprKind::Deref(_)
+                | HirExprKind::Index { .. } => {
                     return false;
                 }
                 _ => return had_field,
@@ -267,6 +270,7 @@ impl FnBuilder<'_, '_> {
             | HirExprKind::SelfRef
             | HirExprKind::Global(_)
             | HirExprKind::RefDeref(_)
+            | HirExprKind::Deref(_)
             | HirExprKind::Index { .. }
             | HirExprKind::Field { .. } => self.lower_leaf_or_field_expr(expr, dest, hir_fn),
             HirExprKind::Unary { op, expr: inner } => {
@@ -288,6 +292,8 @@ impl FnBuilder<'_, '_> {
             | HirExprKind::RefTryNew(_)
             | HirExprKind::Weak(_)
             | HirExprKind::RefSame { .. }
+            | HirExprKind::AddrOf { .. }
+            | HirExprKind::PtrSame { .. }
             | HirExprKind::AtomicNew(_)
             | HirExprKind::LockNew(_) => self.lower_handle_alloc_expr(expr, dest, hir_fn),
             HirExprKind::Closure(closure) => self.lower_closure_into(closure, dest, hir_fn),
@@ -504,6 +510,7 @@ impl FnBuilder<'_, '_> {
             | HirExprKind::SelfRef
             | HirExprKind::Global(_)
             | HirExprKind::RefDeref(_)
+            | HirExprKind::Deref(_)
             | HirExprKind::Index { .. }
             | HirExprKind::Field {
                 field: HirField::StructField(_),
@@ -1195,6 +1202,31 @@ impl FnBuilder<'_, '_> {
                             lhs: l_op,
                             rhs: r_op,
                             inner_ty,
+                        },
+                    );
+                }
+            }
+            HirExprKind::AddrOf { place, mutable } => {
+                let mir_place = self.lower_place(place, hir_fn);
+                if !self.terminated {
+                    self.emit_assign(
+                        dest,
+                        Rvalue::ViewAddrOf {
+                            place: mir_place,
+                            mutable: *mutable,
+                        },
+                    );
+                }
+            }
+            HirExprKind::PtrSame { lhs, rhs } => {
+                let l_op = self.lower_expr_operand(lhs, hir_fn);
+                let r_op = self.lower_expr_operand(rhs, hir_fn);
+                if !self.terminated {
+                    self.emit_assign(
+                        dest,
+                        Rvalue::PtrSame {
+                            lhs: l_op,
+                            rhs: r_op,
                         },
                     );
                 }

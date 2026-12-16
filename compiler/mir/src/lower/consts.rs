@@ -75,7 +75,7 @@ pub(in crate::lower) fn eval_const_int_mir(
                         Some(k.wrap_value(!v))
                     }
                 }
-                UnaryOp::Not => None,
+                UnaryOp::Not | UnaryOp::Deref => None,
             }
         }
         HirExprKind::Binary { op, lhs, rhs } => {

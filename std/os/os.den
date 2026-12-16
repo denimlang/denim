@@ -38,6 +38,10 @@ pub fn home() -> Option[string] {
     return None
 }
 
+pub fn euid() -> Option[u32] {
+    return __rt_os_euid()
+}
+
 pub fn exit(code: int in 0..=255) -> never {
     __rt_os_exit(code)
 }

@@ -234,6 +234,12 @@ impl Parser<'_> {
         let lhs = self.parse_expr_checked(true)?;
         if let Some(op) = assign_op_from_token(self.peek_kind()) {
             let op_span = self.advance_span();
+            let value_mut = op == AssignOp::Assign
+                && self.at(&TokenKind::Mut)
+                && !self.looks_like_mut_closure();
+            if value_mut {
+                self.advance_span();
+            }
             let rhs = self.parse_expr_checked(true)?;
             let span = Span::new(lhs.span.start, rhs.span.end);
             Some(Stmt {
@@ -241,6 +247,7 @@ impl Parser<'_> {
                     target: lhs,
                     op,
                     op_span,
+                    value_mut,
                     value: rhs,
                 },
                 span,

@@ -111,6 +111,16 @@ impl<'a> Checker<'a> {
             ExprKind::Weak(inner) => self.check_weak_expr(inner, expr.span, expected, ctx),
             ExprKind::Own(inner) => {
                 let h_inner = self.check_expr(inner, expected, ctx);
+                if !h_inner.ty.is_error()
+                    && (h_inner.ty.is_ptr() || Self::expr_passes_through_ptr_deref(&h_inner))
+                {
+                    self.errors.push(
+                        SemaError::new("cannot move out of a pointer", expr.span).with_fix(
+                            "copy or clone the value instead of moving through a pointer",
+                        ),
+                    );
+                    return hir_error(expr.span);
+                }
                 let ty = h_inner.ty.clone();
                 HirExpr {
                     kind: HirExprKind::Own(Box::new(h_inner)),
@@ -221,7 +231,9 @@ impl<'a> Checker<'a> {
                 StringPart::Literal(s) => hir_parts.push(HirStringPart::Literal(s.clone())),
                 StringPart::Expr { expr: inner, spec } => {
                     self.interp_part_spans.insert(inner.span);
+                    self.emit_redundant_deref_hint(inner);
                     let hir_e = self.check_expr(inner, None, ctx);
+                    let hir_e = self.auto_deref_ptr(hir_e);
                     let mut format_fn = None;
                     if let Some(ff) = self.check_plain_fmt_expr(&hir_e, None) {
                         format_fn = ff;
@@ -246,7 +258,9 @@ impl<'a> Checker<'a> {
                 }
                 StringPart::DebugExpr { expr: inner, text } => {
                     self.interp_part_spans.insert(inner.span);
+                    self.emit_redundant_deref_hint(inner);
                     let hir_e = self.check_expr(inner, None, ctx);
+                    let hir_e = self.auto_deref_ptr(hir_e);
                     if !hir_e.ty.is_error() && !hir_e.ty.is_never() && hir_e.ty == Type::Void {
                         self.errors.push(
                             SemaError::new("cannot format `void` inside `{...=}`", inner.span)
@@ -428,11 +442,22 @@ impl<'a> Checker<'a> {
             return self.check_float_lit(raw, true, span, expected);
         }
 
+        if op == UnaryOp::Deref {
+            return self.check_deref_expr(inner, span, ctx);
+        }
+
         let hir_inner = match op {
             UnaryOp::Neg | UnaryOp::BitNot => {
-                self.check_expr(inner, expected.map(peel_lift_target), ctx)
+                self.emit_redundant_deref_hint(inner);
+                let e = self.check_expr(inner, expected.map(peel_lift_target), ctx);
+                self.auto_deref_ptr(e)
             }
-            UnaryOp::Not => self.check_expr(inner, Some(&Type::Bool), ctx),
+            UnaryOp::Not => {
+                self.emit_redundant_deref_hint(inner);
+                let e = self.check_expr(inner, Some(&Type::Bool), ctx);
+                self.auto_deref_ptr(e)
+            }
+            UnaryOp::Deref => unreachable!(),
         };
 
         if hir_inner.ty.is_error() {
@@ -444,6 +469,7 @@ impl<'a> Checker<'a> {
 
         match op {
             UnaryOp::Neg => self.check_unary_neg(hir_inner, inner.span, span),
+            UnaryOp::Deref => unreachable!(),
             UnaryOp::Not => {
                 if *self.peel_distinct(&hir_inner.ty) == Type::Bool {
                     let res_ty = if self.distinct_id_of(&hir_inner.ty).is_some() {

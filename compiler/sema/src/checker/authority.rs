@@ -394,11 +394,15 @@ fn intrinsic_caps(kind: StdIntrinsic) -> InferredCaps {
     let mut c = InferredCaps::default();
     match kind {
         StdIntrinsic::FsExists
+        | StdIntrinsic::FsIsDir
         | StdIntrinsic::FsStat
         | StdIntrinsic::FsRead
         | StdIntrinsic::FsList
         | StdIntrinsic::FsOpen
-        | StdIntrinsic::FsDir => c.fs_read = true,
+        | StdIntrinsic::FsDir
+        | StdIntrinsic::FsReadLink
+        | StdIntrinsic::FsRealPath
+        | StdIntrinsic::FsTempDir => c.fs_read = true,
         StdIntrinsic::FsWrite
         | StdIntrinsic::FsCreate
         | StdIntrinsic::FsOpenAppend
@@ -407,21 +411,26 @@ fn intrinsic_caps(kind: StdIntrinsic) -> InferredCaps {
         | StdIntrinsic::FsRemove
         | StdIntrinsic::FsRemoveAll
         | StdIntrinsic::FsRename
-        | StdIntrinsic::FsLink => {
+        | StdIntrinsic::FsLink
+        | StdIntrinsic::FsSetMode
+        | StdIntrinsic::FsMakeTempDir => {
             c.fs_write = true;
         }
         StdIntrinsic::FsCopy | StdIntrinsic::FsCopyAll => {
             c.fs_read = true;
             c.fs_write = true;
         }
-        StdIntrinsic::ProcRun | StdIntrinsic::OsExit => c.proc = true,
-        StdIntrinsic::OsCwd | StdIntrinsic::OsVar | StdIntrinsic::OsVars => c.vars = true,
+        StdIntrinsic::ProcRun | StdIntrinsic::ProcStatus | StdIntrinsic::OsExit => c.proc = true,
+        StdIntrinsic::OsCwd | StdIntrinsic::OsVar | StdIntrinsic::OsVars | StdIntrinsic::OsEuid => {
+            c.vars = true;
+        }
         StdIntrinsic::IoStdout
         | StdIntrinsic::IoStderr
         | StdIntrinsic::IoStdin
         | StdIntrinsic::StreamWrite
         | StdIntrinsic::StreamRead
         | StdIntrinsic::StreamClose
+        | StdIntrinsic::StreamIsTty
         | StdIntrinsic::FsDirNext
         | StdIntrinsic::FsDirClose
         | StdIntrinsic::OsArgs

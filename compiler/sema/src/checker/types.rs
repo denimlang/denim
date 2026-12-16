@@ -6,7 +6,7 @@ use denim_syntax::Span;
 use denim_syntax::ast::{Expr, FnType, GenericType, Ident, QualifiedType, TypeExpr, TypeKind};
 
 use crate::diagnostic::SemaError;
-use crate::hir::{HirDistinct, HirEnum, HirStruct, is_view_type};
+use crate::hir::{HirDistinct, HirEnum, HirStruct, contains_mut_ptr, is_view_type};
 use crate::types::{CapKind, EnumId, FloatKind, FnParamType, IntKind, StructId, Type, TypeOwner};
 
 use super::Checker;
@@ -216,11 +216,13 @@ impl<'a> Checker<'a> {
                     Type::Error
                 }
             }
-            "Option" | "Result" | "Atomic" | "Lock" => {
+            "Option" | "Result" | "Atomic" | "Lock" | "Ptr" | "MutPtr" => {
                 let (msg, fix) = match ident.name.as_str() {
                     "Option" => ("`Option` needs a type argument", "write `Option[T]`"),
                     "Result" => ("`Result` needs two type arguments", "write `Result[T, E]`"),
                     "Atomic" => ("`Atomic` needs a type argument", "write `Atomic[int]`"),
+                    "Ptr" => ("`Ptr` needs a type argument", "write `Ptr[T]`"),
+                    "MutPtr" => ("`MutPtr` needs a type argument", "write `MutPtr[T]`"),
                     _ => ("`Lock` needs a type argument", "write `Lock[T]`"),
                 };
                 self.errors
@@ -353,6 +355,18 @@ impl<'a> Checker<'a> {
                     return Type::Error;
                 }
                 self.wrap_resolved_type(&gty.args[0], Type::Lock)
+            }
+            "Ptr" => {
+                if !self.check_generic_arity("Ptr", 1, gty.args.len(), "Ptr[T]", span) {
+                    return Type::Error;
+                }
+                self.wrap_resolved_type(&gty.args[0], Type::Ptr)
+            }
+            "MutPtr" => {
+                if !self.check_generic_arity("MutPtr", 1, gty.args.len(), "MutPtr[T]", span) {
+                    return Type::Error;
+                }
+                self.wrap_resolved_type(&gty.args[0], Type::MutPtr)
             }
             other => {
                 if let Some(&sid) = self.struct_map.get(other) {
@@ -493,6 +507,21 @@ impl<'a> Checker<'a> {
         for e in &self.enum_defs {
             for v in &e.variants {
                 for f in &v.fields {
+                    if contains_mut_ptr(
+                        &f.ty,
+                        &self.struct_defs,
+                        &self.enum_defs,
+                        &self.distinct_defs,
+                    ) {
+                        let name = self.type_name(&f.ty);
+                        self.errors.push(
+                            SemaError::new(
+                                format!("enum variant cannot store `{name}` (`MutPtr` cannot live in an enum)"),
+                                f.span,
+                            )
+                            .with_fix("use `Ptr[T]` for a read-only pointer, or keep `MutPtr` in a local, parameter, or writable view struct"),
+                        );
+                    }
                     checks.push((f.span, f.ty.clone()));
                 }
             }
@@ -654,8 +683,53 @@ impl<'a> Checker<'a> {
 
     pub(super) fn check_type_container_rules(&mut self, ty: &Type, span: Span) {
         match ty.peel_alias() {
+            Type::Ptr(inner) | Type::MutPtr(inner) => {
+                let kw = if matches!(ty.peel_alias(), Type::MutPtr(_)) {
+                    "MutPtr"
+                } else {
+                    "Ptr"
+                };
+                if is_view_type(
+                    inner,
+                    &self.struct_defs,
+                    &self.enum_defs,
+                    &self.distinct_defs,
+                ) {
+                    let name = self.type_name(inner);
+                    self.errors.push(
+                        SemaError::new(
+                            format!("`{kw}[{name}]` cannot point to view type `{name}`"),
+                            span,
+                        )
+                        .with_fix("point to an owned or value type, or pass the view directly"),
+                    );
+                } else if contains_capability(
+                    inner,
+                    &self.struct_defs,
+                    &self.enum_defs,
+                    &self.distinct_defs,
+                ) {
+                    self.errors.push(
+                        SemaError::new(format!("`{kw}` cannot point to a capability"), span)
+                            .with_fix("pass capabilities directly as parameters"),
+                    );
+                } else {
+                    self.check_type_container_rules(inner, span);
+                }
+            }
             Type::List(inner) => {
-                if contains_capability(
+                if contains_mut_ptr(
+                    inner,
+                    &self.struct_defs,
+                    &self.enum_defs,
+                    &self.distinct_defs,
+                ) {
+                    let name = self.type_name(inner);
+                    self.errors.push(
+                        SemaError::new(format!("list `[..]{name}` cannot store `MutPtr`"), span)
+                            .with_fix("use `[..]Ptr[T]` for read-only pointers"),
+                    );
+                } else if contains_capability(
                     inner,
                     &self.struct_defs,
                     &self.enum_defs,
@@ -701,12 +775,74 @@ impl<'a> Checker<'a> {
                 }
             }
             Type::Array { elem, .. } => {
+                if contains_mut_ptr(
+                    elem,
+                    &self.struct_defs,
+                    &self.enum_defs,
+                    &self.distinct_defs,
+                ) {
+                    let name = self.type_name(elem);
+                    self.errors.push(
+                        SemaError::new(
+                            format!(
+                                "array cannot store `{name}` (`MutPtr` cannot live in an array)"
+                            ),
+                            span,
+                        )
+                        .with_fix("use `Ptr[T]` for read-only pointers"),
+                    );
+                }
                 self.check_type_container_rules(elem, span);
             }
-            Type::View(elem) | Type::Option(elem) => {
+            Type::View(elem) => {
+                if contains_mut_ptr(
+                    elem,
+                    &self.struct_defs,
+                    &self.enum_defs,
+                    &self.distinct_defs,
+                ) {
+                    let name = self.type_name(elem);
+                    self.errors.push(
+                        SemaError::new(format!("view `[]{name}` cannot hold `MutPtr`"), span)
+                            .with_fix("use `[]Ptr[T]` for read-only pointers"),
+                    );
+                }
+                self.check_type_container_rules(elem, span);
+            }
+            Type::Option(elem) => {
+                if contains_mut_ptr(
+                    elem,
+                    &self.struct_defs,
+                    &self.enum_defs,
+                    &self.distinct_defs,
+                ) && !elem.is_mut_ptr()
+                {
+                    let name = self.type_name(elem);
+                    self.errors.push(
+                        SemaError::new(
+                            format!("`Option[{name}]` cannot wrap a `MutPtr` container; only `Option[MutPtr[T]]` is allowed"),
+                            span,
+                        )
+                        .with_fix("use `Option[MutPtr[T]]` directly"),
+                    );
+                }
                 self.check_type_container_rules(elem, span);
             }
             Type::Result { ok, err } => {
+                if contains_mut_ptr(ok, &self.struct_defs, &self.enum_defs, &self.distinct_defs)
+                    || contains_mut_ptr(
+                        err,
+                        &self.struct_defs,
+                        &self.enum_defs,
+                        &self.distinct_defs,
+                    )
+                {
+                    self.errors.push(
+                        SemaError::new("`Result` cannot store `MutPtr`", span).with_fix(
+                            "use `Ptr[T]` for read-only pointers, or `Option[MutPtr[T]]`",
+                        ),
+                    );
+                }
                 self.check_type_container_rules(ok, span);
                 self.check_type_container_rules(err, span);
             }

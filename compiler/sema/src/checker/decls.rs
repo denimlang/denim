@@ -758,7 +758,7 @@ impl<'a> Checker<'a> {
             seen.insert(field.name.name.clone(), field.name.span);
             let ty = self.resolve_type(&field.ty);
             let read_only_outside = rule_named.contains(&field.name.name);
-            let enters_type_param = ty.contains_type_param();
+            let enters_type_param = !Self::type_expects_ptr(&ty) && ty.contains_type_param();
             fields.push(HirFieldDef {
                 vis: field.vis,
                 name: field.name.name.clone(),
@@ -836,7 +836,7 @@ impl<'a> Checker<'a> {
                 }
                 seen_fields.insert(field.name.name.clone(), field.name.span);
                 let ty = self.resolve_type(&field.ty);
-                let enters_type_param = ty.contains_type_param();
+                let enters_type_param = !Self::type_expects_ptr(&ty) && ty.contains_type_param();
                 fields.push(HirEnumField {
                     name: field.name.name.clone(),
                     ty,

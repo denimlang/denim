@@ -1,0 +1,122 @@
+// expect: ok
+use std.mem
+
+fn hex_digit(n: int) -> u8 {
+    digits := "0123456789abcdef"
+    b := []u8(digits)
+    if n >= 0 && n < 16 {
+        return b[n]
+    }
+    return 0
+}
+
+fn check_all_256_bytes() -> bool {
+    for i in 0..256 {
+        b := u8(i)
+        s := b.char()
+        if i == 10 {
+            if s != "\\n" {
+                return false
+            }
+        } else if i == 9 {
+            if s != "\\t" {
+                return false
+            }
+        } else if i == 13 {
+            if s != "\\r" {
+                return false
+            }
+        } else if i >= 32 && i <= 126 {
+            sb := []u8(s)
+            if sb.len != 1 || sb[0] != b {
+                return false
+            }
+        } else {
+            sb := []u8(s)
+            if sb.len != 4 || sb[0] != 92 || sb[1] != 120 {
+                return false
+            }
+            hi := hex_digit(i / 16)
+            lo := hex_digit(i % 16)
+            if sb[2] != hi || sb[3] != lo {
+                return false
+            }
+        }
+    }
+    return true
+}
+
+fn check_chars_loops(bad: string) -> bool {
+    mut valid_count := 0
+    mut saw_e := false
+    mut empty_count := 0
+    mut broken_other := 0
+    mut broken_rep := 0
+
+    for c in "aé中😀" .chars() {
+        valid_count += 1
+        if c == "é" {
+            saw_e = true
+        }
+    }
+    for _ in "" .chars() {
+        empty_count += 1
+    }
+    for c in bad.chars() {
+        if c == "�" && c.len == 3 {
+            broken_rep += 1
+        } else {
+            broken_other += 1
+        }
+    }
+    return valid_count == 4 && saw_e && empty_count == 0 && broken_rep == 5 && broken_other == 3
+}
+
+fn check_list(bad: string) -> bool {
+    vl := "aé中😀" .chars().list()
+    mut ok_vl := false
+    if vl.len == 4 {
+        ok_vl = vl[0] == "a" && vl[1] == "é" && vl[2] == "中" && vl[3] == "😀"
+    }
+    el := "" .chars().list()
+    bl := bad.chars().list()
+    mut ok_bl := false
+    if bl.len == 8 {
+        ok_bl = bl[0] == "A" && bl[1] == "�" && bl[2] == "�" && bl[3] == "(" && bl[4] == "�" && bl[5] == "�" && bl[6] == "�" && bl[7] == "B"
+    }
+    return ok_vl && el.len == 0 && ok_bl
+}
+
+fn check_try_list(bad: string) -> Result[bool, AllocError] {
+    vtl := "aé中😀" .chars().try_list()?
+    mut ok_vtl := false
+    if vtl.len == 4 {
+        ok_vtl = vtl[0] == "a" && vtl[1] == "é" && vtl[2] == "中" && vtl[3] == "😀"
+    }
+    etl := "" .chars().try_list()?
+    btl := bad.chars().try_list()?
+    mut ok_btl := false
+    if btl.len == 8 {
+        ok_btl = btl[0] == "A" && btl[1] == "�" && btl[2] == "�" && btl[3] == "(" && btl[4] == "�" && btl[5] == "�" && btl[6] == "�" && btl[7] == "B"
+    }
+    return ok_vtl && etl.len == 0 && ok_btl
+}
+
+fn main() -> Result[void, _] {
+    bad_bytes := [u8(65), 0x80, 0xC3, 0x28, 0xF0, 0x9F, 0xFF, 66]
+    bad := bad_bytes[..].raw_str()
+    mut ok_bytes := false
+    mut ok_loops := false
+    with Alloc = mem.none {
+        ok_bytes = check_all_256_bytes()
+        ok_loops = check_chars_loops(bad)
+    }
+    ok_list := check_list(bad)
+    ok_try := check_try_list(bad)?
+    if ok_bytes && ok_loops && ok_list && ok_try {
+        print("ok")
+    } else {
+        print("fail")
+    }
+    return
+}

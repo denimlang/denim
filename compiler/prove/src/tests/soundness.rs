@@ -610,3 +610,34 @@ fn sp_list(sp: Sp) -> [..]string {
         report.rejections
     );
 }
+
+#[test]
+fn product_bounds_invalidate_on_factor_mutation_and_reject_off_by_one() {
+    let src = "\
+fn mutated_stride_must_not_prove(buf: []u8, n: int, stride_in: int) -> u8 {
+    mut stride := stride_in
+    if stride <= 0 || stride > 16 || n <= 0 || n > 1024 || buf.len < n * stride {
+        return 0
+    }
+    stride = stride + 1
+    return buf[(n - 1) * stride]
+}
+
+fn off_by_one_must_not_prove(buf: []u8, n: int, stride: int) -> u8 {
+    if stride <= 0 || stride > 16 || n <= 0 || n > 1024 || buf.len < n * stride {
+        return 0
+    }
+    return buf[n * stride]
+}
+";
+    let (_, summary) = prove_src("product_soundness.den", src);
+    for fn_name in ["mutated_stride_must_not_prove", "off_by_one_must_not_prove"] {
+        let checks = checks_in_fn(&summary, fn_name);
+        assert!(
+            checks
+                .iter()
+                .any(|e| e.kind == CheckKind::Bounds && !e.proved),
+            "expected out-of-bounds product index in `{fn_name}` to remain unproved: {checks:#?}"
+        );
+    }
+}

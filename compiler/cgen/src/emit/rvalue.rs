@@ -118,6 +118,20 @@ impl Emitter<'_> {
             } => CExpr::AddrOf(Box::new(
                 self.emit_payload_field(f, place, kind, *field_idx),
             )),
+            Rvalue::ViewAddrOf { place, .. } => CExpr::AddrOf(Box::new(self.emit_place(f, place))),
+            Rvalue::PtrSame { lhs, rhs } => {
+                let lhs_c = self.emit_operand(f, lhs);
+                let rhs_c = self.emit_operand(f, rhs);
+                if lhs_c == rhs_c {
+                    CExpr::BoolLit(true)
+                } else {
+                    CExpr::Cmp {
+                        op: CCmpOp::Eq,
+                        lhs: Box::new(lhs_c),
+                        rhs: Box::new(rhs_c),
+                    }
+                }
+            }
         }
     }
 
@@ -144,6 +158,7 @@ impl Emitter<'_> {
     ) -> CExpr {
         let inner = self.emit_operand(f, operand);
         match op {
+            UnaryOp::Deref => CExpr::Deref(Box::new(inner)),
             UnaryOp::Not => CExpr::BoolNot(Box::new(inner)),
             UnaryOp::BitNot => CExpr::BitNot {
                 expr: Box::new(inner),
@@ -852,11 +867,19 @@ impl Emitter<'_> {
                     args: vec![CExpr::AddrOf(Box::new(p_expr))],
                 }
             }
-            Rvalue::RefSame { lhs, rhs, .. } => CExpr::Cmp {
-                op: CCmpOp::Eq,
-                lhs: Box::new(self.emit_operand(f, lhs)),
-                rhs: Box::new(self.emit_operand(f, rhs)),
-            },
+            Rvalue::RefSame { lhs, rhs, .. } => {
+                let lhs_c = self.emit_operand(f, lhs);
+                let rhs_c = self.emit_operand(f, rhs);
+                if lhs_c == rhs_c {
+                    CExpr::BoolLit(true)
+                } else {
+                    CExpr::Cmp {
+                        op: CCmpOp::Eq,
+                        lhs: Box::new(lhs_c),
+                        rhs: Box::new(rhs_c),
+                    }
+                }
+            }
             Rvalue::WeakNew { place, inner_ty } | Rvalue::WeakClone { place, inner_ty } => {
                 let helper = self.ensure_weak_inc_helper(inner_ty);
                 let p_expr = self.emit_place(f, place);

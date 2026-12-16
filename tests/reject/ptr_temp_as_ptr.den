@@ -1,0 +1,10 @@
+// error-line: 9
+// error-contains: temporary
+
+fn take(p: Ptr[int]) -> int {
+    return p
+}
+
+fn main() {
+    _ := take(1 + 2)
+}

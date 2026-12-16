@@ -1,0 +1,10 @@
+// error-line: 8
+// error-contains: borrowed
+
+fn main() {
+    mut xs := list(1, 2, 3)
+    c := true
+    p := if c then Ptr(xs[0]) else Ptr(xs[1])
+    xs[2] = 9
+    print(*p)
+}

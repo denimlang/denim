@@ -2042,6 +2042,7 @@ fn main() {
 }
 
 #[test]
+#[allow(clippy::too_many_lines)]
 fn generic_struct_field_rules_prove_for_every_type() {
     let dir = temp_dir("generic_struct_field_rules_prove");
     let pkg = dir.join("ring_pkg");
@@ -2087,12 +2088,16 @@ impl Ring64[T] {
     }
 }
 
+fn drain_ints(mut q: Ring64[int]) -> int {
+    return q.pop_front() or 0
+}
+
 fn main() {
     mut ri := Ring64[int].new()
     mut ru := Ring64[u16].new()
     _ := ri.push_back(42)
     _ := ru.push_back(u16(7))
-    ai := ri.pop_front() or 0
+    ai := drain_ints(mut ri)
     au := ru.pop_front() or u16(0)
     print("{ai}:{au}")
 }
@@ -2124,4 +2129,322 @@ fn main() {
         String::from_utf8_lossy(&san_run.stderr)
     );
     assert_eq!(String::from_utf8_lossy(&san_run.stdout).trim(), "42:7");
+
+    // Early signature instantiation (`fn take(q: Ring64[int])`) must still enforce field rules.
+    let trap_path = dir.join("early_sig_trap.den");
+    fs::write(
+        &trap_path,
+        r#"struct Ring64[T: Int] {
+    slots: [64]Option[T]
+    head: int in 0..64
+    len: int in 0..=64
+}
+
+fn take(q: Ring64[int]) -> int {
+    return q.head
+}
+
+fn bad(h: int) -> Ring64[int] {
+    return Ring64[int]{slots: [64]Option[int]{}, head: h, len: 0}
+}
+
+fn main() {
+    print("{take(bad(99))}")
+}
+"#,
+    )
+    .expect("write early_sig_trap.den");
+    let trap_run = denim_cmd()
+        .args(["run", trap_path.to_str().unwrap()])
+        .output()
+        .expect("denim run early_sig_trap");
+    assert!(
+        !trap_run.status.success(),
+        "expected out-of-range Ring64[int] field to trap even when Ring64[int] appears in an earlier signature"
+    );
+
+    // An unproved generic struct field rule in `impl Ring64[T]` is proved/reported once at the
+    // definition, not duplicated per concrete instantiation (`Ring64[int]` and `Ring64[u16]`).
+    let unproved_path = dir.join("unproved_once.den");
+    fs::write(
+        &unproved_path,
+        r#"struct Ring64[T: Int] {
+    slots: [64]Option[T]
+    head: int in 0..64
+    len: int in 0..=64
+}
+
+impl Ring64[T] {
+    fn from_head(h: int) -> Ring64[T] {
+        return Ring64[T]{slots: [64]Option[T]{}, head: h, len: 0}
+    }
+
+    fn bump_unchecked(mut self) {
+        self.len = self.len + 1
+    }
+}
+
+fn main() {
+    mut ri := Ring64[int].from_head(0)
+    mut ru := Ring64[u16].from_head(0)
+    ri.bump_unchecked()
+    ru.bump_unchecked()
+    print("{ri.len}:{ru.len}")
+}
+"#,
+    )
+    .expect("write unproved_once.den");
+    let rep = denim_cmd()
+        .args(["report", unproved_path.to_str().unwrap()])
+        .output()
+        .expect("denim report unproved_once");
+    let rep_out = format!(
+        "{}{}",
+        String::from_utf8_lossy(&rep.stdout),
+        String::from_utf8_lossy(&rep.stderr)
+    );
+    assert_eq!(
+        rep_out.matches("missing  head in 0..64").count(),
+        1,
+        "expected `head in 0..64` reported once at generic definition, got:\n{rep_out}"
+    );
+    assert_eq!(
+        rep_out.matches("missing  self.len <= 64").count()
+            + rep_out.matches("missing  self.len in 0..=64").count()
+            + rep_out.matches("missing  len in 0..=64").count(),
+        1,
+        "expected `len in 0..=64` reported once at generic definition, got:\n{rep_out}"
+    );
+    assert!(
+        !rep_out.contains("in Ring64[int]") && !rep_out.contains("in Ring64[u16]"),
+        "expected no per-instantiation duplicate reports, got:\n{rep_out}"
+    );
+}
+
+#[test]
+#[allow(clippy::too_many_lines)]
+fn generic_struct_rule_check_template_proves_once_and_traps_on_violation() {
+    let dir = temp_dir("generic_struct_rule_check_template");
+
+    // 1. Cross-field rule (`pos in 0..=items.len`) flushed via __check_rule reports once at
+    //    `Cursor.push` (never duplicated for `Cursor[int]` and `Cursor[string]`), while
+    //    `Cursor.step` proves cleanly for both.
+    let cursor_path = dir.join("cursor_rule.den");
+    fs::write(
+        &cursor_path,
+        r#"struct Cursor[T] {
+    items: [..]T
+    pos: int in 0..=items.len
+}
+
+impl Cursor[T] {
+    fn new() -> Cursor[T] {
+        return Cursor[T]{items: list(), pos: 0}
+    }
+    fn push(mut self, own x: T) {
+        self.items.push(own x)
+    }
+    fn step(mut self) -> Option[int] {
+        if self.pos < self.items.len {
+            self.pos = self.pos + 1
+            return self.pos
+        }
+        return None
+    }
+}
+
+fn main() {
+    mut c1 := Cursor[int].new()
+    mut c2 := Cursor[string].new()
+    c1.push(1)
+    c2.push("hi".clone())
+    print("{c1.step() or 0}:{c2.step() or 0}")
+}
+"#,
+    )
+    .expect("write cursor_rule.den");
+    let cursor_rep = denim_cmd()
+        .args(["report", cursor_path.to_str().unwrap()])
+        .output()
+        .expect("denim report cursor_rule");
+    let cursor_out = format!(
+        "{}{}",
+        String::from_utf8_lossy(&cursor_rep.stdout),
+        String::from_utf8_lossy(&cursor_rep.stderr)
+    );
+    assert_eq!(
+        cursor_out
+            .matches("rule `pos in 0..=items.len` could fail")
+            .count(),
+        1,
+        "expected cross-field rule failure reported once at generic template, got:\n{cursor_out}"
+    );
+    assert!(
+        cursor_out.contains("in Cursor.push")
+            && !cursor_out.contains("in Cursor[int]")
+            && !cursor_out.contains("in Cursor[string]"),
+        "expected template-only report for Cursor.push, got:\n{cursor_out}"
+    );
+
+    // 2. Non-inferrable generic struct invariant (`a == 0 || b == 0`) reports once on the
+    //    template `__check_rule_Pair` with `when T is i8` (never duplicated per instantiation)
+    //    and still traps at runtime if violated.
+    let inv_path = dir.join("disj_inv.den");
+    fs::write(
+        &inv_path,
+        r#"struct Pair[T: Int] {
+    x: T
+    a: int
+    b: int
+    assert(a == 0 || b == 0)
+}
+
+impl Pair[T] {
+    fn new(v: T) -> Pair[T] {
+        return Pair[T]{x: v, a: 0, b: 1}
+    }
+    fn flip(mut self) {
+        self.a = 1
+        self.b = 0
+    }
+}
+
+fn main() {
+    mut p1 := Pair[int].new(1)
+    mut p2 := Pair[u16].new(2)
+    p1.flip()
+    p2.flip()
+    print("{p1.a}:{p2.b}")
+}
+"#,
+    )
+    .expect("write disj_inv.den");
+    let inv_rep = denim_cmd()
+        .args(["report", inv_path.to_str().unwrap()])
+        .output()
+        .expect("denim report disj_inv");
+    let inv_out = format!(
+        "{}{}",
+        String::from_utf8_lossy(&inv_rep.stdout),
+        String::from_utf8_lossy(&inv_rep.stderr)
+    );
+    assert_eq!(
+        inv_out
+            .matches("rule `a == 0 || b == 0` could fail")
+            .count(),
+        1,
+        "expected non-inferrable invariant reported once on template, got:\n{inv_out}"
+    );
+    assert!(
+        inv_out.contains("in __check_rule_Pair:")
+            && inv_out.contains("(when T is i8)")
+            && !inv_out.contains("__check_rule_Pair[int]")
+            && !inv_out.contains("__check_rule_Pair[u16]"),
+        "expected single template rule-check report with `when T is i8`, got:\n{inv_out}"
+    );
+    let (_, inv_run, inv_san) =
+        crate::common::build_emit_and_run_san(&inv_path, dir.path(), "disj_inv_ok");
+    assert!(inv_run.status.success());
+    assert_eq!(String::from_utf8_lossy(&inv_run.stdout).trim(), "1:0");
+    assert!(inv_san.status.success());
+    assert_eq!(String::from_utf8_lossy(&inv_san.stdout).trim(), "1:0");
+
+    // 3. Mutating a generic struct outside any `impl` block still traps on out-of-range fields.
+    let mut_trap_path = dir.join("main_mut_trap.den");
+    fs::write(
+        &mut_trap_path,
+        r#"struct Pair[T: Int] {
+    x: T
+    head: int in 0..64
+    len: int in 0..=64
+}
+
+fn take_int(p: Pair[int]) -> int {
+    return p.head
+}
+
+fn bad_mut(h: int) -> int {
+    mut p := Pair[int]{x: 1, head: 0, len: 0}
+    p.head = h
+    p.len = 1
+    return take_int(p)
+}
+
+fn main() {
+    mut p2 := Pair[u16]{x: 2, head: 0, len: 0}
+    p2.head = 3
+    p2.len = 4
+    print("{bad_mut(99)}:{p2.head}")
+}
+"#,
+    )
+    .expect("write main_mut_trap.den");
+    let mut_trap = denim_cmd()
+        .args(["run", mut_trap_path.to_str().unwrap()])
+        .output()
+        .expect("denim run main_mut_trap");
+    assert!(
+        !mut_trap.status.success(),
+        "expected mutated generic struct field outside impl to trap"
+    );
+    let trap_err = String::from_utf8_lossy(&mut_trap.stderr);
+    assert!(
+        trap_err.contains("rule failed: head in 0..64"),
+        "expected rule failure message on mutated generic struct, got:\n{trap_err}"
+    );
+
+    // 4. Generic free function over `Ring64[U]` proves cleanly for valid resets and reports once
+    //    with `when U is i8` for unproved writes.
+    let free_fn_path = dir.join("free_fn_ring.den");
+    fs::write(
+        &free_fn_path,
+        r#"struct Ring64[T: Int] {
+    slots: [64]Option[T]
+    head: int in 0..64
+    len: int in 0..=64
+}
+
+fn reset_ring[U: Int](mut r: Ring64[U]) {
+    r.head = 0
+    r.len = 0
+}
+
+fn bad_ring[U: Int](mut r: Ring64[U], h: int) {
+    r.head = h
+    r.len = 0
+}
+
+fn main() {
+    mut r1 := Ring64[int]{slots: [64]Option[int]{}, head: 0, len: 0}
+    mut r2 := Ring64[u16]{slots: [64]Option[u16]{}, head: 0, len: 0}
+    reset_ring[int](mut r1)
+    reset_ring[u16](mut r2)
+    bad_ring[int](mut r1, 1)
+    bad_ring[u16](mut r2, 1)
+    print("{r1.head}:{r2.head}")
+}
+"#,
+    )
+    .expect("write free_fn_ring.den");
+    let free_rep = denim_cmd()
+        .args(["report", free_fn_path.to_str().unwrap()])
+        .output()
+        .expect("denim report free_fn_ring");
+    let free_out = format!(
+        "{}{}",
+        String::from_utf8_lossy(&free_rep.stdout),
+        String::from_utf8_lossy(&free_rep.stderr)
+    );
+    assert_eq!(
+        free_out.matches("rule `head in 0..64` could fail").count(),
+        1,
+        "expected bad_ring failure reported once at generic definition, got:\n{free_out}"
+    );
+    assert!(
+        free_out.contains("in bad_ring:")
+            && free_out.contains("(when U is i8)")
+            && !free_out.contains("in bad_ring[int]")
+            && !free_out.contains("in bad_ring[u16]"),
+        "expected single template report for bad_ring, got:\n{free_out}"
+    );
 }

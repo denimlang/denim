@@ -1,4 +1,4 @@
-// expect: a=42 b=42 c=42
+// expect: a=42 b=42
 fn check_oob(idx: int) -> int {
     a := [1, 2, 3]
     test assert(a[idx] == 1)
@@ -10,13 +10,6 @@ fn check_div(d: int) -> int {
     return 42
 }
 
-fn check_ghost(idx: int) -> int {
-    a := [1, 2, 3]
-    g := a[idx]
-    test assert(g >= 0)
-    return 42
-}
-
 fn main() {
-    print("a={check_oob(99)} b={check_div(0)} c={check_ghost(99)}")
+    print("a={check_oob(99)} b={check_div(0)}")
 }

@@ -2,7 +2,7 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 
 use denim_mir::{
     CallGraphEdges, CapKind, FnId, MirFn, MirLocalId, MirModule, MirStmt, MirType, Operand,
-    ParamMode, Place, PlaceBase, Rvalue, Span, Terminator, compute_call_sccs,
+    ParamMode, Place, PlaceBase, Projection, Rvalue, Span, Terminator, compute_call_sccs,
 };
 
 use super::origin::{
@@ -453,7 +453,9 @@ fn bodyless_worst_case_summary(mir: &MirModule, func: &MirFn) -> FnEscapeSummary
         if !owns_nothing(mir, pty) {
             summary.view_forbidden_params[k] = true;
         }
-        if func.param_modes.get(k) == Some(&ParamMode::Mut) && !owns_nothing(mir, pty) {
+        if (func.param_modes.get(k) == Some(&ParamMode::Mut) || mir.contains_mut_ptr(pty))
+            && !owns_nothing(mir, pty)
+        {
             summary.mut_write_origins[k] = worst.clone();
         }
         if let MirType::Fn { params, .. } = pty {
@@ -549,6 +551,32 @@ impl SummaryCtx<'_> {
         }
     }
 
+    fn ptr_write_targets(&self, place: &Place) -> Vec<WriteTarget> {
+        if !place
+            .projections
+            .iter()
+            .any(|p| matches!(p, Projection::PtrDeref { .. }))
+        {
+            return Vec::new();
+        }
+        let base_id = match place.base {
+            PlaceBase::Local(id) | PlaceBase::Deref(id) => id,
+            PlaceBase::Global(_) => return Vec::new(),
+        };
+        let Some(base_orig) = self.info.origins.get(&base_id) else {
+            return Vec::new();
+        };
+        let mut targets = Vec::new();
+        for &src in &base_orig.sources {
+            match src {
+                OriginSource::Param(k) => targets.push(WriteTarget::MutParam(k)),
+                OriginSource::ClosureParam(a) => targets.push(WriteTarget::Capture(a)),
+                OriginSource::CtxAlloc => {}
+            }
+        }
+        targets
+    }
+
     fn record_place_write(
         &self,
         place: &Place,
@@ -559,7 +587,12 @@ impl SummaryCtx<'_> {
         if is_owned_slot_place(self.func, place, &self.info.owned_slot_locals) {
             self.mark_view_forbidden(orig, out);
         }
-        if let Some(target) = self.write_target_for_place(place) {
+        let ptr_targets = self.ptr_write_targets(place);
+        if !ptr_targets.is_empty() {
+            for target in ptr_targets {
+                self.record_write(target, orig, span, out);
+            }
+        } else if let Some(target) = self.write_target_for_place(place) {
             self.record_write(target, orig, span, out);
         }
     }
@@ -570,11 +603,22 @@ impl SummaryCtx<'_> {
         alloc_orig: &Origin,
         out: &mut BTreeSet<WriteTarget>,
     ) {
+        let ptr_targets = self.ptr_write_targets(place);
+        if !ptr_targets.is_empty() {
+            for t in ptr_targets {
+                out.insert(t);
+            }
+            return;
+        }
         let mapped = self.write_target_for_place(place);
         if let Some(t) = mapped {
             out.insert(t);
-        } else if super::origin::write_dest_depth(self.func, place, &self.info.loan_roots)
-            < alloc_orig.max_scope
+        } else if super::origin::write_dest_depth_with_origins(
+            self.func,
+            place,
+            &self.info.loan_roots,
+            &self.info.origins,
+        ) < alloc_orig.max_scope
         {
             out.insert(WriteTarget::CalleeOuter);
         }

@@ -1,0 +1,16 @@
+// trap: ptr_mut_arg_kills_fact.den:14
+// trap-contains: out of bounds
+
+fn set_999(mp: MutPtr[int]) {
+    *mp = 999
+}
+
+fn main() {
+    mut i := 0
+    mp := MutPtr(i)
+    xs := list(10, 20)
+    if *mp == 0 {
+        set_999(mut mp)
+        print(xs[*mp])
+    }
+}

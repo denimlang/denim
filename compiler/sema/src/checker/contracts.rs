@@ -436,6 +436,10 @@ impl<'a> Checker<'a> {
 
     /// Pass 2g: type-checks struct field rules and `assert(...)` / `test assert(...)` invariants.
     pub(super) fn resolve_struct_contracts(&mut self, sid: StructId, decl: &StructDecl) {
+        let tps = self.struct_defs[sid.0].type_params.clone();
+        if !tps.is_empty() {
+            self.push_type_params(&tps);
+        }
         let mut ctx = FnContext::new(Some(TypeOwner::Struct(sid)), None, Type::Void);
         ctx.struct_field_scope = Some(sid);
 
@@ -511,10 +515,17 @@ impl<'a> Checker<'a> {
                 f.read_only_outside = true;
             }
         }
+        if !tps.is_empty() {
+            self.pop_type_params();
+        }
     }
 
     /// Pass 2g: type-checks value rules on enum variant payload fields (e.g. `Code(code: int in 0..=255)`).
     pub(super) fn resolve_enum_contracts(&mut self, eid: EnumId, decl: &EnumDecl) {
+        let tps = self.enum_defs[eid.0].type_params.clone();
+        if !tps.is_empty() {
+            self.push_type_params(&tps);
+        }
         let mut ctx = FnContext::new(None, None, Type::Void);
         let variant_count = self.enum_defs[eid.0].variants.len();
         for v_idx in 0..variant_count {
@@ -537,6 +548,9 @@ impl<'a> Checker<'a> {
                 let rule = self.extract_value_rule(&ast_field.ty, &f_ty, &mut ctx, &f_name);
                 self.enum_defs[eid.0].variants[v_idx].fields[f_idx].rule = rule;
             }
+        }
+        if !tps.is_empty() {
+            self.pop_type_params();
         }
     }
 

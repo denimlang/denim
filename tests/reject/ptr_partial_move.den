@@ -1,0 +1,12 @@
+// error-line: 11
+// error-contains: cannot move out of a pointer
+
+struct Box {
+    items: [..]int
+}
+
+fn main() {
+    b := Box{items: list(1, 2)}
+    p := Ptr(b)
+    _ := own p.items
+}

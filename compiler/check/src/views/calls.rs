@@ -373,7 +373,24 @@ fn check_direct_call_mut_and_shared(
         if written.is_view && is_owned_slot_place(ctx.func, ap, &ctx.info.owned_slot_locals) {
             report_view_in_owned_slot(ctx, span, line);
         }
-        let dest_depth = write_dest_depth(ctx.func, ap, &ctx.info.loan_roots);
+        let mut dest_depth = super::origin::write_dest_depth_with_origins(
+            ctx.func,
+            ap,
+            &ctx.info.loan_roots,
+            &ctx.info.origins,
+        );
+        if ctx.mir.contains_mut_ptr(strip_ptr(&ap.ty)) {
+            let base_sink = match ap.base {
+                PlaceBase::Local(id) | PlaceBase::Deref(id) => ctx
+                    .info
+                    .origins
+                    .get(&id)
+                    .and_then(|o| o.min_sink)
+                    .unwrap_or(0),
+                PlaceBase::Global(_) => 0,
+            };
+            dest_depth = dest_depth.min(base_sink);
+        }
         if dest_depth < written.max_scope {
             report_call_origin_escape(
                 ctx,

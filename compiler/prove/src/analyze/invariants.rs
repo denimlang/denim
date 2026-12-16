@@ -33,6 +33,7 @@ enum HeaderAtom {
     NeqConst(Sym, i128),
     NeqSym(Sym, Sym),
     SumBound(Sym, Sym, Sym, i128),
+    ProdBound(Sym, Sym, Sym, i128),
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -352,6 +353,14 @@ fn collect_core_atoms(
     for ((a, b, c), &bound) in &tc.sum_bounds {
         push_if_new(HeaderAtom::SumBound(a.clone(), b.clone(), c.clone(), bound));
     }
+    for ((a, b, c), &bound) in &tc.prod_bounds {
+        push_if_new(HeaderAtom::ProdBound(
+            a.clone(),
+            b.clone(),
+            c.clone(),
+            bound,
+        ));
+    }
 }
 
 fn apply_atom(core: &mut CoreState, atom: &HeaderAtom, env: &FnEnv<'_>) -> bool {
@@ -363,6 +372,10 @@ fn apply_atom(core: &mut CoreState, atom: &HeaderAtom, env: &FnEnv<'_>) -> bool 
         HeaderAtom::NeqSym(u, v) => core.add_neq_sym(u.clone(), v.clone(), env),
         HeaderAtom::SumBound(a, b, c, bound) => {
             core.add_sum_bound(a.clone(), b.clone(), c.clone(), *bound);
+            true
+        }
+        HeaderAtom::ProdBound(a, b, c, bound) => {
+            core.add_prod_bound(a.clone(), b.clone(), c.clone(), *bound);
             true
         }
     }
@@ -380,6 +393,10 @@ fn atom_holds_in(state: &AbsState, atom: &HeaderAtom, env: &FnEnv<'_>) -> bool {
         HeaderAtom::NeqSym(u, v) => core.knows_neq_sym(u, v, env),
         HeaderAtom::SumBound(a, b, c, bound) => core
             .sum_bounds
+            .get(&(a.clone(), b.clone(), c.clone()))
+            .is_some_and(|d| d <= bound),
+        HeaderAtom::ProdBound(a, b, c, bound) => core
+            .prod_bounds
             .get(&(a.clone(), b.clone(), c.clone()))
             .is_some_and(|d| d <= bound),
     }

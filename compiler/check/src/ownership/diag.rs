@@ -270,6 +270,10 @@ fn loan_effective_targets(
     let mut targets = Vec::new();
     if loan.kind == LoanKind::View {
         expand_place_borrows(mir, &loan.target, place_borrows, &mut targets);
+        if loan.mutable && mir.contains_mut_ptr(&loan.target.ty) && !targets.contains(&loan.target)
+        {
+            targets.push(loan.target.clone());
+        }
     } else {
         targets.push(loan.target.clone());
     }
@@ -288,54 +292,113 @@ pub(super) fn check_loans_for_access(
         PlaceBase::Global(_) => None,
     };
 
+    let mut access_places = vec![place.clone()];
+    let ptr_deref_tail: Option<(MirLocalId, &[Projection])> = match place.base {
+        PlaceBase::Local(id) | PlaceBase::Deref(id)
+            if place
+                .projections
+                .iter()
+                .any(|pr| matches!(pr, Projection::PtrDeref { .. })) =>
+        {
+            if matches!(place.projections.first(), Some(Projection::PtrDeref { .. })) {
+                Some((id, &place.projections[1..]))
+            } else {
+                Some((id, &[]))
+            }
+        }
+        _ => None,
+    };
+    let borrowed_map = if is_write {
+        ctx.mut_borrowed_places
+    } else {
+        ctx.place_borrows
+    };
+    if let Some((id, tail_projs)) = ptr_deref_tail
+        && let Some(borrowed) = borrowed_map.get(&id)
+    {
+        let deref_inner = match &ctx.func.locals[id.0].ty {
+            MirType::Ptr(inner) | MirType::ViewPtr { inner, .. } => Some(inner.as_ref()),
+            _ => None,
+        };
+        for bp in borrowed {
+            let expanded =
+                if deref_inner.is_some_and(|inner| *inner == bp.ty) && !tail_projs.is_empty() {
+                    let mut projs = bp.projections.clone();
+                    projs.extend(tail_projs.iter().cloned());
+                    Place {
+                        base: bp.base,
+                        projections: projs,
+                        ty: place.ty.clone(),
+                    }
+                } else {
+                    bp.clone()
+                };
+            if !access_places.contains(&expanded) {
+                access_places.push(expanded);
+            }
+        }
+    }
+
     for loan in ctx.state.loans.values() {
+        let is_ancestor = access_root.is_some_and(|id| {
+            ctx.place_borrows.get(&id).is_some_and(|bps| {
+                bps.iter().any(|bp| {
+                    matches!(
+                        bp.base,
+                        PlaceBase::Local(b) | PlaceBase::Deref(b) if b == loan.holder
+                    )
+                })
+            })
+        });
         if access_root == Some(loan.holder)
             || ctx.skip_loan_holder == Some(loan.holder)
+            || is_ancestor
             || (!is_write && !loan.mutable)
         {
             continue;
         }
         for target in loan_effective_targets(ctx.mir, loan, ctx.place_borrows) {
-            if check_loan_ranged_access(
-                ctx.mir,
-                ctx.func,
-                ctx.access_range.as_ref(),
-                loan,
-                &target,
-                place,
-                is_write,
-                span,
-                line,
-                ctx.reported,
-                ctx.errors,
-                ctx.chk08_out,
-            ) {
-                continue;
-            }
-            match places_overlap(ctx.func, &target, place) {
-                Overlap::Disjoint => {}
-                Overlap::Same => {
-                    report_loan_same_conflict(
-                        ctx.mir,
-                        ctx.func,
-                        loan,
-                        &target,
-                        is_write,
-                        span,
-                        line,
-                        ctx.reported,
-                        ctx.errors,
-                    );
+            for access_place in &access_places {
+                if check_loan_ranged_access(
+                    ctx.mir,
+                    ctx.func,
+                    ctx.access_range.as_ref(),
+                    loan,
+                    &target,
+                    access_place,
+                    is_write,
+                    span,
+                    line,
+                    ctx.reported,
+                    ctx.errors,
+                    ctx.chk08_out,
+                ) {
+                    continue;
                 }
-                Overlap::IndexedPair { lhs, rhs } => {
-                    if operands_statically_equal(ctx.func, &lhs, &rhs) {
-                        let target_name = place_display(ctx.mir, ctx.func, &target);
-                        let how = if loan.mutable {
-                            "mutably borrowed"
-                        } else {
-                            "borrowed"
-                        };
-                        push_unique(
+                match places_overlap(ctx.func, &target, access_place) {
+                    Overlap::Disjoint => {}
+                    Overlap::Same => {
+                        report_loan_same_conflict(
+                            ctx.mir,
+                            ctx.func,
+                            loan,
+                            &target,
+                            is_write,
+                            span,
+                            line,
+                            ctx.reported,
+                            ctx.errors,
+                        );
+                    }
+                    Overlap::IndexedPair { lhs, rhs } => {
+                        if operands_statically_equal(ctx.func, &lhs, &rhs) {
+                            let target_name = place_display(ctx.mir, ctx.func, &target);
+                            let how = if loan.mutable {
+                                "mutably borrowed"
+                            } else {
+                                "borrowed"
+                            };
+                            push_unique(
                             ctx.errors,
                             ctx.reported,
                             line,
@@ -349,20 +412,21 @@ pub(super) fn check_loans_for_access(
                             .with_secondary(loan.span, "already borrowed")
                             .with_fix("use two different indices"),
                         );
-                    } else {
-                        push_unique_borrow_check(
-                            ctx.chk08_out,
-                            MirStmt::Check {
-                                kind: CheckKind::BorrowDistinct,
-                                span,
-                                line,
-                                fact: Box::new(CheckFact::point_not_equal(lhs, rhs)),
-                                proved: false,
-                                certified: false,
-                                check_id: 0,
-                                template_check_idx: None,
-                            },
-                        );
+                        } else {
+                            push_unique_borrow_check(
+                                ctx.chk08_out,
+                                MirStmt::Check {
+                                    kind: CheckKind::BorrowDistinct,
+                                    span,
+                                    line,
+                                    fact: Box::new(CheckFact::point_not_equal(lhs, rhs)),
+                                    proved: false,
+                                    certified: false,
+                                    check_id: 0,
+                                    template_check_idx: None,
+                                },
+                            );
+                        }
                     }
                 }
             }

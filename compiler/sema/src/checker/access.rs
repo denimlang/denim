@@ -53,10 +53,12 @@ impl<'a> Checker<'a> {
             return hir_error(span);
         }
 
+        self.emit_redundant_deref_hint(object);
         let hir_obj = self.check_expr(object, None, ctx);
         if hir_obj.ty.is_error() {
             return hir_error(span);
         }
+        let hir_obj = self.auto_deref_ptr(hir_obj);
 
         let err_before = self.errors.len();
         let res = match self.peel_distinct(&hir_obj.ty).clone() {
@@ -84,7 +86,7 @@ impl<'a> Checker<'a> {
             }
             Type::Ref(inner) => match self.peel_distinct(&inner).clone() {
                 Type::Struct(sid) => {
-                    self.check_struct_field_access(hir_obj, sid, true, field, span)
+                    self.check_struct_field_access(hir_obj, sid, true, field, span, ctx)
                 }
                 _ => {
                     let ty_name = self.type_name(&hir_obj.ty);
@@ -108,7 +110,9 @@ impl<'a> Checker<'a> {
                 );
                 hir_error(span)
             }
-            Type::Struct(sid) => self.check_struct_field_access(hir_obj, sid, false, field, span),
+            Type::Struct(sid) => {
+                self.check_struct_field_access(hir_obj, sid, false, field, span, ctx)
+            }
             _ => {
                 let ty_name = self.type_name(&hir_obj.ty);
                 self.errors.push(SemaError::new(
@@ -573,6 +577,7 @@ impl<'a> Checker<'a> {
         through_ref: bool,
         field: &Ident,
         span: Span,
+        ctx: &mut FnContext,
     ) -> HirExpr {
         let sdef = &self.struct_defs[sid.0];
         if let Some((idx, fdef)) = sdef
@@ -610,14 +615,16 @@ impl<'a> Checker<'a> {
             } else {
                 hir_obj
             };
-            HirExpr {
+            let base_ref = base.clone();
+            let field_expr = HirExpr {
                 kind: HirExprKind::Field {
                     object: Box::new(base),
                     field: HirField::StructField(idx),
                 },
                 ty,
                 span,
-            }
+            };
+            self.degrade_mut_ptr_field(field_expr, &base_ref, ctx)
         } else {
             let sname = sdef.name.clone();
             self.errors.push(SemaError::new(
@@ -685,10 +692,12 @@ impl<'a> Checker<'a> {
         span: Span,
         ctx: &mut FnContext,
     ) -> HirExpr {
+        self.emit_redundant_deref_hint(object);
         let hir_obj = self.check_expr(object, None, ctx);
         if hir_obj.ty.is_error() {
             return hir_error(span);
         }
+        let hir_obj = self.auto_deref_ptr(hir_obj);
 
         let is_range = matches!(index.kind, ExprKind::Range { .. });
         let (fixed_len, elem_ty, _is_view_base, is_string_base) =
