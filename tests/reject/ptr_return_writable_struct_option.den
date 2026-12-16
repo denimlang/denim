@@ -1,0 +1,18 @@
+// error-line: 8
+// error-contains: cannot return `Pair`, because it holds a `MutPtr`
+
+struct Pair {
+    pub a: MutPtr[int]
+}
+
+fn one(mut x: int) -> Option[Pair] {
+    return Pair{a: mut x}
+}
+
+fn main() {
+    xs := list(1, 2, 3)
+    mut i := 1
+    mut p := one(mut i) or { return }
+    *p.a = 100
+    print(xs[i])
+}

@@ -84,6 +84,9 @@ impl<'a> Checker<'a> {
             }
             None => Type::Void,
         };
+        if let Some(rt) = &decl.return_type {
+            self.check_no_writable_view_struct_returned(&return_type, rt.span);
+        }
 
         self.fn_sigs[fid.0].params = params;
         self.fn_sigs[fid.0].return_type = return_type;

@@ -77,6 +77,7 @@ impl<'a> Checker<'a> {
             &mut inner_ctx,
         );
 
+        self.check_no_writable_view_struct_returned(&inferred_ret, closure.span);
         self.report_unused_locals(&inner_ctx);
         let mutates_capture =
             self.finalize_closure_captures(closure, exp_is_mut, &mut inner_ctx, outer_ctx);

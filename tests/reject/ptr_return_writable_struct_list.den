@@ -1,0 +1,17 @@
+// error-line: 8
+// error-contains: cannot return `Edit`, because it holds a `MutPtr`
+
+struct Edit {
+    pub items: MutPtr[[..]int]
+}
+
+fn edit(mut x: [..]int) -> Edit {
+    return Edit{items: mut x}
+}
+
+fn main() {
+    mut xs := list(1, 2, 3)
+    mut e := edit(mut xs)
+    e.items.clear()
+    print(xs[2])
+}

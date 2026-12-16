@@ -1,0 +1,18 @@
+// trap: ptr_returned_mutptr_drops_fact.den:17
+// trap-contains: out of bounds
+
+struct Counter {
+    pub n: int
+}
+
+fn edit(mut c: Counter) -> MutPtr[int] {
+    return MutPtr(c.n)
+}
+
+fn main() {
+    xs := list(1, 2, 3)
+    mut c := Counter{n: 1}
+    mp := edit(mut c)
+    *mp = 100
+    print(xs[c.n])
+}

@@ -1,0 +1,19 @@
+// error-line: 9
+// error-contains: cannot return `Pair`, because it holds a `MutPtr`
+// Was accepted, and `xs[i]` read past the end: `i` was still taken to be 1.
+
+struct Pair {
+    pub a: MutPtr[int]
+}
+
+fn one(mut x: int) -> Pair {
+    return Pair{a: mut x}
+}
+
+fn main() {
+    xs := list(1, 2, 3)
+    mut i := 1
+    mut p := one(mut i)
+    *p.a = 100
+    print(xs[i])
+}

@@ -5,8 +5,8 @@ use denim_syntax::ast::{CallArg, Expr, ExprKind, ParamMode, UnaryOp};
 
 use crate::diagnostic::SemaError;
 use crate::hir::{
-    HirBlock, HirExpr, HirExprKind, HirField, HirPattern, HirSwitch, HirSwitchCase, is_copy_type,
-    is_view_type,
+    HirBlock, HirExpr, HirExprKind, HirField, HirPattern, HirSwitch, HirSwitchCase,
+    contains_mut_ptr, is_copy_type, is_view_type,
 };
 use crate::types::Type;
 
@@ -16,6 +16,39 @@ use super::expr::hir_error;
 use super::types::contains_capability;
 
 impl<'a> Checker<'a> {
+    /// Rejects returning a struct that holds a `MutPtr`, alone or inside an `Option` or `Result`.
+    /// The prover does not follow such a pointer out of the call, so it would keep stale facts
+    /// about the place it points to.
+    pub(super) fn check_no_writable_view_struct_returned(&mut self, ret_ty: &Type, span: Span) {
+        match ret_ty.peel_alias() {
+            Type::Option(inner) => self.check_no_writable_view_struct_returned(inner, span),
+            Type::Result { ok, err } => {
+                self.check_no_writable_view_struct_returned(ok, span);
+                self.check_no_writable_view_struct_returned(err, span);
+            }
+            Type::Struct(_)
+                if contains_mut_ptr(
+                    ret_ty,
+                    &self.struct_defs,
+                    &self.enum_defs,
+                    &self.distinct_defs,
+                ) =>
+            {
+                let name = self.type_name(ret_ty);
+                self.errors.push(
+                    SemaError::new(
+                        format!("cannot return `{name}`, because it holds a `MutPtr`"),
+                        span,
+                    )
+                    .with_fix(format!(
+                        "build `{name}` where it is used, or return one `MutPtr[T]`"
+                    )),
+                );
+            }
+            _ => {}
+        }
+    }
+
     /// Checks `Ptr(place)` or `MutPtr(place)`.
     pub(super) fn check_ptr_ctor_call(
         &mut self,

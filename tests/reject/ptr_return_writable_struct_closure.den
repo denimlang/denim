@@ -1,0 +1,14 @@
+// error-line: 10
+// error-contains: cannot return `Pair`, because it holds a `MutPtr`
+
+struct Pair {
+    pub a: MutPtr[int]
+}
+
+fn main() {
+    mut i := 1
+    f := (mut x: int) => Pair{a: mut x}
+    mut p := f(mut i)
+    *p.a = 100
+    print(i)
+}

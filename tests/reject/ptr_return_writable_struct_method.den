@@ -1,0 +1,24 @@
+// error-line: 13
+// error-contains: cannot return `Edit`, because it holds a `MutPtr`
+
+struct Edit {
+    pub n: MutPtr[int]
+}
+
+struct Counter {
+    pub n: int
+}
+
+impl Counter {
+    fn edit(mut self) -> Edit {
+        return Edit{n: mut self.n}
+    }
+}
+
+fn main() {
+    xs := list(1, 2, 3)
+    mut c := Counter{n: 1}
+    mut e := c.edit()
+    *e.n = 100
+    print(xs[c.n])
+}
