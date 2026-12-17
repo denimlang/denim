@@ -616,6 +616,7 @@ struct CheckArgs<'a> {
     raw_path: Option<&'a str>,
     short_mode: bool,
     json_mode: bool,
+    meta_mode: bool,
     from_stdin: bool,
     verbose: bool,
     profile: bool,
@@ -635,6 +636,7 @@ fn parse_line_col_pos(raw: &str) -> Option<(usize, usize)> {
 fn parse_check_args<'a>(args: &'a [String]) -> Result<CheckArgs<'a>, ExitCode> {
     let mut short_mode = false;
     let mut json_mode = false;
+    let mut meta_mode = false;
     let mut from_stdin = false;
     let mut verbose = false;
     let mut profile = false;
@@ -648,6 +650,7 @@ fn parse_check_args<'a>(args: &'a [String]) -> Result<CheckArgs<'a>, ExitCode> {
         match args[i].as_str() {
             "--short" => short_mode = true,
             "--json" => json_mode = true,
+            "--meta" => meta_mode = true,
             "--stdin" => from_stdin = true,
             "-v" | "--verbose" => verbose = true,
             "--profile" => profile = true,
@@ -720,6 +723,7 @@ fn parse_check_args<'a>(args: &'a [String]) -> Result<CheckArgs<'a>, ExitCode> {
         raw_path: file_arg,
         short_mode,
         json_mode,
+        meta_mode,
         from_stdin,
         verbose,
         profile,
@@ -862,6 +866,10 @@ fn cmd_check(args: &[String]) -> ExitCode {
         Ok(v) => v,
         Err(code) => return code,
     };
+    if parsed.meta_mode {
+        print!("{}", complete::run_meta_json());
+        return ExitCode::SUCCESS;
+    }
     if let Some((line, col)) = parsed.complete_pos {
         return run_check_complete(&parsed, line, col);
     }
