@@ -1,0 +1,15 @@
+// expect: 1
+// expect: 2
+// expect: 2
+// expect: 3
+struct C { f: mut fn() }
+fn main() {
+    mut xs := list("s")
+    mut a := C{f: own () => { print(xs.len)
+        xs.push("x{xs.len}") }}
+    a.f()
+    mut b := a.clone()
+    a.f()
+    b.f()
+    b.f()
+}

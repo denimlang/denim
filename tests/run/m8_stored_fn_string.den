@@ -1,0 +1,14 @@
+// expect: true true
+// expect: true
+use std.mem
+fn main() {
+    mut m := Map[string, int].of(hash_string)
+    m.set("a", 10)
+    arena := mem.Arena.new(1024)
+    with Alloc = arena {
+        mut s := Set[string].of(hash_string)
+        s.add("k{1}")
+        print("{m.contains("a")} {s.contains("k1")}")
+    }
+    print(m.contains("a"))
+}

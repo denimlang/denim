@@ -19,7 +19,7 @@ impl Emitter<'_> {
         let out_id = CExpr::Ident("out".to_string());
         let mut body = Vec::new();
 
-        if self.mir.is_copy_type(ty) || matches!(ty, MirType::Atomic { .. } | MirType::Fn { .. }) {
+        if self.mir.is_copy_type(ty) || matches!(ty, MirType::Atomic { .. }) {
             body.push(CStmt::Assign {
                 lhs: CExpr::Deref(Box::new(out_id)),
                 rhs: src_id,
@@ -119,6 +119,7 @@ impl Emitter<'_> {
             MirType::List { elem } => {
                 self.build_try_clone_list_body(elem, c_ty, src_id, out_id, body);
             }
+            MirType::Fn { .. } => self.build_try_clone_fn_body(&src_id, &out_id, body),
             MirType::Lock { inner } => {
                 let inner_clone = self.ensure_try_clone_val_helper(inner);
                 body.push(CStmt::Return(Some(CExpr::Call {

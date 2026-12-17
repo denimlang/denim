@@ -1158,30 +1158,155 @@ fn mark_borrow_copy(mut orig: Origin, copy: BorrowCopy) -> Origin {
 }
 
 fn type_has_ref_or_weak(mir: &MirModule, ty: &MirType) -> bool {
-    type_contains_rc(mir, ty, true)
+    type_contains_rc(mir, ty, true, true)
 }
 
 pub(super) fn type_has_weak(mir: &MirModule, ty: &MirType) -> bool {
-    type_contains_rc(mir, ty, false)
+    type_contains_rc(mir, ty, false, some_closure_holds_weak(mir))
 }
 
-fn type_contains_rc(mir: &MirModule, ty: &MirType, include_ref: bool) -> bool {
+fn some_closure_holds_weak(mir: &MirModule) -> bool {
+    mir.functions
+        .iter()
+        .filter(|f| f.is_own_closure)
+        .flat_map(|f| &f.closure_captures)
+        .any(|c| type_contains_rc(mir, &c.ty, false, false))
+}
+
+pub(super) fn type_has_fn_with_resource(mir: &MirModule, ty: &MirType) -> bool {
+    some_closure_holds_ref_resource(mir) && type_contains_fn(mir, ty)
+}
+
+fn some_closure_holds_ref_resource(mir: &MirModule) -> bool {
+    mir.functions
+        .iter()
+        .filter(|f| f.is_own_closure)
+        .flat_map(|f| &f.closure_captures)
+        .any(|c| type_holds_resource(mir, &c.ty))
+}
+
+pub(super) fn type_holds_resource(mir: &MirModule, ty: &MirType) -> bool {
     let mut visited_s = HashSet::new();
     let mut visited_e = HashSet::new();
-    type_contains_rc_inner(mir, ty, include_ref, &mut visited_s, &mut visited_e)
+    type_holds_resource_inner(mir, ty, &mut visited_s, &mut visited_e)
+}
+
+fn type_holds_resource_inner(
+    mir: &MirModule,
+    ty: &MirType,
+    visited_s: &mut HashSet<usize>,
+    visited_e: &mut HashSet<usize>,
+) -> bool {
+    match ty {
+        MirType::Struct(sid) => {
+            visited_s.insert(sid.0)
+                && mir.structs.get(sid.0).is_some_and(|s| {
+                    s.is_resource
+                        || s.fields
+                            .iter()
+                            .any(|f| type_holds_resource_inner(mir, &f.ty, visited_s, visited_e))
+                })
+        }
+        MirType::Enum(eid) => {
+            visited_e.insert(eid.0)
+                && mir.enums.get(eid.0).is_some_and(|e| {
+                    e.variants.iter().any(|v| {
+                        v.fields
+                            .iter()
+                            .any(|f| type_holds_resource_inner(mir, &f.ty, visited_s, visited_e))
+                    })
+                })
+        }
+        MirType::List { elem }
+        | MirType::View { elem }
+        | MirType::ViewPtr { inner: elem, .. }
+        | MirType::Array { elem, .. }
+        | MirType::Option(elem)
+        | MirType::Ref { inner: elem }
+        | MirType::Lock { inner: elem }
+        | MirType::Ptr(elem) => type_holds_resource_inner(mir, elem, visited_s, visited_e),
+        MirType::Result { ok, err } => {
+            type_holds_resource_inner(mir, ok, visited_s, visited_e)
+                || type_holds_resource_inner(mir, err, visited_s, visited_e)
+        }
+        _ => false,
+    }
+}
+
+fn type_contains_fn(mir: &MirModule, ty: &MirType) -> bool {
+    let mut visited_s = HashSet::new();
+    let mut visited_e = HashSet::new();
+    type_contains_fn_inner(mir, ty, &mut visited_s, &mut visited_e)
+}
+
+fn type_contains_fn_inner(
+    mir: &MirModule,
+    ty: &MirType,
+    visited_s: &mut HashSet<usize>,
+    visited_e: &mut HashSet<usize>,
+) -> bool {
+    match ty {
+        MirType::Fn { .. } => true,
+        MirType::Struct(sid) => {
+            visited_s.insert(sid.0)
+                && mir.structs.get(sid.0).is_some_and(|s| {
+                    s.fields
+                        .iter()
+                        .any(|f| type_contains_fn_inner(mir, &f.ty, visited_s, visited_e))
+                })
+        }
+        MirType::Enum(eid) => {
+            visited_e.insert(eid.0)
+                && mir.enums.get(eid.0).is_some_and(|e| {
+                    e.variants.iter().any(|v| {
+                        v.fields
+                            .iter()
+                            .any(|f| type_contains_fn_inner(mir, &f.ty, visited_s, visited_e))
+                    })
+                })
+        }
+        MirType::List { elem }
+        | MirType::View { elem }
+        | MirType::ViewPtr { inner: elem, .. }
+        | MirType::Array { elem, .. }
+        | MirType::Option(elem)
+        | MirType::Ref { inner: elem }
+        | MirType::Lock { inner: elem }
+        | MirType::Ptr(elem) => type_contains_fn_inner(mir, elem, visited_s, visited_e),
+        MirType::Result { ok, err } => {
+            type_contains_fn_inner(mir, ok, visited_s, visited_e)
+                || type_contains_fn_inner(mir, err, visited_s, visited_e)
+        }
+        _ => false,
+    }
+}
+
+fn type_contains_rc(mir: &MirModule, ty: &MirType, include_ref: bool, fn_counts: bool) -> bool {
+    let mut visited_s = HashSet::new();
+    let mut visited_e = HashSet::new();
+    type_contains_rc_inner(
+        mir,
+        ty,
+        include_ref,
+        fn_counts,
+        &mut visited_s,
+        &mut visited_e,
+    )
 }
 
 fn type_contains_rc_inner(
     mir: &MirModule,
     ty: &MirType,
     include_ref: bool,
+    fn_counts: bool,
     visited_s: &mut HashSet<usize>,
     visited_e: &mut HashSet<usize>,
 ) -> bool {
     match ty {
         MirType::Weak { .. } => true,
         MirType::Ref { inner } => {
-            include_ref || type_contains_rc_inner(mir, inner, false, visited_s, visited_e)
+            include_ref
+                || type_contains_rc_inner(mir, inner, false, fn_counts, visited_s, visited_e)
         }
         MirType::List { elem }
         | MirType::View { elem }
@@ -1191,17 +1316,24 @@ fn type_contains_rc_inner(
         | MirType::Lock { inner: elem }
         | MirType::Atomic { inner: elem }
         | MirType::Ptr(elem) => {
-            type_contains_rc_inner(mir, elem, include_ref, visited_s, visited_e)
+            type_contains_rc_inner(mir, elem, include_ref, fn_counts, visited_s, visited_e)
         }
         MirType::Result { ok, err } => {
-            type_contains_rc_inner(mir, ok, include_ref, visited_s, visited_e)
-                || type_contains_rc_inner(mir, err, include_ref, visited_s, visited_e)
+            type_contains_rc_inner(mir, ok, include_ref, fn_counts, visited_s, visited_e)
+                || type_contains_rc_inner(mir, err, include_ref, fn_counts, visited_s, visited_e)
         }
         MirType::Struct(sid) => {
             visited_s.insert(sid.0)
                 && mir.structs.get(sid.0).is_some_and(|s| {
                     s.fields.iter().any(|f| {
-                        type_contains_rc_inner(mir, &f.ty, include_ref, visited_s, visited_e)
+                        type_contains_rc_inner(
+                            mir,
+                            &f.ty,
+                            include_ref,
+                            fn_counts,
+                            visited_s,
+                            visited_e,
+                        )
                     })
                 })
         }
@@ -1210,7 +1342,14 @@ fn type_contains_rc_inner(
                 && mir.enums.get(eid.0).is_some_and(|e| {
                     e.variants.iter().any(|v| {
                         v.fields.iter().any(|f| {
-                            type_contains_rc_inner(mir, &f.ty, include_ref, visited_s, visited_e)
+                            type_contains_rc_inner(
+                                mir,
+                                &f.ty,
+                                include_ref,
+                                fn_counts,
+                                visited_s,
+                                visited_e,
+                            )
                         })
                     })
                 })
@@ -1220,9 +1359,9 @@ fn type_contains_rc_inner(
         | MirType::Bool
         | MirType::String
         | MirType::Void
-        | MirType::Fn { .. }
         | MirType::Cap(_)
         | MirType::TypeParam { .. } => false,
+        MirType::Fn { .. } => fn_counts,
     }
 }
 

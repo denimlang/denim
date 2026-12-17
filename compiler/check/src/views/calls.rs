@@ -662,7 +662,7 @@ fn check_fn_invoke_escapes(
                 worst_owned = worst_owned.join(ao);
             }
         }
-        if worst_owned.max_scope > 0 {
+        if worst_owned.max_scope > 0 && ctx.keeping_fns.may_call(ctx.func, cb_op) {
             report_call_origin_escape(
                 ctx,
                 CallEscapeKind::OpaqueFn,

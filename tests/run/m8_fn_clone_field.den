@@ -1,0 +1,9 @@
+// expect: v1 v1
+struct G { f: fn() -> string }
+
+fn main() {
+    s := "v{1}"
+    g := G{f: own () => s.clone()}
+    h := G{f: g.f.clone()}
+    print("{(g.f)()} {(h.f)()}")
+}

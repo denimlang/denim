@@ -15,8 +15,8 @@ fn run_in_arena(mut r: Runner) {
 }
 
 fn main() {
-    mut n := 0
-    r := Runner{ cb: mut own () => { n += 1 } }
+    mut xs := list("start")
+    r := Runner{ cb: mut own () => { xs.push("v{xs.len}") } }
     mut mr := own r
     run_in_arena(mut mr)
 }

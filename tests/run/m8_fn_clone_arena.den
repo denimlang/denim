@@ -1,0 +1,21 @@
+// expect: v1 2
+// expect: ok v1 2
+use std.mem
+struct G { f: fn() -> string }
+struct Two { n: int }
+struct Box { g: Option[G] }
+fn main() {
+    mut keep := Box{g: None}
+    if true {
+        arena := mem.Arena.new(4096)
+        with Alloc = arena {
+            s := "v{1}"
+            r := ref Two{n: 2}
+            g := G{f: own () => "{s} {r.n}"}
+            h := g.clone()
+            print((h.f)())
+            keep.g = Some(g.clone_in(mem.heap))
+        }
+    }
+    if g := keep.g { print("ok {(g.f)()}") }
+}

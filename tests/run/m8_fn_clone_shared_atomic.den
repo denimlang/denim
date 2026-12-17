@@ -1,0 +1,23 @@
+// expect: 1 2 3 4
+struct Shared {
+    n: Atomic[int]
+}
+
+struct Counter {
+    next: fn() -> int
+}
+
+fn main() {
+    sh := ref Shared{n: Atomic.new(0)}
+    a := Counter{
+        next: own () -> int => {
+            return sh.n.add(1) + 1
+        },
+    }
+    b := a.clone()
+    r1 := (a.next)()
+    r2 := (b.next)()
+    r3 := (a.next)()
+    r4 := (b.next)()
+    print("{r1} {r2} {r3} {r4}")
+}

@@ -692,34 +692,13 @@ impl<'a> Checker<'a> {
         match ty.peel_alias() {
             Type::Fn { .. } => true,
             Type::Ref(_) | Type::Weak(_) => false,
-            Type::List(inner)
-            | Type::Array { elem: inner, .. }
+            Type::Array { elem: inner, .. }
             | Type::Option(inner)
             | Type::View(inner)
-            | Type::Lock(inner)
             | Type::Atomic(inner) => self.type_contains_unboxed_fn_inner(inner, visiting),
             Type::Result { ok, err } => {
                 self.type_contains_unboxed_fn_inner(ok, visiting)
                     || self.type_contains_unboxed_fn_inner(err, visiting)
-            }
-            Type::Struct(sid) => {
-                if !visiting.insert(TypeOwner::Struct(*sid)) {
-                    return false;
-                }
-                self.struct_defs[sid.0]
-                    .fields
-                    .iter()
-                    .any(|f| self.type_contains_unboxed_fn_inner(&f.ty, visiting))
-            }
-            Type::Enum(eid) => {
-                if !visiting.insert(TypeOwner::Enum(*eid)) {
-                    return false;
-                }
-                self.enum_defs[eid.0].variants.iter().any(|v| {
-                    v.fields
-                        .iter()
-                        .any(|f| self.type_contains_unboxed_fn_inner(&f.ty, visiting))
-                })
             }
             Type::Distinct(did) => {
                 if !visiting.insert(TypeOwner::Distinct(*did)) {

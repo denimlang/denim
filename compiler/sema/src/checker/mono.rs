@@ -1091,6 +1091,16 @@ impl<'a> Checker<'a> {
         for cap in &mut c.captures {
             cap.ty = self.substitute_type(&cap.ty, subst, span);
         }
+        if c.is_own {
+            let caps: Vec<(String, Type, Span)> = c
+                .captures
+                .iter()
+                .map(|cap| (cap.name.clone(), cap.ty.clone(), cap.span))
+                .collect();
+            for (name, ty, cap_span) in caps {
+                self.check_own_closure_capture_clonable(&name, &ty, cap_span);
+            }
+        }
         self.mono_block(&mut c.body, subst, depth, root, mctx);
     }
 

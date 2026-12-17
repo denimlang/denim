@@ -348,12 +348,17 @@ fn build_fn_index(target: &LoadedTarget, mir: Option<&MirModule>) -> HashMap<Str
 
     for f in &mir.functions {
         let c_name = c_fn_name(mir, f);
-        let file = mir.resolve_loc(f.span, 1, f.span).0.to_string();
+        let (file_name, decl_line) = mir.resolve_loc(f.span, f.decl_line, f.span);
+        let file = file_name.to_string();
         let dep_pkg = f.pkg.as_deref().filter(|p| root_pkg != Some(*p));
         let denim_name = if let Some(tname) = test_names.get(&f.id) {
             format!("test \"{tname}\"")
         } else {
-            let base = f.display_name_with_distincts(&mir.structs, &mir.enums, &mir.distincts);
+            let base = if f.is_closure {
+                format!("the closure on line {decl_line}")
+            } else {
+                f.display_name_with_distincts(&mir.structs, &mir.enums, &mir.distincts)
+            };
             match dep_pkg {
                 Some(pkg) => format!("{pkg}.{base}"),
                 None => base,

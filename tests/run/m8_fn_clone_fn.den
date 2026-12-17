@@ -1,0 +1,14 @@
+// expect: 4 4
+// expect: true false
+struct H { f: fn(int) -> int }
+fn dbl(n: int) -> int { return n * 2 % 100 }
+fn main() {
+    x := H{f: dbl}
+    y := x.clone()
+    print("{(x.f)(2)} {(y.f)(2)}")
+    mut m := Map[int, int].of(hash_int)
+    m.set(1, 10)
+    mut k := m.clone()
+    k.set(2, 20)
+    print("{k.contains(2)} {m.contains(2)}")
+}

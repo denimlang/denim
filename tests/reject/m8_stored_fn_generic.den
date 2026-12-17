@@ -1,0 +1,16 @@
+// error-line: 8
+// error-contains: value cannot leave the arena block
+use std.mem
+struct H[T] { f: mut fn(T) }
+impl H[T] {
+    fn go(mut self, n: T) {
+        arena := mem.Arena.new(1024)
+        with Alloc = arena { self.f(n) }
+    }
+}
+fn main() {
+    mut xs := list("start")
+    mut h := H[int]{ f: own (n: int) => { xs.push("v{n}") } }
+    h.go(1)
+    h.f(2)
+}

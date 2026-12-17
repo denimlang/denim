@@ -1150,6 +1150,21 @@ impl Map[K, V] {
         return val
     }
 
+    pub fn take(mut self) -> Map[K, V] {
+        out := Map[K, V]{
+            hash_fn: self.hash_fn.clone(),
+            keys: self.keys.take(),
+            vals: self.vals.take(),
+            links: self.links.take(),
+            index: self.index.take(),
+            first: self.first,
+            last: self.last,
+        }
+        self.first = 0
+        self.last = 0
+        return out
+    }
+
     pub fn clear(mut self) {
         self.keys.clear()
         self.vals.clear()
@@ -1330,6 +1345,10 @@ impl Set[K] {
 
     pub fn remove(mut self, k: K) -> bool {
         return self.inner.remove(k) != None
+    }
+
+    pub fn take(mut self) -> Set[K] {
+        return Set[K]{inner: self.inner.take()}
     }
 
     pub fn clear(mut self) {

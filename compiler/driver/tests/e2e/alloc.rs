@@ -1555,7 +1555,7 @@ fn r11_part2_reject_probes_and_messages() {
         ),
         (
             "stored_mut_fn.den",
-            "use std.mem\nstruct Runner { cb: mut fn() }\nfn run_in_arena(mut r: Runner) {\n    arena := mem.Arena.new(1024)\n    with Alloc = arena { r.cb() }\n}\nfn main() {\n    mut n := 0\n    mut r := Runner{ cb: mut own () => { n += 1 } }\n    run_in_arena(mut r)\n}\n",
+            "use std.mem\nstruct Runner { cb: mut fn() }\nfn run_in_arena(mut r: Runner) {\n    arena := mem.Arena.new(1024)\n    with Alloc = arena { r.cb() }\n}\nfn main() {\n    mut xs := list(\"start\")\n    mut r := Runner{ cb: mut own () => { xs.push(\"v{xs.len}\") } }\n    run_in_arena(mut r)\n}\n",
             &[
                 "value cannot leave the arena block",
                 "this stored function value may store an arena allocation",

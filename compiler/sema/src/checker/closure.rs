@@ -1,11 +1,13 @@
 //! Closure type checking, capture resolution, and `mut fn` binding checks.
 
+use std::collections::HashSet;
+
 use denim_syntax::Span;
 use denim_syntax::ast::{ClosureBody, ClosureExpr, ParamMode};
 
 use crate::diagnostic::SemaError;
 use crate::hir::{HirBlock, HirClosure, HirExpr, HirExprKind, HirParam, HirStmt, HirStmtKind};
-use crate::types::{FnParamType, Type};
+use crate::types::{EnumId, FnParamType, StructId, Type};
 
 use super::Checker;
 use super::context::{FnContext, LocalOrigin};
@@ -301,6 +303,16 @@ impl<'a> Checker<'a> {
                 }
             }
         }
+        if closure.is_own {
+            let caps: Vec<(String, Type, Span)> = inner_ctx
+                .captures
+                .iter()
+                .map(|c| (c.name.clone(), c.ty.clone(), c.span))
+                .collect();
+            for (name, ty, span) in caps {
+                self.check_own_closure_capture_clonable(&name, &ty, span);
+            }
+        }
 
         if mutates_capture && !closure.is_mut && !exp_is_mut {
             let cap_name = first_mut_cap.as_deref().unwrap_or("its capture");
@@ -409,5 +421,79 @@ impl<'a> Checker<'a> {
             }
             _ => {}
         }
+    }
+
+    fn struct_is_non_clonable(&self, sid: StructId) -> bool {
+        self.struct_defs[sid.0].is_resource
+    }
+
+    fn type_owns_non_clonable(&self, ty: &Type) -> bool {
+        let mut visited_s = HashSet::new();
+        let mut visited_e = HashSet::new();
+        self.type_owns_non_clonable_inner(ty, &mut visited_s, &mut visited_e)
+    }
+
+    fn type_owns_non_clonable_inner(
+        &self,
+        ty: &Type,
+        visited_s: &mut HashSet<StructId>,
+        visited_e: &mut HashSet<EnumId>,
+    ) -> bool {
+        match ty.peel_alias() {
+            Type::Struct(sid) => {
+                if !visited_s.insert(*sid) {
+                    return false;
+                }
+                self.struct_is_non_clonable(*sid)
+                    || self.struct_defs[sid.0]
+                        .fields
+                        .iter()
+                        .any(|f| self.type_owns_non_clonable_inner(&f.ty, visited_s, visited_e))
+            }
+            Type::Enum(eid) => {
+                if !visited_e.insert(*eid) {
+                    return false;
+                }
+                self.enum_defs[eid.0].variants.iter().any(|v| {
+                    v.fields
+                        .iter()
+                        .any(|f| self.type_owns_non_clonable_inner(&f.ty, visited_s, visited_e))
+                })
+            }
+            Type::Distinct(did) => {
+                let base = &self.distinct_defs[did.0].base_ty;
+                self.type_owns_non_clonable_inner(base, visited_s, visited_e)
+            }
+            Type::List(elem) | Type::Option(elem) | Type::Array { elem, .. } | Type::Lock(elem) => {
+                self.type_owns_non_clonable_inner(elem, visited_s, visited_e)
+            }
+            Type::Result { ok, err } => {
+                self.type_owns_non_clonable_inner(ok, visited_s, visited_e)
+                    || self.type_owns_non_clonable_inner(err, visited_s, visited_e)
+            }
+            Type::Ref(_) | Type::Weak(_) => false,
+            _ => false,
+        }
+    }
+
+    pub(super) fn check_own_closure_capture_clonable(
+        &mut self,
+        cap_name: &str,
+        cap_ty: &Type,
+        cap_span: Span,
+    ) {
+        if !self.type_owns_non_clonable(cap_ty) {
+            return;
+        }
+        let tname = self.type_name(cap_ty);
+        self.errors.push(
+            SemaError::new(
+                format!(
+                    "`own` closure cannot capture `{cap_name}` of type `{tname}` because it owns a resource"
+                ),
+                cap_span,
+            )
+            .with_fix("capture a `ref` to it"),
+        );
     }
 }

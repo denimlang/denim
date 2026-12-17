@@ -1,4 +1,5 @@
 mod calls;
+mod keeping;
 mod origin;
 mod summary;
 
@@ -14,9 +15,11 @@ use calls::{
     CallEscapeKind, check_stmt_call_escapes, is_clonable_ty, report_arena_escape,
     report_callee_local_escape, report_view_in_owned_slot,
 };
+pub(crate) use keeping::KeepingFns;
 use origin::{
     BorrowCopy, ScopeCause, is_fn_type, is_owned_slot_place, operand_origin, place_origin,
-    propagate_origins, rvalue_origin, strip_ptr, type_has_weak,
+    propagate_origins, rvalue_origin, strip_ptr, type_has_fn_with_resource, type_has_weak,
+    type_holds_resource,
 };
 pub(crate) use origin::{
     FlowInfo, Origin, OriginSource, collect_mut_loan_roots, owns_nothing, place_may_own,
@@ -29,6 +32,7 @@ pub(super) struct ViewCheckCtx<'a> {
     pub mir: &'a MirModule,
     pub func: &'a MirFn,
     pub summaries: &'a [FnEscapeSummary],
+    pub keeping_fns: &'a KeepingFns,
     pub info: &'a FlowInfo,
     pub reported: &'a mut HashSet<(u32, String)>,
     pub errors: &'a mut Vec<CheckError>,
@@ -46,6 +50,7 @@ pub(crate) fn check_fn_views(
     mir: &MirModule,
     fn_idx: usize,
     summaries: &[FnEscapeSummary],
+    keeping_fns: &KeepingFns,
     errors: &mut Vec<CheckError>,
 ) -> Option<FlowInfo> {
     let func = &mir.functions[fn_idx];
@@ -61,6 +66,7 @@ pub(crate) fn check_fn_views(
         mir,
         func,
         summaries,
+        keeping_fns,
         info: &info,
         reported: &mut reported,
         errors,
@@ -237,19 +243,69 @@ fn check_lock_set_escapes(
     }
 }
 
+pub(crate) fn check_fn_clone_in(
+    source: &str,
+    mir: &MirModule,
+    fn_idx: usize,
+    reported: &mut HashSet<(u32, String)>,
+    errors: &mut Vec<CheckError>,
+) {
+    let func = &mir.functions[fn_idx];
+    if func.is_global_init {
+        return;
+    }
+    let fn_start_line = line_of_offset(source, func.span.start);
+    for bb in &func.blocks {
+        let mut cur_line = fn_start_line;
+        for stmt in &bb.stmts {
+            if let MirStmt::Assign {
+                rvalue,
+                span: stmt_span,
+                line,
+                ..
+            } = stmt
+            {
+                if *line > 0 {
+                    cur_line = *line;
+                }
+                if let Rvalue::CloneIn { place: src, ty }
+                | Rvalue::TryCloneIn { place: src, ty, .. } = rvalue.as_ref()
+                {
+                    let span = effective_span(source, *stmt_span, cur_line);
+                    check_clone_in_no_weak(mir, src, ty, span, cur_line, reported, errors);
+                    check_clone_in_no_resource(mir, src, ty, span, cur_line, reported, errors);
+                }
+            } else if let MirStmt::ListPush { line, .. }
+            | MirStmt::ListInsert { line, .. }
+            | MirStmt::LockSet { line, .. }
+            | MirStmt::Call { line, .. }
+            | MirStmt::CallIndirect { line, .. }
+            | MirStmt::ConceptCall { line, .. }
+            | MirStmt::Check { line, .. }
+            | MirStmt::LoanStart { line, .. } = stmt
+                && *line > 0
+            {
+                cur_line = *line;
+            }
+        }
+    }
+}
+
 fn check_clone_in_no_weak(
-    ctx: &mut ViewCheckCtx<'_>,
+    mir: &MirModule,
     place: &Place,
     ty: &MirType,
     span: Span,
     line: u32,
+    reported: &mut HashSet<(u32, String)>,
+    errors: &mut Vec<CheckError>,
 ) {
-    if !type_has_weak(ctx.mir, ty) && !type_has_weak(ctx.mir, &place.ty) {
+    if !type_has_weak(mir, ty) && !type_has_weak(mir, &place.ty) {
         return;
     }
     push_unique(
-        ctx.errors,
-        ctx.reported,
+        errors,
+        reported,
         line,
         "clone_in_weak".to_string(),
         CheckError::new(
@@ -257,6 +313,45 @@ fn check_clone_in_no_weak(
             span,
         )
         .with_fix("upgrade or drop `weak` handles instead of copying them into another allocator"),
+    );
+}
+
+fn check_clone_in_no_resource(
+    mir: &MirModule,
+    place: &Place,
+    ty: &MirType,
+    span: Span,
+    line: u32,
+    reported: &mut HashSet<(u32, String)>,
+    errors: &mut Vec<CheckError>,
+) {
+    if type_holds_resource(mir, ty) || type_holds_resource(mir, &place.ty) {
+        push_unique(
+            errors,
+            reported,
+            line,
+            "clone_in_resource".to_string(),
+            CheckError::new(
+                "cannot copy a value holding a resource into another allocator".to_string(),
+                span,
+            )
+            .with_fix("use `.clone()` instead of `.clone_in(...)` so the shared `ref` handle is not duplicated"),
+        );
+        return;
+    }
+    if !type_has_fn_with_resource(mir, ty) && !type_has_fn_with_resource(mir, &place.ty) {
+        return;
+    }
+    push_unique(
+        errors,
+        reported,
+        line,
+        "clone_in_fn_resource".to_string(),
+        CheckError::new(
+            "cannot copy a value holding a function into another allocator when a closure captures a resource".to_string(),
+            span,
+        )
+        .with_fix("use `.clone()` instead of `.clone_in(...)` so the shared `ref` handle is not duplicated"),
     );
 }
 
@@ -306,7 +401,8 @@ fn check_assign_escapes(
             calls::check_writer_fmt_summary(ctx, receiver, *write_fn, cur_arena, span, line);
         }
         Rvalue::CloneIn { place: src, ty } | Rvalue::TryCloneIn { place: src, ty, .. } => {
-            check_clone_in_no_weak(ctx, src, ty, span, line);
+            check_clone_in_no_weak(ctx.mir, src, ty, span, line, ctx.reported, ctx.errors);
+            check_clone_in_no_resource(ctx.mir, src, ty, span, line, ctx.reported, ctx.errors);
         }
         Rvalue::ListTryPush {
             place: lp, value, ..

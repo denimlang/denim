@@ -1,0 +1,11 @@
+// error-line: 8
+// error-contains: owns a resource
+use std.io
+
+fn main() {
+    s := io.stdout()
+    f := own () => {
+        _ := s.is_tty()
+    }
+    f()
+}

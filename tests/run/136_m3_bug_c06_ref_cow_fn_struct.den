@@ -1,9 +1,10 @@
-// error-line: 12
-// error-contains: fn(...)
+// expect: 1 42
+// expect: 2 42
 struct Runner {
     id: int
     cb: fn() -> int
 }
+
 fn main() {
     mut xs := [..]int{}
     xs.push(42)
@@ -12,5 +13,6 @@ fn main() {
     with mut s := r2.make_mut() {
         s.id = 2
     }
-    _ := r1.id
+    print("{r1.id} {(r1.cb)()}")
+    print("{r2.id} {(r2.cb)()}")
 }

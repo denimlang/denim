@@ -201,7 +201,11 @@ pub(super) fn print_typedef(out: &mut String, td: &CTypedef) {
                 out.push_str(", ");
                 print_type(out, pty);
             }
-            let _ = writeln!(out, "); void *env; void (*drop)(void *); }} {};", td.name);
+            let _ = writeln!(
+                out,
+                "); void *env; void (*drop)(void *); bool (*clone)(void *, void *, void **); }} {};",
+                td.name
+            );
         }
         CTypedefKind::Struct(fields) => {
             out.push_str("typedef struct {\n");

@@ -1,0 +1,12 @@
+// error-line: 9
+// error-contains: owns a resource
+use std.io
+
+fn main() {
+    mut xs := list()
+    xs.push(io.stdout())
+    f := own () => {
+        _ := xs.len
+    }
+    f()
+}

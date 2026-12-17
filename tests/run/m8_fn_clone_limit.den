@@ -1,0 +1,20 @@
+// expect: oom
+// expect: copied
+use std.mem
+struct G { f: fn() -> int }
+fn main() {
+    a := "a{1}"
+    b := "{a}-long-long-long-long-long-long-long-long-long-long-long-long-long-long"
+    g := G{f: own () => a.len + b.len}
+    lim := mem.Limit.new(60)
+    with Alloc = lim {
+        switch g.try_clone() {
+            case Ok(_): print("copied")
+            case Err(_): print("oom")
+        }
+    }
+    switch g.try_clone() {
+        case Ok(_): print("copied")
+        case Err(_): print("oom")
+    }
+}

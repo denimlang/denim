@@ -135,14 +135,23 @@ impl CheckError {
 pub fn check_module(source: &str, mir: &mut MirModule) -> Vec<CheckError> {
     let mut errors = Vec::new();
     let fn_count = mir.functions.len();
-    let escape_summaries = views::infer_escape_summaries(mir);
+    let (escape_summaries, keeping_fns) = views::infer_escape_summaries(mir);
     let impure_fns = ghost::compute_impure_fns(mir);
 
+    let mut inst_reported = std::collections::HashSet::new();
     for fn_idx in 0..fn_count {
         if mir.functions[fn_idx].instantiated_from.is_some() {
+            views::check_fn_clone_in(source, mir, fn_idx, &mut inst_reported, &mut errors);
             continue;
         }
-        let flow_info = views::check_fn_views(source, mir, fn_idx, &escape_summaries, &mut errors);
+        let flow_info = views::check_fn_views(
+            source,
+            mir,
+            fn_idx,
+            &escape_summaries,
+            &keeping_fns,
+            &mut errors,
+        );
 
         elem_rules::check_fn_elem_rules(source, mir, fn_idx, &mut errors);
 

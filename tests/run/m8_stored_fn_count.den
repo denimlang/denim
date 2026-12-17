@@ -1,0 +1,35 @@
+// expect: 2
+// expect: 3
+// expect: 4
+// expect: 5
+// expect: 6
+// expect: 7
+// expect: 8
+// expect: 9
+// expect: 10
+// expect: 11
+// expect: 12
+// expect: 13
+// expect: 14
+// expect: 15
+// expect: 16
+// expect: 17
+// expect: 18
+// expect: 19
+// expect: 20
+// expect: 21
+// expect: 22
+use std.mem
+struct R { f: mut fn() }
+fn main() {
+    mut n := 0
+    mut xs := list(1)
+    mut r := R{f: own () => { n += 1
+        xs.push(n)
+        print(xs.len) }}
+    if true {
+        arena := mem.Arena.new(4096)
+        with Alloc = arena { for _ in 0..20 { r.f() } }
+    }
+    r.f()
+}

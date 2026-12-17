@@ -1,0 +1,15 @@
+// error-line: 12
+// error-contains: value cannot leave the arena block
+use std.mem
+struct H { f: fn(mut mut fn(int)) }
+fn each(mut f: mut fn(int)) { f(1) }
+fn main() {
+    h := H{ f: each }
+    mut xs := list("start")
+    if true {
+        mut add := mut (n: int) => { xs.push("v{n}") }
+        arena := mem.Arena.new(1024)
+        with Alloc = arena { (h.f)(mut add) }
+    }
+    print(xs[0])
+}
