@@ -638,8 +638,7 @@ fn check_rvalue_uses(ctx: &mut VerifyCtx<'_>, rv: &Rvalue, pos: Pos, span: Span,
         }
         Rvalue::EnumLit { args, .. }
         | Rvalue::ArrayLit { elems: args, .. }
-        | Rvalue::ListLit { elems: args, .. }
-        | Rvalue::TryListLit { elems: args, .. } => {
+        | Rvalue::ListLit { elems: args, .. } => {
             for op in args {
                 check_operand_use(ctx, op, pos, span, line);
                 check_owning_sink_operand(ctx, op, span, line);

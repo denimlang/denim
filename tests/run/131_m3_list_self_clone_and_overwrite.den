@@ -1,6 +1,6 @@
 // expect: len=3 last=42 ref=7 loop_len=1
 fn make_list(n: int) -> [..]int {
-    mut xs := list()
+    mut xs := [..]int{}
     for i in 0..n {
         xs.push(i)
     }
@@ -27,9 +27,9 @@ fn main() {
     r = r.clone()
 
     // Overwrite in a loop (old list freed each iteration).
-    mut cur := list()
+    mut cur := [..]int{}
     for i in 0..4 {
-        mut next := list()
+        mut next := [..]int{}
         next.push(i)
         cur = own next
     }

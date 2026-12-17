@@ -1,0 +1,24 @@
+// expect: 2 3 2 3 b2
+struct Bag {
+    name: string
+    items: [..]int
+}
+
+fn count(b: Bag) -> int {
+    return b.items.len
+}
+
+fn total(xs: [..]int) -> int {
+    mut sum := 0
+    for x in xs {
+        sum += x
+    }
+    return sum
+}
+
+fn main() {
+    bag := Bag{name: "b{2}", items: [..]int{1, 2}}
+    p := Ptr(bag)
+    q := Ptr(bag.items)
+    print("{count(*p)} {total(*q)} {count(*p)} {total(*q)} {bag.name}")
+}

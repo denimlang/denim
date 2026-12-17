@@ -3,15 +3,15 @@
 use std.args
 
 fn main() {
-    mut argv := list("prog-{0}", "--os=macos")
+    mut argv := [..]string{"prog-{0}", "--os=macos"}
     mut a := args.of(argv)
     opt := a.next() or None
-    arg := opt or args.Arg.Word("")
+    arg := opt or .Word("")
     argv.push("extra-{1}")
     switch arg {
-        case args.Arg.Flag(name):
+        case .Flag(name):
             print(name)
-        case args.Arg.Word(text):
+        case .Word(text):
             print(text)
     }
 }

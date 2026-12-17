@@ -11,7 +11,6 @@ use denim_sema::FnId;
 pub(super) fn rvalue_has_side_effect(rv: &Rvalue) -> bool {
     match rv {
         Rvalue::ListLit { .. }
-        | Rvalue::TryListLit { .. }
         | Rvalue::ListPop { .. }
         | Rvalue::Replace { .. }
         | Rvalue::ListTryPush { .. }
@@ -121,7 +120,6 @@ pub(super) fn rvalue_indexes_zero_array(rv: &Rvalue) -> bool {
         }
         Rvalue::ArrayLit { elems, .. }
         | Rvalue::ListLit { elems, .. }
-        | Rvalue::TryListLit { elems, .. }
         | Rvalue::EnumLit { args: elems, .. }
         | Rvalue::StdIntrinsic { args: elems, .. } => elems.iter().any(operand_indexes_zero_array),
         Rvalue::StructLit { fields, .. } => {
@@ -278,7 +276,6 @@ fn collect_rvalue_fn_refs(rv: &Rvalue, reachable: &HashSet<FnId>, stack: &mut Ve
         }
         Rvalue::ArrayLit { elems, .. }
         | Rvalue::ListLit { elems, .. }
-        | Rvalue::TryListLit { elems, .. }
         | Rvalue::EnumLit { args: elems, .. } => {
             for e in elems {
                 collect_operand_fn_refs(e, reachable, stack);

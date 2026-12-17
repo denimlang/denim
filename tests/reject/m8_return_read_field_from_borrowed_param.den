@@ -10,7 +10,7 @@ fn bad(h: Holder) -> [..]int {
 }
 
 fn main() {
-    h := Holder{items: list(1, 2)}
+    h := Holder{items: [..]int{1, 2}}
     out := bad(h)
     print("{out.len}")
 }

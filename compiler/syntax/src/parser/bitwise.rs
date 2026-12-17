@@ -78,6 +78,7 @@ impl Parser<'_> {
                     stack.push(object);
                 }
                 ExprKind::ArrayLit(elems) => stack.extend(elems.iter().rev()),
+                ExprKind::ListLit(lit) => stack.extend(lit.elems.iter().rev()),
                 ExprKind::StructLit { fields, .. } => {
                     stack.extend(fields.iter().rev().map(|f| &f.value));
                 }

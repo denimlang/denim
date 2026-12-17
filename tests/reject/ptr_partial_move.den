@@ -6,7 +6,7 @@ struct Box {
 }
 
 fn main() {
-    b := Box{items: list(1, 2)}
+    b := Box{items: [..]int{1, 2}}
     p := Ptr(b)
     _ := own p.items
 }

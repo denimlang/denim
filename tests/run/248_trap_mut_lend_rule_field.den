@@ -28,7 +28,7 @@ fn scramble(mut xs: []int) {
 }
 
 fn main() {
-    mut s := Sorted{items: list(1, 2, 3)}
+    mut s := Sorted{items: [..]int{1, 2, 3}}
     print("ok first={s.first()}")
     mut sub := s.items[0..s.items.len]
     scramble(mut sub)

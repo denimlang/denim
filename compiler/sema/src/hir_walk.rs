@@ -600,6 +600,14 @@ fn walk_ast_expr(expr: &Expr, visit: &mut impl FnMut(AstNode<'_>)) {
                 walk_ast_expr(&f.value, visit);
             }
         }
+        ExprKind::ListLit(lit) => {
+            if let Some(ty) = &lit.ty {
+                walk_ast_type(ty, visit);
+            }
+            for e in &lit.elems {
+                walk_ast_expr(e, visit);
+            }
+        }
         ExprKind::TypeConv(tc) => {
             walk_ast_type(&tc.ty, visit);
             for arg in &tc.args {

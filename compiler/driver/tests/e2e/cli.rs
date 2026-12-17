@@ -1191,7 +1191,7 @@ use std.proc
 pub fn ping() -> Result[proc.Output, proc.Error] {
     return proc.run(proc.Cmd{
         bin: \"/bin/echo\",
-        args: list(\"ok\"),
+        args: [..]string{\"ok\"},
         dir: None,
         input: \"\",
     })
@@ -1478,7 +1478,7 @@ fn consume(own xs: [..]int) {
 
 fn main() {
     _ := check_later(1)
-    xs := list(1, 2)
+    xs := [..]int{1, 2}
     consume(own xs)
     _ := xs.len
 }
@@ -2026,7 +2026,7 @@ impl Color {
     fn tag(self) -> int { return 1 }
 }
 fn main() {
-    xs := list(1, 2)
+    xs := [..]int{1, 2}
     arr := [10, 20]
     bs := []u8(\"hi\")
     n := 5
@@ -2109,20 +2109,20 @@ fn check_json_complete_list_lit_and_no_primitive_clone() {
         String::from_utf8_lossy(&out.stdout).into_owned()
     };
 
-    let from_call = query("fn main() {\n    xs := list(1, 2)\n    xs.\n}\n", 3, 8);
+    let from_empty = query("fn main() {\n    xs := [..]int{}\n    xs.\n}\n", 3, 8);
     let from_lit = query("fn main() {\n    xs := [..]int{1}\n    xs.\n}\n", 3, 8);
     assert_eq!(
-        from_lit, from_call,
-        "list literal `[..]int{{1}}` must complete identically to `list(1, 2)`"
+        from_lit, from_empty,
+        "list literal `[..]int{{1}}` must complete identically to `[..]int{{}}`"
     );
     let check_lit = run_denim_with_stdin(
         &dir,
         &["check", "--stdin", "bad_list_lit.den"],
-        "fn main() {\n    xs := [..]int{1}\n    _ := xs\n}\n",
+        "fn main() {\n    xs := [..]{1}\n    _ := xs\n}\n",
     );
     assert!(
         !check_lit.status.success(),
-        "denim check must still reject `[..]int{{1}}`"
+        "denim check must reject untyped `[..]{{1}}`"
     );
 
     let base = "fn main() {\n    n := 5\n    f := 2.5\n    b := true\n    PLACEHOLDER\n}\n";

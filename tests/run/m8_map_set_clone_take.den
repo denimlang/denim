@@ -6,12 +6,12 @@
 use std.mem
 fn main() {
     mut m := Map[string, [..]int].of(hash_string)
-    m.set("a", list(1, 2))
+    m.set("a", [..]int{1, 2})
     mut c := m.clone()
-    c.set("b", list(3))
+    c.set("b", [..]int{3})
     t := c.take()
     print("{m.len()} {c.len()} {t.len()} {t.contains("b")}")
-    c.set("z", list(9))
+    c.set("z", [..]int{9})
     print(c.contains("z"))
     mut s := Set[int].of(hash_int)
     s.add(4)

@@ -11,7 +11,7 @@ fn do_swap(mut xs: [..]int, i: int, j: int) {
 }
 
 fn main() {
-    mut xs := list()
+    mut xs := [..]int{}
     xs.push(10)
     xs.push(20)
     do_swap(mut xs, 1, 1)

@@ -629,6 +629,19 @@ fn collect_expr_braces(source: &str, expr: &Expr, info: &mut BraceInfo) {
 
 fn collect_compound_expr_braces(source: &str, expr: &Expr, info: &mut BraceInfo) {
     match &expr.kind {
+        ExprKind::ListLit(lit) => {
+            let search_start = lit.ty.as_ref().map_or(expr.span.start, |t| t.span.end);
+            if let Some(lb) = find_first_lbrace(source, search_start, expr.span.end) {
+                info.tight_lbraces.insert(lb);
+                info.no_inner_space_lbraces.insert(lb);
+                if let Some(rb) = find_last_rbrace(source, lb, expr.span.end) {
+                    info.no_inner_space_rbraces.insert(rb);
+                }
+            }
+            for elem in &lit.elems {
+                collect_expr_braces(source, elem, info);
+            }
+        }
         ExprKind::StructLit { ty, fields } => {
             if let Some(lb) = find_first_lbrace(source, ty.span.end, expr.span.end) {
                 info.tight_lbraces.insert(lb);

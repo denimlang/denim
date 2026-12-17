@@ -4,6 +4,6 @@ fn two(own x: [..]int, own y: [..]int) -> int {
     return x.len + y.len
 }
 fn main() {
-    a := list(1, 2)
+    a := [..]int{1, 2}
     _ := two(own a, own a)
 }

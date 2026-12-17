@@ -12,7 +12,7 @@ fn main() {
 
     base := 10
     f := own (x: int) => x + base
-    mut cbs := list()
+    mut cbs := [..]fn(int) -> int{}
     cbs.push(own f)
     print("opt={is_none} indexed={cbs[0](5)}")
 }

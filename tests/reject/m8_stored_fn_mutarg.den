@@ -5,7 +5,7 @@ struct H { f: fn(mut [..]string) }
 fn add(mut xs: [..]string) { xs.push("v{xs.len}") }
 fn main() {
     h := H{ f: add }
-    mut xs := list("start")
+    mut xs := [..]string{"start"}
     if true {
         arena := mem.Arena.new(1024)
         with Alloc = arena { (h.f)(mut xs) }

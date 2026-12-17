@@ -24,7 +24,7 @@ fn use_both_rev(mut ws: [..]Big, x: Big) {
 }
 
 fn main() {
-    mut ws := list()
+    mut ws := [..]Big{}
     ws.push(Big{a: 10, b: 20, c: 30, d: 40})
     use_both(ws[0], mut ws)
     use_both_rev(mut ws, ws[0])

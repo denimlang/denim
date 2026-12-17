@@ -1549,7 +1549,7 @@ fn same_list(xs: [..]int) -> [..]int {
 fn main() {
     a := apply(5, inc)
     s := apply("hi", same)
-    xs := apply(list(1, 2, 3), same_list)
+    xs := apply([..]int{1, 2, 3}, same_list)
     print("{a} {s} {xs.len}")
 }
 "#,
@@ -1567,7 +1567,7 @@ fn each[T](xs: [..]T, f: fn(T) -> T) {
 }
 
 fn main() {
-    xs := list("ab", "cd")
+    xs := [..]string{"ab", "cd"}
     each(xs, v => v[0..1])
 }
 "#,
@@ -1739,11 +1739,11 @@ fn main() {
     // 2. Default stable sort on ints and strings, including empty and 1-elem lists.
     mut empty := [..]int{}
     sort(mut empty)
-    mut single := list(42)
+    mut single := [..]int{42}
     sort(mut single)
     assert(single[0] == 42)
 
-    mut words := list("pear".clone(), "apple".clone(), "orange".clone(), "apricot".clone())
+    mut words := [..]string{"pear".clone(), "apple".clone(), "orange".clone(), "apricot".clone()}
     sort(mut words)
     assert(words[0] == "apple")
     assert(words[1] == "apricot")
@@ -1764,7 +1764,7 @@ fn main() {
     }
 
     // Named function comparator + mutable view sorting.
-    mut desc := list(3, 1, 4, 1, 5, 9, 2, 6)
+    mut desc := [..]int{3, 1, 4, 1, 5, 9, 2, 6}
     sort_unstable_by(mut desc, desc_int)
     assert(desc[0] == 9 && desc[desc.len - 1] == 1)
     sort_view_unstable(mut desc)
@@ -1774,7 +1774,7 @@ fn main() {
     nan64 := 0.0 / 0.0
     inf64 := 1.0 / 0.0
     neg_zero64 := -0.0
-    mut fs := list(nan64, 1.0, 0.0, -inf64, neg_zero64, -1.0, inf64)
+    mut fs := [..]f64{nan64, 1.0, 0.0, -inf64, neg_zero64, -1.0, inf64}
     sort_by(mut fs, (a, b) => a.total_lt(b))
     assert(fs[0] == -inf64)
     assert(fs[1] == -1.0)
@@ -1785,7 +1785,7 @@ fn main() {
     assert(fs[6] != fs[6])
 
     nan32 := f32(0.0) / f32(0.0)
-    mut f32s := list(nan32, f32(0.0), f32(-0.0), f32(-2.0))
+    mut f32s := [..]f32{nan32, f32(0.0), f32(-0.0), f32(-2.0)}
     with Alloc = mem.none {
         sort_unstable_by(mut f32s, (a, b) => a.total_lt(b))
     }
@@ -1923,7 +1923,7 @@ fn sort_and_first(mut xs: [..]int) -> int {
 }
 
 fn main() {
-    mut xs := list(30, 10, 40, 20, 20)
+    mut xs := [..]int{30, 10, 40, 20, 20}
     first := sort_and_first(mut xs)
     found := search_view(xs, 30)
     next := search_view(xs, 25)
@@ -1944,7 +1944,7 @@ fn main() {
     }
     empty_lb := lower_bound(empty, 1)
 
-    words := list("alpha", "beta", "gamma")
+    words := [..]string{"alpha", "beta", "gamma"}
     mut widx := -1
     if wi := binary_search(words, "beta") {
         widx = wi
@@ -1976,42 +1976,42 @@ fn main() {
     assert_check_fails(
         &dir,
         "sort_float_not_ordered",
-        "fn main() {\n    mut xs := list(1.0, 2.0)\n    sort(mut xs)\n}\n",
+        "fn main() {\n    mut xs := [..]f64{1.0, 2.0}\n    sort(mut xs)\n}\n",
         "Ordered",
         false,
     );
     assert_check_fails(
         &dir,
         "bsearch_float_not_ordered",
-        "fn main() {\n    xs := list(1.0, 2.0)\n    _ := binary_search(xs, 1.0)\n}\n",
+        "fn main() {\n    xs := [..]f64{1.0, 2.0}\n    _ := binary_search(xs, 1.0)\n}\n",
         "Ordered",
         false,
     );
     assert_check_fails(
         &dir,
         "sort_readonly_view",
-        "fn bad(xs: []int) {\n    sort(mut xs)\n}\nfn main() {\n    bad(list(1, 2))\n}\n",
+        "fn bad(xs: []int) {\n    sort(mut xs)\n}\nfn main() {\n    bad([..]int{1, 2})\n}\n",
         "mut",
         false,
     );
     assert_check_fails(
         &dir,
         "sort_under_mem_none",
-        "use std.mem\nfn main() {\n    mut xs := list(3, 1, 2)\n    with Alloc = mem.none {\n        sort(mut xs)\n    }\n}\n",
+        "use std.mem\nfn main() {\n    mut xs := [..]int{3, 1, 2}\n    with Alloc = mem.none {\n        sort(mut xs)\n    }\n}\n",
         "mem.none",
         false,
     );
     assert_check_fails(
         &dir,
         "sort_by_mut_fn",
-        "fn main() {\n    mut xs := list(3, 1, 2)\n    mut count := 0\n    sort_by(mut xs, mut (a, b) => {\n        count += 1\n        return a < b\n    })\n}\n",
+        "fn main() {\n    mut xs := [..]int{3, 1, 2}\n    mut count := 0\n    sort_by(mut xs, mut (a, b) => {\n        count += 1\n        return a < b\n    })\n}\n",
         "mut fn",
         false,
     );
     assert_check_fails(
         &dir,
         "sort_by_borrows_receiver",
-        "fn main() {\n    mut xs := list(3, 1, 2)\n    sort_by(mut xs, (a, b) => a < xs[0])\n}\n",
+        "fn main() {\n    mut xs := [..]int{3, 1, 2}\n    sort_by(mut xs, (a, b) => a < xs[0])\n}\n",
         "borrow",
         false,
     );
@@ -2025,7 +2025,7 @@ fn main() {
     .unwrap();
     fs::write(
         oom_bad.join("src/main.den"),
-        "fn main() {\n    mut xs := list(3, 1, 2)\n    sort(mut xs)\n}\n",
+        "fn main() {\n    mut xs := [..]int{3, 1, 2}\n    sort(mut xs)\n}\n",
     )
     .unwrap();
     let chk = denim_cmd()
@@ -2239,7 +2239,7 @@ fn generic_struct_rule_check_template_proves_once_and_traps_on_violation() {
 
 impl Cursor[T] {
     fn new() -> Cursor[T] {
-        return Cursor[T]{items: list(), pos: 0}
+        return Cursor[T]{items: [..]T{}, pos: 0}
     }
     fn push(mut self, own x: T) {
         self.items.push(own x)
@@ -2488,7 +2488,7 @@ impl Bag[T] {
 }
 
 fn main() {
-    mut b := Bag[string]{items: list("a-{1}", "b-{2}")}
+    mut b := Bag[string]{items: [..]string{"a-{1}", "b-{2}"}}
     a1 := b.add_if_missing("a-{1}")
     a2 := b.add_if_missing("c-{3}")
     has_b := b.has("b-2")
@@ -2542,7 +2542,7 @@ fn count_all[T](b: Bag[T]) -> int {
 }
 
 fn main() {
-    mut b := Bag[string]{items: list("x-{1}", "y-{2}")}
+    mut b := Bag[string]{items: [..]string{"x-{1}", "y-{2}"}}
     mut total := 0
     with Alloc = mem.none {
         for s in b {
@@ -2710,9 +2710,9 @@ struct Node {
 
 fn main() {
     mut p := Pool[Node].new()
-    mut handles := list(p.add(Node{tag: "n-{0}", nums: list(0, 1)}))
+    mut handles := [..]Handle[Node]{p.add(Node{tag: "n-{0}", nums: [..]int{0, 1}})}
     for i in 1..20 {
-        handles.push(p.add(Node{tag: "n-{i}", nums: list(i, i * 2)}))
+        handles.push(p.add(Node{tag: "n-{i}", nums: [..]int{i, i * 2}}))
     }
     // Remove every even handle under `mem.none`, then re-add to exercise free-list reuse.
     with Alloc = mem.none {
@@ -2724,7 +2724,7 @@ fn main() {
     }
     assert(p.len() == 10)
     for i in 0..10 {
-        _ := p.add(Node{tag: "re-{i}", nums: list(100 + i)})
+        _ := p.add(Node{tag: "re-{i}", nums: [..]int{100 + i}})
     }
     assert(p.len() == 20)
     // Verify stale handles stay stale and live handles still hold intact owning data.
@@ -2743,9 +2743,9 @@ fn main() {
     mut first_tag := ""
     with Alloc = lim {
         mut ap := AddPool[Node].new()
-        first_id := ap.add(Node{tag: "seed-{1}", nums: list(7, 8)})
+        first_id := ap.add(Node{tag: "seed-{1}", nums: [..]int{7, 8}})
         for k in 0..100 {
-            switch ap.try_add(Node{tag: "grow-{k}", nums: list(k)}) {
+            switch ap.try_add(Node{tag: "grow-{k}", nums: [..]int{k}}) {
                 case Ok(_):
                 case Err(_):
                     oom_seen = true
@@ -2759,11 +2759,11 @@ fn main() {
     mut p_oom_seen := false
     with Alloc = lim_p {
         mut lp := Pool[Node].new()
-        lh0 := lp.try_add(Node{tag: "pseed-{1}", nums: list(1, 2)}) or _ {
+        lh0 := lp.try_add(Node{tag: "pseed-{1}", nums: [..]int{1, 2}}) or _ {
             panic("unexpected initial pool oom")
         }
         for k in 0..100 {
-            switch lp.try_add(Node{tag: "pgrow-{k}", nums: list(k, k + 1)}) {
+            switch lp.try_add(Node{tag: "pgrow-{k}", nums: [..]int{k, k + 1}}) {
                 case Ok(_):
                 case Err(_):
                     p_oom_seen = true
@@ -2786,7 +2786,7 @@ fn main() {
     rem_s := ps.remove(hs0)
     assert(rem_s == "heap-0")
     mut al := AddPool[[..]int].new()
-    al0 := al.add(list(10, 20))
+    al0 := al.add([..]int{10, 20})
     _ := al.update(al0, xs => {
         xs.push(30)
     })
@@ -3643,8 +3643,8 @@ fn main() {
     a := dep.KeyId{id: 3, note: "one"}
     b := dep.KeyId{id: 3, note: "two"}
     c := dep.KeyId{id: 4, note: "one"}
-    xs := list(a.clone(), c.clone())
-    ys := list(b.clone(), dep.KeyId{id: 4, note: "other"})
+    xs := [..]dep.KeyId{a.clone(), c.clone()}
+    ys := [..]dep.KeyId{b.clone(), dep.KeyId{id: 4, note: "other"}}
     print("{same(a, b)},{a != c},{xs == ys}")
 }
 "#,
@@ -3748,7 +3748,7 @@ fn main() {
     let list_path = dir.join("req_list.den");
     fs::write(
         &list_path,
-        "struct D { a: int\n b: int }\nimpl D { fn ==(self, other: D) -> bool { return self.a / self.b == other.a / other.b } }\nfn main() { xs := list(D{a: 1, b: 0})\n ys := list(D{a: 1, b: 0})\n print(\"{xs == ys}\") }\n",
+        "struct D { a: int\n b: int }\nimpl D { fn ==(self, other: D) -> bool { return self.a / self.b == other.a / other.b } }\nfn main() { xs := [..]D{D{a: 1, b: 0}}\n ys := [..]D{D{a: 1, b: 0}}\n print(\"{xs == ys}\") }\n",
     )
     .expect("write req_list.den");
     let list_out = denim_cmd()
@@ -3799,7 +3799,7 @@ fn main() {
     let pub_list_path = dir.join("req_pub_list.den");
     fs::write(
         &pub_list_path,
-        "struct D { a: int\n b: int }\nimpl D { pub fn ==(self, other: D) -> bool { return self.a / self.b == other.a / other.b } }\nfn main() { xs := list(D{a: 1, b: 0})\n ys := list(D{a: 1, b: 0})\n print(\"{xs == ys}\") }\n",
+        "struct D { a: int\n b: int }\nimpl D { pub fn ==(self, other: D) -> bool { return self.a / self.b == other.a / other.b } }\nfn main() { xs := [..]D{D{a: 1, b: 0}}\n ys := [..]D{D{a: 1, b: 0}}\n print(\"{xs == ys}\") }\n",
     )
     .expect("write req_pub_list.den");
     let pub_out = denim_cmd()
@@ -3858,8 +3858,8 @@ impl Boxed[A] {
 }
 
 fn main() {
-    nums := list(10, 20, 30, 40)
-    words := list("a", "b", "c")
+    nums := [..]int{10, 20, 30, 40}
+    words := [..]string{"a", "b", "c"}
     c := Counter{step: 2}
     b := Boxed[string]{tag: "ok"}
     print("{count(nums, 0)} {count(words, 0)} {c.count(nums, 0)} {c.count(words, 0)} {b.scan(nums, 0)} {b.tag}")

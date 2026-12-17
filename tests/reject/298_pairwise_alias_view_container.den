@@ -13,7 +13,7 @@ fn clash(mut xs: [..]int, o: Option[[]int]) {
 }
 
 fn main() {
-    mut src := list(1, 2, 3)
+    mut src := [..]int{1, 2, 3}
     o := wrap_opt(own src[..])
     clash(mut src, o)
 }

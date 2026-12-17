@@ -15,6 +15,6 @@ impl Bag[T] {
 }
 
 fn main() {
-    b := Bag[int]{items: list(1, 2)}
+    b := Bag[int]{items: [..]int{1, 2}}
     b.bad()
 }

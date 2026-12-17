@@ -1395,9 +1395,7 @@ fn rewrite_rvalue_fn_refs(rvalue: &mut Rvalue, old_id: FnId, new_id: FnId) {
             rewrite_operand_fn_ref(op, old_id, new_id);
         }
         Rvalue::ResultOk(Some(op)) => rewrite_operand_fn_ref(op, old_id, new_id),
-        Rvalue::ArrayLit { elems, .. }
-        | Rvalue::ListLit { elems, .. }
-        | Rvalue::TryListLit { elems, .. } => {
+        Rvalue::ArrayLit { elems, .. } | Rvalue::ListLit { elems, .. } => {
             for op in elems {
                 rewrite_operand_fn_ref(op, old_id, new_id);
             }

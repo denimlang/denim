@@ -4,7 +4,7 @@ use std.mem
 struct Two { n: int }
 struct G { f: fn() -> int }
 fn main() {
-    mut keep := list(G{ f: own () => 1 })
+    mut keep := [..]G{G{ f: own () => 1 }}
     if true {
         arena := mem.Arena.new(4096)
         r := with_arena(1)

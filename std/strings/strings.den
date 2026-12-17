@@ -6,7 +6,7 @@ pub struct Builder {
 
 impl Builder {
     pub fn with_cap(cap: int) -> Builder {
-        mut b := list()
+        mut b := [..]u8{}
         if cap > 0 {
             b.reserve(math.sat_add(cap, 1))
         }
@@ -14,7 +14,7 @@ impl Builder {
     }
 
     pub fn try_with_cap(cap: int) -> Result[Builder, AllocError] {
-        mut b := list()
+        mut b := [..]u8{}
         if cap > 0 {
             need := math.checked_add(cap, 1) or { return Err(.OutOfMemory) }
             b.try_reserve(need)?

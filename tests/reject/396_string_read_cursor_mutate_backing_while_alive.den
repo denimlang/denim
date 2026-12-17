@@ -15,7 +15,7 @@ impl Cursor {
 }
 
 fn main() {
-    mut xs := list("a-{1}", "b-{2}")
+    mut xs := [..]string{"a-{1}", "b-{2}"}
     mut cur := Cursor{items: xs, i: 0}
     a := cur.next()
     xs.push("c-{3}")

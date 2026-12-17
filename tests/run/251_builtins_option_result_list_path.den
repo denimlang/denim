@@ -49,8 +49,8 @@ fn main() {
     rv := make_void_res(true)
     print("res={r1.is_ok()} {r1.is_err()} {r2.is_ok()} {r2.is_err()} {rv.is_ok()} {rv.is_err()}")
 
-    mut xs := list(10, 20)
-    tail := list(30, 40)
+    mut xs := [..]int{10, 20}
+    tail := [..]int{30, 40}
     xs.append(tail)
     xs.append([50])
     xs.append(tail[0..0])
@@ -59,13 +59,13 @@ fn main() {
     tr := xs.try_append([60])
     print("try_ints={tr.is_ok()}:{xs.len}:{xs[5]}")
 
-    mut ss := list()
+    mut ss := [..]string{}
     ss.push("a" .clone())
-    more := list("b" .clone(), "c" .clone())
+    more := [..]string{"b" .clone(), "c" .clone()}
     ss.append(more)
     print("strs={ss.len}:{ss[0]},{ss[1]},{ss[2]}")
 
-    mut bs := list()
+    mut bs := [..]u8{}
     bs.append("hello")
     bs.append([33])
     print("bytes={bs.raw_str()}")

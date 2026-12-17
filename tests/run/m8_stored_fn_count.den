@@ -23,7 +23,7 @@ use std.mem
 struct R { f: mut fn() }
 fn main() {
     mut n := 0
-    mut xs := list(1)
+    mut xs := [..]int{1}
     mut r := R{f: own () => { n += 1
         xs.push(n)
         print(xs.len) }}

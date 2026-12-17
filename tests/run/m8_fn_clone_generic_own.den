@@ -3,7 +3,7 @@
 fn dup[T](x: T) -> T { return x.clone() }
 struct G { f: fn() -> int }
 fn main() {
-    n := list(1, 2, 3)
+    n := [..]int{1, 2, 3}
     a := G{f: own () => n.len}
     b := dup(a)
     print((a.f)())

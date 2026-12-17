@@ -621,7 +621,7 @@ fn unused_pure_call_hint_fires_only_for_pure_non_void_calls() {
     let hint = check_single_hint(
         "\
 fn test() -> [..]int {
-    data := list()
+    data := [..]int{}
     return data
 }
 
@@ -1142,7 +1142,7 @@ fn main() {
 fn main() {
     s := \"hi\"
     s2 := \"yo\"
-    mut xs := list()
+    mut xs := [..]string{}
     xs.push(own s)
     mut opt := None
     opt = Some(s2)
@@ -1168,35 +1168,21 @@ fn main() {
         "{err_dist}"
     );
 
-    // Undecided `list()` and `None` error with fixes.
+    // Undecided `list()` errors and asks for the element type without a safe fix.
     let err_list = check_single_error("fn main() {\n    xs := list()\n    _ := xs\n}\n");
     assert!(
-        err_list.contains("cannot tell the element type of `list()`"),
+        err_list.contains("`list()` is no longer built in")
+            && err_list.contains("write the element type: `[..]T{}`"),
         "{err_list}"
     );
 
-    // Redundant `[..]int{}` and literal conversions emit safe-fix hints.
-    let hint_list = check_single_hint(
-        "\
-fn f(n: int) {
-    mut xs := [..]int{}
-    xs.push(n)
-    _ := xs
-}
-fn main() { f(1) }
-",
-    );
-    assert!(
-        hint_list.contains("write `list()`") && hint_list.contains("fix │ mut xs := list()"),
-        "got:\n{hint_list}"
-    );
-    // Undecided `n := 1` pushed into `[..]int{}` must NOT emit `write list()` because `list()` would not build.
+    // `[..]int{}` emits no redundant-type hint.
     let no_hint_res = crate::check(
-        "fn main() {\n    n := 1\n    mut xs := [..]int{}\n    xs.push(n)\n    _ := xs\n}\n",
+        "fn f(n: int) {\n    mut xs := [..]int{}\n    xs.push(n)\n    _ := xs\n}\nfn main() { f(1) }\n",
     );
     assert!(
         no_hint_res.errors.is_empty() && no_hint_res.hints.is_empty(),
-        "expected 0 hints when list() would be undecided, got: {:?}",
+        "expected 0 hints for `[..]int{{}}`, got: {:?}",
         no_hint_res.hints
     );
 
@@ -1256,8 +1242,8 @@ fn main() {
     // Siblings in arrays, lists, if-then-else, and value switch
     a1 := [Color.Red, .Green]
     a2 := [.Red, Color.Green]
-    l1 := list(.Red, Color.Blue)
-    l2 := list(Color.Red, .Blue)
+    l1 := [..]Color{.Red, Color.Blue}
+    l2 := [..]Color{Color.Red, .Blue}
     v1 := if b1 then Color.Red else .Green
     v2 := if b2 then .Red else Color.Green
     v3 := switch b1 {

@@ -1163,7 +1163,7 @@ use std.proc
 pub fn ping() -> Result[proc.Output, proc.Error] {
     return proc.run(proc.Cmd{
         bin: \"/bin/echo\",
-        args: list(\"ok\"),
+        args: [..]string{\"ok\"},
         dir: None,
         input: \"\",
     })

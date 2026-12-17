@@ -10,7 +10,7 @@ fn take(n: int in 0..=15) -> int { return n }
 
 fn main() {
     mut xs := [..]Nib{}
-    mut ys := list()
+    mut ys := [..]u8{}
     ys.push(big())
     xs.append(ys)
     print("{take(int(xs[0]))}")

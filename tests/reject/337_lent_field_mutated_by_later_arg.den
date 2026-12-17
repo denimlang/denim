@@ -18,7 +18,7 @@ fn use_both(x: Inner, n: int) -> int {
 }
 
 fn main() {
-    mut o := Outer{inner: Inner{ys: list(1, 2)}}
+    mut o := Outer{inner: Inner{ys: [..]int{1, 2}}}
     r := use_both(o.inner, bump(mut o))
     print("{r}")
 }

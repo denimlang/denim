@@ -12,7 +12,7 @@ fn each_row(n: int, mut cb: mut fn(int)) {
 }
 
 fn main() {
-    mut saved := list("start")
+    mut saved := [..]string{"start"}
     mut push_row := mut (i: int) => { saved.push("{i}") }
     each_row(2, mut push_row)
     print(saved[1])

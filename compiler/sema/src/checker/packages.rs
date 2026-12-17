@@ -635,8 +635,32 @@ impl<'a> Checker<'a> {
             span: t.span,
         });
 
-        let mut ctx = FnContext::new(None, None, ret_ty.clone());
-        let mut body = self.check_block(&t.body, &mut ctx, false);
+        let mut predecided: HashMap<Span, (Type, Span)> = HashMap::new();
+        let mut decider_spans: Vec<Span> = Vec::new();
+        let mut final_out = None;
+        for pass in 0..8 {
+            let err_len = self.errors.len();
+            let hint_len = self.hints.len();
+            let def_len = self.definitions.len();
+            let mut ctx = FnContext::new(None, None, ret_ty.clone());
+            ctx.predecided_locals = predecided.clone();
+            ctx.decider_spans.clone_from(&decider_spans);
+            let body = self.check_block(&t.body, &mut ctx, false);
+            let changed =
+                super::first_use::record_decided_locals(&ctx, &mut predecided, &mut decider_spans);
+            if changed && pass + 1 < 8 {
+                self.errors.truncate(err_len);
+                self.hints.truncate(hint_len);
+                self.definitions.truncate(def_len);
+                continue;
+            }
+            self.finish_pending_locals(&ctx);
+            self.annotate_decided_local_errors(err_len, &ctx);
+            self.emit_redundant_decl_hints(&ctx);
+            final_out = Some((ctx, body));
+            break;
+        }
+        let (ctx, mut body) = final_out.expect("at least one pass");
         if !ctx.reported_implicit_return {
             self.report_unused_locals(&ctx);
         }

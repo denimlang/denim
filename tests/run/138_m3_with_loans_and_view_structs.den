@@ -18,7 +18,7 @@ fn some_view(v: []int) -> Option[[]int] {
 }
 
 fn main() {
-    mut xs := list()
+    mut xs := [..]int{}
     xs.push(1)
     xs.push(2)
     xs.push(3)

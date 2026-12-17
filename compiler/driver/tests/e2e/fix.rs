@@ -413,7 +413,7 @@ fn m5e_24_denim_fix_never_applies_requirements_or_param_mut() {
     let own_path = dir.join("own_move.den");
     fs::write(
         &own_path,
-        "fn consume(own xs: [..]int) { print(\"{xs.len}\") }\nfn main() {\n    xs := list(1)\n    consume(xs)\n}\n",
+        "fn consume(own xs: [..]int) { print(\"{xs.len}\") }\nfn main() {\n    xs := [..]int{1}\n    consume(xs)\n}\n",
     )
     .expect("write own_move");
     let out = common::denim_cmd()
@@ -669,7 +669,7 @@ fn take_bag(own b: Bag) -> int {
 }
 
 fn fresh_out() -> Out {
-    return Out{buf: list(1, 2, 3)}
+    return Out{buf: [..]u8{1, 2, 3}}
 }
 
 fn ret_field() -> [..]u8 {
@@ -683,7 +683,7 @@ fn generic_id[T](own x: T) -> T {
 }
 
 fn main() {
-    xs := list(10, 20, 30)
+    xs := [..]int{10, 20, 30}
     mut sum := 0
     with r := xs {
         for v in r {
@@ -778,7 +778,7 @@ fn sort_view(mut xs: []int) -> Result[void, AllocError] {
 }
 
 fn main() -> Result[u8, AllocError] {
-    mut a := list(3, 1, 2)
+    mut a := [..]int{3, 1, 2}
     a.sort()
     a.sort_by((x, y) => {
         return x < y
@@ -929,4 +929,140 @@ fn main() {
         String::from_utf8_lossy(&run_out.stderr)
     );
     assert_eq!(String::from_utf8_lossy(&run_out.stdout).trim(), "1:7:10");
+}
+
+#[test]
+fn denim_fix_upgrades_empty_list_from_push_try_list_expected_type_and_test_blocks() {
+    let dir = common::temp_dir("fix-list-push-trylist-tests");
+
+    // 1. Single file: `mut ss := list()` followed by `ss.push(...)`, `return try_list(1, 2)` with
+    //    expected `Result[[..]u8, AllocError]`, and `list(1, 2)` inside a `test` block.
+    let single = dir.join("upgrade.den");
+    fs::write(
+        &single,
+        r#"fn make_bytes() -> Result[[..]u8, AllocError] {
+    return try_list(1, 2)
+}
+
+fn collect_labels(n: int) -> [..]string {
+    mut ss := list()
+    for i in 0..n {
+        ss.push("a{i}")
+    }
+    return own ss
+}
+
+fn main() {
+    ss := collect_labels(3)
+    bs := make_bytes() or _ { return }
+    print("{ss.len}:{ss[2]}:{bs.len}:{bs[1]}")
+}
+
+test "list in test block" {
+    xs := list(1, 2)
+    assert(xs.len == 2)
+    assert(xs[0] + xs[1] == 3)
+}
+"#,
+    )
+    .expect("write upgrade.den");
+
+    let fix_out = common::denim_cmd()
+        .current_dir(&dir)
+        .args(["fix", "upgrade.den"])
+        .output()
+        .expect("denim fix upgrade.den");
+    assert!(
+        fix_out.status.success(),
+        "denim fix failed:\n{}",
+        String::from_utf8_lossy(&fix_out.stderr)
+    );
+    let fixed = fs::read_to_string(&single).expect("read fixed upgrade.den");
+    for expected in [
+        "return [u8(1), 2][..].try_clone()",
+        "mut ss := [..]string{}",
+        "xs := [..]int{1, 2}",
+    ] {
+        assert!(
+            fixed.contains(expected),
+            "expected `{expected}` after denim fix:\n{fixed}"
+        );
+    }
+
+    let run_out = common::denim_cmd()
+        .current_dir(&dir)
+        .args(["run", "upgrade.den"])
+        .output()
+        .expect("denim run upgrade.den");
+    assert!(
+        run_out.status.success(),
+        "denim run failed:\n{}",
+        String::from_utf8_lossy(&run_out.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&run_out.stdout).trim(), "3:a2:2:2");
+
+    let test_out = common::denim_cmd()
+        .current_dir(&dir)
+        .args(["test", "upgrade.den"])
+        .output()
+        .expect("denim test upgrade.den");
+    assert!(
+        test_out.status.success(),
+        "denim test failed:\nstdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&test_out.stdout),
+        String::from_utf8_lossy(&test_out.stderr)
+    );
+
+    // 2. Package directory: `denim fix` must also fix `test` blocks so `denim test` passes.
+    let pkg = dir.join("pkg");
+    let src_dir = pkg.join("src");
+    fs::create_dir_all(&src_dir).expect("mkdir pkg/src");
+    fs::write(
+        pkg.join("package.toml"),
+        "[package]\nname = \"pkg\"\nversion = \"0.1.0\"\n",
+    )
+    .expect("write package.toml");
+    let main_den = src_dir.join("main.den");
+    fs::write(
+        &main_den,
+        r#"fn main() {}
+
+test "pkg test block" {
+    xs := list(1, 2)
+    mut ss := list()
+    ss.push("ok")
+    assert(xs.len == 2)
+    assert(ss[0] == "ok")
+}
+"#,
+    )
+    .expect("write pkg/src/main.den");
+
+    let pkg_fix = common::denim_cmd()
+        .current_dir(&pkg)
+        .args(["fix"])
+        .output()
+        .expect("denim fix pkg");
+    assert!(
+        pkg_fix.status.success(),
+        "denim fix pkg failed:\n{}",
+        String::from_utf8_lossy(&pkg_fix.stderr)
+    );
+    let pkg_fixed = fs::read_to_string(&main_den).expect("read pkg main.den");
+    assert!(
+        pkg_fixed.contains("xs := [..]int{1, 2}") && pkg_fixed.contains("mut ss := [..]string{}"),
+        "expected package test block to be fixed:\n{pkg_fixed}"
+    );
+
+    let pkg_test = common::denim_cmd()
+        .current_dir(&pkg)
+        .args(["test"])
+        .output()
+        .expect("denim test pkg");
+    assert!(
+        pkg_test.status.success(),
+        "denim test pkg failed:\nstdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&pkg_test.stdout),
+        String::from_utf8_lossy(&pkg_test.stderr)
+    );
 }

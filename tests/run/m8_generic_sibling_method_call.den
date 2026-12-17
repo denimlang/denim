@@ -73,10 +73,10 @@ impl Choice[T] {
 }
 
 fn main() {
-    mut nums := Bag[int]{items: list(10, 20)}
+    mut nums := Bag[int]{items: [..]int{10, 20}}
     print("has_int={nums.has(20)}:{nums.has(99)}")
 
-    mut words := Bag[string]{items: list("alpha-{1}", "beta-{2}")}
+    mut words := Bag[string]{items: [..]string{"alpha-{1}", "beta-{2}"}}
     h1 := words.has("beta-2")
     h2 := words.has("gamma")
     print("has_str={h1}:{h2}")

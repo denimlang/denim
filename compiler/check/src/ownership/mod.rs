@@ -667,10 +667,7 @@ fn is_call_like_stmt(stmt: &MirStmt) -> bool {
     match stmt {
         MirStmt::Call { .. } | MirStmt::CallIndirect { .. } => true,
         MirStmt::Assign { rvalue, .. } => {
-            matches!(
-                rvalue.as_ref(),
-                Rvalue::ListLit { .. } | Rvalue::TryListLit { .. }
-            )
+            matches!(rvalue.as_ref(), Rvalue::ListLit { .. })
         }
         _ => false,
     }
@@ -803,8 +800,7 @@ fn record_rvalue_moves(
         }
         Rvalue::EnumLit { args, .. }
         | Rvalue::ArrayLit { elems: args, .. }
-        | Rvalue::ListLit { elems: args, .. }
-        | Rvalue::TryListLit { elems: args, .. } => {
+        | Rvalue::ListLit { elems: args, .. } => {
             for op in args {
                 record_operand_move(mir, func, op, pos, span, line, state);
             }

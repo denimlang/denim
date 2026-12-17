@@ -30,7 +30,7 @@ fn run_single() -> Result[void, _] {
     // Enough for 1 control block + 2-int list, not enough to clone on shared `try_make_mut()`.
     lim := mem.Limit.new(96)
     with Alloc = lim {
-        mut r := ref.try_new(S{xs: try_list(10, 20)?})?
+        mut r := ref.try_new(S{xs: [10, 20][..].try_clone()?})?
         if true {
             r2 := r.clone()
             shared_res := bump(mut r)
@@ -55,7 +55,7 @@ fn run_partial_oom() -> Result[void, _] {
     // Allow initial Pair (`rc` + two 4-int lists), fail mid-clone on second list `b` to verify no leaks.
     lim := mem.Limit.new(200)
     with Alloc = lim {
-        mut p := ref.try_new(Pair{a: try_list(1, 2, 3, 4)?, b: try_list(5, 6, 7, 8)?})?
+        mut p := ref.try_new(Pair{a: [1, 2, 3, 4][..].try_clone()?, b: [5, 6, 7, 8][..].try_clone()?})?
         p2 := p.clone()
         res := bump_pair(mut p)
         partial_oom := switch res {

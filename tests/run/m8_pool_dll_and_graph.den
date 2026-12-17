@@ -150,10 +150,10 @@ fn main() {
 
     // 2. Directed graph on AddPool[Vertex] with BFS
     mut g := AddPool[Vertex].new()
-    v0 := g.add(Vertex{label: 0, weight: 10, edges: list()})
-    v1 := g.add(Vertex{label: 1, weight: 20, edges: list()})
-    v2 := g.add(Vertex{label: 2, weight: 30, edges: list()})
-    v3 := g.add(Vertex{label: 3, weight: 35, edges: list()})
+    v0 := g.add(Vertex{label: 0, weight: 10, edges: [..]Id[Vertex]{}})
+    v1 := g.add(Vertex{label: 1, weight: 20, edges: [..]Id[Vertex]{}})
+    v2 := g.add(Vertex{label: 2, weight: 30, edges: [..]Id[Vertex]{}})
+    v3 := g.add(Vertex{label: 3, weight: 35, edges: [..]Id[Vertex]{}})
     _ := g.update(v0, (v: Vertex) => {
         v.edges.push(v1)
         v.edges.push(v2)
@@ -169,8 +169,8 @@ fn main() {
         v.weight += 5
     })
 
-    mut visited := list(v0)
-    mut queue := list(v0)
+    mut visited := [..]Id[Vertex]{v0}
+    mut queue := [..]Id[Vertex]{v0}
     mut head := 0
     mut order := ""
     mut sum := 0
@@ -195,10 +195,10 @@ fn main() {
 
     // 3. Mutable graph on Pool[GNode]: remove a node, reuse slot, stale edges do not alias
     mut mg := Pool[GNode].new()
-    ga := mg.add(GNode{name: "A", edges: list()})
-    gb := mg.add(GNode{name: "B", edges: list()})
-    gc := mg.add(GNode{name: "C", edges: list()})
-    gd := mg.add(GNode{name: "D", edges: list()})
+    ga := mg.add(GNode{name: "A", edges: [..]Handle[GNode]{}})
+    gb := mg.add(GNode{name: "B", edges: [..]Handle[GNode]{}})
+    gc := mg.add(GNode{name: "C", edges: [..]Handle[GNode]{}})
+    gd := mg.add(GNode{name: "D", edges: [..]Handle[GNode]{}})
     _ := mg.update(ga, (n: GNode) => {
         n.edges.push(gb)
         n.edges.push(gc)
@@ -208,10 +208,10 @@ fn main() {
     })
     _ := mg.remove(gc)
     // Reuses gc's slot with a new generation; ga's edge to gc must NOT resolve to ge!
-    _ := mg.add(GNode{name: "E", edges: list()})
+    _ := mg.add(GNode{name: "E", edges: [..]Handle[GNode]{}})
 
-    mut gvis := list(ga)
-    mut gq := list(ga)
+    mut gvis := [..]Handle[GNode]{ga}
+    mut gq := [..]Handle[GNode]{ga}
     mut gh := 0
     mut names := ""
     mut stale_skipped := 0

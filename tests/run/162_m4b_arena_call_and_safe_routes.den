@@ -22,7 +22,7 @@ enum CopyErr {
 }
 
 fn make_val(v: int) -> [..]int {
-    mut xs := list()
+    mut xs := [..]int{}
     xs.push(v)
     return xs
 }
@@ -38,7 +38,7 @@ fn none_list() -> Option[[..]int] {
 }
 
 fn try_make(v: int) -> Result[[..]int, CopyErr] {
-    mut xs := list()
+    mut xs := [..]int{}
     xs.push(v)
     return xs
 }
@@ -52,7 +52,7 @@ fn try_copy(ok: bool) -> Result[int, CopyErr] {
 
 fn run_try_routes() -> Result[int, CopyErr] {
     arena := mem.Arena.new(2048)
-    mut kept := list()
+    mut kept := [..]int{}
     mut sum := 0
     with Alloc = arena {
         xs := try_make(11)?
@@ -67,9 +67,9 @@ fn main() {
     arena := mem.Arena.new(4096)
 
     // 1. Call returning arena-owned list copied out with `.clone_in(mem.heap)`.
-    mut kept_call := list()
+    mut kept_call := [..]int{}
     // 2. `fill(mut outer)` pushing Copy ints into a heap list stays legal inside arena.
-    mut filled := list()
+    mut filled := [..]int{}
     // 3. `mut` closure mutating only Copy scalar stays legal inside arena.
     mut count := 0
     mut bump := mut () => {

@@ -3,7 +3,7 @@
 // error-contains: push(30)
 
 fn main() {
-    mut xs := list(10, 20)
+    mut xs := [..]int{10, 20}
     xs.append(30)
     print("{xs.len}")
 }

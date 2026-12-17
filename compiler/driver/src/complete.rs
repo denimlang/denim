@@ -2014,12 +2014,6 @@ const META_BUILTIN_FNS: &[(&str, &str, &str)] = &[
     ("eprint", "fn", "fn eprint(value: string)"),
     ("panic", "fn", "fn panic(msg: string) -> never"),
     ("assert", "fn", "assert(cond: bool)"),
-    ("list", "fn", "fn list(items...) -> [..]T"),
-    (
-        "try_list",
-        "fn",
-        "fn try_list(items...) -> Result[[..]T, AllocError]",
-    ),
     ("Ptr", "fn", "Ptr(value: T) -> Ptr[T]"),
     ("MutPtr", "fn", "MutPtr(mut value: T) -> MutPtr[T]"),
     ("Some", "fn", "Some(value: T) -> Option[T]"),
@@ -2030,8 +2024,8 @@ const META_BUILTIN_FNS: &[(&str, &str, &str)] = &[
 
 const META_KEYWORDS: &[&str] = &[
     "fn", "struct", "enum", "impl", "concept", "const", "type", "use", "pub", "mut", "own", "if",
-    "then", "else", "for", "while", "in", "switch", "case", "default", "or", "return", "break",
-    "continue", "with", "defer", "test", "true", "false", "self", "unsafe",
+    "then", "else", "for", "in", "switch", "case", "default", "or", "return", "break", "continue",
+    "with", "defer", "test", "true", "false", "self", "unsafe",
 ];
 
 fn add_std_core_prelude_items(prefix: &str, items: &mut Vec<CompletionItem>) {

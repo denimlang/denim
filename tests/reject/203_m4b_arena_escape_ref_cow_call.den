@@ -8,13 +8,13 @@ struct Counter {
 
 fn bump(mut r: ref Counter) {
     with mut s := r.make_mut() {
-        s.xs = list(2)
+        s.xs = [..]int{2}
     }
 }
 
 fn main() {
     arena := mem.Arena.new(1024)
-    mut r := ref Counter{ xs: list(1) }
+    mut r := ref Counter{ xs: [..]int{1} }
     other := r.clone()
     with Alloc = arena {
         bump(mut r)

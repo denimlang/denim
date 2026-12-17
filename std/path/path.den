@@ -120,7 +120,7 @@ impl PathParts {
     }
 
     pub fn list(self) -> [..]string {
-        mut out := list()
+        mut out := [..]string{}
         s := self.rest[..]
         b := []u8(s)
         mut pos := 0
@@ -142,7 +142,7 @@ impl PathParts {
     }
 
     pub fn try_list(self) -> Result[[..]string, AllocError] {
-        mut out := list()
+        mut out := [..]string{}
         s := self.rest[..]
         b := []u8(s)
         mut pos := 0
@@ -247,7 +247,7 @@ impl Path {
 
 fn walk_clean_segs(s: string, pos: int >= 0, rooted: bool, allow_backslash: bool) -> [..]string {
     b := []u8(s)
-    mut segs := list()
+    mut segs := [..]string{}
     mut i := pos
     for i < b.len {
         for i < b.len && (b[i] == 47 || (allow_backslash && b[i] == 92)) {

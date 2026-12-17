@@ -73,7 +73,6 @@ impl Rvalue {
             | Self::ArrayLit { .. }
             | Self::ListZero { .. }
             | Self::ListLit { .. }
-            | Self::TryListLit { .. }
             | Self::StructLit { .. }
             | Self::EnumLit { .. }
             | Self::OptionNone

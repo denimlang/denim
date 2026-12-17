@@ -770,20 +770,20 @@ fn keep(own xs: [..]int) -> int {
 }
 
 fn proved_idx() -> int {
-    xs := list(10, 20, 30)
+    xs := [..]int{10, 20, 30}
     return xs[2]
 }
 
 fn try_ok() -> Result[int, _] {
-    xs := try_list[u8](0x89, 0x50)?
+    xs := [u8(0x89), 0x50][..].try_clone()?
     return Ok(int(xs[0]) + int(xs[1]))
 }
 
 fn main() {
-    rows := list(list(4), list(5, 6))
-    a := list(1, 2)
-    b := list(3)
-    nested := list(own a, own b)
+    rows := [..][..]int{[..]int{4}, [..]int{5, 6}}
+    a := [..]int{1, 2}
+    b := [..]int{3}
+    nested := [..][..]int{own a, own b}
     arr := [10, 20, 30]
     v := arr[0..2]
     k1 := keep(v.clone())
@@ -826,13 +826,9 @@ fn main() {
 }
 
 #[test]
-fn l6_try_list_oom_frees_moved_args_under_san() {
+fn l6_try_reserve_oom_frees_locals_under_san() {
     let dir = temp_dir("l6_try_oom");
     let src = dir.join("try_oom.den");
-    // Allocate two owned lists `a` and `b` from a tight `mem.Limit` so `a` (24 B) + `b` (16 B)
-    // succeed (40 B used), while `try_list(own a, own b)` needs 2 * sizeof(List) = 64 B and fails.
-    // On OOM, `try_list` must free both moved arguments in reverse order so `lim.used() == 0`
-    // and ASan/UBSan report zero leaks or memory errors.
     fs::write(
         &src,
         "\
@@ -842,12 +838,17 @@ fn main() {
     lim := mem.Limit.new(64)
     mut failed := false
     with Alloc = lim {
-        a := list(1, 2, 3)
-        b := list(4, 5)
-        res := try_list(own a, own b)
+        a := [..]int{1, 2, 3}
+        b := [..]int{4, 5}
+        mut xs := [..][..]int{}
+        res := xs.try_reserve(2)
         switch res {
-            case Ok(_): failed = false
-            case Err(_): failed = true
+            case Ok:
+                xs.push(own a)
+                xs.push(own b)
+                failed = false
+            case Err(_):
+                failed = true
         }
     }
     print(\"{failed} {lim.used()}\")
@@ -872,17 +873,17 @@ fn l6_reject_fixes_shadowing_and_alloc_none() {
         (
             "empty_list.den",
             "fn main() {\n    _ := list()\n}\n",
-            "hint: write the element type: `[..]int{}`",
+            "hint: write the element type: `[..]T{}`",
         ),
         (
             "jagged.den",
             "fn main() {\n    _ := [[4], [5, 6]]\n}\n",
-            "fix │ _ := list(list(4), list(5, 6))",
+            "fix │ _ := [..][..]int{[..]int{4}, [..]int{5, 6}}",
         ),
         (
             "bracket_for_list.den",
             "fn keep(own xs: [..]int) -> int {\n    return xs.len\n}\nfn main() {\n    _ := keep([1, 2])\n}\n",
-            "fix │ _ := keep(list(1, 2))",
+            "fix │ _ := keep([..]int{1, 2})",
         ),
         (
             "empty_bracket_for_list.den",
@@ -891,18 +892,18 @@ fn l6_reject_fixes_shadowing_and_alloc_none() {
         ),
         (
             "need_own.den",
-            "fn main() {\n    a := list(1, 2)\n    _ := list(a)\n}\n",
-            "fix │ _ := list(own a)",
+            "fn main() {\n    a := [..]int{1, 2}\n    _ := [..][..]int{a}\n}\n",
+            "fix │ _ := [..][..]int{own a}",
         ),
         (
             "shadow_err.den",
             "fn main() {\n    list := 42\n    _ := list(1)\n}\n",
-            "`list` here is the local from line 2, which hides the built-in",
+            "cannot call value of type `int`",
         ),
         (
             "alloc_none_list.den",
-            "use std.mem\nfn f() -> int {\n    with Alloc = mem.none {\n        xs := list(1, 2)\n        return xs.len\n    }\n}\nfn main() {}\n",
-            "`list(...)` allocation",
+            "use std.mem\nfn f() -> int {\n    with Alloc = mem.none {\n        xs := [..]int{1, 2}\n        return xs.len\n    }\n}\nfn main() {}\n",
+            "`[..]T{...}` allocation",
         ),
         (
             "alloc_none_view_clone.den",
@@ -926,15 +927,6 @@ fn l6_reject_fixes_shadowing_and_alloc_none() {
 }
 
 const R6_REJECT_CASES: &[(&str, &str, &[&str], &[&str])] = &[
-    (
-        "hide_list.den",
-        "fn main() {\n    list := 5\n    _ := list(1, 2)\n}\n",
-        &[
-            "`list` here is the local from line 2, which hides the built-in",
-            "hint: rename the local",
-        ],
-        &["only functions, closures, and conversions"],
-    ),
     (
         "hide_print.den",
         "fn main() {\n    print := 5\n    print(\"hi\")\n}\n",
@@ -965,8 +957,8 @@ const R6_REJECT_CASES: &[(&str, &str, &[&str], &[&str])] = &[
     (
         "empty_unknown.den",
         "fn main() {\n    _ := list()\n}\n",
-        &["hint: write the element type: `[..]int{}`"],
-        &["fix │", "[..]T{}"],
+        &["hint: write the element type: `[..]T{}`"],
+        &["fix │", "[..]int{}"],
     ),
     (
         "empty_typed.den",
@@ -979,33 +971,33 @@ const R6_REJECT_CASES: &[(&str, &str, &[&str], &[&str])] = &[
         "fn main() {\n    _ := [[4], [5, 6]]\n}\n",
         &[
             "expected 1 element, got 2",
-            "fix │ _ := list(list(4), list(5, 6))",
+            "fix │ _ := [..][..]int{[..]int{4}, [..]int{5, 6}}",
         ],
         &["expected 1 elements"],
     ),
     (
         "two_move.den",
-        "fn two(own x: [..]int, own y: [..]int) -> int {\n    return x.len + y.len\n}\nfn main() {\n    a := list(1, 2)\n    _ := two(own a, own a)\n}\n",
+        "fn two(own x: [..]int, own y: [..]int) -> int {\n    return x.len + y.len\n}\nfn main() {\n    a := [..]int{1, 2}\n    _ := two(own a, own a)\n}\n",
         &["`a` is moved twice in this call"],
         &["previous pass of the loop"],
     ),
     (
         "list_two_move.den",
-        "fn main() {\n    a := list(1, 2)\n    _ := list(own a, own a)\n}\n",
+        "fn main() {\n    a := [..]int{1, 2}\n    _ := [..][..]int{own a, own a}\n}\n",
         &["`a` is moved twice in this call"],
         &["previous pass of the loop"],
     ),
     (
         "bare_list.den",
         "fn main() {\n    f := list\n    _ := f\n}\n",
-        &["`list` is built in and can only be called: `list(...)`"],
-        &["declare it with"],
+        &["unknown variable `list`"],
+        &[],
     ),
     (
         "bare_try_list.den",
         "fn main() {\n    f := try_list\n    _ := f\n}\n",
-        &["`try_list` is built in and can only be called: `try_list(...)`"],
-        &["declare it with"],
+        &["unknown variable `try_list`"],
+        &[],
     ),
 ];
 
@@ -1107,35 +1099,11 @@ const R8_HIDDEN_BUILTIN_CASES: &[(&str, &str, &[&str])] = &[
         ],
     ),
     (
-        "struct_list.den",
-        "struct list { v: int }\nfn main() {\n    _ := list(1, 2)\n}\n",
-        &[
-            "`list` here is the struct from line 1, which hides `list(...)`",
-            "hint: rename the struct",
-        ],
-    ),
-    (
-        "struct_list_generic.den",
-        "struct list { v: int }\nfn main() {\n    _ := list[int](1, 2)\n}\n",
-        &[
-            "`list` here is the struct from line 1, which hides `list(...)`",
-            "hint: rename the struct",
-        ],
-    ),
-    (
         "enum_print.den",
         "enum print { Msg }\nfn main() {\n    print(\"hi\")\n}\n",
         &[
             "`print` here is the enum from line 1, which hides `print(...)`",
             "hint: rename the enum",
-        ],
-    ),
-    (
-        "type_try_list.den",
-        "type try_list = distinct int\nfn main() {\n    _ := try_list(1, 2)\n}\n",
-        &[
-            "`try_list` here is the type from line 1, which hides `try_list(...)`",
-            "hint: rename the type",
         ],
     ),
     (
@@ -1428,7 +1396,7 @@ fn byte_at(s: string, i: int) -> u8 {
 }
 
 fn main() {
-    h := Holder{ items: list(10, 20, 30) }
+    h := Holder{ items: [..]int{10, 20, 30} }
     b := []u8(\"denim\")
     c := byte_at(\"hi\", 1)
     print(\"{h.items[0]} {h.items[2]} {b[4]} {c}\")
@@ -2227,7 +2195,7 @@ fn make_str(flag: bool) -> Option[string] {
 }
 
 fn main() {
-    mut buf := list(10, 20)
+    mut buf := [..]int{10, 20}
     mut got := 0
     if s := head_view(buf, true) {
         got = s[0]
@@ -2382,13 +2350,13 @@ use std.mem
 type Small = u8 in 0..=15
 
 fn main() {
-    mut xs := list(10, 30)
+    mut xs := [..]int{10, 30}
     xs.insert(1, 20)
     xs.insert(0, 5)
     xs.insert(xs.len, 40)
     assert(xs.len == 5)
 
-    mut ss := list(\"a{1}\", \"c{3}\")
+    mut ss := [..]string{\"a{1}\", \"c{3}\"}
     ss.insert(1, \"b{2}\")
     _ := ss.try_insert(0, \"z{0}\")
 
@@ -2462,7 +2430,7 @@ fn main() {
         "\
 use std.os
 fn main() {
-    mut xs := list(1, 2)
+    mut xs := [..]int{1, 2}
     i := os.args().len + 5
     xs.insert(i, 9)
 }
@@ -2476,7 +2444,7 @@ fn main() {
     let imm_src = dir.join("insert_imm.den");
     fs::write(
         &imm_src,
-        "fn main() {\n    xs := list(1)\n    xs.insert(0, 2)\n}\n",
+        "fn main() {\n    xs := [..]int{1}\n    xs.insert(0, 2)\n}\n",
     )
     .expect("write imm");
     let imm_out = crate::common::denim_cmd()
@@ -2488,7 +2456,7 @@ fn main() {
     let none_src = dir.join("insert_none.den");
     fs::write(
         &none_src,
-        "use std.mem\nfn main() {\n    mut xs := list(1)\n    with Alloc = mem.none {\n        xs.insert(0, 2)\n    }\n}\n",
+        "use std.mem\nfn main() {\n    mut xs := [..]int{1}\n    with Alloc = mem.none {\n        xs.insert(0, 2)\n    }\n}\n",
     )
     .expect("write none");
     let none_out = crate::common::denim_cmd()
@@ -2988,20 +2956,20 @@ fn take_buf(own p: Packet) -> [..]u8 {
 }
 
 fn build_buf() -> [..]u8 {
-    p := Packet{buf: list(4, 5, 6), tag: 1}
+    p := Packet{buf: [..]u8{4, 5, 6}, tag: 1}
     return p.buf
 }
 
 fn main() {
-    rows := list(
-        Row{name: "a", vals: list(1, 2), opt: Some(list(10, 20))},
-        Row{name: "b", vals: list(3), opt: None},
-    )
+    rows := [..]Row{
+        Row{name: "a", vals: [..]int{1, 2}, opt: Some([..]int{10, 20})},
+        Row{name: "b", vals: [..]int{3}, opt: None},
+    }
     r0 := rows[0]
     r1 := rows[1]
     s0 := sum_row(r0)
     s1 := sum_row(r1)
-    mut p := Packet{buf: list(7, 8), tag: 2}
+    mut p := Packet{buf: [..]u8{7, 8}, tag: 2}
     p2 := own p
     b1 := take_buf(own p2)
     b2 := build_buf()
@@ -3028,7 +2996,7 @@ fn main() {
     let defer_src = dir.join("defer_ret.den");
     fs::write(
         &defer_src,
-        "struct Packet { buf: [..]u8, tag: int }\nfn bad() -> [..]u8 {\n    p := Packet{buf: list(1, 2), tag: 9}\n    defer { print(\"{p.tag}\") }\n    return p.buf\n}\nfn main() { _ := bad() }\n",
+        "struct Packet { buf: [..]u8, tag: int }\nfn bad() -> [..]u8 {\n    p := Packet{buf: [..]u8{1, 2}, tag: 9}\n    defer { print(\"{p.tag}\") }\n    return p.buf\n}\nfn main() { _ := bad() }\n",
     )
     .expect("write defer_ret.den");
     let defer_chk = crate::common::denim_cmd()
@@ -3044,7 +3012,7 @@ fn main() {
     let mut_src = dir.join("mut_place.den");
     fs::write(
         &mut_src,
-        "fn main() {\n    xs := list(1, 2)\n    mut y := xs\n    y.push(3)\n}\n",
+        "fn main() {\n    xs := [..]int{1, 2}\n    mut y := xs\n    y.push(3)\n}\n",
     )
     .expect("write mut_place.den");
     let mut_chk = crate::common::denim_cmd()
@@ -3151,4 +3119,285 @@ fn main() {
         String::from_utf8_lossy(&pin_run.stdout).trim(),
         format!("{}:{}", i64::MIN, i64::MAX)
     );
+}
+
+#[test]
+fn entry8b_list_literal_asan_reject_and_fix() {
+    let dir = temp_dir("entry8b_list_lit");
+
+    // 1. ASan run covering every required value/type/position/generic/user-list case.
+    let run_src = dir.join("run_all.den");
+    fs::write(
+        &run_src,
+        r#"struct Pt {
+    x: int
+    y: int
+}
+
+struct Bag {
+    items: [..]int
+}
+
+fn wrap_one[T](own x: T) -> [..]T {
+    return [..]T{own x}
+}
+
+fn sum_list(xs: [..]int) -> int {
+    mut s := 0
+    for x in xs {
+        s += x
+    }
+    return s
+}
+
+fn make_pair() -> [..]int {
+    return [..]int{7, 8}
+}
+
+fn list(x: int) -> int {
+    return x * 10
+}
+
+fn main() {
+    empty := [..]int{}
+    one := [..]int{42}
+    nested := [..][..]int{[..]int{1, 2}, [..]int{3}}
+    multi := [..]int{
+        10,
+        20,
+        30,
+    }
+    s1 := "hi-{1}"
+    s2 := "yo-{2}"
+    strs := [..]string{own s1, own s2}
+    pts := [..]Pt{Pt{x: 1, y: 2}, Pt{x: 3, y: 4}}
+    vecs := [..][2]f32{[f32(1.0), f32(2.0)], [f32(3.0), f32(4.0)]}
+    backing := [9, 8, 7]
+    views := [..][]int{backing[0..2], backing[1..3]}
+    n := 55
+    ptrs := [..]Ptr[int]{Ptr(n)}
+    fns := [..]fn() -> int{() => 5, () => 6}
+    bag := Bag{items: [..]int{4, 5}}
+    arg_sum := sum_list([..]int{1, 2, 3})
+    ret_pair := make_pair()
+    mut hdr_sum := 0
+    for x in [..]int{2, 4, 6} {
+        hdr_sum += x
+    }
+    gs := "gen-{9}"
+    gen_list := wrap_one(own gs)
+    fn_res := list(3)
+    list := 77
+    user_var := list
+    print("{empty.len}|{one[0]}|{nested[0][1]}|{multi.len}|{strs[1]}|{pts[1].y}|{vecs[0][0]}|{views[1][0]}|{ptrs[0]}|{fns[1]()}|{bag.items[1]}|{arg_sum}|{ret_pair[1]}|{hdr_sum}|{gen_list[0]}|{fn_res}|{user_var}")
+}
+"#,
+    )
+    .expect("write run_all.den");
+
+    let (_, run, san_run) = build_emit_and_run_san(&run_src, &dir, "entry8b_run");
+    let expected = "0|42|2|3|yo-2|4|1|8|55|6|5|6|8|12|gen-9|30|77\n";
+    assert!(
+        run.status.success(),
+        "run failed:\n{}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&run.stdout), expected);
+    assert!(
+        san_run.status.success(),
+        "san run failed:\n{}",
+        String::from_utf8_lossy(&san_run.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&san_run.stdout), expected);
+
+    // 2. Reject cases.
+    let rejects: [(&str, &str, &str); 8] = [
+        (
+            "wrong_item.den",
+            "fn main() {\n    _ := [..]int{\"bad\"}\n}\n",
+            "expected `int`, got `string`",
+        ),
+        (
+            "out_of_range.den",
+            "fn main() {\n    _ := [..]u8{300}\n}\n",
+            "does not fit in `u8`",
+        ),
+        (
+            "missing_own.den",
+            "fn main() {\n    a := [..]int{1}\n    _ := [..][..]int{a}\n}\n",
+            "list literal moves `a`, so mark it `own` here",
+        ),
+        (
+            "untyped_list_lit.den",
+            "fn main() {\n    _ := [..]{1}\n}\n",
+            "fix │ _ := [..]int{1}",
+        ),
+        (
+            "sized_array_braces.den",
+            "fn main() {\n    _ := [3]int{1}\n}\n",
+            "fix │ _ := [1]",
+        ),
+        (
+            "old_list_call.den",
+            "fn main() {\n    _ := list(1)\n}\n",
+            "fix │ _ := [..]int{1}",
+        ),
+        (
+            "undecided_empty_list.den",
+            "fn main() {\n    _ := list()\n}\n",
+            "write the element type: `[..]T{}`",
+        ),
+        (
+            "mem_none_list.den",
+            "use std.mem\nfn f() -> int {\n    with Alloc = mem.none {\n        xs := [..]int{1, 2}\n        return xs.len\n    }\n}\nfn main() {}\n",
+            "`[..]T{...}` allocation",
+        ),
+    ];
+    for (name, code, want) in rejects {
+        let p = dir.join(name);
+        fs::write(&p, code).expect("write reject");
+        let out = crate::common::denim_cmd()
+            .args(["check"])
+            .arg(&p)
+            .output()
+            .expect("denim check reject");
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            !out.status.success(),
+            "expected {name} to fail, succeeded with:\n{stderr}"
+        );
+        assert!(
+            stderr.contains(want),
+            "{name}: expected `{want}` in stderr:\n{stderr}"
+        );
+    }
+
+    entry8b_check_denim_fix(&dir);
+}
+
+fn entry8b_check_denim_fix(dir: &std::path::Path) {
+    // 3. denim fix rewrites, refusals, idempotency, and denim fmt --check.
+    let fix_pkg = dir.join("fix_pkg");
+    fs::create_dir_all(fix_pkg.join("src")).expect("mkdir fix_pkg");
+    fs::write(
+        fix_pkg.join("package.toml"),
+        "[package]\nname = \"fix_pkg\"\nversion = \"0.1.0\"\n",
+    )
+    .expect("write package.toml");
+    let fix_main = fix_pkg.join("src/main.den");
+    fs::write(
+        &fix_main,
+        r#"use std.os
+
+type Num = int
+type Tag = distinct int
+
+fn generic_wrap[T](own x: T) -> [..]T {
+    return list(own x)
+}
+
+fn empty_ret() -> [..]int {
+    return list()
+}
+
+fn try_copy() -> Result[[..]u8, AllocError] {
+    return try_list[u8](0x89, 0x50)
+}
+
+fn my_own_list() -> int {
+    list := 7
+    return list
+}
+
+fn main() {
+    a := list(1, 2, 3)
+    b := list[u8](0x89, 0x50)
+    n := list(list(1), list(2, 3))
+    ev := list(os.Var{name: "K", value: "V"})
+    al := list[Num](1, 2)
+    dt := list(Tag(4), Tag(5))
+    g := generic_wrap(9)
+    e := empty_ret()
+    tc := try_copy() or [..]u8{}
+    u := my_own_list()
+    print("{a.len}{b.len}{n.len}{ev.len}{al.len}{dt.len}{g.len}{e.len}{tc.len}{u}")
+}
+"#,
+    )
+    .expect("write fix_pkg main.den");
+
+    let fix1 = crate::common::denim_cmd()
+        .args(["fix", fix_pkg.to_str().unwrap()])
+        .output()
+        .expect("denim fix 1");
+    assert!(
+        fix1.status.success(),
+        "denim fix 1 failed:\n{}",
+        String::from_utf8_lossy(&fix1.stderr)
+    );
+    let after1 = fs::read_to_string(&fix_main).expect("read after fix 1");
+    assert!(after1.contains("[..]T{own x}"), "generic T:\n{after1}");
+    assert!(after1.contains("return [..]int{}"), "empty_ret:\n{after1}");
+    assert!(
+        after1.contains("[u8(0x89), 0x50][..].try_clone()"),
+        "try_copy:\n{after1}"
+    );
+    assert!(
+        after1.contains("list := 7"),
+        "user local untouched:\n{after1}"
+    );
+    assert!(after1.contains("[..]int{1, 2, 3}"), "plain list:\n{after1}");
+    assert!(
+        after1.contains("[..]u8{0x89, 0x50}"),
+        "typed list:\n{after1}"
+    );
+    assert!(
+        after1.contains("[..][..]int{[..]int{1}, [..]int{2, 3}}"),
+        "nested list:\n{after1}"
+    );
+    assert!(after1.contains("[..]os.Var{"), "pkg.Type:\n{after1}");
+    assert!(after1.contains("[..]Num{1, 2}"), "alias kept:\n{after1}");
+    assert!(after1.contains("[..]Tag{"), "distinct kept:\n{after1}");
+
+    // Second run changes nothing (idempotent) and passes denim fmt --check.
+    let fix2 = crate::common::denim_cmd()
+        .args(["fix", fix_pkg.to_str().unwrap()])
+        .output()
+        .expect("denim fix 2");
+    assert!(fix2.status.success(), "denim fix 2 failed");
+    let after2 = fs::read_to_string(&fix_main).expect("read after fix 2");
+    assert_eq!(after1, after2, "denim fix must be idempotent");
+
+    let fmt_out = crate::common::denim_cmd()
+        .args(["fmt", "--check", fix_main.to_str().unwrap()])
+        .output()
+        .expect("denim fmt --check");
+    assert!(
+        fmt_out.status.success(),
+        "denim fmt --check failed:\n{}",
+        String::from_utf8_lossy(&fmt_out.stderr)
+    );
+
+    // Refusal cases: undecided list(), owning try_list(...), and user fn list().
+    let refuse_cases: [(&str, &str); 3] = [
+        ("refuse_undecided.den", "fn main() {\n    _ := list()\n}\n"),
+        (
+            "refuse_owning_try.den",
+            "fn f() -> Result[[..][..]int, AllocError] {\n    a := [..]int{1}\n    return try_list(own a)\n}\nfn main() { _ := f() }\n",
+        ),
+        (
+            "keep_user_fn.den",
+            "fn list(x: int) -> int {\n    return x + 1\n}\n\nfn main() {\n    print(\"{list(2)}\")\n}\n",
+        ),
+    ];
+    for (name, src) in refuse_cases {
+        let p = dir.join(name);
+        fs::write(&p, src).expect("write refuse case");
+        let _ = crate::common::denim_cmd()
+            .args(["fix", p.to_str().unwrap()])
+            .output()
+            .expect("denim fix refuse");
+        let after = fs::read_to_string(&p).expect("read refuse after");
+        assert_eq!(after, src, "denim fix must not rewrite {name}");
+    }
 }

@@ -1382,10 +1382,7 @@ fn is_guaranteed_empty_collection_expr(expr: &HirExpr) -> bool {
 fn is_element_checkable_collection_lit(expr: &HirExpr) -> bool {
     match &expr.kind {
         HirExprKind::ArrayLit(elems) => !elems.is_empty(),
-        HirExprKind::ListLit {
-            elems,
-            fallible: false,
-        } => !elems.is_empty(),
+        HirExprKind::ListLit { elems } => !elems.is_empty(),
         _ => false,
     }
 }

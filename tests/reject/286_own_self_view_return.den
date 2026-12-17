@@ -12,5 +12,5 @@ impl Bag {
 }
 
 fn main() {
-    _ := Bag{ xs: list(1, 2, 3) }.bad()
+    _ := Bag{ xs: [..]int{1, 2, 3} }.bad()
 }

@@ -2,9 +2,9 @@
 // error-contains: the parameter is dropped when the function returns
 // error-contains: return the list itself or a copy
 fn bad(own xs: [..]int) -> Option[[]int] {
-    return Some(xs[..])
+    return xs[..]
 }
 
 fn main() {
-    _ := bad(list(1, 2, 3))
+    _ := bad([..]int{1, 2, 3})
 }

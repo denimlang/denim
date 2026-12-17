@@ -69,7 +69,7 @@ impl Split {
     }
 
     pub fn list(self) -> [..]string {
-        mut out := list()
+        mut out := [..]string{}
         if self.done {
             return out
         }
@@ -110,7 +110,7 @@ impl Split {
     }
 
     pub fn try_list(self) -> Result[[..]string, AllocError] {
-        mut out := list()
+        mut out := [..]string{}
         if self.done {
             return out
         }
@@ -190,7 +190,7 @@ impl Lines {
     }
 
     pub fn list(self) -> [..]string {
-        mut out := list()
+        mut out := [..]string{}
         s := self.rest[..]
         b := []u8(s)
         mut pos := 0
@@ -212,7 +212,7 @@ impl Lines {
     }
 
     pub fn try_list(self) -> Result[[..]string, AllocError] {
-        mut out := list()
+        mut out := [..]string{}
         s := self.rest[..]
         b := []u8(s)
         mut pos := 0
@@ -266,7 +266,7 @@ impl Chars {
     }
 
     pub fn list(self) -> [..]string {
-        mut out := list()
+        mut out := [..]string{}
         s := self.rest[..]
         mut pos := 0
         for pos < s.len {
@@ -292,7 +292,7 @@ impl Chars {
     }
 
     pub fn try_list(self) -> Result[[..]string, AllocError] {
-        mut out := list()
+        mut out := [..]string{}
         s := self.rest[..]
         mut pos := 0
         for pos < s.len {
@@ -517,9 +517,9 @@ pub struct Pool[T] {
 impl Pool[T] {
     pub fn new() -> Pool[T] {
         return Pool[T]{
-            items: list(),
-            slot_of: list(),
-            slots: list(),
+            items: [..]T{},
+            slot_of: [..]u32{},
+            slots: [..]PoolSlot{},
             free_head: 0,
         }
     }
@@ -722,7 +722,7 @@ pub struct AddPool[T] {
 
 impl AddPool[T] {
     pub fn new() -> AddPool[T] {
-        return AddPool[T]{items: list()}
+        return AddPool[T]{items: [..]T{}}
     }
 
     pub fn len(self) -> int >= 0 {
@@ -784,8 +784,8 @@ impl AddPool[T] {
 // until std can draw a random seed from the OS.
 fn hash_mix64(x: w64) -> u64 {
     mut z := x + w64(0x9e3779b97f4a7c15)
-    z = (z ^ (z >> w64(30))) * w64(0xbf58476d1ce4e5b9)
-    z = (z ^ (z >> w64(27))) * w64(0x94d049bb133111eb)
+    z = (z ^ (z >> w64(30))) * 0xbf58476d1ce4e5b9
+    z = (z ^ (z >> w64(27))) * 0x94d049bb133111eb
     z = z ^ (z >> w64(31))
     return u64(z)
 }
@@ -796,9 +796,9 @@ pub fn hash_int(n: int) -> u64 {
 
 pub fn hash_string(s: string) -> u64 {
     b := []u8(s)
-    mut h := w64(0xcbf29ce484222325)
+    mut h := 0xcbf29ce484222325
     for byte in b {
-        h = (h ^ w64(byte)) * w64(0x100000001b3)
+        h = (h ^ w64(byte)) * 0x100000001b3
     }
     return hash_mix64(h ^ w64(b.len))
 }
@@ -847,10 +847,10 @@ impl Map[K, V] {
     pub fn of(own hash: fn(K) -> u64) -> Map[K, V] {
         return Map[K, V]{
             hash_fn: own hash,
-            keys: list(),
-            vals: list(),
-            links: list(),
-            index: list(),
+            keys: [..]K{},
+            vals: [..]V{},
+            links: [..]MapLink{},
+            index: [..]u32{},
             first: 0,
             last: 0,
         }
@@ -937,10 +937,10 @@ impl Map[K, V] {
         if new_cap <= 0 || new_cap > MAP_MAX_INDEX {
             return
         }
-        mut fresh := list()
+        mut fresh := [..]u32{}
         fresh.reserve(new_cap)
         for _ in 0..new_cap {
-            fresh.push(u32(0))
+            fresh.push(0)
         }
         self.index = own fresh
         for i in 0..self.links.len {
@@ -1205,10 +1205,10 @@ impl Map[K, V] {
             return Err(.OutOfMemory)
         }
         if new_cap > self.index.len && new_cap <= MAP_MAX_INDEX {
-            mut fresh := list()
+            mut fresh := [..]u32{}
             fresh.try_reserve(new_cap)?
             for _ in 0..new_cap {
-                fresh.try_push(u32(0))?
+                fresh.try_push(0)?
             }
             self.keys.try_reserve(n)?
             self.vals.try_reserve(n)?
@@ -1922,13 +1922,13 @@ pub fn sort_by[T](mut xs: []T, less: fn(T, T) -> bool) {
         sort_insertion_by(mut xs, 0, n, less)
         return
     }
-    mut idx := list()
+    mut idx := [..]int{}
     idx.reserve(n)
     for i in 0..n {
         idx.push(i)
     }
     half := n / 2
-    mut buf := list()
+    mut buf := [..]int{}
     buf.reserve(half)
     for _ in 0..half {
         buf.push(0)
@@ -1943,13 +1943,13 @@ pub fn try_sort_by[T](mut xs: []T, less: fn(T, T) -> bool) -> Result[void, Alloc
         sort_insertion_by(mut xs, 0, n, less)
         return
     }
-    mut idx := list()
+    mut idx := [..]int{}
     idx.try_reserve(n)?
     for i in 0..n {
         idx.try_push(i)?
     }
     half := n / 2
-    mut buf := list()
+    mut buf := [..]int{}
     buf.try_reserve(half)?
     for _ in 0..half {
         buf.try_push(0)?

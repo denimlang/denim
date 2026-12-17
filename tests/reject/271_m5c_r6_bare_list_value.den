@@ -1,5 +1,5 @@
 // error-line: 4
-// error-contains: `list` is built in and can only be called: `list(...)`
+// error-contains: unknown variable `list`
 fn main() {
     f := list
     _ := f

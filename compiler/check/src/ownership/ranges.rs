@@ -297,8 +297,7 @@ fn rvalue_slice_origins(
         }
         Rvalue::EnumLit { args, .. }
         | Rvalue::ArrayLit { elems: args, .. }
-        | Rvalue::ListLit { elems: args, .. }
-        | Rvalue::TryListLit { elems: args, .. } => {
+        | Rvalue::ListLit { elems: args, .. } => {
             for op in args {
                 collect_operand_origins(op, origins, &mut out);
             }
@@ -436,8 +435,7 @@ pub(super) fn check_mut_aggregate_slice_overlap(
         Rvalue::StructLit { fields, .. } => fields.iter().map(|(_, op)| op).collect(),
         Rvalue::EnumLit { args, .. }
         | Rvalue::ArrayLit { elems: args, .. }
-        | Rvalue::ListLit { elems: args, .. }
-        | Rvalue::TryListLit { elems: args, .. } => args.iter().collect(),
+        | Rvalue::ListLit { elems: args, .. } => args.iter().collect(),
         _ => return,
     };
     let mut slot_origins: Vec<Vec<SliceOrigin>> = Vec::with_capacity(ops.len());

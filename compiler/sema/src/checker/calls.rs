@@ -17,9 +17,7 @@ use super::expr::{hir_error, is_untyped_float_expr, is_untyped_int_expr};
 use super::lift::{peel_for_ok, peel_lift_target};
 use super::types::contains_capability;
 
-const HIDDEN_BUILTIN_CALLABLES: &[&str] = &[
-    "Err", "Ok", "Some", "list", "try_list", "print", "eprint", "panic",
-];
+const HIDDEN_BUILTIN_CALLABLES: &[&str] = &["Err", "Ok", "Some", "print", "eprint", "panic"];
 
 impl<'a> Checker<'a> {
     pub(super) fn is_hidden_builtin_callable(name: &str) -> bool {
@@ -129,10 +127,7 @@ impl<'a> Checker<'a> {
             self.mark_call_args_used(args, ctx);
             let found = self.type_name(&h_callee.ty);
             let err = if let ExprKind::Ident(id) = &callee.kind
-                && matches!(
-                    id.name.as_str(),
-                    "list" | "try_list" | "print" | "eprint" | "panic"
-                )
+                && matches!(id.name.as_str(), "print" | "eprint" | "panic")
                 && let Some(decl_span) = Self::local_decl_span(&id.name, ctx)
             {
                 SemaError::new(format!("cannot call value of type `{found}`"), callee.span)
@@ -174,18 +169,6 @@ impl<'a> Checker<'a> {
 
         if let Some(res) = self.try_check_named_type_conv(ident, args, span, is_local, ctx) {
             return Some(res);
-        }
-
-        // Built-in `list(...)` / `try_list(...)` (shadowable by a local variable).
-        if !is_local && matches!(ident.name.as_str(), "list" | "try_list") {
-            return Some(self.check_list_builtin_call(
-                &ident.name,
-                None,
-                args,
-                span,
-                expected,
-                ctx,
-            ));
         }
 
         // Prelude constructors and built-in `panic` / `print` (shadowable by locals).
@@ -236,6 +219,18 @@ impl<'a> Checker<'a> {
                 ty: sig.return_type,
                 span,
             });
+        }
+
+        if matches!(ident.name.as_str(), "list" | "try_list") {
+            return Some(self.report_removed_list_builtin_call(
+                &ident.name,
+                None,
+                ident.span.end,
+                args,
+                span,
+                expected,
+                ctx,
+            ));
         }
 
         self.mark_call_args_used(args, ctx);
@@ -643,53 +638,66 @@ impl<'a> Checker<'a> {
         if ctx.lookup(&gc.callee.name).is_some() || ctx.outer_locals.contains_key(&gc.callee.name) {
             return self.check_local_generic_call(gc, span, expected, ctx);
         }
-        if !matches!(gc.callee.name.as_str(), "list" | "try_list") {
-            let generic_fid = self.fn_map.get(&gc.callee.name).copied().or_else(|| {
-                self.core_exports()
-                    .and_then(|c| c.fns.get(&gc.callee.name).copied())
-            });
-            if let Some(fid) = generic_fid {
-                return self.check_user_generic_call(fid, gc, span, ctx);
-            }
-            return self.check_non_list_generic_call(gc, span, expected, ctx);
+        let generic_fid = self.fn_map.get(&gc.callee.name).copied().or_else(|| {
+            self.core_exports()
+                .and_then(|c| c.fns.get(&gc.callee.name).copied())
+        });
+        if let Some(fid) = generic_fid {
+            return self.check_user_generic_call(fid, gc, span, ctx);
         }
-        if let Some((kind, decl_span)) = self.hidden_builtin_type_decl(&gc.callee.name) {
-            self.mark_call_args_used(&gc.args, ctx);
-            self.errors.push(Self::annotate_hidden_builtin_type(
-                SemaError::new(
-                    format!("cannot pass type arguments to {kind} `{}`", gc.callee.name),
-                    gc.callee.span,
-                ),
-                &gc.callee.name,
-                &format!("{}(...)", gc.callee.name),
-                Some((kind, decl_span)),
-            ));
-            return hir_error(span);
-        }
-        if gc.type_args.len() != 1 {
-            self.mark_call_args_used(&gc.args, ctx);
-            self.errors.push(
-                SemaError::new(
-                    format!(
-                        "`{}` takes 1 type argument, got {}",
-                        gc.callee.name,
-                        gc.type_args.len()
-                    ),
-                    span,
-                )
-                .with_fix(format!("write `{}[T](...)`", gc.callee.name)),
+        if gc.type_args.len() == 1
+            && (self.const_map.contains_key(&gc.callee.name)
+                || self.global_map.contains_key(&gc.callee.name))
+            && let Some(idx) = super::access::type_expr_to_value_expr(&gc.type_args[0])
+        {
+            return self.reparse_index_call(
+                &gc.callee,
+                idx,
+                gc.type_args[0].span.end,
+                &gc.args,
+                span,
+                expected,
+                ctx,
             );
-            return hir_error(span);
         }
-        let explicit_ty = self.resolve_type(&gc.type_args[0]);
-        self.check_list_builtin_call(
-            &gc.callee.name,
-            Some(explicit_ty),
-            &gc.args,
-            span,
-            expected,
-            ctx,
-        )
+        if matches!(gc.callee.name.as_str(), "list" | "try_list") {
+            if gc.type_args.len() != 1 {
+                self.mark_call_args_used(&gc.args, ctx);
+                self.errors.push(
+                    SemaError::new(
+                        format!(
+                            "`{}` is no longer built in; use `[..]T{{...}}`",
+                            gc.callee.name
+                        ),
+                        span,
+                    )
+                    .with_fix("write `[..]T{...}` with the element type"),
+                );
+                return hir_error(span);
+            }
+            let explicit_ty = self.resolve_type(&gc.type_args[0]);
+            return self.report_removed_list_builtin_call(
+                &gc.callee.name,
+                Some((explicit_ty, gc.type_args[0].span)),
+                gc.type_args[0].span.end,
+                &gc.args,
+                span,
+                expected,
+                ctx,
+            );
+        }
+        self.mark_call_args_used(&gc.args, ctx);
+        self.errors.push(
+            SemaError::new(
+                format!("unknown generic function `{}`", gc.callee.name),
+                gc.callee.span,
+            )
+            .with_fix(format!(
+                "define `fn {}[T](...)` or check the spelling",
+                gc.callee.name
+            )),
+        );
+        hir_error(span)
     }
 
     fn check_local_generic_call(
@@ -770,42 +778,6 @@ impl<'a> Checker<'a> {
             return hir_error(span);
         }
         self.check_generic_free_call(fid, &explicit_args, &gc.args, span, ctx)
-    }
-
-    fn check_non_list_generic_call(
-        &mut self,
-        gc: &GenericCallExpr,
-        span: Span,
-        expected: Option<&Type>,
-        ctx: &mut FnContext,
-    ) -> HirExpr {
-        if gc.type_args.len() == 1
-            && (self.const_map.contains_key(&gc.callee.name)
-                || self.global_map.contains_key(&gc.callee.name))
-            && let Some(idx) = super::access::type_expr_to_value_expr(&gc.type_args[0])
-        {
-            return self.reparse_index_call(
-                &gc.callee,
-                idx,
-                gc.type_args[0].span.end,
-                &gc.args,
-                span,
-                expected,
-                ctx,
-            );
-        }
-        self.mark_call_args_used(&gc.args, ctx);
-        self.errors.push(
-            SemaError::new(
-                format!("unknown generic function `{}`", gc.callee.name),
-                gc.callee.span,
-            )
-            .with_fix(format!(
-                "define `fn {}[T](...)` or check the spelling",
-                gc.callee.name
-            )),
-        );
-        hir_error(span)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -953,18 +925,20 @@ impl<'a> Checker<'a> {
         Some((subst, subst_params, ret_ty))
     }
 
-    fn check_list_builtin_call(
+    #[allow(clippy::too_many_arguments)]
+    fn report_removed_list_builtin_call(
         &mut self,
         name: &str,
-        explicit_elem: Option<Type>,
+        explicit_elem: Option<(Type, Span)>,
+        open_paren_search_start: usize,
         args: &[CallArg],
         span: Span,
         expected: Option<&Type>,
         ctx: &mut FnContext,
     ) -> HirExpr {
         let fallible = name == "try_list";
-        let has_explicit = explicit_elem.is_some();
-        let expected_elem = if let Some(t) = explicit_elem {
+        let explicit_span = explicit_elem.as_ref().map(|(_, s)| *s);
+        let expected_elem = if let Some((t, _)) = explicit_elem {
             if t.is_error() {
                 self.mark_call_args_used(args, ctx);
                 return hir_error(span);
@@ -986,39 +960,133 @@ impl<'a> Checker<'a> {
         };
 
         if args.is_empty() {
-            if !fallible
-                && !has_explicit
-                && let Some(el_ty) = expected_elem
-            {
-                if !self.validate_list_elem_type(&el_ty, span) {
-                    return hir_error(span);
-                }
+            let err = SemaError::new(format!("`{name}()` is no longer built in"), span);
+            if let Some(el_ty) = expected_elem.as_ref() {
+                let ty_str = explicit_span
+                    .map(|sp| self.slice(sp).trim().to_string())
+                    .or_else(|| self.type_name_in_scope(el_ty));
+                let err = if !fallible && let Some(ts) = ty_str {
+                    err.with_safe_fix(
+                        span,
+                        format!("[..]{ts}{{}}"),
+                        "replaced `list()` with `[..]T{}`",
+                    )
+                } else {
+                    let ts = ty_str.unwrap_or_else(|| self.type_name(el_ty));
+                    err.with_fix(format!("use `[..]{ts}{{}}`"))
+                };
+                self.errors.push(err);
                 return HirExpr {
-                    kind: HirExprKind::ListZero {
-                        elem: el_ty.clone(),
-                        elem_rule: None,
-                    },
-                    ty: Type::List(Box::new(el_ty)),
+                    kind: HirExprKind::Error,
+                    ty: Type::List(Box::new(el_ty.clone())),
                     span,
                 };
             }
-            let err = SemaError::new(format!("`{name}()` takes at least one element"), span);
-            let err = if let Some(el_ty) = expected_elem.as_ref() {
-                err.with_code_fix(span, format!("[..]{}{{}}", self.type_name(el_ty)))
-            } else {
-                err.with_hint("write the element type: `[..]int{}`")
-            };
-            self.errors.push(err);
+            self.errors
+                .push(err.with_hint("write the element type: `[..]T{}`"));
             return hir_error(span);
         }
 
-        let Some((hir_elems, final_elem)) =
+        let errs_before = self.errors.len();
+        let Some((_hir_elems, final_elem)) =
             self.check_list_builtin_args(name, args, expected_elem, ctx)
         else {
+            if self.errors.len() == errs_before {
+                self.errors.push(
+                    SemaError::new(
+                        format!("`{name}(...)` is no longer built in; use `[..]T{{...}}`"),
+                        span,
+                    )
+                    .with_hint("write `[..]T{...}` with the element type"),
+                );
+            }
             return hir_error(span);
         };
         if !self.validate_list_elem_type(&final_elem, span) {
             return hir_error(span);
+        }
+
+        let open_paren = self
+            .source
+            .get(open_paren_search_start..span.end)
+            .and_then(|s| s.find('('))
+            .map(|off| open_paren_search_start + off);
+        let interior = open_paren
+            .and_then(|lp| self.source.get(lp + 1..span.end.saturating_sub(1)))
+            .unwrap_or("");
+        let ty_str = explicit_span
+            .map(|sp| self.slice(sp).trim().to_string())
+            .or_else(|| self.type_name_in_scope(&final_elem));
+
+        if !fallible {
+            if let Some(ty_str) = ty_str {
+                let repl = format!("[..]{ty_str}{{{interior}}}");
+                self.errors.push(
+                    SemaError::new(
+                        format!("`list(...)` is no longer built in; use `[..]{ty_str}{{...}}`"),
+                        span,
+                    )
+                    .with_safe_fix(
+                        span,
+                        repl,
+                        "replaced `list(...)` with `[..]T{...}`",
+                    ),
+                );
+            } else {
+                self.errors.push(
+                    SemaError::new("`list(...)` is no longer built in; use `[..]T{...}`", span)
+                        .with_hint("write `[..]T{...}` with the element type"),
+                );
+            }
+        } else {
+            let is_copy = is_copy_type(
+                &final_elem,
+                &self.struct_defs,
+                &self.enum_defs,
+                &self.distinct_defs,
+            );
+            if is_copy {
+                let array_interior = if let Some(ts) = ty_str.as_ref()
+                    && let Some(first) = args.first()
+                    && (is_untyped_int_expr(&first.value) || is_untyped_float_expr(&first.value))
+                    && *final_elem.peel_alias() != Type::Int(IntKind::Int)
+                    && *final_elem.peel_alias() != Type::Float(FloatKind::F64)
+                    && let Some(lp) = open_paren
+                    && first.value.span.start > lp
+                    && first.value.span.end < span.end
+                {
+                    let before = &self.source[lp + 1..first.value.span.start];
+                    let first_src = self.slice(first.value.span);
+                    let after = &self.source[first.value.span.end..span.end.saturating_sub(1)];
+                    format!("{before}{ts}({first_src}){after}")
+                } else {
+                    interior.to_string()
+                };
+                let repl = format!("[{array_interior}][..].try_clone()");
+                self.errors.push(
+                    SemaError::new(
+                        "`try_list(...)` is no longer built in; use `[...][..].try_clone()`",
+                        span,
+                    )
+                    .with_safe_fix(
+                        span,
+                        repl,
+                        "replaced `try_list(...)` with `[...][..].try_clone()`",
+                    ),
+                );
+            } else {
+                let ts = ty_str.unwrap_or_else(|| self.type_name(&final_elem));
+                self.errors.push(
+                    SemaError::new(
+                        "`try_list(...)` is no longer built in; use `try_reserve` and `push` for owning elements",
+                        span,
+                    )
+                    .with_hint(format!(
+                        "use `mut xs := [..]{ts}{{}}; xs.try_reserve({})?;` and then `xs.push(...)`",
+                        args.len()
+                    )),
+                );
+            }
         }
 
         let list_ty = Type::List(Box::new(final_elem));
@@ -1032,10 +1100,7 @@ impl<'a> Checker<'a> {
             list_ty
         };
         HirExpr {
-            kind: HirExprKind::ListLit {
-                elems: hir_elems,
-                fallible,
-            },
+            kind: HirExprKind::Error,
             ty,
             span,
         }
@@ -1164,7 +1229,7 @@ impl<'a> Checker<'a> {
         Some((hir_elems, elem_ty.unwrap_or(Type::Error)))
     }
 
-    fn validate_list_elem_type(&mut self, elem: &Type, span: Span) -> bool {
+    pub(super) fn validate_list_elem_type(&mut self, elem: &Type, span: Span) -> bool {
         if elem.is_error() {
             return false;
         }

@@ -641,6 +641,8 @@ pub enum ExprKind {
         index: Box<Expr>,
     },
     ArrayLit(Vec<Expr>),
+    /// Growable list literal: `[..]int{1, 2, 3}`, `[..]string{}`, or untyped `[..]{1, 2}` (rejected in sema).
+    ListLit(Box<ListLitExpr>),
     /// Struct or zero-value literal: `Counter{}`, `Reader{pos: 2}`, `[16]u16{}`.
     StructLit {
         ty: TypeExpr,
@@ -709,7 +711,14 @@ pub struct TypeConvExpr {
     pub args: Vec<CallArg>,
 }
 
-/// Explicit generic call: `list[T](e0, ...)`, `try_list[T](e0, ...)`.
+/// Growable list literal: `[..]T{e0, e1}`, `[..]T{}`, or missing-type `[..]{e0, e1}`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ListLitExpr {
+    pub ty: Option<TypeExpr>,
+    pub elems: Vec<Expr>,
+}
+
+/// Explicit generic call: `name[T](e0, ...)`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct GenericCallExpr {
     pub callee: Ident,

@@ -9,7 +9,7 @@ impl H[T] {
     }
 }
 fn main() {
-    mut xs := list("start")
+    mut xs := [..]string{"start"}
     mut h := H[int]{ f: own (n: int) => { xs.push("v{n}") } }
     h.go(1)
     h.f(2)

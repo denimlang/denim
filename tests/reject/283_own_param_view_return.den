@@ -6,8 +6,8 @@ fn bad(own xs: [..]int) -> []int {
 }
 
 fn main() {
-    v := bad(list(1, 2, 3))
-    junk := list(7, 7, 7, 7)
+    v := bad([..]int{1, 2, 3})
+    junk := [..]int{7, 7, 7, 7}
     _ := junk
     print("{v[0]}")
 }

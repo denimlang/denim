@@ -390,7 +390,6 @@ fn visit_rvalue_for_disqualified(rv: &Rvalue, bad: &mut HashSet<MirLocalId>) {
         | Rvalue::ResultErr(_)
         | Rvalue::ListZero { .. }
         | Rvalue::ListLit { .. }
-        | Rvalue::TryListLit { .. }
         | Rvalue::RefNew { .. }
         | Rvalue::RefTryNew { .. }
         | Rvalue::RefSame { .. }

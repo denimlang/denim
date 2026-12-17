@@ -260,7 +260,7 @@ struct BadTable {
     name: string
     rows: [..]int
 }
-const TAB = BadTable{name: \"v1\", rows: list(10, 20)}
+const TAB = BadTable{name: \"v1\", rows: [..]int{10, 20}}
 fn main() {}
 ",
     );
@@ -271,7 +271,7 @@ fn main() {}
     );
 
     // Top-level list, closure, Lock/Atomic, and Ptr inside Option/Enum are rejected cleanly.
-    let top_list = check_single_error("const XS = list(10, 20, 30)\nfn main() {}\n");
+    let top_list = check_single_error("const XS = [..]int{10, 20, 30}\nfn main() {}\n");
     assert!(
         top_list.contains("`[..]int` owns memory and cannot be stored in a `const`")
             && top_list.contains("use a fixed array `[3]int`"),

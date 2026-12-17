@@ -1,8 +1,10 @@
-//! Types from first use for locals set from bare literals, `None`, or `list()`,
-//! plus redundant-type hints for `[..]T{}` and literal conversions (`spec/statements.md`).
+//! Types from first use for locals set from bare literals or `None`,
+//! plus redundant-type hints for literal conversions (`spec/statements.md`).
+
+use std::collections::HashMap;
 
 use denim_syntax::Span;
-use denim_syntax::ast::{Expr, ExprKind, TypeKind};
+use denim_syntax::ast::{Expr, ExprKind};
 
 use crate::diagnostic::SemaError;
 use crate::types::{FloatKind, IntKind, LocalId, Type};
@@ -13,12 +15,13 @@ use super::expr::{is_untyped_float_expr, is_untyped_int_expr};
 use super::lift::{peel_for_none, peel_lift_target};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[allow(clippy::enum_variant_names)]
 pub(super) enum PendingKind {
     IntLit,
     ForRangeLit,
     FloatLit,
     NoneLit,
-    EmptyList,
+    RemovedEmptyList,
 }
 
 #[derive(Debug, Clone)]
@@ -32,7 +35,6 @@ pub(super) struct PendingLocal {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum RedundantDeclKind {
-    ListZero,
     IntLitConv(IntKind),
     FloatLitConv(FloatKind),
 }
@@ -67,14 +69,6 @@ pub(super) fn classify_pending_init(expr: &Expr, ctx: &FnContext) -> Option<Pend
         ExprKind::Ident(id) if id.name == "None" && ctx.lookup("None").is_none() => {
             Some(PendingKind::NoneLit)
         }
-        ExprKind::Call { callee, args }
-            if args.is_empty()
-                && matches!(&callee.kind, ExprKind::Ident(id) if id.name == "list")
-                && ctx.lookup("list").is_none()
-                && !ctx.outer_locals.contains_key("list") =>
-        {
-            Some(PendingKind::EmptyList)
-        }
         _ => None,
     }
 }
@@ -92,31 +86,8 @@ pub(super) fn is_undecided_or_literal_expr(expr: &Expr, ctx: &FnContext) -> bool
             ctx.lookup(&id.name)
                 .is_some_and(|lid| ctx.pending_locals.contains_key(&lid))
         }
-        ExprKind::Call { callee, args }
-            if args.is_empty()
-                && matches!(&callee.kind, ExprKind::Ident(id) if id.name == "list") =>
-        {
-            true
-        }
         _ => false,
     }
-}
-
-pub(super) fn is_list_zero_candidate_expr(expr: &Expr, ctx: &FnContext) -> bool {
-    let e = strip_parens(expr);
-    let inner = match &e.kind {
-        ExprKind::Own(x) => strip_parens(x),
-        _ => e,
-    };
-    if let ExprKind::Ident(id) = &inner.kind
-        && let Some(lid) = ctx.lookup(&id.name)
-    {
-        return ctx
-            .redundant_decl_candidates
-            .get(&lid)
-            .is_some_and(|c| matches!(c.kind, RedundantDeclKind::ListZero));
-    }
-    false
 }
 
 pub(super) fn expr_mentions_ident(expr: &Expr, name: &str) -> bool {
@@ -142,7 +113,68 @@ pub(super) fn unruled_base(ty: &Type) -> Type {
     }
 }
 
+/// Carries the types this pass decided into the next one; true when the body must be checked again.
+/// A `None` or `list()` still undecided may be waiting on a `for` range, so those then become `int`.
+pub(super) fn record_decided_locals(
+    ctx: &FnContext,
+    predecided: &mut HashMap<Span, (Type, Span)>,
+    decider_spans: &mut Vec<Span>,
+) -> bool {
+    let mut changed = false;
+    for pend in ctx.pending_locals.values() {
+        if let Some((ty, use_span)) = &pend.decided
+            && predecided.get(&pend.decl_span).map(|(t, _)| t) != Some(ty)
+        {
+            predecided.insert(pend.decl_span, (ty.clone(), *use_span));
+            if let Some(ds) = pend.decider_span {
+                decider_spans.push(ds);
+            }
+            changed = true;
+        }
+    }
+    let waiting = ctx.pending_locals.values().any(|p| {
+        p.decided.is_none()
+            && matches!(p.kind, PendingKind::NoneLit | PendingKind::RemovedEmptyList)
+    });
+    if changed || !waiting {
+        return changed;
+    }
+    for pend in ctx.pending_locals.values() {
+        if pend.decided.is_none() && pend.kind == PendingKind::ForRangeLit {
+            predecided.insert(pend.decl_span, (Type::Int(IntKind::Int), pend.decl_span));
+            changed = true;
+        }
+    }
+    changed
+}
+
 impl<'a> Checker<'a> {
+    pub(super) fn is_removed_empty_list_call(&mut self, expr: &Expr, ctx: &FnContext) -> bool {
+        let e = strip_parens(expr);
+        let ExprKind::Call { callee, args } = &e.kind else {
+            return false;
+        };
+        if !args.is_empty() {
+            return false;
+        }
+        let ExprKind::Ident(id) = &callee.kind else {
+            return false;
+        };
+        if id.name != "list" {
+            return false;
+        }
+        ctx.lookup("list").is_none()
+            && !ctx.outer_locals.contains_key("list")
+            && !self.fn_map.contains_key("list")
+            && !self.struct_map.contains_key("list")
+            && !self.enum_map.contains_key("list")
+            && !self.const_map.contains_key("list")
+            && !self.global_map.contains_key("list")
+            && self
+                .core_exports()
+                .is_none_or(|c| !c.fns.contains_key("list"))
+    }
+
     pub(super) fn decided_type_for_pending(
         &self,
         kind: PendingKind,
@@ -199,7 +231,7 @@ impl<'a> Checker<'a> {
                     _ => None,
                 }
             }
-            PendingKind::EmptyList => {
+            PendingKind::RemovedEmptyList => {
                 let target = if allow_lift {
                     peel_lift_target(expected)
                 } else {
@@ -249,7 +281,6 @@ impl<'a> Checker<'a> {
             && cand.matched.is_none()
         {
             let pkind = match cand.kind {
-                RedundantDeclKind::ListZero => PendingKind::EmptyList,
                 RedundantDeclKind::IntLitConv(_) => PendingKind::IntLit,
                 RedundantDeclKind::FloatLitConv(_) => PendingKind::FloatLit,
             };
@@ -316,31 +347,6 @@ impl<'a> Checker<'a> {
         }
         let e = strip_parens(value);
         match &e.kind {
-            ExprKind::StructLit { ty, fields }
-                if fields.is_empty() && matches!(ty.kind, TypeKind::List { .. }) =>
-            {
-                let Type::List(el) = hir_ty.peel_alias() else {
-                    return None;
-                };
-                if matches!(el.as_ref(), Type::Alias { .. })
-                    || unruled_base(hir_ty) != *hir_ty
-                    || self.collection_type_elem_rule(hir_ty).is_some()
-                {
-                    return None;
-                }
-                let src = self.slice(value.span).trim();
-                if src.contains(['\n', '\r']) {
-                    return None;
-                }
-                Some(RedundantDeclCandidate {
-                    kind: RedundantDeclKind::ListZero,
-                    explicit_ty: hir_ty.clone(),
-                    init_span: value.span,
-                    replacement: "list()".to_string(),
-                    label: format!("replaced `{src}` with `list()`"),
-                    matched: None,
-                })
-            }
             ExprKind::Call { callee, args } if args.len() == 1 && !args[0].mutable => {
                 let ExprKind::Ident(id) = &callee.kind else {
                     return None;
@@ -404,16 +410,10 @@ impl<'a> Checker<'a> {
                         ),
                     );
                 }
-                PendingKind::EmptyList => {
+                PendingKind::RemovedEmptyList => {
                     self.errors.push(
-                        SemaError::new(
-                            "cannot tell the element type of `list()` here",
-                            pend.init_span,
-                        )
-                        .with_code_fix(pend.init_span, "[..]int{}")
-                        .with_fix(
-                            "write `[..]T{}` with the element type, or use it where a `[..]T` is expected",
-                        ),
+                        SemaError::new("`list()` is no longer built in", pend.init_span)
+                            .with_hint("write the element type: `[..]T{}`"),
                     );
                 }
             }
@@ -437,11 +437,7 @@ impl<'a> Checker<'a> {
             if !should_emit {
                 continue;
             }
-            let ty_name = self.type_name(&cand.explicit_ty);
             let msg = match cand.kind {
-                RedundantDeclKind::ListZero => {
-                    format!("`{ty_name}{{}}` is inferred from first use; write `list()`")
-                }
                 RedundantDeclKind::IntLitConv(k) => {
                     if cand.matched == Some(true) {
                         format!(

@@ -9,8 +9,8 @@ pub mod types;
 
 pub use checker::{
     AllowedCaps, CheckResult, InferredCaps, PackageInput, PackageReport, WorkspaceOptions, check,
-    check_ast, check_package_files, check_workspace, check_workspace_with_options,
-    sanitize_pkg_c_prefix,
+    check_ast, check_package_files, check_with_options, check_workspace,
+    check_workspace_with_options, sanitize_pkg_c_prefix,
 };
 pub use denim_syntax::ast::{
     AssignOp, BinaryOp, FormatAlign, FormatRadix, FormatSpec, ParamMode, UnaryOp, Visibility,

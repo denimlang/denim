@@ -8,8 +8,8 @@ fn set_999(mp: MutPtr[int]) {
 fn main() {
     mut i := 0
     mp := MutPtr(i)
-    xs := list(10, 20)
-    if *mp == 0 {
+    xs := [..]int{10, 20}
+    if mp == 0 {
         set_999(mut mp)
         print(xs[*mp])
     }

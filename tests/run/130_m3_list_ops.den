@@ -11,7 +11,7 @@ fn sum_view(xs: []int) -> int {
 }
 
 fn main() {
-    mut xs := list()
+    mut xs := [..]int{}
     xs.reserve(8)
     _ := xs.try_reserve(16)
     xs.push(10)
@@ -43,7 +43,7 @@ fn main() {
     }
     print("cloned={cloned.len},{cloned[0]},{cloned[1]} try_cloned={try_cloned.len}")
 
-    mut grid := list()
+    mut grid := [..][..]int{}
     mut row0 := [..]int{}
     row0.push(10)
     row0.push(20)

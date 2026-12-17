@@ -748,5 +748,6 @@ pub(super) fn is_borrowable_place_expr(expr: &HirExpr) -> bool {
             }
             | HirExprKind::Index { .. }
             | HirExprKind::RefDeref(_)
+            | HirExprKind::Deref(..)
     )
 }

@@ -2,8 +2,8 @@
 
 use crate::ast::{
     ClosureBody, ClosureExpr, ClosureParam, Expr, ExprKind, FieldInit, FormatAlign, FormatRadix,
-    FormatSpec, Ident, ParamMode, PrefixBracketExpr, PrefixBracketKind, StringPart, TypeExpr,
-    TypeKind,
+    FormatSpec, Ident, ListLitExpr, ParamMode, PrefixBracketExpr, PrefixBracketKind, StringPart,
+    TypeExpr, TypeKind,
 };
 use crate::span::{Span, SyntaxError};
 use crate::token::TokenKind;
@@ -366,9 +366,9 @@ impl Parser<'_> {
             return self.parse_empty_bracket_lit(lbracket, rbracket);
         }
 
-        // `[..]T{}` growable list zero-literal.
+        // `[..]T{...}` growable list literal (or missing-type `[..]{...}`).
         if self.at(&TokenKind::DotDot) && matches!(self.peek_kind_at(1), TokenKind::RBracket) {
-            return self.parse_list_zero_lit(lbracket);
+            return self.parse_list_lit(lbracket);
         }
 
         let first = self.parse_expr_bp(0, true)?;
@@ -413,6 +413,7 @@ impl Parser<'_> {
                 }
                 if self.at(&TokenKind::LBrace) {
                     let elem_text = self.slice(elem_ty.span).to_string();
+                    let elem_span = elem_ty.span;
                     let ty_span = Span::new(lbracket.start, elem_ty.span.end);
                     let list_ty = TypeExpr {
                         kind: TypeKind::List {
@@ -420,7 +421,17 @@ impl Parser<'_> {
                         },
                         span: ty_span,
                     };
-                    let body = self.parse_struct_lit_body(list_ty);
+                    let lbrace = self.advance_span();
+                    if !self.enter_nesting(lbrace) {
+                        return None;
+                    }
+                    let body = self.parse_list_lit_body(
+                        lbracket.start,
+                        Some(elem_span),
+                        Some(list_ty),
+                        lbrace,
+                    );
+                    self.leave_nesting();
                     let err_span = body.as_ref().map_or(ty_span, |e| e.span);
                     let what = if matches!(
                         elem_text.as_str(),
@@ -442,13 +453,21 @@ impl Parser<'_> {
                     } else {
                         "elements"
                     };
-                    self.push_error(
-                        SyntaxError::new(
-                            format!("`[]{elem_text}` is a view and can't hold its own {what}"),
-                            err_span,
-                        )
-                        .with_fix(format!("use `[..]{elem_text}{{}}`")),
+                    let fix_body = body.as_ref().map_or("{}", |e| {
+                        let s = self.slice(e.span);
+                        s.find('{').map_or("{}", |i| &s[i..])
+                    });
+                    let fix_str = format!("[..]{elem_text}{fix_body}");
+                    let mut err = SyntaxError::new(
+                        format!("`[]{elem_text}` is a view and can't hold its own {what}"),
+                        err_span,
                     );
+                    err = if fix_str.contains('\n') {
+                        err.with_fix(format!("use `[..]{elem_text}{{...}}`"))
+                    } else {
+                        err.with_code_fix(err_span, fix_str)
+                    };
+                    self.push_error(err);
                     return body;
                 }
             }
@@ -475,9 +494,18 @@ impl Parser<'_> {
     }
 
     #[inline(never)]
-    fn parse_list_zero_lit(&mut self, lbracket: Span) -> Option<Expr> {
+    fn parse_list_lit(&mut self, lbracket: Span) -> Option<Expr> {
         self.advance_span(); // `..`
         self.advance_span(); // `]`
+        if self.at(&TokenKind::LBrace) {
+            let lbrace = self.advance_span();
+            if !self.enter_nesting(lbrace) {
+                return None;
+            }
+            let result = self.parse_list_lit_body(lbracket.start, None, None, lbrace);
+            self.leave_nesting();
+            return result;
+        }
         let elem_ty = self.parse_type()?;
         let elem_span = elem_ty.span;
         let ty_span = Span::new(lbracket.start, elem_span.end);
@@ -511,76 +539,137 @@ impl Parser<'_> {
         if !self.enter_nesting(lbrace) {
             return None;
         }
-        let result = self.parse_list_zero_lit_body(lbracket.start, elem_span, list_ty, lbrace);
+        let result =
+            self.parse_list_lit_body(lbracket.start, Some(elem_span), Some(list_ty), lbrace);
         self.leave_nesting();
         result
     }
 
     #[inline(never)]
-    fn parse_list_zero_lit_body(
+    fn parse_list_lit_body(
         &mut self,
         start: usize,
-        elem_span: Span,
-        list_ty: TypeExpr,
+        elem_span: Option<Span>,
+        list_ty: Option<TypeExpr>,
         lbrace: Span,
     ) -> Option<Expr> {
         self.skip_newlines();
         if let Some(rbrace) = self.eat_span(&TokenKind::RBrace) {
             return Some(Expr {
-                kind: ExprKind::StructLit {
+                kind: ExprKind::ListLit(Box::new(ListLitExpr {
                     ty: list_ty,
-                    fields: Vec::new(),
-                },
+                    elems: Vec::new(),
+                })),
                 span: Span::new(start, rbrace.end),
             });
         }
-        let inner_start = self.current().span.start;
         let is_field = matches!(self.peek_kind(), TokenKind::Ident(_))
             && matches!(self.peek_kind_at(1), TokenKind::Colon);
-        let mut inner_end = self.current().span.end;
-        let mut depth = 0usize;
-        while !self.at_eof() {
-            match self.peek_kind() {
-                TokenKind::RBrace if depth == 0 => break,
-                _ if depth == 0 && self.at_item_start() => break,
-                TokenKind::LBrace | TokenKind::LParen | TokenKind::LBracket => depth += 1,
-                TokenKind::RBrace | TokenKind::RParen | TokenKind::RBracket => {
-                    depth = depth.saturating_sub(1);
+        if is_field {
+            let inner_start = self.current().span.start;
+            let mut inner_end = self.current().span.end;
+            let mut depth = 0usize;
+            while !self.at_eof() {
+                match self.peek_kind() {
+                    TokenKind::RBrace if depth == 0 => break,
+                    _ if depth == 0 && self.at_item_start() => break,
+                    TokenKind::LBrace | TokenKind::LParen | TokenKind::LBracket => depth += 1,
+                    TokenKind::RBrace | TokenKind::RParen | TokenKind::RBracket => {
+                        depth = depth.saturating_sub(1);
+                    }
+                    _ => {}
                 }
-                _ => {}
+                inner_end = self.advance_span().end;
             }
-            inner_end = self.advance_span().end;
-        }
-        let elem_text = self.slice(elem_span).to_string();
-        let err_span = Span::new(inner_start, inner_end.max(inner_start));
-        let err = if is_field {
-            SyntaxError::new("list literal `[..]T{}` cannot have fields", err_span).with_fix(
-                format!("write `[..]{elem_text}{{}}` and add elements with `.push(...)`"),
-            )
-        } else {
-            SyntaxError::new("list literal `[..]T{}` cannot have elements", err_span).with_fix(
-                format!(
-                    "write `list(...)` for a non-empty list, or `[..]{elem_text}{{}}` for an empty list"
+            let elem_text = elem_span.map_or("T", |s| self.slice(s));
+            let err_span = Span::new(inner_start, inner_end.max(inner_start));
+            self.push_error(
+                SyntaxError::new("list literal `[..]T{}` cannot have fields", err_span).with_fix(
+                    format!("write `[..]{elem_text}{{}}` and add elements with `.push(...)`"),
                 ),
-            )
-        };
-        self.push_error(err);
-        let end = self
-            .expect_closing(
-                &TokenKind::RBrace,
-                "`{`",
-                "`}`",
-                lbrace,
-                "list literal opened here",
-            )
-            .map_or(inner_end, |s| s.end);
+            );
+            let end = self
+                .expect_closing(
+                    &TokenKind::RBrace,
+                    "`{`",
+                    "`}`",
+                    lbrace,
+                    "list literal opened here",
+                )
+                .map_or(inner_end, |s| s.end);
+            return Some(Expr {
+                kind: ExprKind::ListLit(Box::new(ListLitExpr {
+                    ty: list_ty,
+                    elems: Vec::new(),
+                })),
+                span: Span::new(start, end),
+            });
+        }
+        let mut elems = Vec::new();
+        while !self.at(&TokenKind::RBrace)
+            && !self.at_eof()
+            && !self.at_item_start()
+            && !self.depth_exceeded
+        {
+            let elem = if self.at(&TokenKind::Mut) && !self.looks_like_mut_closure() {
+                let mut_span = self.advance_span();
+                let inner = self.parse_expr_bp(0, true)?;
+                let full = Span::new(mut_span.start, inner.span.end);
+                let inner_text = self.slice(inner.span).to_string();
+                let mut err =
+                    SyntaxError::new("list literal does not take `mut` on elements", full);
+                err = if inner_text.contains('\n') {
+                    err.with_fix(format!("write `{inner_text}`"))
+                } else {
+                    err.with_code_fix(full, inner_text)
+                };
+                self.push_error(err);
+                inner
+            } else {
+                self.parse_expr_bp(0, true)?
+            };
+            let elem_end = elem.span;
+            elems.push(elem);
+            if self.eat_span(&TokenKind::Comma).is_some() {
+                self.skip_newlines();
+            } else {
+                self.skip_newlines();
+                if !self.at(&TokenKind::RBrace)
+                    && !self.at_eof()
+                    && !self.at_item_start()
+                    && can_start_expr(self.peek_kind())
+                {
+                    self.report_missing_list_comma(elem_end);
+                    continue;
+                }
+                break;
+            }
+        }
+        if self.depth_exceeded {
+            return None;
+        }
+        let rbrace = self.expect_closing(
+            &TokenKind::RBrace,
+            "`{`",
+            "`}`",
+            lbrace,
+            "list literal opened here",
+        )?;
         Some(Expr {
-            kind: ExprKind::StructLit {
-                ty: list_ty,
-                fields: Vec::new(),
-            },
-            span: Span::new(start, end),
+            kind: ExprKind::ListLit(Box::new(ListLitExpr { ty: list_ty, elems })),
+            span: Span::new(start, rbrace.end),
         })
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn report_missing_list_comma(&mut self, prev_span: Span) {
+        let cur = self.current().clone();
+        self.push_error(
+            SyntaxError::new("missing `,` between list elements", cur.span)
+                .with_label("expected `,` before this element")
+                .with_safe_fix(Span::new(prev_span.end, prev_span.end), ",", "added \",\""),
+        );
     }
 
     fn take_ident(&mut self) -> Ident {
@@ -678,7 +767,7 @@ impl Parser<'_> {
                 if self.at(&TokenKind::LParen) {
                     return self.parse_type_conv(arr_ty);
                 }
-                return self.parse_struct_lit_body(arr_ty);
+                return self.parse_array_zero_lit_body(arr_ty);
             }
             self.pos = saved_pos;
             self.errors.truncate(saved_err_len);
@@ -700,6 +789,78 @@ impl Parser<'_> {
         Some(Expr {
             kind: ExprKind::ArrayLit(vec![first]),
             span: Span::new(lbracket.start, rbracket.end),
+        })
+    }
+
+    #[inline(never)]
+    fn parse_array_zero_lit_body(&mut self, arr_ty: TypeExpr) -> Option<Expr> {
+        let start = arr_ty.span.start;
+        let lbrace = self.expect(&TokenKind::LBrace, "`{`")?;
+        if !self.enter_nesting(lbrace) {
+            return None;
+        }
+        self.skip_newlines();
+        if let Some(rbrace) = self.eat_span(&TokenKind::RBrace) {
+            self.leave_nesting();
+            return Some(Expr {
+                kind: ExprKind::StructLit {
+                    ty: arr_ty,
+                    fields: Vec::new(),
+                },
+                span: Span::new(start, rbrace.end),
+            });
+        }
+        let is_field = matches!(self.peek_kind(), TokenKind::Ident(_))
+            && matches!(self.peek_kind_at(1), TokenKind::Colon);
+        if is_field {
+            let result = self.parse_struct_lit_fields(start, arr_ty, lbrace);
+            self.leave_nesting();
+            return result;
+        }
+        let inner_start = self.current().span.start;
+        let mut inner_end = self.current().span.end;
+        let mut depth = 0usize;
+        while !self.at_eof() {
+            match self.peek_kind() {
+                TokenKind::RBrace if depth == 0 => break,
+                _ if depth == 0 && self.at_item_start() => break,
+                TokenKind::LBrace | TokenKind::LParen | TokenKind::LBracket => depth += 1,
+                TokenKind::RBrace | TokenKind::RParen | TokenKind::RBracket => {
+                    depth = depth.saturating_sub(1);
+                }
+                _ => {}
+            }
+            inner_end = self.advance_span().end;
+        }
+        let end = self
+            .expect_closing(
+                &TokenKind::RBrace,
+                "`{`",
+                "`}`",
+                lbrace,
+                "array literal opened here",
+            )
+            .map_or(inner_end, |s| s.end);
+        self.leave_nesting();
+        let full_span = Span::new(start, end);
+        let inner_text = self
+            .slice(Span::new(inner_start, inner_end.max(inner_start)))
+            .trim()
+            .to_string();
+        let mut err =
+            SyntaxError::new("fixed array literal does not take a type prefix", full_span);
+        err = if inner_text.contains('\n') {
+            err.with_fix(format!("write `[{inner_text}]`"))
+        } else {
+            err.with_code_fix(full_span, format!("[{inner_text}]"))
+        };
+        self.push_error(err);
+        Some(Expr {
+            kind: ExprKind::StructLit {
+                ty: arr_ty,
+                fields: Vec::new(),
+            },
+            span: full_span,
         })
     }
 

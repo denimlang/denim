@@ -525,7 +525,7 @@ fn consume(own xs: [..]int) -> int {
 }
 
 fn main() {
-    b := Boxed{xs: list(list(1, 2))}
+    b := Boxed{xs: [..][..]int{[..]int{1, 2}}}
     _ := consume(own b.xs[0])
 }
 ";
@@ -846,9 +846,9 @@ fn r11_part1_decl_depth_and_temp_view() {
     //    borrowing a statement temporary (`v := list(1, 2)[..]`) is rejected.
     let valid_rebind = "\
 fn main() {
-    mut xs := list(1)
+    mut xs := [..]int{1}
     mut v := xs[..]
-    mut ys := list(2)
+    mut ys := [..]int{2}
     v = ys[..]
     _ := v[0]
 }
@@ -877,7 +877,7 @@ fn main() {
 
     let temp_view = "\
 fn main() {
-    v := list(1, 2)[..]
+    v := [..]int{1, 2}[..]
     _ := v[0]
 }
 ";
@@ -895,7 +895,7 @@ fn r11_part1_probes_p4_p4b_p4c_p4d_option_and_defer() {
 fn main() {
     mut f := () => 0
     defer { print(\"{f()}\") }
-    xs := list(99)
+    xs := [..]int{99}
     f = () => xs[0]
 }
 ";
@@ -927,7 +927,7 @@ fn main() {
 fn main() {
     mut f := () => 0
     defer { print(\"{f()}\") }
-    xs := list(5, 6, 7)
+    xs := [..]int{5, 6, 7}
     v := xs[0..3]
     f = () => v[2]
 }
@@ -973,7 +973,7 @@ fn bad(k: int) -> int {
 fn main() {
     mut f := () => 0
     defer {
-        xs := list(1)
+        xs := [..]int{1}
         f = () => xs[0]
     }
     _ := f()
@@ -1250,7 +1250,7 @@ fn rejects_copied_option_view_escape_and_keeps_borrow() {
     // 1. Probe: returning `o.clone()` where `o: Option[[]int]` borrows local `ys`.
     let clone_ret = "\
 fn f() -> Option[[]int] {
-    ys := list(1, 2, 3)
+    ys := [..]int{1, 2, 3}
     o := Some(ys[..])
     return o.clone()
 }
@@ -1274,7 +1274,7 @@ fn f() -> Option[[]int] {
     let clone_in_ret = "\
 use std.mem
 fn f() -> Option[[]int] {
-    ys := list(1, 2, 3)
+    ys := [..]int{1, 2, 3}
     o := Some(ys[..])
     return o.clone_in(mem.heap)
 }
@@ -1297,7 +1297,7 @@ fn f() -> Option[[]int] {
     // 3. Local-binding indirection (`c := o.clone(); return c`) and array-backed `Option[[]int]`.
     let indirect_and_array = "\
 fn via_local() -> Option[[]int] {
-    ys := list(1, 2, 3)
+    ys := [..]int{1, 2, 3}
     o := Some(ys[..])
     c := o.clone()
     return c
@@ -1325,7 +1325,7 @@ fn copied_option_view_keeps_same_scope_borrow_and_allows_local_and_top_copy() {
     // 1. Same-scope list mutation while a copied `Option[[]int]` is still live is rejected.
     let same_scope_mut = "\
 fn main() {
-    mut ys := list(1, 2, 3)
+    mut ys := [..]int{1, 2, 3}
     o := Some(ys[..])
     c := o.clone()
     ys.push(4)
@@ -1351,7 +1351,7 @@ fn touch(mut xs: [..]int, o: Option[[]int]) {
     }
 }
 fn main() {
-    mut ys := list(1, 2, 3)
+    mut ys := [..]int{1, 2, 3}
     o := Some(ys[..])
     touch(mut ys, o.clone())
 }
@@ -1371,17 +1371,17 @@ fn keep_param(xs: []int) -> Option[[]int] {
     return o.clone()
 }
 fn copy_top() -> [..]int {
-    ys := list(1, 2, 3)
+    ys := [..]int{1, 2, 3}
     v := ys[..]
     return v.clone()
 }
 fn copy_top_heap() -> [..]int {
-    ys := list(1, 2, 3)
+    ys := [..]int{1, 2, 3}
     v := ys[..]
     return v.clone_in(mem.heap)
 }
 fn local_ok() {
-    ys := list(1, 2, 3)
+    ys := [..]int{1, 2, 3}
     o := Some(ys[..])
     c1 := o.clone()
     c2 := o.clone_in(mem.heap)
@@ -1551,7 +1551,7 @@ fn own_param_depth_and_view_escapes() {
         ),
         (
             "closure_own_param",
-            "fn main() {\n    f := (own xs: [..]int) => xs[..]\n    _ := f(list(1, 2))\n}\n",
+            "fn main() {\n    f := (own xs: [..]int) => xs[..]\n    _ := f([..]int{1, 2})\n}\n",
             CheckFix::OwnParamViewReturn,
         ),
         (
@@ -1635,17 +1635,17 @@ fn r11_part2_summaries_closures_locks_and_adversarial_cases() {
         ),
         (
             "callee_local_list_view_callback",
-            "struct V { v: []int }\nfn with_local(mut cb: mut fn([..]int)) {\n    xs := list(1, 2)\n    cb(xs)\n}\nfn bad(mut outer: V) {\n    mut stash := mut (xs: [..]int) => { outer = V{ v: xs[..] } }\n    with_local(mut stash)\n}\n",
+            "struct V { v: []int }\nfn with_local(mut cb: mut fn([..]int)) {\n    xs := [..]int{1, 2}\n    cb(xs)\n}\nfn bad(mut outer: V) {\n    mut stash := mut (xs: [..]int) => { outer = V{ v: xs[..] } }\n    with_local(mut stash)\n}\n",
             "callback cannot store a value from `with_local`'s local scope",
         ),
         (
             "two_hop_callee_arena_callback",
-            "use std.mem\nfn inner(n: int, mut cb: mut fn(int)) {\n    arena := mem.Arena.new(4096)\n    with Alloc = arena { cb(n) }\n}\nfn outer(n: int, mut cb: mut fn(int)) { inner(n, mut cb) }\nfn main() {\n    mut saved := list(\"a\")\n    mut add := mut (i: int) => { saved.push(\"{i}\") }\n    outer(1, mut add)\n}\n",
+            "use std.mem\nfn inner(n: int, mut cb: mut fn(int)) {\n    arena := mem.Arena.new(4096)\n    with Alloc = arena { cb(n) }\n}\nfn outer(n: int, mut cb: mut fn(int)) { inner(n, mut cb) }\nfn main() {\n    mut saved := [..]string{\"a\"}\n    mut add := mut (i: int) => { saved.push(\"{i}\") }\n    outer(1, mut add)\n}\n",
             "value cannot leave the arena block in `inner`",
         ),
         (
             "own_closure_returning_view_of_capture",
-            "fn bad() -> []int {\n    xs := list(1, 2, 3)\n    f := own () => xs[..]\n    return f()\n}\n",
+            "fn bad() -> []int {\n    xs := [..]int{1, 2, 3}\n    f := own () => xs[..]\n    return f()\n}\n",
             "cannot return a view borrowing local `f`",
         ),
         (
@@ -1655,22 +1655,22 @@ fn r11_part2_summaries_closures_locks_and_adversarial_cases() {
         ),
         (
             "captured_closure_mut_arg_callee_arena",
-            "use std.mem\nfn run(cb: mut fn()) {\n    arena := mem.Arena.new(4096)\n    with Alloc = arena {\n        cb()\n    }\n}\nfn main() {\n    mut saved := list(\"start\")\n    inner := (mut xs: [..]string) => { xs.push(\"v{1}\") }\n    run(mut () => { inner(mut saved) })\n    print(saved[1])\n}\n",
+            "use std.mem\nfn run(cb: mut fn()) {\n    arena := mem.Arena.new(4096)\n    with Alloc = arena {\n        cb()\n    }\n}\nfn main() {\n    mut saved := [..]string{\"start\"}\n    inner := (mut xs: [..]string) => { xs.push(\"v{1}\") }\n    run(mut () => { inner(mut saved) })\n    print(saved[1])\n}\n",
             "value cannot leave the arena block in `run` (stored into `saved`)",
         ),
         (
             "captured_closure_forwarded_mut_param_caller_has_other_mut_param",
-            "use std.mem\nfn run(cb: mut fn(mut [..]string), mut dst: [..]string) {\n    arena := mem.Arena.new(4096)\n    with Alloc = arena {\n        cb(mut dst)\n    }\n}\nfn bad(mut unrelated: [..]string) {\n    _ := unrelated\n    mut saved := list(\"start\")\n    inner := (mut xs: [..]string) => { xs.push(\"v{1}\") }\n    run(mut (mut ys: [..]string) => { inner(mut ys) }, mut saved)\n}\n",
+            "use std.mem\nfn run(cb: mut fn(mut [..]string), mut dst: [..]string) {\n    arena := mem.Arena.new(4096)\n    with Alloc = arena {\n        cb(mut dst)\n    }\n}\nfn bad(mut unrelated: [..]string) {\n    _ := unrelated\n    mut saved := [..]string{\"start\"}\n    inner := (mut xs: [..]string) => { xs.push(\"v{1}\") }\n    run(mut (mut ys: [..]string) => { inner(mut ys) }, mut saved)\n}\n",
             "value cannot leave the arena block in `run` (stored into `saved`)",
         ),
         (
             "nested_closures_with_captures_no_wrong_capture_index",
-            "use std.mem\nfn run(cb: mut fn()) {\n    arena := mem.Arena.new(4096)\n    with Alloc = arena {\n        cb()\n    }\n}\nfn main() {\n    mut decoy := list(\"decoy\")\n    mut saved := list(\"start\")\n    inner := (mut xs: [..]string) => { xs.push(\"v{1}\") }\n    mut outer := mut () => {\n        _ := decoy.len\n        run(mut () => { inner(mut saved) })\n    }\n    outer()\n}\n",
+            "use std.mem\nfn run(cb: mut fn()) {\n    arena := mem.Arena.new(4096)\n    with Alloc = arena {\n        cb()\n    }\n}\nfn main() {\n    mut decoy := [..]string{\"decoy\"}\n    mut saved := [..]string{\"start\"}\n    inner := (mut xs: [..]string) => { xs.push(\"v{1}\") }\n    mut outer := mut () => {\n        _ := decoy.len\n        run(mut () => { inner(mut saved) })\n    }\n    outer()\n}\n",
             "value cannot leave the arena block in `run` (stored into `saved`)",
         ),
         (
             "captured_closure_mut_arg_local_then_outer_assign",
-            "use std.mem\nfn main() {\n    mut saved := list(\"start\")\n    arena := mem.Arena.new(4096)\n    with Alloc = arena {\n        mut tmp := list(\"a\").clone_in(mem.heap)\n        inner := (mut xs: [..]string) => { xs.push(\"v{1}\") }\n        mut call_inner := mut () => { inner(mut tmp) }\n        call_inner()\n        saved = own tmp\n    }\n    print(saved[1])\n}\n",
+            "use std.mem\nfn main() {\n    mut saved := [..]string{\"start\"}\n    arena := mem.Arena.new(4096)\n    with Alloc = arena {\n        mut tmp := [..]string{\"a\"}.clone_in(mem.heap)\n        inner := (mut xs: [..]string) => { xs.push(\"v{1}\") }\n        mut call_inner := mut () => { inner(mut tmp) }\n        call_inner()\n        saved = own tmp\n    }\n    print(saved[1])\n}\n",
             "value cannot leave the arena block",
         ),
     ];
@@ -1697,7 +1697,7 @@ fn r11_part2_summaries_closures_locks_and_adversarial_cases() {
         ),
         (
             "captured_closure_mut_param_does_not_taint_caller_unrelated_mut_param",
-            "use std.mem\nfn run_on_local(cb: mut fn(mut [..]string)) {\n    arena := mem.Arena.new(4096)\n    with Alloc = arena {\n        mut local := list(\"a\")\n        cb(mut local)\n    }\n}\nfn ok_helper(mut unrelated: [..]string) {\n    _ := unrelated\n    inner := (mut xs: [..]string) => { xs.push(\"v{1}\") }\n    run_on_local(mut (mut ys: [..]string) => { inner(mut ys) })\n}\nfn main() {\n    mut keep := list(\"x\")\n    arena := mem.Arena.new(4096)\n    with Alloc = arena {\n        ok_helper(mut keep)\n    }\n    print(keep[0])\n}\n",
+            "use std.mem\nfn run_on_local(cb: mut fn(mut [..]string)) {\n    arena := mem.Arena.new(4096)\n    with Alloc = arena {\n        mut local := [..]string{\"a\"}\n        cb(mut local)\n    }\n}\nfn ok_helper(mut unrelated: [..]string) {\n    _ := unrelated\n    inner := (mut xs: [..]string) => { xs.push(\"v{1}\") }\n    run_on_local(mut (mut ys: [..]string) => { inner(mut ys) })\n}\nfn main() {\n    mut keep := [..]string{\"x\"}\n    arena := mem.Arena.new(4096)\n    with Alloc = arena {\n        ok_helper(mut keep)\n    }\n    print(keep[0])\n}\n",
         ),
     ];
     for (name, src) in ok_cases {
@@ -1804,7 +1804,7 @@ fn summaries_carry_views_through_own_params_and_owned_slot_handles() {
         ),
         (
             "list_lit_view_pairwise_alias",
-            "fn __str_view(s: string) -> string { return s.clone() }\nfn clash(mut s: string, parts: [..]string) {\n    s = \"x\"\n    print(parts[0])\n}\nfn main() {\n    mut text := \"hello\"\n    v := __str_view(text)\n    parts := list(own v)\n    clash(mut text, parts)\n}\n",
+            "fn __str_view(s: string) -> string { return s.clone() }\nfn clash(mut s: string, parts: [..]string) {\n    s = \"x\"\n    print(parts[0])\n}\nfn main() {\n    mut text := \"hello\"\n    v := __str_view(text)\n    parts := [..]string{own v}\n    clash(mut text, parts)\n}\n",
             "cannot both read and mutate `text` in the same call",
         ),
         (
@@ -1965,7 +1965,7 @@ fn touch(mut xs: []int) { if xs.len > 0 { xs[0] = 1 } }\n";
 
     let mut_rule = format!(
         "{base}fn main() {{\n\
-    mut m := Mix{{ items: list(1, 2), other: list(3, 4) }}\n\
+    mut m := Mix{{ items: [..]int{{1, 2}}, other: [..]int{{3, 4}} }}\n\
     mut sub := m.items[0..m.items.len]\n\
     touch(mut sub)\n\
     print(\"{{m.items[0]}}\")\n\
@@ -1973,14 +1973,14 @@ fn touch(mut xs: []int) { if xs.len > 0 { xs[0] = 1 } }\n";
     );
     let ro_rule = format!(
         "{base}fn main() {{\n\
-    m := Mix{{ items: list(1, 2), other: list(3, 4) }}\n\
+    m := Mix{{ items: [..]int{{1, 2}}, other: [..]int{{3, 4}} }}\n\
     sub := m.items[0..m.items.len]\n\
     print(\"{{sub[0]}}\")\n\
 }}\n"
     );
     let mut_non_rule = format!(
         "{base}fn main() {{\n\
-    mut m := Mix{{ items: list(1, 2), other: list(3, 4) }}\n\
+    mut m := Mix{{ items: [..]int{{1, 2}}, other: [..]int{{3, 4}} }}\n\
     mut sub := m.other[0..m.other.len]\n\
     touch(mut sub)\n\
     print(\"{{m.other[0]}}\")\n\

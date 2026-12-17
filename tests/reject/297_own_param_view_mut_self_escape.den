@@ -11,11 +11,11 @@ impl Holder {
 }
 
 fn main() {
-    base := list(1, 2)
+    base := [..]int{1, 2}
     with mut h := Holder{ v: base[..] } {
         if true {
-            inner := list(3, 4)
-            h.put(own inner[..])
+            inner := [..]int{3, 4}
+            h.put(inner[..])
         }
         print("{h.v[0]}")
     }

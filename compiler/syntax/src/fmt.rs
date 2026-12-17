@@ -287,6 +287,17 @@ fn collect_expr_edits(source: &str, expr: &Expr, edits: &mut Vec<Edit>) {
                 push_multiline_trailing_comma(source, last.span.end, expr.span.end, edits);
             }
         }
+        ExprKind::ListLit(lit) => {
+            if let Some(ty) = &lit.ty {
+                collect_type_edits(source, ty, edits);
+            }
+            for elem in &lit.elems {
+                collect_expr_edits(source, elem, edits);
+            }
+            if let Some(last) = lit.elems.last() {
+                push_multiline_trailing_comma(source, last.span.end, expr.span.end, edits);
+            }
+        }
         ExprKind::StructLit { ty, fields } => {
             collect_type_edits(source, ty, edits);
             for field in fields {

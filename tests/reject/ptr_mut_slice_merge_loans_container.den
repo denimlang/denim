@@ -2,7 +2,7 @@
 // error-contains: borrowed
 
 fn main() {
-    mut xs := list(1, 2, 3, 4)
+    mut xs := [..]int{1, 2, 3, 4}
     c := true
     mut v := if c then xs[0..1] else xs[1..2]
     xs[3] = 9

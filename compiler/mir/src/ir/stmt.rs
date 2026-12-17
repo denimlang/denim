@@ -213,17 +213,10 @@ pub enum Rvalue {
     ListZero {
         elem_ty: MirType,
     },
-    /// Built-in `list(e0, ...)` constructor: single allocation of capacity `elems.len()`, traps on OOM.
+    /// Growable list literal `[..]T{e0, ...}`: single allocation of capacity `elems.len()`, traps on OOM.
     ListLit {
         elem_ty: MirType,
         elems: Vec<Operand>,
-    },
-    /// Built-in `try_list(e0, ...)` constructor: returns `Result[[..]T, AllocError]`,
-    /// freeing moved `elems` in reverse order on OOM.
-    TryListLit {
-        elem_ty: MirType,
-        elems: Vec<Operand>,
-        err_enum: EnumId,
     },
     /// `xs.pop()` -> `Option[T]`.
     ListPop {
@@ -429,7 +422,6 @@ impl Rvalue {
             self,
             Self::ListZero { .. }
                 | Self::ListLit { .. }
-                | Self::TryListLit { .. }
                 | Self::RefNew { .. }
                 | Self::RefTryNew { .. }
                 | Self::ListClone { .. }
@@ -491,9 +483,9 @@ impl Rvalue {
                 visit(index);
                 visit(value);
             }
-            Self::ArrayLit { elems, .. }
-            | Self::ListLit { elems, .. }
-            | Self::TryListLit { elems, .. } => elems.iter().for_each(visit),
+            Self::ArrayLit { elems, .. } | Self::ListLit { elems, .. } => {
+                elems.iter().for_each(visit)
+            }
             Self::StructLit { fields, .. } => fields.iter().for_each(|(_, op)| visit(op)),
             Self::EnumLit { args, .. } | Self::StdIntrinsic { args, .. } => {
                 args.iter().for_each(visit);
@@ -594,8 +586,7 @@ impl Rvalue {
             }
             Self::EnumLit { args, .. }
             | Self::ArrayLit { elems: args, .. }
-            | Self::ListLit { elems: args, .. }
-            | Self::TryListLit { elems: args, .. } => {
+            | Self::ListLit { elems: args, .. } => {
                 for op in args {
                     visit_op(op, &mut f);
                 }

@@ -150,7 +150,7 @@ fn main() {
     print("generic_box={b1 == b2},{b1 == b3},{bs1 == bs2}")
 
     wf_arr := [own w1, own w3]
-    tk_arr := [own tk1, Token.Eof]
+    tk_arr := [own tk1, .Eof]
     m_arr := [m1, m3]
     print("key={contains_key(wf_arr[..], w2)},{contains_key(wf_arr[..], WithFn{id: 99, weight: 0.0, f: inc})},{contains_key(tk_arr[..], tk2)},{contains_key(m_arr[..], m2)}")
 
@@ -167,9 +167,9 @@ fn main() {
     tok_hi := Token.Word("HI", 3)
     print("opt_enum={oe1 == oe2},{oe1 == oen},{oe1 == tok_hi}")
 
-    l1 := list(Tag{id: 1, label: "a"}, Tag{id: 2, label: "b"})
-    l2 := list(Tag{id: 1, label: "x"}, Tag{id: 2, label: "y"})
-    l3 := list(Tag{id: 1, label: "a"}, Tag{id: 3, label: "b"})
+    l1 := [..]Tag{Tag{id: 1, label: "a"}, Tag{id: 2, label: "b"}}
+    l2 := [..]Tag{Tag{id: 1, label: "x"}, Tag{id: 2, label: "y"}}
+    l3 := [..]Tag{Tag{id: 1, label: "a"}, Tag{id: 3, label: "b"}}
     a1 := [Mod10(1), Mod10(2)]
     a2 := [Mod10(11), Mod10(22)]
     v1 := l1[..]
@@ -180,22 +180,22 @@ fn main() {
         tag: Tag{id: 1, label: "a"},
         m: Mod10(4),
         opt: Tag{id: 2, label: "b"},
-        items: list(Tag{id: 3, label: "c"}),
+        items: [..]Tag{Tag{id: 3, label: "c"}},
     }
     out2 := Outer{
         tag: Tag{id: 1, label: "zz"},
         m: Mod10(14),
         opt: Tag{id: 2, label: "yy"},
-        items: list(Tag{id: 3, label: "xx"}),
+        items: [..]Tag{Tag{id: 3, label: "xx"}},
     }
     out3 := Outer{
         tag: Tag{id: 1, label: "a"},
         m: Mod10(5),
         opt: Tag{id: 2, label: "b"},
-        items: list(Tag{id: 3, label: "c"}),
+        items: [..]Tag{Tag{id: 3, label: "c"}},
     }
-    wr1 := Wrap.Many(list(Mod10(1), Mod10(2)))
-    wr2 := Wrap.Many(list(Mod10(11), Mod10(12)))
+    wr1 := Wrap.Many([..]Mod10{Mod10(1), Mod10(2)})
+    wr2 := Wrap.Many([..]Mod10{Mod10(11), Mod10(12)})
     wr3 := Wrap.One(Tag{id: 1, label: "a"})
     print("wrap={out1 == out2},{out1 == out3},{wr1 == wr2},{wr1 == wr3}")
 

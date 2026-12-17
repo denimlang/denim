@@ -7,6 +7,6 @@ fn twice(f: fn() -> int) {
     print(f())
 }
 fn main() {
-    n := list(1, 2, 3)
+    n := [..]int{1, 2, 3}
     twice(() => n.len)
 }

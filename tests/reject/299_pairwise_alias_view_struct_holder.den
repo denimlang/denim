@@ -16,10 +16,10 @@ fn clash(mut xs: [..]int, h: Holder) {
 }
 
 fn main() {
-    base := list(0)
-    mut src := list(1, 2, 3)
+    base := [..]int{0}
+    mut src := [..]int{1, 2, 3}
     with mut h := Holder{ v: base[..] } {
-        h.put(own src[..])
+        h.put(src[..])
         clash(mut src, h)
     }
 }

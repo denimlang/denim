@@ -4,7 +4,7 @@
 // expect: 3
 struct C { f: mut fn() }
 fn main() {
-    mut xs := list("s")
+    mut xs := [..]string{"s"}
     mut a := C{f: own () => { print(xs.len)
         xs.push("x{xs.len}") }}
     a.f()

@@ -3,8 +3,8 @@
 use std.mem
 struct R { f: mut fn(int) }
 fn main() {
-    mut xs := list("start")
-    mut r := R{ f: mut own (n: int) => { xs.push("v{n}") } }
+    mut xs := [..]string{"start"}
+    mut r := R{ f: own (n: int) => { xs.push("v{n}") } }
     if true {
         arena := mem.Arena.new(1024)
         with Alloc = arena { r.f(1) }

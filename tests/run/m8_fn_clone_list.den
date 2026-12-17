@@ -3,8 +3,8 @@
 struct G { f: fn() -> int }
 fn dup[T](x: T) -> T { return x.clone() }
 fn main() {
-    a := list(1, 2, 3)
-    gs := list(G{f: own () => a.len})
+    a := [..]int{1, 2, 3}
+    gs := [..]G{G{f: own () => a.len}}
     hs := gs.clone()
     print("{(gs[0].f)()} {(hs[0].f)()}")
     d := dup(gs[0])
