@@ -122,6 +122,7 @@ pub(crate) fn run_complete_json(
         Err(_) => {
             let mut fallback = Vec::new();
             if dot_receiver.is_none() {
+                add_std_core_prelude_items(ident_prefix, &mut fallback);
                 add_builtins_and_keywords(ident_prefix, &mut fallback);
             }
             fallback
@@ -403,6 +404,7 @@ fn compute_completions(
     }
     add_import_alias_items(target, &imports, prefix, &mut items);
     add_root_pkg_items(target, hir, &names, root_pkg_ref, prefix, &mut items);
+    add_std_core_prelude_items(prefix, &mut items);
     add_builtins_and_keywords(prefix, &mut items);
     items
 }
@@ -671,6 +673,30 @@ fn complete_builtin_static(recv: &str, prefix: &str) -> Option<Vec<CompletionIte
     Some(items)
 }
 
+fn strip_trailing_generic_args(recv: &str) -> &str {
+    let trimmed = recv.trim_end();
+    if !trimmed.ends_with(']') {
+        return trimmed;
+    }
+    let bytes = trimmed.as_bytes();
+    let mut depth = 0usize;
+    let mut i = bytes.len();
+    while i > 0 {
+        i -= 1;
+        match bytes[i] {
+            b']' => depth += 1,
+            b'[' => {
+                depth = depth.saturating_sub(1);
+                if depth == 0 {
+                    return trimmed[..i].trim_end();
+                }
+            }
+            _ => {}
+        }
+    }
+    trimmed
+}
+
 fn complete_type_static(
     target: &LoadedTarget,
     hir: &HirModule,
@@ -680,7 +706,8 @@ fn complete_type_static(
     recv: &str,
     prefix: &str,
 ) -> Option<Vec<CompletionItem>> {
-    if let Some((mod_alias, type_name)) = recv.split_once('.') {
+    let base_recv = strip_trailing_generic_args(recv);
+    if let Some((mod_alias, type_name)) = base_recv.split_once('.') {
         let mod_name = mod_alias.strip_prefix("std.").unwrap_or(mod_alias);
         if let Some(ImportedPkg::Std(pkg)) = imports.get(mod_name) {
             return complete_std_type_static(*pkg, type_name, prefix);
@@ -700,7 +727,8 @@ fn complete_type_static(
             prefix,
         );
     }
-    complete_hir_type_static(target, hir, names, root_pkg, false, recv, prefix)
+    complete_hir_type_static(target, hir, names, root_pkg, false, base_recv, prefix)
+        .or_else(|| complete_std_type_static(StdPkg::Core, base_recv, prefix))
 }
 
 fn complete_std_type_static(
@@ -1953,24 +1981,150 @@ fn add_root_pkg_items(
     }
 }
 
+const META_PRIMITIVE_TYPES: &[&str] = &[
+    "int", "i8", "i16", "i32", "i64", "u8", "u16", "u32", "u64", "w8", "w16", "w32", "w64", "f32",
+    "f64", "bool", "string", "void", "never",
+];
+
+const META_BUILTIN_TYPES: &[&str] = &[
+    "Option",
+    "Result",
+    "Ptr",
+    "MutPtr",
+    "ref",
+    "weak",
+    "Atomic",
+    "Lock",
+    "Slot",
+    "Alloc",
+    "AllocError",
+    "Fs",
+    "Net",
+    "Proc",
+    "Vars",
+    "Clock",
+    "Random",
+    "Key",
+    "Ordered",
+    "Int",
+];
+
+const META_BUILTIN_FNS: &[(&str, &str, &str)] = &[
+    ("print", "fn", "fn print(value: string)"),
+    ("eprint", "fn", "fn eprint(value: string)"),
+    ("panic", "fn", "fn panic(msg: string) -> never"),
+    ("assert", "fn", "assert(cond: bool)"),
+    ("list", "fn", "fn list(items...) -> [..]T"),
+    (
+        "try_list",
+        "fn",
+        "fn try_list(items...) -> Result[[..]T, AllocError]",
+    ),
+    ("Ptr", "fn", "Ptr(value: T) -> Ptr[T]"),
+    ("MutPtr", "fn", "MutPtr(mut value: T) -> MutPtr[T]"),
+    ("Some", "fn", "Some(value: T) -> Option[T]"),
+    ("None", "enum_member", "Option[T]"),
+    ("Ok", "fn", "Ok(value: T) -> Result[T, E]"),
+    ("Err", "fn", "Err(err: E) -> Result[T, E]"),
+];
+
+const META_KEYWORDS: &[&str] = &[
+    "fn", "struct", "enum", "impl", "concept", "const", "type", "use", "pub", "mut", "own", "if",
+    "then", "else", "for", "while", "in", "switch", "case", "default", "or", "return", "break",
+    "continue", "with", "defer", "test", "true", "false", "self", "unsafe",
+];
+
+fn add_std_core_prelude_items(prefix: &str, items: &mut Vec<CompletionItem>) {
+    let src = StdPkg::Core.source();
+    let parsed = denim_syntax::parse(src);
+    for mut item in collect_pub_ast_members(&parsed.file, "std.core", prefix, &|off| {
+        doc_comment_above(src, off)
+    }) {
+        item.sort_text = format!("3_{}", item.label);
+        items.push(item);
+    }
+}
+
+/// Emits compiler metadata JSON for `denim check --json --meta` so editors and
+/// language servers stay in sync with keywords, builtins, and `std.core` prelude items.
+#[must_use]
+pub fn run_meta_json() -> String {
+    let mut builtin_types: Vec<String> = META_BUILTIN_TYPES
+        .iter()
+        .map(|s| (*s).to_string())
+        .collect();
+    let mut builtin_fns: Vec<String> = META_BUILTIN_FNS
+        .iter()
+        .filter(|(label, kind, _)| {
+            *kind == "fn" && !matches!(*label, "Some" | "Ok" | "Err" | "Ptr" | "MutPtr")
+        })
+        .map(|(label, _, _)| (*label).to_string())
+        .collect();
+
+    let core_src = StdPkg::Core.source();
+    let parsed = denim_syntax::parse(core_src);
+    for item in &parsed.file.items {
+        match item {
+            Item::Struct(d) if d.vis == Visibility::Pub => {
+                if !builtin_types.iter().any(|x| x == &d.name.name) {
+                    builtin_types.push(d.name.name.clone());
+                }
+            }
+            Item::Enum(d) if d.vis == Visibility::Pub => {
+                if !builtin_types.iter().any(|x| x == &d.name.name) {
+                    builtin_types.push(d.name.name.clone());
+                }
+            }
+            Item::Type(d) if d.vis == Visibility::Pub => {
+                if !builtin_types.iter().any(|x| x == &d.name.name) {
+                    builtin_types.push(d.name.name.clone());
+                }
+            }
+            Item::Fn(d)
+                if d.vis == Visibility::Pub && !builtin_fns.iter().any(|x| x == &d.name.name) =>
+            {
+                builtin_fns.push(d.name.name.clone());
+            }
+            _ => {}
+        }
+    }
+
+    let mut out = String::from("{\"version\":1,\"keywords\":");
+    push_json_str_array(&mut out, META_KEYWORDS);
+    out.push_str(",\"primitiveTypes\":");
+    push_json_str_array(&mut out, META_PRIMITIVE_TYPES);
+    out.push_str(",\"builtinTypes\":");
+    push_json_string_array(&mut out, &builtin_types);
+    out.push_str(",\"builtinFns\":");
+    push_json_string_array(&mut out, &builtin_fns);
+    out.push_str("}\n");
+    out
+}
+
+fn push_json_str_array(out: &mut String, items: &[&str]) {
+    out.push('[');
+    for (i, s) in items.iter().enumerate() {
+        if i > 0 {
+            out.push(',');
+        }
+        push_json_str(out, s);
+    }
+    out.push(']');
+}
+
+fn push_json_string_array(out: &mut String, items: &[String]) {
+    out.push('[');
+    for (i, s) in items.iter().enumerate() {
+        if i > 0 {
+            out.push(',');
+        }
+        push_json_str(out, s);
+    }
+    out.push(']');
+}
+
 fn add_builtins_and_keywords(prefix: &str, items: &mut Vec<CompletionItem>) {
-    const BUILTIN_FNS: &[(&str, &str, &str)] = &[
-        ("print", "fn", "fn print(value: string)"),
-        ("eprint", "fn", "fn eprint(value: string)"),
-        ("panic", "fn", "fn panic(msg: string) -> never"),
-        ("assert", "fn", "assert(cond: bool)"),
-        ("list", "fn", "fn list(items...) -> [..]T"),
-        (
-            "try_list",
-            "fn",
-            "fn try_list(items...) -> Result[[..]T, AllocError]",
-        ),
-        ("Some", "fn", "Some(value: T) -> Option[T]"),
-        ("None", "enum_member", "Option[T]"),
-        ("Ok", "fn", "Ok(value: T) -> Result[T, E]"),
-        ("Err", "fn", "Err(err: E) -> Result[T, E]"),
-    ];
-    for (label, kind, detail) in BUILTIN_FNS {
+    for (label, kind, detail) in META_BUILTIN_FNS {
         if matches_prefix(label, prefix) {
             items.push(CompletionItem {
                 label: (*label).to_string(),
@@ -1983,12 +2137,7 @@ fn add_builtins_and_keywords(prefix: &str, items: &mut Vec<CompletionItem>) {
             });
         }
     }
-    const BUILTIN_TYPES: &[&str] = &[
-        "int", "i8", "i16", "i32", "i64", "u8", "u16", "u32", "u64", "w8", "w16", "w32", "w64",
-        "bool", "string", "void", "Option", "Result", "ref", "weak", "Atomic", "Lock", "Slot",
-        "Alloc", "Fs", "Net", "Proc", "Vars", "Clock",
-    ];
-    for ty in BUILTIN_TYPES {
+    for ty in META_PRIMITIVE_TYPES.iter().chain(META_BUILTIN_TYPES.iter()) {
         if matches_prefix(ty, prefix) {
             items.push(CompletionItem {
                 label: (*ty).to_string(),
@@ -2001,12 +2150,7 @@ fn add_builtins_and_keywords(prefix: &str, items: &mut Vec<CompletionItem>) {
             });
         }
     }
-    const KEYWORDS: &[&str] = &[
-        "fn", "struct", "enum", "impl", "const", "type", "use", "pub", "mut", "own", "if", "then",
-        "else", "for", "in", "switch", "case", "default", "or", "return", "break", "continue",
-        "with", "defer", "test", "true", "false", "self", "unsafe",
-    ];
-    for kw in KEYWORDS {
+    for kw in META_KEYWORDS {
         if matches_prefix(kw, prefix) {
             items.push(CompletionItem {
                 label: (*kw).to_string(),
