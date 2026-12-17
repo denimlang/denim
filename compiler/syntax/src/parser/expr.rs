@@ -465,6 +465,17 @@ impl Parser<'_> {
 
     fn parse_dot_postfix(&mut self, expr: Expr) -> Option<Expr> {
         self.advance_span();
+        if self.at(&TokenKind::EqEq) {
+            let op_span = self.advance_span();
+            self.push_error(
+                SyntaxError::new(
+                    "`==` is an operator and cannot be called with `.==`",
+                    op_span,
+                )
+                .with_fix("compare values with `a == b` instead"),
+            );
+            return None;
+        }
         let field = self.expect_ident("a field or method name after `.`")?;
         if self.at(&TokenKind::LBracket) {
             let saved_pos = self.pos;

@@ -1,0 +1,18 @@
+// error-line: 14
+// error-contains: must be pure
+fn noisy(x: int) -> bool {
+    print(x)
+    return x == 0
+}
+
+struct Foo {
+    x: int
+}
+
+impl Foo {
+    fn ==(self, other: Foo) -> bool {
+        return noisy(self.x) && self.x == other.x
+    }
+}
+
+fn main() {}

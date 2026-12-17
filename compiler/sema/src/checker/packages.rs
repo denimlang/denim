@@ -149,6 +149,7 @@ impl<'a> Checker<'a> {
         self.check_ref_leak_cycles();
         self.check_storable_container_fields();
         let impure_fns = self.check_impure_asserts(&all_functions);
+        self.check_custom_eq_purity(&all_functions, &impure_fns);
         self.report_unused_pure_calls(&all_functions, &impure_fns);
         self.compute_struct_invariant_walks_list(&mut all_functions);
         let allocating_fns = self.check_alloc_none_blocks(&all_functions);
@@ -157,6 +158,7 @@ impl<'a> Checker<'a> {
         }
         let pkg_reports =
             self.check_authority_and_build_reports(packages, &all_functions, &allocating_fns);
+        let custom_eq_fns = self.collect_custom_eq_map(&all_functions);
 
         (
             HirModule {
@@ -171,6 +173,7 @@ impl<'a> Checker<'a> {
                 functions: all_functions,
                 tests: all_tests,
                 entry_fn,
+                custom_eq_fns,
                 pin_64_bit: packages
                     .iter()
                     .any(|p| p.int_width == crate::types::IntWidth::Pin64),

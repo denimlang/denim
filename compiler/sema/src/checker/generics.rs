@@ -429,7 +429,7 @@ impl<'a> Checker<'a> {
                     format!("`{name}` does not satisfy `Key`: {reason}"),
                     span,
                 )
-                .with_fix("`Key` requires built-in `==` with no float, `weak`, `Lock`, `Atomic`, or OS handle"),
+                .with_fix("`Key` requires built-in `==` (with no float, `weak`, `Lock`, `Atomic`, or OS handle) or a custom `fn ==`"),
             );
             return false;
         }
@@ -461,6 +461,9 @@ impl<'a> Checker<'a> {
                 .find_non_key_reason(ok, vs, ve)
                 .or_else(|| self.find_non_key_reason(err, vs, ve)),
             Type::Struct(sid) => {
+                if self.find_direct_custom_eq_fn(ty).is_some() {
+                    return None;
+                }
                 if !vs.insert(*sid) {
                     return None;
                 }
@@ -476,6 +479,9 @@ impl<'a> Checker<'a> {
                 None
             }
             Type::Enum(eid) => {
+                if self.find_direct_custom_eq_fn(ty).is_some() {
+                    return None;
+                }
                 if !ve.insert(*eid) {
                     return None;
                 }
@@ -490,8 +496,11 @@ impl<'a> Checker<'a> {
                 None
             }
             Type::Distinct(did) => {
-                let repr = self.distinct_defs[did.0].repr_ty.clone();
-                self.find_non_key_reason(&repr, vs, ve)
+                if self.find_direct_custom_eq_fn(ty).is_some() {
+                    return None;
+                }
+                let base = self.distinct_defs[did.0].base_ty.clone();
+                self.find_non_key_reason(&base, vs, ve)
             }
             Type::TypeParam { id, .. } => {
                 if matches!(
@@ -508,6 +517,19 @@ impl<'a> Checker<'a> {
     }
 
     fn check_ordered_bound(&mut self, arg: &Type, span: Span) -> bool {
+        if self.find_custom_eq_fn(arg).is_some() {
+            let name = self.type_name(arg);
+            self.errors.push(
+                SemaError::new(
+                    format!(
+                        "`{name}` does not satisfy `Ordered`: a type with a custom `==` cannot be `Ordered`"
+                    ),
+                    span,
+                )
+                .with_fix("remove the custom `==` or pass a comparator function such as `sort_by`"),
+            );
+            return false;
+        }
         let repr = self.peel_distinct(arg);
         if matches!(repr, Type::Int(_) | Type::String) {
             return true;

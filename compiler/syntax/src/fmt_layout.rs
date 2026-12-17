@@ -321,6 +321,10 @@ fn needs_space_between(
         );
     }
     if cur.kind == TokenKind::LParen {
+        if prev.kind == TokenKind::EqEq && matches!(prev_prev.map(|t| &t.kind), Some(TokenKind::Fn))
+        {
+            return false;
+        }
         return space_before_lparen(&prev.kind);
     }
     if cur.kind == TokenKind::LBracket {

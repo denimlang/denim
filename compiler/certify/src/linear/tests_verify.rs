@@ -106,6 +106,7 @@ fn mk_fn(
         is_own_closure: false,
         closure_captures: Vec::new(),
         is_global_init: false,
+        is_custom_eq: false,
         rule_check_struct: None,
         rule_check_elem: None,
         rule_check_coll: None,

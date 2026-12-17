@@ -1,0 +1,17 @@
+// error-line: 14
+// error-contains: custom `==`
+type CiStr = distinct string
+
+impl CiStr {
+    fn ==(self, other: CiStr) -> bool {
+        return string(self).len == string(other).len
+    }
+}
+
+fn main() {
+    s := CiStr("hi")
+    switch s {
+        case "hi": print("match")
+        default: print("other")
+    }
+}

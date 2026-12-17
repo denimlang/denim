@@ -1,0 +1,18 @@
+// error-line: 15
+// error-contains: custom `==`
+type M = distinct int
+type SubM = distinct M
+
+impl M {
+    fn ==(self, other: M) -> bool {
+        return int(self) % 10 == int(other) % 10
+    }
+}
+
+fn main() {
+    m := SubM(M(11))
+    switch m {
+        case 1..=5: print("small")
+        default: print("other")
+    }
+}

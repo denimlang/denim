@@ -78,6 +78,7 @@ impl FnBuilder<'_, '_> {
             is_own_closure: closure.is_own,
             closure_captures: Vec::new(),
             is_global_init: false,
+            is_custom_eq: false,
             rule_check_struct: None,
             rule_check_elem: None,
             rule_check_coll: None,
@@ -162,6 +163,7 @@ impl FnBuilder<'_, '_> {
             self.extra_fns,
             self.wrapper_map,
             self.elem_rule_fns,
+            self.custom_eq_helpers,
             self.next_loan_id,
         );
         cbuilder.check_termination = self.check_termination;

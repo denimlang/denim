@@ -116,6 +116,9 @@ impl<'a> Emitter<'a> {
                 };
                 let fn_base = f.c_name.as_deref().unwrap_or(f.name.as_str());
                 match owner_name {
+                    Some(tname) if fn_base == "==" => {
+                        format!("denim_fn_{pkg_pfx}{}{tname}_0eq", tname.len())
+                    }
                     Some(tname) => format!(
                         "denim_fn_{pkg_pfx}{}{tname}_{}{fn_base}",
                         tname.len(),
@@ -343,7 +346,7 @@ impl<'a> Emitter<'a> {
                 };
                 params.push((local_c_name(loc), param_ty));
             }
-            if f.is_rule_check_fn() {
+            if f.is_rule_check_fn() || f.is_synthetic_eq_fn() {
                 params.push(("denim_call_file".to_string(), CType::ConstCharPtr));
                 params.push(("denim_call_line".to_string(), CType::Int(IntKind::I32)));
             }
@@ -780,7 +783,7 @@ impl<'a> Emitter<'a> {
             };
             params.push((local_c_name(loc), param_ty));
         }
-        if f.is_rule_check_fn() {
+        if f.is_rule_check_fn() || f.is_synthetic_eq_fn() {
             params.push(("denim_call_file".to_string(), CType::ConstCharPtr));
             params.push(("denim_call_line".to_string(), CType::Int(IntKind::I32)));
         }
@@ -804,7 +807,7 @@ impl<'a> Emitter<'a> {
         if f.is_closure && !uses_env {
             unused_params.push("denim_env".to_string());
         }
-        if f.is_rule_check_fn() {
+        if f.is_rule_check_fn() || f.is_synthetic_eq_fn() {
             unused_params.push("denim_call_file".to_string());
             unused_params.push("denim_call_line".to_string());
         }

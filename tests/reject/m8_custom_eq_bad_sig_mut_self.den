@@ -1,0 +1,13 @@
+// error-line: 8
+// error-contains: cannot take `mut self`
+struct Foo {
+    x: int
+}
+
+impl Foo {
+    fn ==(mut self, other: Foo) -> bool {
+        return self.x == other.x
+    }
+}
+
+fn main() {}

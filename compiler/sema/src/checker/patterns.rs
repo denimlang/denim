@@ -36,10 +36,13 @@ impl<'a> Checker<'a> {
                 if let Type::Option(inner) = self.peel_distinct(ty).clone()
                     && self.option_inner_matches_int(&inner)
                 {
+                    if self.reject_custom_eq_switch_pattern("range", pat, ty) {
+                        return HirPattern::Wildcard;
+                    }
                     let sub = self.check_pattern(pat, &inner, false, ctx);
                     return HirPattern::OptionSome(Box::new(sub));
                 }
-                self.check_range_pattern(start, end, *inclusive, pat.span, ty)
+                self.check_range_pattern(pat, start, end, *inclusive, ty)
             }
             PatternKind::Variant {
                 pkg,
@@ -61,6 +64,37 @@ impl<'a> Checker<'a> {
         }
     }
 
+    fn reject_custom_eq_switch_pattern(&mut self, kind: &str, pat: &Pattern, ty: &Type) -> bool {
+        if self.find_custom_eq_fn(ty).is_none() {
+            return false;
+        }
+        let ty_name = self.type_name(ty);
+        let base_ty = self.peel_distinct(ty).clone();
+        let base_name = self.type_name(&base_ty);
+        let pat_src = self.slice(pat.span).trim();
+        let if_example = if !matches!(pat.kind, PatternKind::Range { .. })
+            && !pat_src.is_empty()
+            && !pat_src.contains('\n')
+            && pat_src.len() <= 20
+        {
+            format!("if m == {pat_src}")
+        } else {
+            "if m == ...".to_string()
+        };
+        self.errors.push(
+            SemaError::new(
+                format!(
+                    "cannot match `{ty_name}` with a {kind} pattern in `switch` because `{ty_name}` has a custom `==`"
+                ),
+                pat.span,
+            )
+            .with_fix(format!(
+                "`switch` does not call custom `==`; write `{if_example}` to use custom `==`, or `switch {base_name}(m)` to match the underlying value"
+            )),
+        );
+        true
+    }
+
     fn check_bool_lit_pattern(
         &mut self,
         pat: &Pattern,
@@ -71,10 +105,16 @@ impl<'a> Checker<'a> {
         if let Type::Option(inner) = self.peel_distinct(ty).clone()
             && self.option_inner_matches_bool(&inner)
         {
+            if self.reject_custom_eq_switch_pattern("constant", pat, ty) {
+                return HirPattern::Wildcard;
+            }
             let sub = self.check_pattern(pat, &inner, false, ctx);
             return HirPattern::OptionSome(Box::new(sub));
         }
         if *self.peel_distinct(ty) == Type::Bool {
+            if self.reject_custom_eq_switch_pattern("constant", pat, ty) {
+                return HirPattern::Wildcard;
+            }
             HirPattern::BoolLit(b)
         } else {
             self.errors.push(
@@ -103,10 +143,16 @@ impl<'a> Checker<'a> {
         if let Type::Option(inner) = self.peel_distinct(ty).clone()
             && self.option_inner_matches_int(&inner)
         {
+            if self.reject_custom_eq_switch_pattern("constant", pat, ty) {
+                return HirPattern::Wildcard;
+            }
             let sub = self.check_pattern(pat, &inner, false, ctx);
             return HirPattern::OptionSome(Box::new(sub));
         }
         if let Some(k) = self.underlying_int_kind(ty) {
+            if self.reject_custom_eq_switch_pattern("constant", pat, ty) {
+                return HirPattern::Wildcard;
+            }
             if let Some(val) = self.resolve_pattern_int_const(pat, k) {
                 HirPattern::IntRange { lo: val, hi: val }
             } else {
@@ -135,10 +181,16 @@ impl<'a> Checker<'a> {
         if let Type::Option(inner) = self.peel_distinct(ty).clone()
             && self.option_inner_matches_string(&inner)
         {
+            if self.reject_custom_eq_switch_pattern("string", pat, ty) {
+                return HirPattern::Wildcard;
+            }
             let sub = self.check_pattern(pat, &inner, false, ctx);
             return HirPattern::OptionSome(Box::new(sub));
         }
         if *self.peel_distinct(ty) == Type::String {
+            if self.reject_custom_eq_switch_pattern("string", pat, ty) {
+                return HirPattern::Wildcard;
+            }
             HirPattern::StringLit(s.to_string())
         } else {
             let ty_name = self.type_name(ty);
@@ -155,12 +207,13 @@ impl<'a> Checker<'a> {
 
     fn check_range_pattern(
         &mut self,
+        pat: &Pattern,
         start: &Pattern,
         end: &Pattern,
         inclusive: bool,
-        span: Span,
         ty: &Type,
     ) -> HirPattern {
+        let span = pat.span;
         let Some(k) = self.underlying_int_kind(ty) else {
             let ty_name = self.type_name(ty);
             self.errors.push(
@@ -169,6 +222,9 @@ impl<'a> Checker<'a> {
             );
             return HirPattern::Wildcard;
         };
+        if self.reject_custom_eq_switch_pattern("range", pat, ty) {
+            return HirPattern::Wildcard;
+        }
         let lo_opt = self.resolve_pattern_int_const(start, k);
         let hi_opt = self.resolve_pattern_int_const(end, k);
         let (Some(lo), Some(raw_hi)) = (lo_opt, hi_opt) else {
@@ -224,9 +280,17 @@ impl<'a> Checker<'a> {
         }
 
         match self.peel_distinct(ty).clone() {
-            Type::Option(inner) => {
-                self.check_option_pattern(pat, pkg, qualifier, name, args, leading_dot, &inner, ctx)
-            }
+            Type::Option(inner) => self.check_option_pattern(
+                pat,
+                pkg,
+                qualifier,
+                name,
+                args,
+                leading_dot,
+                ty,
+                &inner,
+                ctx,
+            ),
             Type::Result { ok, err } => {
                 self.check_result_pattern(qualifier, name, args, pat.span, &ok, &err, ctx)
             }
@@ -269,13 +333,24 @@ impl<'a> Checker<'a> {
                     );
                     return HirPattern::Wildcard;
                 }
+                if self.reject_custom_eq_switch_pattern("constant", pat, ty) {
+                    return HirPattern::Wildcard;
+                }
                 if let Some(v) = self.resolve_pattern_int_const(pat, k) {
                     HirPattern::IntRange { lo: v, hi: v }
                 } else {
                     HirPattern::Wildcard
                 }
             }
-            Type::String => self.check_string_const_pattern(qualifier, name, args, pat.span),
+            Type::String => {
+                if qualifier.is_none()
+                    && args.is_none()
+                    && self.reject_custom_eq_switch_pattern("string", pat, ty)
+                {
+                    return HirPattern::Wildcard;
+                }
+                self.check_string_const_pattern(qualifier, name, args, pat.span)
+            }
             _ => {
                 let ty_name = self.type_name(ty);
                 self.errors.push(
@@ -356,6 +431,7 @@ impl<'a> Checker<'a> {
         name: &Ident,
         args: Option<&[Pattern]>,
         leading_dot: bool,
+        outer_ty: &Type,
         inner: &Type,
         ctx: &mut FnContext,
     ) -> HirPattern {
@@ -369,6 +445,14 @@ impl<'a> Checker<'a> {
             && self.const_map.contains_key(&name.name)
             && (self.option_inner_matches_int(inner) || self.option_inner_matches_string(inner))
         {
+            let kind = if self.option_inner_matches_string(inner) {
+                "string"
+            } else {
+                "constant"
+            };
+            if self.reject_custom_eq_switch_pattern(kind, pat, outer_ty) {
+                return HirPattern::Wildcard;
+            }
             let sub = self.check_pattern(pat, inner, false, ctx);
             return HirPattern::OptionSome(Box::new(sub));
         }

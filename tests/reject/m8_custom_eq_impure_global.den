@@ -1,0 +1,15 @@
+// error-line: 11
+// error-contains: must be pure
+mut G := Atomic.new(0)
+
+struct Foo {
+    x: int
+}
+
+impl Foo {
+    fn ==(self, other: Foo) -> bool {
+        return self.x == other.x && G.load() == 0
+    }
+}
+
+fn main() {}

@@ -1159,7 +1159,12 @@ fn step_comparison(bank: &mut FactBank, op: BinaryOp, p: &Affine, a: &Affine, b:
             }
         }
         BinaryOp::Eq => emit_eq_comparison(bank, &p_true, &p_false, a, b),
-        BinaryOp::NotEq => emit_eq_comparison(bank, &p_false, &p_true, a, b),
+        BinaryOp::NotEq => {
+            emit_eq_comparison(bank, &p_false, &p_true, a, b);
+            if let Some(pv) = p.as_single_var() {
+                bank.ne_bools.insert(pv.clone(), (a.clone(), b.clone()));
+            }
+        }
         _ => {}
     }
 }

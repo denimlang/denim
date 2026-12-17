@@ -532,6 +532,7 @@ pub(in crate::lower) fn build_struct_rule_check_fns(
     extra_fns: &mut Vec<MirFn>,
     wrapper_map: &mut HashMap<FnId, FnId>,
     elem_rule_fns: &mut HashMap<super::elems::ElemRuleFnKey, FnId>,
+    custom_eq_helpers: &mut Vec<(denim_sema::Type, FnId)>,
     next_loan_id: &mut u32,
 ) {
     for (st, s) in structs.iter_mut().zip(hir.structs.iter()) {
@@ -564,6 +565,7 @@ pub(in crate::lower) fn build_struct_rule_check_fns(
             extra_fns,
             wrapper_map,
             elem_rule_fns,
+            custom_eq_helpers,
             next_loan_id,
         );
         let fn_id = FnId(base_fn_count + extra_fns.len());
@@ -594,6 +596,7 @@ pub(in crate::lower) fn build_struct_rule_check_fns(
             extra_fns,
             wrapper_map,
             elem_rule_fns,
+            custom_eq_helpers,
             next_loan_id,
         );
         let fn_id = FnId(base_fn_count + extra_fns.len());
@@ -674,6 +677,7 @@ fn build_struct_rule_check_fn(
     extra_fns: &mut Vec<MirFn>,
     wrapper_map: &mut HashMap<FnId, FnId>,
     elem_rule_fns: &mut HashMap<super::elems::ElemRuleFnKey, FnId>,
+    custom_eq_helpers: &mut Vec<(denim_sema::Type, FnId)>,
     next_loan_id: &mut u32,
 ) -> (MirFn, Vec<MirStructRule>) {
     let int_width = super::super::pkg_int_width(hir, s.pkg.as_deref());
@@ -690,6 +694,7 @@ fn build_struct_rule_check_fn(
         extra_fns,
         wrapper_map,
         elem_rule_fns,
+        custom_eq_helpers,
         next_loan_id,
     );
     builder.defer_scopes.push(DeferScope {
@@ -744,6 +749,7 @@ fn build_struct_rule_check_fn(
         is_own_closure: false,
         closure_captures: Vec::new(),
         is_global_init: false,
+        is_custom_eq: false,
         rule_check_struct: Some(s.id),
         rule_check_elem: None,
         rule_check_coll: None,

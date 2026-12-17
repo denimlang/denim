@@ -2,8 +2,8 @@
 
 use crate::ast::{
     ConceptDecl, ConceptMethod, ConstDecl, EnumDecl, EnumVariant, EnumVariantField, FnDecl,
-    GlobalDecl, ImplBlock, Item, Param, ParamMode, Receiver, SourceFile, StructDecl, StructField,
-    StructRule, TestDecl, TypeDecl, TypeParam, UseDecl, Visibility,
+    GlobalDecl, Ident, ImplBlock, Item, Param, ParamMode, Receiver, SourceFile, StructDecl,
+    StructField, StructRule, TestDecl, TypeDecl, TypeParam, UseDecl, Visibility,
 };
 use crate::span::{Span, SyntaxError};
 use crate::token::TokenKind;
@@ -208,7 +208,7 @@ impl Parser<'_> {
     ) -> Option<FnDecl> {
         let fn_span = self.expect(&TokenKind::Fn, "`fn`")?;
         let start = vis_span.map_or(fn_span.start, |s| s.start);
-        let name = self.expect_ident("a function name")?;
+        let name = self.parse_fn_name(allow_receiver)?;
         let type_params = self.parse_type_params(true);
 
         let lparen = self.expect(&TokenKind::LParen, "`(` after function name")?;
@@ -262,6 +262,65 @@ impl Parser<'_> {
             body,
             span,
         })
+    }
+
+    fn parse_fn_name(&mut self, allow_receiver: bool) -> Option<Ident> {
+        if self.at(&TokenKind::EqEq) {
+            let op_span = self.advance_span();
+            if allow_receiver {
+                return Some(Ident {
+                    name: "==".to_string(),
+                    span: op_span,
+                });
+            }
+            self.push_error(
+                SyntaxError::new(
+                    "custom `==` must be defined inside an `impl` block",
+                    op_span,
+                )
+                .with_fix("define `fn ==(self, other: Type) -> bool` inside `impl Type { ... }`"),
+            );
+            return None;
+        }
+        if self.at(&TokenKind::BangEq) {
+            let op_span = self.advance_span();
+            self.push_error(
+                SyntaxError::new(
+                    "cannot define `!=`; it is always the negation of `==`",
+                    op_span,
+                )
+                .with_fix("define `fn ==(self, other: Type) -> bool` instead"),
+            );
+            return None;
+        }
+        if self.at(&TokenKind::LBracket) && matches!(self.peek_kind_at(1), TokenKind::RBracket) {
+            let lb = self.advance_span();
+            let rb = self.advance_span();
+            self.push_error(
+                SyntaxError::new(
+                    "the only operator a type may define is `==`, not `[]`",
+                    Span::new(lb.start, rb.end),
+                )
+                .with_fix("write a named method instead"),
+            );
+            return None;
+        }
+        if is_disallowed_operator_fn_token(self.peek_kind()) {
+            let tok = self.current().clone();
+            self.advance_span();
+            self.push_error(
+                SyntaxError::new(
+                    format!(
+                        "the only operator a type may define is `==`, not {}",
+                        describe_token(&tok.kind)
+                    ),
+                    tok.span,
+                )
+                .with_fix("write a named method instead"),
+            );
+            return None;
+        }
+        self.expect_ident("a function name")
     }
 
     fn parse_param_list(&mut self, allow_receiver: bool) -> (Option<Receiver>, Vec<Param>, bool) {
@@ -959,4 +1018,39 @@ impl Parser<'_> {
             span,
         })
     }
+}
+
+const fn is_disallowed_operator_fn_token(kind: &TokenKind) -> bool {
+    matches!(
+        kind,
+        TokenKind::Plus
+            | TokenKind::Minus
+            | TokenKind::Star
+            | TokenKind::Slash
+            | TokenKind::Percent
+            | TokenKind::Amp
+            | TokenKind::Pipe
+            | TokenKind::Caret
+            | TokenKind::Tilde
+            | TokenKind::Shl
+            | TokenKind::Shr
+            | TokenKind::Lt
+            | TokenKind::LtEq
+            | TokenKind::Gt
+            | TokenKind::GtEq
+            | TokenKind::AmpAmp
+            | TokenKind::PipePipe
+            | TokenKind::Bang
+            | TokenKind::Eq
+            | TokenKind::PlusEq
+            | TokenKind::MinusEq
+            | TokenKind::StarEq
+            | TokenKind::SlashEq
+            | TokenKind::PercentEq
+            | TokenKind::AmpEq
+            | TokenKind::PipeEq
+            | TokenKind::CaretEq
+            | TokenKind::ShlEq
+            | TokenKind::ShrEq
+    )
 }

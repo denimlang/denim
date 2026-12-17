@@ -15,6 +15,7 @@ mod contracts;
 mod control_flow;
 mod cycles;
 mod decls;
+mod eq_check;
 mod error_sets;
 mod exhaustiveness;
 mod expr;
@@ -92,6 +93,7 @@ pub fn check(source: &str) -> CheckResult {
                 functions: Vec::new(),
                 tests: Vec::new(),
                 entry_fn: None,
+                custom_eq_fns: HashMap::new(),
                 pin_64_bit: false,
             },
             errors,

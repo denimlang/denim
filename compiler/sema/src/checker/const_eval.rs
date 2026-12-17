@@ -958,6 +958,11 @@ impl<'a> Checker<'a> {
                     Some(ConstValue::Bool(res))
                 }
                 BinaryOp::Eq | BinaryOp::NotEq => {
+                    if self.type_contains_custom_eq(&lhs.ty)
+                        || self.type_contains_custom_eq(&rhs.ty)
+                    {
+                        return None;
+                    }
                     let a = self.eval_hir_const_value(lhs)?;
                     let b = self.eval_hir_const_value(rhs)?;
                     let eq = match (&a, &b) {

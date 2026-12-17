@@ -1,0 +1,17 @@
+// error-line: 13
+// error-contains: cannot be evaluated at compile time
+type Mod10 = distinct int
+
+impl Mod10 {
+    fn ==(self, other: Mod10) -> bool {
+        return int(self) % 10 == int(other) % 10
+    }
+}
+
+const A: Mod10 = Mod10(3)
+const B: Mod10 = Mod10(13)
+const SAME: bool = A == B
+
+fn main() {
+    print(SAME)
+}

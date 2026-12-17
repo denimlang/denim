@@ -4,7 +4,7 @@ use denim_syntax::Span;
 use denim_syntax::ast::{BinaryOp, Expr, ExprKind};
 
 use crate::diagnostic::SemaError;
-use crate::hir::{HirExpr, HirExprKind, contains_fn_or_sync_type};
+use crate::hir::{HirExpr, HirExprKind};
 use crate::types::{FloatKind, IntKind, Type};
 
 use super::Checker;
@@ -564,6 +564,9 @@ impl<'a> Checker<'a> {
     }
 
     fn check_type_comparable(&mut self, ty: &Type, span: Span) -> bool {
+        if self.find_custom_eq_fn(ty).is_some() {
+            return true;
+        }
         let repr = self.peel_distinct(ty);
         if let Type::TypeParam { id, name, .. } = repr {
             if matches!(
@@ -593,9 +596,7 @@ impl<'a> Checker<'a> {
             ));
             return false;
         }
-        if let Some(kind_desc) =
-            contains_fn_or_sync_type(ty, &self.struct_defs, &self.enum_defs, &self.distinct_defs)
-        {
+        if let Some(kind_desc) = self.contains_fn_or_sync_ignoring_custom_eq(ty) {
             let fix = if kind_desc == "function or closure" {
                 "remove the equality comparison on functions or closures"
             } else {

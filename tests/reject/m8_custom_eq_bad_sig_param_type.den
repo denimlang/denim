@@ -1,0 +1,13 @@
+// error-line: 8
+// error-contains: parameter must have type `Foo`
+struct Foo {
+    x: int
+}
+
+impl Foo {
+    fn ==(self, other: int) -> bool {
+        return self.x == other
+    }
+}
+
+fn main() {}

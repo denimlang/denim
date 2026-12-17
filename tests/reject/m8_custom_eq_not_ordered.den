@@ -1,0 +1,17 @@
+// error-line: 16
+// error-contains: cannot be `Ordered`
+type Mod10 = distinct int
+
+impl Mod10 {
+    fn ==(self, other: Mod10) -> bool {
+        return int(self) % 10 == int(other) % 10
+    }
+}
+
+fn less[T: Ordered](a: T, b: T) -> bool {
+    return a < b
+}
+
+fn main() {
+    _ := less(Mod10(1), Mod10(2))
+}

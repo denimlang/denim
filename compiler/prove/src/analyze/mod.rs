@@ -390,6 +390,8 @@ fn collect_unproved_param_needs(
         u32,
         Option<String>,
         Option<denim_mir::Span>,
+        Option<denim_sema::FnId>,
+        bool,
         Vec<ParamNeed>,
     );
     let mut candidates: Vec<ReqCandidate> = Vec::new();
@@ -430,8 +432,39 @@ fn collect_unproved_param_needs(
                     } else {
                         (None, None)
                     };
+                    let (cand_span, cand_line, origin_callee, origin_inferred) = if func
+                        .is_synthetic_eq_fn()
+                        && let CheckFact::Assert {
+                            origin:
+                                AssertOrigin::CallerReq {
+                                    callee,
+                                    req_span,
+                                    inferred,
+                                },
+                            ..
+                        } = fact.as_ref()
+                        && (req_span.start != 0 || req_span.end != 0)
+                    {
+                        let end = req_span.start.min(env.module.source.len());
+                        let req_line = env.module.source.as_bytes()[..end]
+                            .iter()
+                            .filter(|&&b| b == b'\n')
+                            .count() as u32
+                            + 1;
+                        (*req_span, req_line, Some(*callee), *inferred)
+                    } else {
+                        (*span, *line, None, true)
+                    };
                     candidates.push((
-                        bb_idx, stmt_idx, *span, *line, rule_msg, rule_span, stmt_needs,
+                        bb_idx,
+                        stmt_idx,
+                        cand_span,
+                        cand_line,
+                        rule_msg,
+                        rule_span,
+                        origin_callee,
+                        origin_inferred,
+                        stmt_needs,
                     ));
                 } else {
                     first_staying_check[bb_idx].get_or_insert(stmt_idx);
@@ -443,7 +476,18 @@ fn collect_unproved_param_needs(
 
     let qualifier = qualifier.with_extra_barriers(func, &first_staying_check);
     let mut needs: Vec<InferredNeed> = Vec::new();
-    for (bb_idx, stmt_idx, span, line, rule_msg, rule_span, stmt_needs) in candidates {
+    for (
+        bb_idx,
+        stmt_idx,
+        span,
+        line,
+        rule_msg,
+        rule_span,
+        origin_callee,
+        origin_inferred,
+        stmt_needs,
+    ) in candidates
+    {
         if !qualifier.stmt_qualifies(bb_idx, stmt_idx) {
             continue;
         }
@@ -455,6 +499,8 @@ fn collect_unproved_param_needs(
                     line,
                     rule_msg: rule_msg.clone(),
                     rule_span,
+                    origin_callee,
+                    origin_inferred,
                 });
             }
         }

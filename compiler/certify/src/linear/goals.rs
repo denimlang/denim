@@ -265,6 +265,10 @@ pub fn verify_check_cert(
                         .is_some_and(|b| check_ne_proof(bank, &a, &b, ne_proof))
                 })
             }),
+            CheckFact::Assert { cond, .. } => operand_affine(bank, cond, mir)
+                .and_then(|c| c.as_single_var().cloned())
+                .and_then(|v| bank.ne_bools.get(&v))
+                .is_some_and(|(a, b)| check_ne_proof(bank, a, b, ne_proof)),
             _ => false,
         };
     }

@@ -1,0 +1,7 @@
+// error-line: 3
+// error-contains: must be defined inside an `impl` block
+fn ==(a: int, b: int) -> bool {
+    return a == b
+}
+
+fn main() {}

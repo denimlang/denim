@@ -527,6 +527,10 @@ pub struct InferredNeed {
     pub line: u32,
     pub rule_msg: Option<String>,
     pub rule_span: Option<denim_mir::Span>,
+    /// Original callee and inferred flag preserved when lifting a `CallerReq` through a
+    /// synthetic `__eq_*` helper so diagnostics cite the user's `fn ==` and source line.
+    pub origin_callee: Option<denim_sema::FnId>,
+    pub origin_inferred: bool,
 }
 
 /// Layer 1 summary of a reachable returning function.

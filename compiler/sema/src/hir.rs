@@ -63,6 +63,8 @@ pub struct HirModule {
     pub functions: Vec<HirFn>,
     pub tests: Vec<HirTest>,
     pub entry_fn: Option<FnId>,
+    /// Concrete custom `fn ==` methods keyed by owning struct, enum, or distinct type.
+    pub custom_eq_fns: HashMap<TypeOwner, FnId>,
     /// True if any package in this workspace pins `targets = ["64-bit"]`.
     pub pin_64_bit: bool,
 }
@@ -1368,90 +1370,5 @@ fn requires_ptr_init_inner(
             .get(did.0)
             .is_some_and(|d| requires_ptr_init_inner(&d.repr_ty, structs, distincts, visited_s)),
         _ => false,
-    }
-}
-
-/// Returns `true` if `ty` contains a function/closure type (disallowed in `==`).
-#[must_use]
-pub fn contains_fn_or_sync_type(
-    ty: &Type,
-    structs: &[HirStruct],
-    enums: &[HirEnum],
-    distincts: &[HirDistinct],
-) -> Option<&'static str> {
-    let mut visited_s = std::collections::HashSet::new();
-    let mut visited_e = std::collections::HashSet::new();
-    contains_fn_or_sync_inner(
-        ty,
-        structs,
-        enums,
-        distincts,
-        &mut visited_s,
-        &mut visited_e,
-    )
-}
-
-fn contains_fn_or_sync_inner(
-    ty: &Type,
-    structs: &[HirStruct],
-    enums: &[HirEnum],
-    distincts: &[HirDistinct],
-    visited_s: &mut std::collections::HashSet<StructId>,
-    visited_e: &mut std::collections::HashSet<EnumId>,
-) -> Option<&'static str> {
-    match ty.peel_alias() {
-        Type::Fn { .. } => Some("function or closure"),
-        Type::Lock(_) => Some("`Lock`"),
-        Type::Atomic(_) => Some("`Atomic`"),
-        Type::Array { elem, .. }
-        | Type::View(elem)
-        | Type::Ptr(elem)
-        | Type::MutPtr(elem)
-        | Type::List(elem)
-        | Type::Ref(elem)
-        | Type::Weak(elem)
-        | Type::Option(elem) => {
-            contains_fn_or_sync_inner(elem, structs, enums, distincts, visited_s, visited_e)
-        }
-        Type::Result { ok, err } => {
-            contains_fn_or_sync_inner(ok, structs, enums, distincts, visited_s, visited_e).or_else(
-                || contains_fn_or_sync_inner(err, structs, enums, distincts, visited_s, visited_e),
-            )
-        }
-        Type::Struct(sid) => {
-            if !visited_s.insert(*sid) {
-                return None;
-            }
-            let s = structs.get(sid.0)?;
-            for f in &s.fields {
-                if let Some(k) = contains_fn_or_sync_inner(
-                    &f.ty, structs, enums, distincts, visited_s, visited_e,
-                ) {
-                    return Some(k);
-                }
-            }
-            None
-        }
-        Type::Enum(eid) => {
-            if !visited_e.insert(*eid) {
-                return None;
-            }
-            let e = enums.get(eid.0)?;
-            for v in &e.variants {
-                for f in &v.fields {
-                    if let Some(k) = contains_fn_or_sync_inner(
-                        &f.ty, structs, enums, distincts, visited_s, visited_e,
-                    ) {
-                        return Some(k);
-                    }
-                }
-            }
-            None
-        }
-        Type::Distinct(did) => {
-            let d = distincts.get(did.0)?;
-            contains_fn_or_sync_inner(&d.repr_ty, structs, enums, distincts, visited_s, visited_e)
-        }
-        _ => None,
     }
 }

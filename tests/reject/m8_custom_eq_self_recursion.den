@@ -1,0 +1,13 @@
+// error-line: 9
+// error-contains: calls itself on every path
+struct Foo {
+    x: int
+}
+
+impl Foo {
+    fn ==(self, other: Foo) -> bool {
+        return self == other
+    }
+}
+
+fn main() {}

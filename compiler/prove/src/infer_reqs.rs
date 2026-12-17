@@ -72,10 +72,20 @@ pub(crate) fn filter_materializable_needs(
     let mut valid = Vec::new();
     let mut i = 0;
     while i < needs.len() {
-        let origin = (needs[i].span, needs[i].line, needs[i].rule_span);
+        let origin = (
+            needs[i].span,
+            needs[i].line,
+            needs[i].rule_span,
+            needs[i].origin_callee,
+        );
         let mut end = i + 1;
         while end < needs.len()
-            && (needs[end].span, needs[end].line, needs[end].rule_span) == origin
+            && (
+                needs[end].span,
+                needs[end].line,
+                needs[end].rule_span,
+                needs[end].origin_callee,
+            ) == origin
         {
             end += 1;
         }
@@ -195,6 +205,15 @@ fn apply_inferred_needs_to_one(
         }
     }
 
+    let origin_meta: Vec<Option<(FnId, String, Span)>> = needs
+        .iter()
+        .map(|item| {
+            item.origin_callee
+                .and_then(|orig| functions.get(orig.0))
+                .map(|f| (f.id, f.name.clone(), f.span))
+        })
+        .collect();
+
     // 2. Insert `CallerReq` checks right before every direct call to `callee_id`.
     for caller in functions.iter_mut() {
         if caller.blocks.is_empty() || caller.is_generic_template != template_callers_only {
@@ -209,6 +228,7 @@ fn apply_inferred_needs_to_one(
             callee_rule_struct,
             callee_rule_elem_ty.as_ref(),
             needs,
+            &origin_meta,
         );
     }
 }
@@ -955,6 +975,7 @@ fn build_caller_req_message_and_origin(
     args: &[Operand],
     text: &str,
     item: &InferredNeed,
+    origin_callee_meta: Option<&(FnId, String, Span)>,
 ) -> (Vec<MirPrintPart>, AssertOrigin) {
     if let Some(sid) = callee_rule_struct {
         let msg = item
@@ -1001,18 +1022,21 @@ fn build_caller_req_message_and_origin(
             },
         );
     }
+    let (eff_callee_id, eff_callee_name, eff_callee_span) = match origin_callee_meta {
+        Some((orig, orig_name, orig_span)) => (*orig, orig_name.as_str(), *orig_span),
+        None => (callee_id, callee_name, callee_span),
+    };
+    let trap_msg = if item.origin_inferred {
+        format_inferred_trap_msg(mir, text, eff_callee_name, eff_callee_span, item)
+    } else {
+        format!("requirement failed: {text} (needed by {eff_callee_name})")
+    };
     (
-        vec![MirPrintPart::Literal(format_inferred_trap_msg(
-            mir,
-            text,
-            callee_name,
-            callee_span,
-            item,
-        ))],
+        vec![MirPrintPart::Literal(trap_msg)],
         AssertOrigin::CallerReq {
-            callee: callee_id,
+            callee: eff_callee_id,
             req_span: item.span,
-            inferred: true,
+            inferred: item.origin_inferred,
         },
     )
 }
@@ -1027,6 +1051,7 @@ fn insert_caller_reqs_in_fn(
     callee_rule_struct: Option<denim_sema::StructId>,
     callee_rule_elem_ty: Option<&MirType>,
     needs: &[InferredNeed],
+    origin_meta: &[Option<(FnId, String, Span)>],
 ) {
     let nb = caller.blocks.len();
     for bb_idx in 0..nb {
@@ -1050,7 +1075,7 @@ fn insert_caller_reqs_in_fn(
                 && callee == callee_id
             {
                 let args_clone = args.clone();
-                for item in needs {
+                for (item, orig_meta) in needs.iter().zip(origin_meta.iter()) {
                     if let Some((prep, cond, text)) =
                         emit_need_in_caller(mir, caller, &args_clone, &item.need, span, line)
                     {
@@ -1064,6 +1089,7 @@ fn insert_caller_reqs_in_fn(
                             &args_clone,
                             &text,
                             item,
+                            orig_meta.as_ref(),
                         );
                         new_stmts.extend(prep);
                         new_stmts.push(MirStmt::Check {
@@ -1152,6 +1178,7 @@ fn build_req_wrapper(
         is_own_closure: false,
         closure_captures: Vec::new(),
         is_global_init: false,
+        is_custom_eq: false,
         rule_check_struct: None,
         rule_check_elem: None,
         rule_check_coll: None,

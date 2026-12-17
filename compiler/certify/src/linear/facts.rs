@@ -408,6 +408,7 @@ impl VarSnapshot {
 pub struct FactBank {
     pub facts: Vec<Fact>,
     pub ne_facts: Vec<NeFact>,
+    pub ne_bools: BTreeMap<Var, (Affine, Affine)>,
     pub version_overflow: bool,
     int_width: IntWidth,
     current: BTreeMap<BaseVar, u32>,
@@ -438,6 +439,7 @@ impl FactBank {
         let mut bank = Self {
             facts: Vec::new(),
             ne_facts: Vec::new(),
+            ne_bools: BTreeMap::new(),
             version_overflow: false,
             int_width,
             current: BTreeMap::new(),

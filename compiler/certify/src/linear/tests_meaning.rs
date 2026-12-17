@@ -76,6 +76,7 @@ fn empty_fn(locals: Vec<MirLocal>, param_count: usize) -> MirFn {
         is_own_closure: false,
         closure_captures: Vec::new(),
         is_global_init: false,
+        is_custom_eq: false,
         rule_check_struct: None,
         rule_check_elem: None,
         rule_check_coll: None,
@@ -1982,6 +1983,183 @@ fn row_12e_ne_dropped_on_write_version_bump() {
             &mir,
         ),
         "writing to a variable must invalidate earlier Ne facts via version bump"
+    );
+}
+
+// Row 12f: `ne_bools` certifies `assert(a != b)` from a matching `Ne` fact and rejects stale operand versions
+#[test]
+fn row_12f_ne_bools_assert_accept_and_reject_changed_operand() {
+    let mir = empty_mir();
+
+    // Accept: `p2 = (a != b)` assumed true proves a subsequent `p3 = (a != b)` assert.
+    let mut bank = FactBank::new();
+    step_one(
+        &mut bank,
+        &assign(
+            bool_place(2),
+            Rvalue::Binary {
+                op: BinaryOp::NotEq,
+                lhs: Operand::Copy(int_place(0)),
+                rhs: Operand::Copy(int_place(1)),
+                operand_ty: MirType::Int(IntKind::Int),
+                result_ty: MirType::Bool,
+            },
+        ),
+        &mir,
+    );
+    let p2_is_1 = bank.add_ineq(Ineq::var_ge(val(&bank, 2), 1).unwrap());
+    step_one(
+        &mut bank,
+        &assign(
+            bool_place(3),
+            Rvalue::Binary {
+                op: BinaryOp::NotEq,
+                lhs: Operand::Copy(int_place(0)),
+                rhs: Operand::Copy(int_place(1)),
+                operand_ty: MirType::Int(IntKind::Int),
+                result_ty: MirType::Bool,
+            },
+        ),
+        &mir,
+    );
+    let ok_cert = CheckCert::ne(NeProof::FromBank {
+        ne_idx: 0,
+        guard_proofs: vec![Recipe::bank(p2_is_1)],
+        negated: false,
+        eq_proof: None,
+    });
+    assert!(
+        verify_check_cert(
+            &bank,
+            &CheckFact::Assert {
+                cond: Operand::Copy(bool_place(3)),
+                message: Vec::new(),
+                is_test: false,
+                walks_list: false,
+                origin: denim_mir::AssertOrigin::Body,
+            },
+            &ok_cert,
+            &mir,
+        ),
+        "ne_bools must accept assert(a != b) when a != b holds on the same versions"
+    );
+
+    // Reject 1: `p2 = (a != b)` is computed, then `a` changes, then `p3 = (a != b)` is assumed true;
+    // proving the earlier `assert(p2)` from the post-change `Ne(a@new, b)` must be rejected.
+    let mut bank_after = FactBank::new();
+    step_one(
+        &mut bank_after,
+        &assign(
+            bool_place(2),
+            Rvalue::Binary {
+                op: BinaryOp::NotEq,
+                lhs: Operand::Copy(int_place(0)),
+                rhs: Operand::Copy(int_place(1)),
+                operand_ty: MirType::Int(IntKind::Int),
+                result_ty: MirType::Bool,
+            },
+        ),
+        &mir,
+    );
+    step_one(
+        &mut bank_after,
+        &assign(int_place(0), Rvalue::Use(Operand::Copy(int_place(4)))),
+        &mir,
+    );
+    step_one(
+        &mut bank_after,
+        &assign(
+            bool_place(3),
+            Rvalue::Binary {
+                op: BinaryOp::NotEq,
+                lhs: Operand::Copy(int_place(0)),
+                rhs: Operand::Copy(int_place(1)),
+                operand_ty: MirType::Int(IntKind::Int),
+                result_ty: MirType::Bool,
+            },
+        ),
+        &mir,
+    );
+    let p3_is_1 = bank_after.add_ineq(Ineq::var_ge(val(&bank_after, 3), 1).unwrap());
+    let wrong_new_cert = CheckCert::ne(NeProof::FromBank {
+        ne_idx: 1,
+        guard_proofs: vec![Recipe::bank(p3_is_1)],
+        negated: false,
+        eq_proof: None,
+    });
+    assert!(
+        !verify_check_cert(
+            &bank_after,
+            &CheckFact::Assert {
+                cond: Operand::Copy(bool_place(2)),
+                message: Vec::new(),
+                is_test: false,
+                walks_list: false,
+                origin: denim_mir::AssertOrigin::Body,
+            },
+            &wrong_new_cert,
+            &mir,
+        ),
+        "ne_bools must reject assert(p2) when operand a changed after p2 = (a != b)"
+    );
+
+    // Reject 2: `p2 = (a != b)` assumed true, then `a` changes, then `p3 = (a != b)`;
+    // proving `assert(p3)` from the stale pre-change `Ne(a@old, b)` must be rejected.
+    let mut bank_stale = FactBank::new();
+    step_one(
+        &mut bank_stale,
+        &assign(
+            bool_place(2),
+            Rvalue::Binary {
+                op: BinaryOp::NotEq,
+                lhs: Operand::Copy(int_place(0)),
+                rhs: Operand::Copy(int_place(1)),
+                operand_ty: MirType::Int(IntKind::Int),
+                result_ty: MirType::Bool,
+            },
+        ),
+        &mir,
+    );
+    let stale_p2_is_1 = bank_stale.add_ineq(Ineq::var_ge(val(&bank_stale, 2), 1).unwrap());
+    step_one(
+        &mut bank_stale,
+        &assign(int_place(0), Rvalue::Use(Operand::Copy(int_place(4)))),
+        &mir,
+    );
+    step_one(
+        &mut bank_stale,
+        &assign(
+            bool_place(3),
+            Rvalue::Binary {
+                op: BinaryOp::NotEq,
+                lhs: Operand::Copy(int_place(0)),
+                rhs: Operand::Copy(int_place(1)),
+                operand_ty: MirType::Int(IntKind::Int),
+                result_ty: MirType::Bool,
+            },
+        ),
+        &mir,
+    );
+    let stale_old_cert = CheckCert::ne(NeProof::FromBank {
+        ne_idx: 0,
+        guard_proofs: vec![Recipe::bank(stale_p2_is_1)],
+        negated: false,
+        eq_proof: None,
+    });
+    assert!(
+        !verify_check_cert(
+            &bank_stale,
+            &CheckFact::Assert {
+                cond: Operand::Copy(bool_place(3)),
+                message: Vec::new(),
+                is_test: false,
+                walks_list: false,
+                origin: denim_mir::AssertOrigin::Body,
+            },
+            &stale_old_cert,
+            &mir,
+        ),
+        "ne_bools must reject assert(p3) from a stale Ne fact after operand a changed"
     );
 }
 

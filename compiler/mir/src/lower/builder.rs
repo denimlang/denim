@@ -97,6 +97,7 @@ pub(super) struct FnBuilder<'a, 'b> {
     pub(super) extra_fns: &'b mut Vec<MirFn>,
     pub(super) wrapper_map: &'b mut HashMap<FnId, FnId>,
     pub(super) elem_rule_fns: &'b mut HashMap<super::contracts::elems::ElemRuleFnKey, FnId>,
+    pub(super) custom_eq_helpers: &'b mut Vec<(denim_sema::Type, FnId)>,
     pub(super) next_loan_id: &'b mut u32,
 
     pub(super) locals: Vec<MirLocal>,
@@ -175,6 +176,7 @@ impl<'a, 'b> FnBuilder<'a, 'b> {
         extra_fns: &'b mut Vec<MirFn>,
         wrapper_map: &'b mut HashMap<FnId, FnId>,
         elem_rule_fns: &'b mut HashMap<super::contracts::elems::ElemRuleFnKey, FnId>,
+        custom_eq_helpers: &'b mut Vec<(denim_sema::Type, FnId)>,
         next_loan_id: &'b mut u32,
     ) -> Self {
         let mut builder = Self {
@@ -188,6 +190,7 @@ impl<'a, 'b> FnBuilder<'a, 'b> {
             extra_fns,
             wrapper_map,
             elem_rule_fns,
+            custom_eq_helpers,
             next_loan_id,
             locals: Vec::new(),
             immutable_locals: HashSet::new(),
@@ -897,6 +900,7 @@ impl<'a, 'b> FnBuilder<'a, 'b> {
             is_own_closure: false,
             closure_captures: Vec::new(),
             is_global_init: false,
+            is_custom_eq: hir_fn.name == "==" && hir_fn.owner.is_some(),
             rule_check_struct: None,
             rule_check_elem: None,
             rule_check_coll: None,

@@ -3337,3 +3337,483 @@ fn main() -> Result[void, io.Error] {
     let (_, out) = run_san(&dir, "writer_concept_fmt", src);
     assert_eq!(out, "stream=4\n15:2:4:true:true:true:m=7;+T#3:9\n");
 }
+
+#[test]
+#[allow(clippy::too_many_lines)]
+fn custom_eq_prover_never_concludes_field_equality() {
+    let dir = temp_dir("m8_custom_eq_prover_rule");
+    let cases = [
+        (
+            "struct_compares_same_field",
+            r#"
+struct Pair {
+    idx: int
+    tag: int
+}
+
+impl Pair {
+    fn ==(self, other: Pair) -> bool {
+        return self.idx == other.idx
+    }
+}
+
+fn read_at(xs: []int, a: Pair, b: Pair) -> int {
+    assert(a.idx >= 0 && a.idx < xs.len)
+    if a == b {
+        return xs[b.idx]
+    }
+    return 0
+}
+
+fn main() {
+    arr := [10, 20, 30]
+    print(read_at(arr[..], Pair{idx: 1, tag: 1}, Pair{idx: 1, tag: 2}))
+}
+"#,
+        ),
+        (
+            "struct_ignores_field",
+            r#"
+struct Pair {
+    idx: int
+    tag: int
+}
+
+impl Pair {
+    fn ==(self, other: Pair) -> bool {
+        return self.tag == other.tag
+    }
+}
+
+fn read_at(xs: []int, a: Pair, b: Pair) -> int {
+    assert(a.idx >= 0 && a.idx < xs.len)
+    if a == b {
+        return xs[b.idx]
+    }
+    return 0
+}
+
+fn main() {
+    arr := [10, 20, 30]
+    print(read_at(arr[..], Pair{idx: 1, tag: 7}, Pair{idx: 9, tag: 7}))
+}
+"#,
+        ),
+        (
+            "distinct_int_custom_eq",
+            r#"
+type Mod10 = distinct int
+
+impl Mod10 {
+    fn ==(self, other: Mod10) -> bool {
+        return int(self) % 10 == int(other) % 10
+    }
+}
+
+fn read_mod(xs: []int, a: Mod10, b: Mod10) -> int {
+    assert(int(a) >= 0 && int(a) < xs.len)
+    if a == b {
+        return xs[int(b)]
+    }
+    return 0
+}
+
+fn main() {
+    arr := [10, 20, 30]
+    print(read_mod(arr[..], Mod10(1), Mod10(11)))
+}
+"#,
+        ),
+        (
+            "option_custom_eq",
+            r#"
+struct Pair {
+    idx: int
+    tag: int
+}
+
+impl Pair {
+    fn ==(self, other: Pair) -> bool {
+        return self.idx == other.idx
+    }
+}
+
+fn read_opt(xs: []int, a: Pair, b: Pair) -> int {
+    assert(a.idx >= 0 && a.idx < xs.len)
+    oa := Some(a)
+    ob := Some(b)
+    if oa == ob {
+        return xs[b.idx]
+    }
+    return 0
+}
+
+fn main() {
+    arr := [10, 20, 30]
+    print(read_opt(arr[..], Pair{idx: 0, tag: 1}, Pair{idx: 0, tag: 2}))
+}
+"#,
+        ),
+    ];
+
+    for (name, src) in cases {
+        let pkg = dir.join(name);
+        fs::create_dir_all(pkg.join("src")).expect("create pkg src");
+        fs::write(
+            pkg.join("package.toml"),
+            format!("[package]\nname = \"{name}\"\nversion = \"0.1.0\"\n\n[checks]\nunproved = \"error\"\n"),
+        )
+        .expect("write package.toml");
+        fs::write(pkg.join("src/main.den"), src).expect("write main.den");
+        let out = denim_cmd()
+            .current_dir(&pkg)
+            .args(["check"])
+            .output()
+            .expect("denim check strict");
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            !out.status.success(),
+            "expected `{name}` to fail under unproved = \"error\" (prover must not conclude field equality from custom `==`), but check succeeded"
+        );
+        assert!(
+            stderr.contains("index") || stderr.contains("unproved"),
+            "expected unproved index check for `{name}`, got:\n{stderr}"
+        );
+    }
+
+    // Runtime verification: Mod10(1) == Mod10(11) enters the branch and traps safely on xs[11]
+    // (confirming the bounds check was kept and never deleted by the prover).
+    let trap_path = dir.join("mod10_bounds_trap.den");
+    fs::write(
+        &trap_path,
+        r#"
+type Mod10 = distinct int
+
+impl Mod10 {
+    fn ==(self, other: Mod10) -> bool {
+        return int(self) % 10 == int(other) % 10
+    }
+}
+
+fn read_mod(xs: []int, a: Mod10, b: Mod10) -> int {
+    assert(int(a) >= 0 && int(a) < xs.len)
+    if a == b {
+        return xs[int(b)]
+    }
+    return 0
+}
+
+fn main() {
+    arr := [10, 20, 30]
+    print(read_mod(arr[..], Mod10(1), Mod10(11)))
+}
+"#,
+    )
+    .expect("write trap src");
+    let (_, trap_out, _) = build_emit_and_run_san(&trap_path, &dir, "mod10_bounds_trap");
+    assert!(
+        !trap_out.status.success(),
+        "expected out-of-bounds trap when Mod10(1) == Mod10(11), got success"
+    );
+    let trap_err = String::from_utf8_lossy(&trap_out.stderr);
+    assert!(
+        trap_err.contains("index") && trap_err.contains("out of bounds"),
+        "expected bounds trap message, got:\n{trap_err}"
+    );
+}
+
+#[test]
+#[allow(clippy::too_many_lines)]
+fn custom_eq_alloc_none_oom_cross_pkg_and_complete() {
+    let dir = temp_dir("m8_custom_eq_extra");
+
+    // 1. Allocating custom `==` is rejected inside `with Alloc = mem.none`.
+    assert_check_fails(
+        &dir,
+        "alloc_none_eq",
+        r#"
+use std.mem
+
+struct SlowKey {
+    s: string
+}
+
+impl SlowKey {
+    fn ==(self, other: SlowKey) -> bool {
+        tmp := "{self.s}"
+        return tmp == other.s
+    }
+}
+
+fn main() {
+    a := SlowKey{s: "hi"}
+    b := SlowKey{s: "hi"}
+    with Alloc = mem.none {
+        _ := a == b
+    }
+}
+"#,
+        "Alloc = mem.none",
+        false,
+    );
+
+    // 2. Allocating custom `==` is rejected under `oom = "error"`.
+    let oom_pkg = dir.join("oom_eq");
+    fs::create_dir_all(oom_pkg.join("src")).expect("create oom_eq");
+    fs::write(
+        oom_pkg.join("package.toml"),
+        "[package]\nname = \"oom_eq\"\nversion = \"0.1.0\"\n\n[checks]\noom = \"error\"\n",
+    )
+    .expect("write oom package.toml");
+    fs::write(
+        oom_pkg.join("src/main.den"),
+        r#"
+struct SlowKey {
+    s: string
+}
+
+impl SlowKey {
+    fn ==(self, other: SlowKey) -> bool {
+        tmp := "{self.s}"
+        return tmp == other.s
+    }
+}
+
+fn main() {
+    a := SlowKey{s: "hi"}
+    b := SlowKey{s: "hi"}
+    _ := a == b
+}
+"#,
+    )
+    .expect("write oom main.den");
+    let oom_out = denim_cmd()
+        .current_dir(&oom_pkg)
+        .args(["check"])
+        .output()
+        .expect("denim check oom");
+    let oom_err = String::from_utf8_lossy(&oom_out.stderr);
+    assert!(
+        !oom_out.status.success() && oom_err.contains("out-of-memory"),
+        "expected oom error for allocating custom `==`, got:\n{oom_err}"
+    );
+
+    // 3. Cross-package `pub fn ==` works cleanly under ASan/UBSan.
+    let ws = dir.join("cross_pkg");
+    let dep = ws.join("dep");
+    let app = ws.join("app");
+    fs::create_dir_all(dep.join("src")).expect("create dep");
+    fs::create_dir_all(app.join("src")).expect("create app");
+    fs::write(
+        dep.join("package.toml"),
+        "[package]\nname = \"dep\"\nversion = \"0.1.0\"\n",
+    )
+    .expect("dep toml");
+    fs::write(
+        dep.join("src/lib.den"),
+        r#"
+pub struct KeyId {
+    pub id: int
+    pub note: string
+}
+
+impl KeyId {
+    pub fn ==(self, other: KeyId) -> bool {
+        return self.id == other.id
+    }
+}
+"#,
+    )
+    .expect("dep lib.den");
+    fs::write(
+        app.join("package.toml"),
+        "[package]\nname = \"app\"\nversion = \"0.1.0\"\n\n[deps]\ndep = { path = \"../dep\" }\n",
+    )
+    .expect("app toml");
+    fs::write(
+        app.join("src/main.den"),
+        r#"
+use dep
+
+fn same[T: Key](a: T, b: T) -> bool {
+    return a == b
+}
+
+fn main() {
+    a := dep.KeyId{id: 3, note: "one"}
+    b := dep.KeyId{id: 3, note: "two"}
+    c := dep.KeyId{id: 4, note: "one"}
+    xs := list(a.clone(), c.clone())
+    ys := list(b.clone(), dep.KeyId{id: 4, note: "other"})
+    print("{same(a, b)},{a != c},{xs == ys}")
+}
+"#,
+    )
+    .expect("app main.den");
+    let run_out = denim_cmd()
+        .current_dir(&app)
+        .args(["run"])
+        .output()
+        .expect("denim run cross_pkg");
+    assert!(
+        run_out.status.success(),
+        "cross_pkg run failed:\n{}",
+        String::from_utf8_lossy(&run_out.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&run_out.stdout), "true,true,true\n");
+
+    // 4. `--complete` after `a.` does not offer `==`.
+    let comp_path = dir.join("complete_eq.den");
+    let comp_src = r#"struct Point {
+    x: int
+}
+
+impl Point {
+    fn ==(self, other: Point) -> bool {
+        return self.x == other.x
+    }
+
+    fn show_x(self) -> int {
+        return self.x
+    }
+}
+
+fn main() {
+    p := Point{x: 1}
+    _ := p.
+}
+"#;
+    fs::write(&comp_path, comp_src).expect("write comp src");
+    let comp_out = denim_cmd()
+        .args([
+            "check",
+            "--json",
+            "--complete",
+            "17:12",
+            comp_path.to_str().unwrap(),
+        ])
+        .output()
+        .expect("denim check --complete");
+    let comp_stdout = String::from_utf8_lossy(&comp_out.stdout);
+    assert!(
+        comp_stdout.contains("\"show_x\""),
+        "expected `show_x` in completion:\n{comp_stdout}"
+    );
+    assert!(
+        !comp_stdout.contains("\"==\""),
+        "completion after `.` must not offer `==`:\n{comp_stdout}"
+    );
+}
+
+#[test]
+fn custom_eq_switch_hint_and_helper_diagnostics() {
+    let dir = temp_dir("m8_custom_eq_review_fixes");
+
+    // 1. `switch` constant pattern on a custom `==` type gives the `if m == 1` / `switch int(m)` hint.
+    let sw_path = dir.join("switch_custom_eq.den");
+    fs::write(
+        &sw_path,
+        r#"type M = distinct int
+
+impl M {
+    fn ==(self, other: M) -> bool {
+        return int(self) % 10 == int(other) % 10
+    }
+}
+
+fn main() {
+    m := M(11)
+    switch m {
+        case 1: print("one")
+        default: print("other")
+    }
+}
+"#,
+    )
+    .expect("write switch_custom_eq.den");
+    let sw_out = denim_cmd()
+        .args(["check", sw_path.to_str().unwrap()])
+        .output()
+        .expect("denim check switch_custom_eq");
+    let sw_err = String::from_utf8_lossy(&sw_out.stderr);
+    assert!(
+        !sw_out.status.success()
+            && sw_err.contains("if m == 1")
+            && sw_err.contains("switch int(m)"),
+        "expected switch hint offering `if m == 1` and `switch int(m)`, got:\n{sw_err}"
+    );
+
+    // 2. Runtime trap through synthetic `__eq_*` helper reports the user's `xs == ys` line
+    //    and leaves the helper out of the trace.
+    let list_path = dir.join("req_list.den");
+    fs::write(
+        &list_path,
+        "struct D { a: int\n b: int }\nimpl D { fn ==(self, other: D) -> bool { return self.a / self.b == other.a / other.b } }\nfn main() { xs := list(D{a: 1, b: 0})\n ys := list(D{a: 1, b: 0})\n print(\"{xs == ys}\") }\n",
+    )
+    .expect("write req_list.den");
+    let list_out = denim_cmd()
+        .args(["run", list_path.to_str().unwrap()])
+        .output()
+        .expect("denim run req_list");
+    let list_err = String::from_utf8_lossy(&list_out.stderr);
+    assert!(
+        !list_out.status.success(),
+        "expected req_list.den to trap, got stdout:\n{}",
+        String::from_utf8_lossy(&list_out.stdout)
+    );
+    assert!(
+        list_err.contains("req_list.den:6: trap:")
+            && list_err.contains("inferred from `self.a / self.b` on line 3"),
+        "expected trap on user line 6 citing line 3, got:\n{list_err}"
+    );
+    assert!(
+        !list_err.contains("req_list.den:0:")
+            && !list_err.contains("in ==")
+            && !list_err.contains("__eq_"),
+        "synthetic __eq_* helper leaked into trap or trace:\n{list_err}"
+    );
+
+    // 3. Compile-time refuted requirement through synthetic `__eq_*` helper (`struct W { d: D }`)
+    //    names `D.==` and `self.a / self.b` on line 3, matching direct `D == D`.
+    let wrap_path = dir.join("req_wrap.den");
+    fs::write(
+        &wrap_path,
+        "struct D { a: int\n b: int }\nimpl D { fn ==(self, other: D) -> bool { return self.a / self.b == other.a / other.b } }\nstruct W { d: D }\nfn main() { x := W{d: D{a: 1, b: 0}}\n print(\"{x == x}\") }\n",
+    )
+    .expect("write req_wrap.den");
+    let wrap_out = denim_cmd()
+        .args(["check", wrap_path.to_str().unwrap()])
+        .output()
+        .expect("denim check req_wrap");
+    let wrap_err = String::from_utf8_lossy(&wrap_out.stderr);
+    assert!(
+        !wrap_out.status.success()
+            && wrap_err.contains("call violates requirement of `D.==`")
+            && wrap_err.contains("inferred from `self.a / self.b` on line 3")
+            && !wrap_err.contains("inferred from check on line 1"),
+        "expected wrapper compile error to name `D.==` and `self.a / self.b` on line 3, got:\n{wrap_err}"
+    );
+
+    // 4. Direct trap inside `pub fn ==` called via `list(D)` symbolizes `D.==` and `main`
+    //    with no synthetic `__eq_*` frame in between.
+    let pub_list_path = dir.join("req_pub_list.den");
+    fs::write(
+        &pub_list_path,
+        "struct D { a: int\n b: int }\nimpl D { pub fn ==(self, other: D) -> bool { return self.a / self.b == other.a / other.b } }\nfn main() { xs := list(D{a: 1, b: 0})\n ys := list(D{a: 1, b: 0})\n print(\"{xs == ys}\") }\n",
+    )
+    .expect("write req_pub_list.den");
+    let pub_out = denim_cmd()
+        .args(["run", pub_list_path.to_str().unwrap()])
+        .output()
+        .expect("denim run req_pub_list");
+    let pub_err = String::from_utf8_lossy(&pub_out.stderr);
+    assert!(
+        !pub_out.status.success()
+            && pub_err.contains("req_pub_list.den:3: trap: division by zero")
+            && pub_err.contains("in D.==")
+            && pub_err.contains("in main")
+            && !pub_err.contains("in ==")
+            && !pub_err.contains("__eq_"),
+        "expected clean trace `D.==` -> `main` with no synthetic helper frame, got:\n{pub_err}"
+    );
+}

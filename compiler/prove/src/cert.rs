@@ -1012,6 +1012,14 @@ fn prove_check_cert(bank: &FactBank, fact: &CheckFact, mir: &MirModule) -> Optio
                 if let Some(r) = finder.prove_ineq(ineq) {
                     recipes.push(r);
                 } else {
+                    if let CheckFact::Assert { cond, .. } = fact
+                        && let Some(c) = operand_affine(bank, cond, mir)
+                        && let Some(v) = c.as_single_var()
+                        && let Some((a, b)) = bank.ne_bools.get(v).cloned()
+                        && let Some(np) = finder.prove_ne(&a, &b)
+                    {
+                        return Some(CheckCert::ne(np));
+                    }
                     return finder.prove_dead().map(|r| CheckCert::all(vec![r]));
                 }
             }

@@ -766,8 +766,34 @@ impl<'a> Checker<'a> {
             HirExprKind::ResultOk(Some(inner)) => {
                 self.mono_expr(inner, subst, depth, root, mctx);
             }
-            HirExprKind::Binary { lhs, rhs, .. }
-            | HirExprKind::RefSame { lhs, rhs }
+            HirExprKind::Binary { op, lhs, rhs } => {
+                self.mono_expr(lhs, subst, depth, root, mctx);
+                self.mono_expr(rhs, subst, depth, root, mctx);
+                if matches!(
+                    op,
+                    denim_syntax::ast::BinaryOp::Eq | denim_syntax::ast::BinaryOp::NotEq
+                ) {
+                    let call_root = root.unwrap_or(span);
+                    let mut visited = (HashSet::new(), HashSet::new());
+                    self.mono_custom_eq_in_type(
+                        &lhs.ty,
+                        depth,
+                        span,
+                        call_root,
+                        &mut visited,
+                        mctx,
+                    );
+                    self.mono_custom_eq_in_type(
+                        &rhs.ty,
+                        depth,
+                        span,
+                        call_root,
+                        &mut visited,
+                        mctx,
+                    );
+                }
+            }
+            HirExprKind::RefSame { lhs, rhs }
             | HirExprKind::PtrSame { lhs, rhs }
             | HirExprKind::Index {
                 object: lhs,
@@ -879,6 +905,111 @@ impl<'a> Checker<'a> {
                         self.mono_block(body, subst, depth, root, mctx);
                     }
                 }
+            }
+            _ => {}
+        }
+    }
+
+    fn mono_custom_eq_in_type(
+        &mut self,
+        ty: &Type,
+        depth: usize,
+        span: Span,
+        root: Span,
+        visited: &mut (
+            HashSet<crate::types::StructId>,
+            HashSet<crate::types::EnumId>,
+        ),
+        mctx: &mut MonoCtx<'_>,
+    ) {
+        match ty.peel_alias() {
+            Type::Struct(sid) => {
+                if !visited.0.insert(*sid) {
+                    return;
+                }
+                if let Some((tid, args)) = self.struct_defs[sid.0].template.clone()
+                    && let Some(&tmpl_fid) = self
+                        .method_map
+                        .get(&(TypeOwner::Struct(tid), "==".to_string()))
+                    && self.is_custom_eq_sig(&self.fn_sigs[tmpl_fid.0])
+                {
+                    if mctx
+                        .templates
+                        .get(tmpl_fid.0)
+                        .is_some_and(|f| f.is_generic_template)
+                    {
+                        let concrete_fid =
+                            self.queue_mono_fn(tmpl_fid, &args, depth + 1, span, root, mctx);
+                        self.method_map
+                            .insert((TypeOwner::Struct(*sid), "==".to_string()), concrete_fid);
+                    }
+                    return;
+                }
+                if self.find_direct_custom_eq_fn(ty).is_some() {
+                    return;
+                }
+                let fields: Vec<Type> = self.struct_defs[sid.0]
+                    .fields
+                    .iter()
+                    .map(|f| f.ty.clone())
+                    .collect();
+                for fty in &fields {
+                    self.mono_custom_eq_in_type(fty, depth, span, root, visited, mctx);
+                }
+            }
+            Type::Enum(eid) => {
+                if !visited.1.insert(*eid) {
+                    return;
+                }
+                if let Some((tid, args)) = self.enum_defs[eid.0].template.clone()
+                    && let Some(&tmpl_fid) = self
+                        .method_map
+                        .get(&(TypeOwner::Enum(tid), "==".to_string()))
+                    && self.is_custom_eq_sig(&self.fn_sigs[tmpl_fid.0])
+                {
+                    if mctx
+                        .templates
+                        .get(tmpl_fid.0)
+                        .is_some_and(|f| f.is_generic_template)
+                    {
+                        let concrete_fid =
+                            self.queue_mono_fn(tmpl_fid, &args, depth + 1, span, root, mctx);
+                        self.method_map
+                            .insert((TypeOwner::Enum(*eid), "==".to_string()), concrete_fid);
+                    }
+                    return;
+                }
+                if self.find_direct_custom_eq_fn(ty).is_some() {
+                    return;
+                }
+                let field_tys: Vec<Type> = self.enum_defs[eid.0]
+                    .variants
+                    .iter()
+                    .flat_map(|v| v.fields.iter().map(|f| f.ty.clone()))
+                    .collect();
+                for fty in &field_tys {
+                    self.mono_custom_eq_in_type(fty, depth, span, root, visited, mctx);
+                }
+            }
+            Type::Distinct(did) => {
+                if self.find_direct_custom_eq_fn(ty).is_some() {
+                    return;
+                }
+                let base = self.distinct_defs[did.0].base_ty.clone();
+                self.mono_custom_eq_in_type(&base, depth, span, root, visited, mctx);
+            }
+            Type::Array { elem, .. }
+            | Type::View(elem)
+            | Type::List(elem)
+            | Type::Option(elem)
+            | Type::Ref(elem)
+            | Type::Ptr(elem)
+            | Type::MutPtr(elem) => {
+                self.mono_custom_eq_in_type(elem, depth, span, root, visited, mctx);
+            }
+            Type::Result { ok, err } => {
+                self.mono_custom_eq_in_type(ok, depth, span, root, visited, mctx);
+                self.mono_custom_eq_in_type(err, depth, span, root, visited, mctx);
             }
             _ => {}
         }

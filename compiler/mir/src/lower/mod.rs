@@ -7,6 +7,7 @@ mod conds;
 mod consts;
 mod contracts;
 mod control;
+mod custom_eq;
 mod expr;
 mod loops;
 mod loops_term;
@@ -79,6 +80,7 @@ pub fn lower_single_fn_with_probe(
     let mut extra_fns: Vec<MirFn> = Vec::new();
     let mut wrapper_map: HashMap<FnId, FnId> = HashMap::new();
     let mut elem_rule_fns: HashMap<contracts::elems::ElemRuleFnKey, FnId> = HashMap::new();
+    let mut custom_eq_helpers: Vec<(Type, FnId)> = Vec::new();
     let mut next_loan_id: u32 = 1;
 
     let mut hover_point = None;
@@ -102,6 +104,7 @@ pub fn lower_single_fn_with_probe(
                     &mut extra_fns,
                     &mut wrapper_map,
                     &mut elem_rule_fns,
+                    &mut custom_eq_helpers,
                     &mut next_loan_id,
                 );
                 builder.hover_probe = Some(hover_probe);
@@ -183,6 +186,7 @@ fn stub_mir_fn(f: &HirFn, distincts: &[HirDistinct], line_index: &LineIndex) -> 
         is_own_closure: false,
         closure_captures: Vec::new(),
         is_global_init: false,
+        is_custom_eq: f.name == "==" && f.owner.is_some(),
         rule_check_struct: None,
         rule_check_elem: None,
         rule_check_coll: None,
@@ -223,6 +227,7 @@ pub fn lower_with_options(
     let mut extra_fns: Vec<MirFn> = Vec::new();
     let mut wrapper_map: HashMap<FnId, FnId> = HashMap::new();
     let mut elem_rule_fns: HashMap<contracts::elems::ElemRuleFnKey, FnId> = HashMap::new();
+    let mut custom_eq_helpers: Vec<(Type, FnId)> = Vec::new();
     let mut next_loan_id: u32 = 1;
 
     contracts::structs::build_struct_rule_check_fns(
@@ -236,6 +241,7 @@ pub fn lower_with_options(
         &mut extra_fns,
         &mut wrapper_map,
         &mut elem_rule_fns,
+        &mut custom_eq_helpers,
         &mut next_loan_id,
     );
 
@@ -256,6 +262,7 @@ pub fn lower_with_options(
                 &mut extra_fns,
                 &mut wrapper_map,
                 &mut elem_rule_fns,
+                &mut custom_eq_helpers,
                 &mut next_loan_id,
             );
             builder.check_termination = options.check_termination;
@@ -279,6 +286,7 @@ pub fn lower_with_options(
         &mut extra_fns,
         &mut wrapper_map,
         &mut elem_rule_fns,
+        &mut custom_eq_helpers,
         &mut next_loan_id,
     );
     functions.extend(extra_fns);
@@ -458,6 +466,7 @@ fn lower_globals(
     extra_fns: &mut Vec<MirFn>,
     wrapper_map: &mut HashMap<FnId, FnId>,
     elem_rule_fns: &mut HashMap<contracts::elems::ElemRuleFnKey, FnId>,
+    custom_eq_helpers: &mut Vec<(Type, FnId)>,
     next_loan_id: &mut u32,
 ) -> Vec<MirGlobal> {
     let mut globals = Vec::with_capacity(hir.globals.len());
@@ -490,6 +499,7 @@ fn lower_globals(
             is_own_closure: false,
             closure_captures: Vec::new(),
             is_global_init: true,
+            is_custom_eq: false,
             rule_check_struct: None,
             rule_check_elem: None,
             rule_check_coll: None,
@@ -511,6 +521,7 @@ fn lower_globals(
             extra_fns,
             wrapper_map,
             elem_rule_fns,
+            custom_eq_helpers,
             next_loan_id,
         );
         extra_fns[slot_idx] = init_fn;
@@ -539,6 +550,7 @@ fn lower_global_init_fn(
     extra_fns: &mut Vec<MirFn>,
     wrapper_map: &mut HashMap<FnId, FnId>,
     elem_rule_fns: &mut HashMap<contracts::elems::ElemRuleFnKey, FnId>,
+    custom_eq_helpers: &mut Vec<(Type, FnId)>,
     next_loan_id: &mut u32,
 ) -> MirFn {
     let dummy_fn = HirFn {
@@ -580,6 +592,7 @@ fn lower_global_init_fn(
         extra_fns,
         wrapper_map,
         elem_rule_fns,
+        custom_eq_helpers,
         next_loan_id,
     );
     let mut mir_fn = builder.lower_fn(&dummy_fn);

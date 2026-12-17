@@ -190,3 +190,12 @@ fn fmt_preserves_format_specs_verbatim() {
     let formatted = crate::format_source(src).expect("format specs format cleanly");
     assert_eq!(formatted, src);
 }
+
+#[test]
+fn fmt_preserves_custom_eq_method() {
+    let src = "struct Point {\n    x: int\n}\n\nimpl Point {\n    pub fn ==(self, other: Point) -> bool {\n        return self.x == (other.x + 0)\n    }\n}\n";
+    let formatted = crate::format_source(src).expect("custom == formats cleanly");
+    assert_eq!(formatted, src);
+    let second = crate::format_source(&formatted).expect("second pass idempotent");
+    assert_eq!(second, src);
+}

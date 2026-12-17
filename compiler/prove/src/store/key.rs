@@ -193,6 +193,7 @@ impl<'a> KeyBuilder<'a> {
         self.h.write_bool(func.has_declared_return_rule);
         self.h.write_bool(func.is_closure);
         self.h.write_bool(func.is_own_closure);
+        self.h.write_bool(func.is_custom_eq);
         self.h.write_usize(func.params.len());
         for &p in &func.params {
             self.h.write_usize(p.0);

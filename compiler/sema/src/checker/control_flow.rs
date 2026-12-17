@@ -153,6 +153,7 @@ fn expr_has_break(expr: &HirExpr) -> bool {
 struct SelfCallSite {
     span: Span,
     via_format_self: bool,
+    via_custom_eq: bool,
 }
 
 #[derive(Copy, Clone)]
@@ -198,6 +199,7 @@ impl PathOutcome {
 struct SelfTarget<'a> {
     fid: FnId,
     type_params: &'a [TypeParamId],
+    custom_eq_owner: Option<crate::types::TypeOwner>,
 }
 
 impl SelfTarget<'_> {
@@ -222,9 +224,15 @@ impl Checker<'_> {
             if f.pkg.as_deref().is_some_and(|p| p.starts_with("std_")) {
                 continue;
             }
+            let custom_eq_owner = if self.is_custom_eq_sig(&self.fn_sigs[f.id.0]) {
+                f.owner
+            } else {
+                None
+            };
             let target = SelfTarget {
                 fid: f.id,
                 type_params: &f.type_params,
+                custom_eq_owner,
             };
             let outcome = analyze_block_self_rec(&f.body, target);
             if let Some(site) = outcome.first_call
@@ -243,6 +251,10 @@ impl Checker<'_> {
                 if is_format && site.via_format_self {
                     err = err.with_fix(
                         "`{self}` inside `format` calls `format` again; write its fields or underlying value instead",
+                    );
+                } else if site.via_custom_eq {
+                    err = err.with_fix(
+                        "`==` inside `fn ==` calls itself again; compare its fields or underlying value instead",
                     );
                 } else {
                     err = err.with_fix(format!(
@@ -451,6 +463,7 @@ fn analyze_string_parts_self_rec(parts: &[HirStringPart], target: SelfTarget<'_>
                     out.record_call(Some(SelfCallSite {
                         span: expr.span,
                         via_format_self,
+                        via_custom_eq: false,
                     }));
                     out.can_fallthrough_clean = false;
                 }
@@ -482,6 +495,7 @@ fn mark_direct_self_call(out: &mut PathOutcome, span: Span, is_self_call: bool) 
         out.record_call(Some(SelfCallSite {
             span,
             via_format_self: false,
+            via_custom_eq: false,
         }));
         out.can_fallthrough_clean = false;
     }
@@ -577,6 +591,19 @@ fn analyze_expr_self_rec_tail(expr: &HirExpr, target: SelfTarget<'_>) -> PathOut
                     out.can_break_clean |= rhs_out.can_break_clean;
                 } else {
                     out.then(analyze_expr_self_rec(rhs, target));
+                    if out.can_fallthrough_clean
+                        && matches!(op, BinaryOp::Eq | BinaryOp::NotEq)
+                        && let Some(eq_owner) = target.custom_eq_owner
+                        && type_matches_self_eq_owner(&lhs.ty, eq_owner)
+                        && type_matches_self_eq_owner(&rhs.ty, eq_owner)
+                    {
+                        out.record_call(Some(SelfCallSite {
+                            span: expr.span,
+                            via_format_self: false,
+                            via_custom_eq: true,
+                        }));
+                        out.can_fallthrough_clean = false;
+                    }
                 }
             }
             out
@@ -691,4 +718,13 @@ fn analyze_if_expr_self_rec(ie: &crate::hir::HirIfExpr, target: SelfTarget<'_>) 
         joined.join(analyze_expr_self_rec(&ie.else_expr, target));
     }
     joined
+}
+
+fn type_matches_self_eq_owner(ty: &Type, owner: crate::types::TypeOwner) -> bool {
+    match (ty.peel_alias(), owner) {
+        (Type::Struct(sid), crate::types::TypeOwner::Struct(osid)) => *sid == osid,
+        (Type::Enum(eid), crate::types::TypeOwner::Enum(oeid)) => *eid == oeid,
+        (Type::Distinct(did), crate::types::TypeOwner::Distinct(odid)) => *did == odid,
+        _ => false,
+    }
 }

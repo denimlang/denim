@@ -1,0 +1,14 @@
+// error-line: 9
+// error-contains: must be pure
+struct Foo {
+    x: int
+}
+
+impl Foo {
+    fn ==(self, other: Foo) -> bool {
+        print("comparing")
+        return self.x == other.x
+    }
+}
+
+fn main() {}

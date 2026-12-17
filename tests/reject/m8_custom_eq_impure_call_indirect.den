@@ -1,0 +1,14 @@
+// error-line: 10
+// error-contains: cannot call a `fn(...)`
+struct FnBox {
+    x: int
+    pred: fn(int) -> bool
+}
+
+impl FnBox {
+    fn ==(self, other: FnBox) -> bool {
+        return self.pred(other.x)
+    }
+}
+
+fn main() {}

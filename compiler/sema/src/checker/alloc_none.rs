@@ -227,6 +227,18 @@ impl<'a> Checker<'a> {
                     None
                 }
             }
+            HirExprKind::Binary {
+                op: denim_syntax::ast::BinaryOp::Eq | denim_syntax::ast::BinaryOp::NotEq,
+                lhs,
+                rhs,
+            } => {
+                let mut eqs = Vec::new();
+                self.collect_custom_eq_fns_in_type(&lhs.ty, &mut eqs);
+                self.collect_custom_eq_fns_in_type(&rhs.ty, &mut eqs);
+                eqs.into_iter()
+                    .find(|fid| fn_allocs.contains_key(fid))
+                    .map(|_| "call to allocating `==`".to_string())
+            }
             HirExprKind::MethodCall {
                 receiver, method, ..
             } => {

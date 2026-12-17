@@ -233,6 +233,16 @@ impl<'a> Checker<'a> {
             HirExprKind::Print { parts, .. } => parts_stop_on_oom(parts, stopping),
             HirExprKind::Closure(c) => c.is_own && !c.captures.is_empty(),
             HirExprKind::Call { callee, .. } => stopping.contains(callee),
+            HirExprKind::Binary {
+                op: denim_syntax::ast::BinaryOp::Eq | denim_syntax::ast::BinaryOp::NotEq,
+                lhs,
+                rhs,
+            } => {
+                let mut eqs = Vec::new();
+                self.collect_custom_eq_fns_in_type(&lhs.ty, &mut eqs);
+                self.collect_custom_eq_fns_in_type(&rhs.ty, &mut eqs);
+                eqs.iter().any(|fid| stopping.contains(fid))
+            }
             HirExprKind::MethodCall {
                 receiver, method, ..
             } => {
@@ -636,6 +646,21 @@ impl<'a> Checker<'a> {
                 "use `ref.try_new(...)?` instead",
             )),
             HirExprKind::Print { parts, .. } => parts_oom_error(parts, stopping),
+            HirExprKind::Binary {
+                op: denim_syntax::ast::BinaryOp::Eq | denim_syntax::ast::BinaryOp::NotEq,
+                lhs,
+                rhs,
+            } => {
+                let mut eqs = Vec::new();
+                self.collect_custom_eq_fns_in_type(&lhs.ty, &mut eqs);
+                self.collect_custom_eq_fns_in_type(&rhs.ty, &mut eqs);
+                eqs.iter().any(|fid| stopping.contains(fid)).then(|| {
+                    SemaError::new(
+                        "custom `==` may stop on out-of-memory (`[checks] oom = \"error\"`)",
+                        expr.span,
+                    )
+                })
+            }
             HirExprKind::StringInterp(_) => Some(mk(
                 "string interpolation allocates and stops on out-of-memory (`[checks] oom = \"error\"`)",
                 "use `strings.Builder` with `b.try_write(\"...\")?`, or format directly with `print(\"...\")` / `stream.write(\"...\")?`",

@@ -578,6 +578,9 @@ impl<'a> Checker<'a> {
                 span: method.name.span,
             });
             self.resolve_fn_signature(fid, method);
+            if method.name.name == "==" {
+                self.validate_custom_eq_signature(fid, owner, &imp.target.name, method);
+            }
             out.push((file_idx, fid, method));
         }
 

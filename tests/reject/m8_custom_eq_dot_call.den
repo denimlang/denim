@@ -1,0 +1,17 @@
+// error-line: 16
+// error-contains: cannot be called with `.==`
+struct Foo {
+    x: int
+}
+
+impl Foo {
+    fn ==(self, other: Foo) -> bool {
+        return self.x == other.x
+    }
+}
+
+fn main() {
+    a := Foo{x: 1}
+    b := Foo{x: 1}
+    _ := a.==(b)
+}

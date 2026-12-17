@@ -39,6 +39,7 @@ struct FnMeta {
     file: String,
     pkg: Option<String>,
     pkg_version: Option<String>,
+    skip: bool,
 }
 
 struct DisplayFrame {
@@ -368,6 +369,7 @@ fn build_fn_index(target: &LoadedTarget, mir: Option<&MirModule>) -> HashMap<Str
                 file,
                 pkg: dep_pkg.map(ToString::to_string),
                 pkg_version,
+                skip: f.is_synthetic_eq_fn(),
             },
         );
     }
@@ -379,50 +381,36 @@ fn c_fn_name(mir: &MirModule, f: &MirFn) -> String {
         .pkg
         .as_deref()
         .map_or_else(String::new, |p| format!("{p}_"));
-    match f.owner {
-        Some(TypeOwner::Struct(sid)) => {
-            let tname = &mir.structs[sid.0].name;
-            format!(
-                "denim_fn_{pkg_pfx}{}{tname}_{}{}",
-                tname.len(),
-                f.name.len(),
-                f.name
-            )
+    let owner_name: Option<&str> = match f.owner {
+        Some(TypeOwner::Struct(sid)) => Some(
+            mir.structs[sid.0]
+                .c_name
+                .as_deref()
+                .unwrap_or(mir.structs[sid.0].name.as_str()),
+        ),
+        Some(TypeOwner::Enum(eid)) => Some(
+            mir.enums[eid.0]
+                .c_name
+                .as_deref()
+                .unwrap_or(mir.enums[eid.0].name.as_str()),
+        ),
+        Some(TypeOwner::Distinct(did)) => Some(mir.distincts[did.0].name.as_str()),
+        Some(TypeOwner::BuiltinString) => Some("string"),
+        Some(TypeOwner::BuiltinBytes) => Some("bytes"),
+        Some(TypeOwner::BuiltinInt(k)) => Some(k.name()),
+        None => None,
+    };
+    let fn_base = f.c_name.as_deref().unwrap_or(f.name.as_str());
+    match owner_name {
+        Some(tname) if fn_base == "==" => {
+            format!("denim_fn_{pkg_pfx}{}{tname}_0eq", tname.len())
         }
-        Some(TypeOwner::Enum(eid)) => {
-            let tname = &mir.enums[eid.0].name;
-            format!(
-                "denim_fn_{pkg_pfx}{}{tname}_{}{}",
-                tname.len(),
-                f.name.len(),
-                f.name
-            )
-        }
-        Some(TypeOwner::Distinct(did)) => {
-            let tname = &mir.distincts[did.0].name;
-            format!(
-                "denim_fn_{pkg_pfx}{}{tname}_{}{}",
-                tname.len(),
-                f.name.len(),
-                f.name
-            )
-        }
-        Some(TypeOwner::BuiltinString) => {
-            format!("denim_fn_{pkg_pfx}6string_{}{}", f.name.len(), f.name)
-        }
-        Some(TypeOwner::BuiltinBytes) => {
-            format!("denim_fn_{pkg_pfx}5bytes_{}{}", f.name.len(), f.name)
-        }
-        Some(TypeOwner::BuiltinInt(k)) => {
-            let tname = k.name();
-            format!(
-                "denim_fn_{pkg_pfx}{}{tname}_{}{}",
-                tname.len(),
-                f.name.len(),
-                f.name
-            )
-        }
-        None => format!("denim_fn_{pkg_pfx}{}", f.name),
+        Some(tname) => format!(
+            "denim_fn_{pkg_pfx}{}{tname}_{}{fn_base}",
+            tname.len(),
+            fn_base.len(),
+        ),
+        None => format!("denim_fn_{pkg_pfx}{fn_base}"),
     }
 }
 
@@ -433,6 +421,9 @@ fn resolve_denim_frames(raw: &[RawFrame], fn_index: &HashMap<String, FnMeta>) ->
             continue;
         }
         let (denim_name, file, pkg, pkg_version) = if let Some(meta) = fn_index.get(&rf.c_symbol) {
+            if meta.skip {
+                continue;
+            }
             (
                 meta.denim_name.clone(),
                 meta.file.clone(),

@@ -718,6 +718,15 @@ impl FnBuilder<'_, '_> {
         if self.terminated {
             return;
         }
+        if matches!(op, BinaryOp::Eq | BinaryOp::NotEq)
+            && let Some(eq_fn) = self.ensure_custom_eq_fn(&lhs.ty)
+        {
+            self.emit_custom_eq_call(dest, op, eq_fn, lhs_op, rhs_op, span);
+            if let Some(loan_id) = lhs_loan {
+                self.emit(MirStmt::LoanEnd(loan_id));
+            }
+            return;
+        }
         let operand_ty = self.lower_ty(&lhs.ty);
         if let Some((dname, rule)) = self.distinct_rule_for_ty(&expr.ty) {
             let dest_is_plain_local =
@@ -880,16 +889,20 @@ impl FnBuilder<'_, '_> {
         } else {
             (val_cmp, pay_cmp)
         };
-        self.emit_assign(
-            dest,
-            Rvalue::Binary {
-                op,
-                lhs: cmp_lhs,
-                rhs: cmp_rhs,
-                operand_ty: cmp_ty,
-                result_ty: MirType::Bool,
-            },
-        );
+        if let Some(eq_fn) = self.ensure_custom_eq_fn(inner_hir_ty) {
+            self.emit_custom_eq_call(dest, op, eq_fn, cmp_lhs, cmp_rhs, lhs.span);
+        } else {
+            self.emit_assign(
+                dest,
+                Rvalue::Binary {
+                    op,
+                    lhs: cmp_lhs,
+                    rhs: cmp_rhs,
+                    operand_ty: cmp_ty,
+                    result_ty: MirType::Bool,
+                },
+            );
+        }
         self.terminate(Terminator::Goto(done_bb));
 
         self.switch_to(done_bb);

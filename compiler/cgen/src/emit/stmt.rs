@@ -410,7 +410,7 @@ impl Emitter<'_> {
             self.needs_trap = true;
             self.needs_stdio_h = true;
             self.needs_stdlib_h = true;
-            let use_call_loc = f.is_rule_check_fn();
+            let use_call_loc = f.is_rule_check_fn() || f.is_synthetic_eq_fn();
             let trap_stmt = if message.len() == 1
                 && let MirPrintPart::Literal(msg) = &message[0]
             {
@@ -509,9 +509,15 @@ impl Emitter<'_> {
                 c_args.push(self.emit_operand(f, a));
             }
         }
-        if self.mir.functions[callee.0].is_rule_check_fn() {
-            c_args.push(CExpr::StringLit(self.cur_file.clone()));
-            c_args.push(CExpr::IntLit(i128::from(cur_line), IntKind::I32));
+        let callee_fn = &self.mir.functions[callee.0];
+        if callee_fn.is_rule_check_fn() || callee_fn.is_synthetic_eq_fn() {
+            if f.is_rule_check_fn() || f.is_synthetic_eq_fn() {
+                c_args.push(CExpr::Ident("denim_call_file".to_string()));
+                c_args.push(CExpr::Ident("denim_call_line".to_string()));
+            } else {
+                c_args.push(CExpr::StringLit(self.cur_file.clone()));
+                c_args.push(CExpr::IntLit(i128::from(cur_line), IntKind::I32));
+            }
         }
         let call = CExpr::Call {
             callee: self.fn_c_names[callee.0].clone(),

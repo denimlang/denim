@@ -1298,6 +1298,7 @@ fn add_owner_instance_methods(
     let mut seen: HashSet<String> = HashSet::new();
     for f in &hir.functions {
         if f.owner == Some(owner)
+            && f.name != "=="
             && f.receiver.is_some()
             && f.instantiated_from.is_none()
             && (!external || f.vis == Visibility::Pub)
@@ -1346,6 +1347,7 @@ fn add_owner_instance_methods(
     if let Some((tmpl_owner, subst)) = tmpl_info {
         for f in &hir.functions {
             if f.owner == Some(tmpl_owner)
+                && f.name != "=="
                 && f.receiver.is_some()
                 && (!external || f.vis == Visibility::Pub)
                 && matches_prefix(&f.name, prefix)

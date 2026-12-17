@@ -833,6 +833,8 @@ pub struct MirFn {
     pub closure_captures: Vec<MirClosureCapture>,
     /// True if synthesized as a top-level global initializer.
     pub is_global_init: bool,
+    /// True if this is a user-defined custom `fn ==` or a synthetic composite `__eq_*` helper.
+    pub is_custom_eq: bool,
     /// If `Some(sid)`, this is the synthetic `__check_rule_S` function for struct `sid`.
     pub rule_check_struct: Option<StructId>,
     /// If `Some(spec)`, this is a synthetic `__check_elem_rule_*` function checking one
@@ -861,6 +863,12 @@ impl MirFn {
             || self.rule_check_coll.is_some()
     }
 
+    /// Returns `true` if this function is a synthetic composite equality helper (`__eq_*`).
+    #[must_use]
+    pub fn is_synthetic_eq_fn(&self) -> bool {
+        self.is_custom_eq && self.owner.is_none() && self.name.starts_with("__eq_")
+    }
+
     /// Human-readable name for user-facing reports and diagnostics (never `__closure_N`).
     #[must_use]
     pub fn display_name(&self, structs: &[MirStruct], enums: &[MirEnum]) -> String {
@@ -882,6 +890,9 @@ impl MirFn {
             && let Some(gname) = self.name.strip_prefix("__global_init_")
         {
             return format!("global `{gname}`");
+        }
+        if self.is_synthetic_eq_fn() {
+            return "==".to_string();
         }
         match self.owner {
             Some(TypeOwner::Struct(sid)) => format!("{}.{}", structs[sid.0].name, self.name),

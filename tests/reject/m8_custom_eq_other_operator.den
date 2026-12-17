@@ -1,0 +1,13 @@
+// error-line: 8
+// error-contains: the only operator a type may define is `==`
+struct Foo {
+    x: int
+}
+
+impl Foo {
+    fn +(self, other: Foo) -> Foo {
+        return Foo{x: self.x + other.x}
+    }
+}
+
+fn main() {}

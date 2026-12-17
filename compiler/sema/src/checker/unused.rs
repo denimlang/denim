@@ -375,7 +375,15 @@ impl<'a> Checker<'a> {
             }
         }
         for &(_, fid, decl) in methods {
+            let is_used_custom_eq = decl.name.name == "=="
+                && match self.fn_sigs[fid.0].owner {
+                    Some(TypeOwner::Struct(sid)) => used.structs.contains(&sid),
+                    Some(TypeOwner::Enum(eid)) => used.enums.contains(&eid),
+                    Some(TypeOwner::Distinct(did)) => used.distincts.contains(&did),
+                    _ => false,
+                };
             if decl.vis == Visibility::Private
+                && !is_used_custom_eq
                 && !used.fns.contains(&fid)
                 && !used.ast_idents.contains(&decl.name.name)
             {

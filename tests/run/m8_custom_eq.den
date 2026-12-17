@@ -1,0 +1,239 @@
+// expect: struct=true,false,true
+// expect: fn_field=true,false
+// expect: enum=true,false
+// expect: distinct=true,false,true
+// expect: generic_box=true,false,true
+// expect: key=true,false,true,true
+// expect: opt=true,false,true,true,false,true
+// expect: opt_enum=true,false,true
+// expect: seq=true,false,true,true
+// expect: wrap=true,false,true,false
+// expect: res_ref=true,false,true,false
+// expect: switch_ok=word,11,true
+use std.strings
+
+struct Tag {
+    id: int
+    label: string
+}
+
+impl Tag {
+    fn ==(self, other: Tag) -> bool {
+        return self.id == other.id
+    }
+}
+
+struct WithFn {
+    id: int
+    weight: f64
+    f: fn(int) -> int
+}
+
+impl WithFn {
+    fn ==(self, other: WithFn) -> bool {
+        return self.id == other.id
+    }
+}
+
+fn inc(x: int) -> int {
+    return x + 1
+}
+
+fn dec(x: int) -> int {
+    return x - 1
+}
+
+enum Token {
+    Num(val: int, pos: int)
+    Word(text: string, pos: int)
+    Eof
+}
+
+impl Token {
+    fn ==(self, other: Token) -> bool {
+        switch self {
+            case .Num(v1, _):
+                switch other {
+                    case .Num(v2, _): return v1 == v2
+                    default: return false
+                }
+            case .Word(s1, _):
+                switch other {
+                    case .Word(s2, _): return strings.equal_fold(s1, s2)
+                    default: return false
+                }
+            case .Eof:
+                switch other {
+                    case .Eof: return true
+                    default: return false
+                }
+        }
+    }
+}
+
+type Mod10 = distinct int
+
+impl Mod10 {
+    fn ==(self, other: Mod10) -> bool {
+        a := int(self) % 10
+        b := int(other) % 10
+        an := if a < 0 then a + 10 else a
+        bn := if b < 0 then b + 10 else b
+        return an == bn
+    }
+}
+
+type SubMod = distinct Mod10
+
+struct Box[T: Key] {
+    val: T
+    note: string
+}
+
+impl Box[T] {
+    fn ==(self, other: Box[T]) -> bool {
+        return self.val == other.val
+    }
+}
+
+fn contains_key[T: Key](xs: []T, target: T) -> bool {
+    for x in xs {
+        if x == target {
+            return true
+        }
+    }
+    return false
+}
+
+struct Outer {
+    tag: Tag
+    m: Mod10
+    opt: Option[Tag]
+    items: [..]Tag
+}
+
+enum Wrap {
+    One(t: Tag)
+    Many(ms: [..]Mod10)
+    Empty
+}
+
+fn main() {
+    t1 := Tag{id: 7, label: "first"}
+    t2 := Tag{id: 7, label: "second"}
+    t3 := Tag{id: 8, label: "first"}
+    assert(t1 == t2)
+    print("struct={t1 == t2},{t1 != t2},{t1 != t3}")
+
+    w1 := WithFn{id: 5, weight: 1.5, f: inc}
+    w2 := WithFn{id: 5, weight: 9.25, f: dec}
+    w3 := WithFn{id: 6, weight: 1.5, f: inc}
+    print("fn_field={w1 == w2},{w1 == w3}")
+
+    tk1 := Token.Word("Hello", 1)
+    tk2 := Token.Word("hELLO", 99)
+    tk3 := Token.Num(1, 0)
+    print("enum={tk1 == tk2},{tk1 == tk3}")
+
+    m1 := Mod10(3)
+    m2 := Mod10(23)
+    m3 := Mod10(4)
+    sm1 := SubMod(Mod10(5))
+    sm2 := SubMod(Mod10(15))
+    print("distinct={m1 == m2},{m1 == m3},{sm1 == sm2}")
+
+    b1 := Box[int]{val: 42, note: "a"}
+    b2 := Box[int]{val: 42, note: "b"}
+    b3 := Box[int]{val: 99, note: "a"}
+    bs1 := Box[Tag]{val: Tag{id: 3, label: "x"}, note: "n1"}
+    bs2 := Box[Tag]{val: Tag{id: 3, label: "y"}, note: "n2"}
+    print("generic_box={b1 == b2},{b1 == b3},{bs1 == bs2}")
+
+    wf_arr := [own w1, own w3]
+    tk_arr := [own tk1, Token.Eof]
+    m_arr := [m1, m3]
+    print("key={contains_key(wf_arr[..], w2)},{contains_key(wf_arr[..], WithFn{id: 99, weight: 0.0, f: inc})},{contains_key(tk_arr[..], tk2)},{contains_key(m_arr[..], m2)}")
+
+    o1 := Some(Tag{id: 1, label: "a"})
+    o2 := Some(Tag{id: 1, label: "b"})
+    o3 := Some(Tag{id: 2, label: "a"})
+    on := make_none_tag()
+    tv := Tag{id: 1, label: "z"}
+    print("opt={o1 == o2},{o1 == o3},{o1 == tv},{tv == o2},{on == tv},{on == None}")
+
+    oe1 := Some(Token.Word("Hi", 1))
+    oe2 := Some(Token.Word("hi", 2))
+    oen := make_none_tok()
+    tok_hi := Token.Word("HI", 3)
+    print("opt_enum={oe1 == oe2},{oe1 == oen},{oe1 == tok_hi}")
+
+    l1 := list(Tag{id: 1, label: "a"}, Tag{id: 2, label: "b"})
+    l2 := list(Tag{id: 1, label: "x"}, Tag{id: 2, label: "y"})
+    l3 := list(Tag{id: 1, label: "a"}, Tag{id: 3, label: "b"})
+    a1 := [Mod10(1), Mod10(2)]
+    a2 := [Mod10(11), Mod10(22)]
+    v1 := l1[..]
+    v2 := l2[..]
+    print("seq={l1 == l2},{l1 == l3},{a1 == a2},{v1 == v2}")
+
+    out1 := Outer{
+        tag: Tag{id: 1, label: "a"},
+        m: Mod10(4),
+        opt: Tag{id: 2, label: "b"},
+        items: list(Tag{id: 3, label: "c"}),
+    }
+    out2 := Outer{
+        tag: Tag{id: 1, label: "zz"},
+        m: Mod10(14),
+        opt: Tag{id: 2, label: "yy"},
+        items: list(Tag{id: 3, label: "xx"}),
+    }
+    out3 := Outer{
+        tag: Tag{id: 1, label: "a"},
+        m: Mod10(5),
+        opt: Tag{id: 2, label: "b"},
+        items: list(Tag{id: 3, label: "c"}),
+    }
+    wr1 := Wrap.Many(list(Mod10(1), Mod10(2)))
+    wr2 := Wrap.Many(list(Mod10(11), Mod10(12)))
+    wr3 := Wrap.One(Tag{id: 1, label: "a"})
+    print("wrap={out1 == out2},{out1 == out3},{wr1 == wr2},{wr1 == wr3}")
+
+    r1 := make_ok_tag(9, "a")
+    r2 := make_ok_tag(9, "b")
+    r3 := make_err_tag(1)
+    rf1 := ref Tag{id: 4, label: "a"}
+    rf2 := ref Tag{id: 4, label: "b"}
+    rf3 := ref Tag{id: 5, label: "a"}
+    print("res_ref={r1 == r2},{r1 == r3},{rf1 == rf2},{rf1 == rf3}")
+
+    // Enum variant patterns and Option bindings remain allowed on types with custom ==.
+    tok_kind := switch tok_hi {
+        case .Word(_, _): "word"
+        case .Num(_, _): "num"
+        case .Eof: "eof"
+    }
+    opt_m := Some(Mod10(11))
+    m_val := switch opt_m {
+        case Some(x): int(x)
+        case None: 0
+    }
+    m_cmp := m2 == Mod10(3)
+    print("switch_ok={tok_kind},{m_val},{m_cmp}")
+}
+
+fn make_none_tag() -> Option[Tag] {
+    return None
+}
+
+fn make_none_tok() -> Option[Token] {
+    return None
+}
+
+fn make_ok_tag(id: int, label: string) -> Result[Tag, int] {
+    return Tag{id: id, label: label.clone()}
+}
+
+fn make_err_tag(code: int) -> Result[Tag, int] {
+    return Err(code)
+}
