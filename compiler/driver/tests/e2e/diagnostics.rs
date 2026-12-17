@@ -1049,3 +1049,122 @@ fn format_spec_errors_and_fix_lines() {
         String::from_utf8_lossy(&fmt_out.stderr)
     );
 }
+
+#[test]
+fn first_use_generic_sort_by_and_deciding_conv_hints() {
+    let dir = temp_dir("first_use_sort_by_and_conv");
+
+    // 1. `list()` with `mut i := 0; for i < n { o.try_push(i)... }` and `for i in 0..3 { o.push(i) }`
+    //    followed by `sort_by` must infer `[..]int` without leaking `T`.
+    let ok_lists = dir.join("lists_sort_by.den");
+    fs::write(
+        &ok_lists,
+        r#"fn from_counter(n: int) -> [..]int {
+    mut o := list()
+    mut i := 0
+    for i < n {
+        o.try_push(i) or _ {
+            break
+        }
+        i += 1
+    }
+    sort_by(mut o, (a, b) => a < b)
+    return o
+}
+
+fn from_range() -> [..]int {
+    mut o := list()
+    for i in 0..3 {
+        o.push(i)
+    }
+    sort_by(mut o, (a, b) => a < b)
+    return o
+}
+
+fn main() {
+    a := from_counter(3)
+    b := from_range()
+    print("{a.len} {b.len}")
+}
+"#,
+    )
+    .unwrap();
+    let ok_lists_out = crate::common::denim_cmd()
+        .args(["run", ok_lists.to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert!(
+        ok_lists_out.status.success()
+            && String::from_utf8_lossy(&ok_lists_out.stdout).trim() == "3 3",
+        "expected list() + sort_by to build and run cleanly:\nstdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&ok_lists_out.stdout),
+        String::from_utf8_lossy(&ok_lists_out.stderr)
+    );
+
+    // 2. Undecided `list()` with `mut i := 0; o.push(i)` (no deciding use) must stay an error,
+    //    and `[..]int{}` in the same shape must NOT emit a bogus `write list()` hint.
+    let undecided_err = check_err_in(
+        &dir,
+        "undecided_list.den",
+        "fn f() {\n    mut o := list()\n    mut i := 0\n    o.push(i)\n    _ := o.len\n}\nfn main() { f() }\n",
+    );
+    assert!(
+        undecided_err.contains("cannot tell the element type of `list()` here"),
+        "expected undecided list() error, got:\n{undecided_err}"
+    );
+
+    let no_hint_list = dir.join("no_hint_list.den");
+    fs::write(
+        &no_hint_list,
+        "fn f() {\n    mut o := [..]int{}\n    mut i := 0\n    o.push(i)\n    sort_by(mut o, (a, b) => a < b)\n    _ := o.len\n}\nfn main() { f() }\n",
+    )
+    .unwrap();
+    let no_hint_out = crate::common::denim_cmd()
+        .args(["check", no_hint_list.to_str().unwrap()])
+        .output()
+        .unwrap();
+    let no_hint_err = String::from_utf8_lossy(&no_hint_out.stderr);
+    assert!(
+        no_hint_out.status.success() && !no_hint_err.contains("write `list()`"),
+        "must not emit bogus `write list()` hint when list() would not build:\n{no_hint_err}"
+    );
+
+    // 3. No bogus `already has type` hint on a conversion that decides a pending local (`w64(10)`),
+    //    and no bogus `w64(...) is not needed` hint on `mut acc := w64(0); acc = acc * 10 + w64(b - '0')`.
+    let conv_file = dir.join("acc_w64_hints.den");
+    fs::write(
+        &conv_file,
+        r#"fn decided_by_w64_ten(b: u8) -> u64 {
+    mut acc := 0
+    if b >= '0' {
+        acc = w64(10) * acc + w64(b - '0')
+    }
+    return u64(acc)
+}
+
+fn explicit_w64_zero(b: u8) -> u64 {
+    mut acc := w64(0)
+    if b >= '0' {
+        acc = acc * 10 + w64(b - '0')
+    }
+    return u64(acc)
+}
+
+fn main() {
+    print("{decided_by_w64_ten('5')} {explicit_w64_zero('5')}")
+}
+"#,
+    )
+    .unwrap();
+    let conv_out = crate::common::denim_cmd()
+        .args(["check", conv_file.to_str().unwrap()])
+        .output()
+        .unwrap();
+    let conv_err = String::from_utf8_lossy(&conv_out.stderr);
+    assert!(
+        conv_out.status.success()
+            && !conv_err.contains("already has type")
+            && !conv_err.contains("is not needed here"),
+        "must not emit broken conversion hints on deciding/explicit w64 accumulators:\n{conv_err}"
+    );
+}

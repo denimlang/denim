@@ -27,8 +27,19 @@ use crate::domain::{
 use crate::recipe::RecipeFinder;
 use crate::summary::{FnSummary, ParamWriteEffect, SumSym, SummaryFacts, VariantSummary};
 
-/// Specialized Layer 1 block states for one constant-argument tuple `(param_idx, val)`.
-pub(crate) type ConstSpecStates = (Vec<(usize, i128)>, Vec<AbsState>);
+/// Entry guard for a specialized Layer 1 pass whose block states seed guarded `StateFact`s.
+pub(crate) enum EntrySpecGuard {
+    ConstArgs(Vec<(usize, i128)>),
+    ParamGe {
+        param_idx: usize,
+        fields: Vec<usize>,
+        leaf: VarLeaf,
+        min: i128,
+    },
+}
+
+/// Specialized Layer 1 block states paired with their entry guard.
+pub(crate) type ConstSpecStates = (EntrySpecGuard, Vec<AbsState>);
 
 /// Maximum times a single candidate `StateFact` bound may be relaxed during Houdini pruning.
 const MAX_FACT_RELAXATIONS: u8 = 4;
@@ -59,9 +70,31 @@ pub(crate) fn conv_linear_summary(func: &MirFn, sum: &FnSummary) -> Option<Linea
                     }
                 }
             }
+            for (param_idx, fields, leaf) in &r.guarded_shrinks {
+                post.push(guarded_shrink_summary_fact(*param_idx, fields, *leaf));
+            }
 
             Some(LinearSummary::Live { writes, post })
         }
+    }
+}
+
+fn guarded_shrink_summary_fact(param_idx: usize, fields: &[usize], leaf: SymLeaf) -> SummaryFact {
+    let vleaf = conv_leaf(leaf);
+    let pre = SummaryVar::ParamPre {
+        param_idx,
+        fields: fields.to_vec(),
+        leaf: vleaf,
+    };
+    let post_v = SummaryVar::ParamPost {
+        param_idx,
+        fields: fields.to_vec(),
+        leaf: vleaf,
+    };
+    SummaryFact {
+        guards: vec![SummaryIneq::new([(pre.clone(), -1)], -1)],
+        body: SummaryIneq::new([(post_v, 1), (pre, -1)], -1),
+        is_eq: false,
     }
 }
 
@@ -216,13 +249,21 @@ pub(crate) fn filter_const_specs_to_certified(fn_sum: &mut FnSummary, ls: Option
     let FnSummary::Reachable(rs) = fn_sum else {
         return;
     };
-    if rs.const_specs.is_empty() {
+    if rs.const_specs.is_empty() && rs.guarded_shrinks.is_empty() {
         return;
     }
     let Some(LinearSummary::Live { post, .. }) = ls else {
         rs.const_specs.clear();
+        rs.guarded_shrinks.clear();
         return;
     };
+    rs.guarded_shrinks.retain(|(param_idx, fields, leaf)| {
+        let want = guarded_shrink_summary_fact(*param_idx, fields, *leaf);
+        post.iter().any(|sf| sf == &want)
+    });
+    if rs.const_specs.is_empty() {
+        return;
+    }
     let mut kept = BTreeMap::new();
     for (spec_args, spec_sum) in std::mem::take(&mut rs.const_specs) {
         let Some(spec_guards) = const_arg_guards(&spec_args) else {
@@ -1384,11 +1425,11 @@ fn append_const_spec_block_facts(
     out: &mut BTreeSet<OrdStateFact>,
 ) {
     let mut dummy_ne = BTreeSet::new();
-    for (spec_args, states) in spec_states {
+    for (entry_guard, states) in spec_states {
         let Some(st) = states.get(bi) else {
             continue;
         };
-        let Some(spec_guards) = const_arg_state_guards(spec_args) else {
+        let Some(spec_guards) = entry_spec_state_guards(entry_guard) else {
             continue;
         };
         match st {
@@ -1409,6 +1450,26 @@ fn append_const_spec_block_facts(
                     &mut dummy_ne,
                 );
             }
+        }
+    }
+}
+
+fn entry_spec_state_guards(guard: &EntrySpecGuard) -> Option<Vec<StateIneq>> {
+    match guard {
+        EntrySpecGuard::ConstArgs(spec_args) => const_arg_state_guards(spec_args),
+        EntrySpecGuard::ParamGe {
+            param_idx,
+            fields,
+            leaf,
+            min,
+        } => {
+            let neg_min = min.checked_neg()?;
+            let bv = BaseVar::EntryParam {
+                param_idx: *param_idx,
+                fields: fields.clone(),
+                leaf: *leaf,
+            };
+            Some(vec![StateIneq::new([(bv, -1)], neg_min)])
         }
     }
 }
@@ -1921,7 +1982,7 @@ fn compute_needed_locals(
     );
 
     let n = func.blocks.len();
-    let mut order = crate::analyze::qualify::rpo_blocks(func);
+    let mut order = crate::analyze::qualify::cfg_rpo_blocks(func);
     order.reverse();
     let mut needed_in: Vec<HashSet<MirLocalId>> = vec![HashSet::new(); n];
     loop {

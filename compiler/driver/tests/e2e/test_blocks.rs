@@ -506,3 +506,187 @@ fn main() {
         "expected plain assert on impure call to remain a ghost error, got:\n{bad_stderr}"
     );
 }
+
+#[test]
+fn test_assert_option_cmp_keeps_prior_facts_without_assuming_cond() {
+    let dir = temp_dir("test_assert_opt_cmp_facts");
+
+    // 1. Positive: `test assert(opt(x) == 1)` inside `for x in xs` and after `if xs.len != 2`
+    //    must keep all earlier facts under `unproved = "error"` and `DENIM_STRICT_CERTIFY=1`.
+    let ok_pkg = dir.join("ok_pkg");
+    fs::create_dir_all(ok_pkg.join("src")).expect("mkdir ok_pkg");
+    fs::write(
+        ok_pkg.join("package.toml"),
+        "[package]\nname = \"ok_pkg\"\nversion = \"0.1.0\"\n\n[checks]\nunproved = \"error\"\n",
+    )
+    .expect("write ok package.toml");
+    fs::write(
+        ok_pkg.join("src/main.den"),
+        r#"fn opt(v: int) -> Option[int] {
+    if v > 0 {
+        return v
+    }
+    return None
+}
+
+fn loop_check(xs: []int) {
+    for x in xs {
+        test assert(opt(x) == 1)
+    }
+}
+
+fn guard_check(xs: []int) -> int {
+    if xs.len != 2 {
+        return 0
+    }
+    test assert(opt(xs[0]) == 1)
+    return xs[1]
+}
+
+fn main() {
+    xs := list(1, 1)
+    loop_check(xs[..])
+    print("{guard_check(xs[..])}")
+}
+
+test "opt cmp keeps prior facts" {
+    xs := list(1, 1)
+    for x in xs {
+        test assert(opt(x) == 1)
+    }
+    if xs.len != 2 {
+        return
+    }
+    test assert(opt(xs[0]) == 1)
+    v := xs[1]
+    test assert(v == 1)
+}
+"#,
+    )
+    .expect("write ok main.den");
+    let ok_test = crate::common::denim_cmd()
+        .args(["test", ok_pkg.to_str().unwrap()])
+        .output()
+        .expect("denim test ok_pkg");
+    assert!(
+        ok_test.status.success(),
+        "expected test assert with Option == T to keep prior facts:\nstdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&ok_test.stdout),
+        String::from_utf8_lossy(&ok_test.stderr)
+    );
+
+    // 2. Reject: a plain `test assert` condition is still NEVER assumed afterwards.
+    let bad_plain = dir.join("bad_plain");
+    fs::create_dir_all(bad_plain.join("src")).expect("mkdir bad_plain");
+    fs::write(
+        bad_plain.join("package.toml"),
+        "[package]\nname = \"bad_plain\"\nversion = \"0.1.0\"\n\n[checks]\nunproved = \"error\"\n",
+    )
+    .expect("write bad_plain package.toml");
+    fs::write(
+        bad_plain.join("src/main.den"),
+        r#"use std.os
+
+fn main() {
+    x := os.args().len - 1
+    test assert(x > 0)
+    print("{10 / x}")
+}
+"#,
+    )
+    .expect("write bad_plain main.den");
+    let bad_plain_out = crate::common::denim_cmd()
+        .args(["check", bad_plain.to_str().unwrap()])
+        .output()
+        .expect("denim check bad_plain");
+    assert!(
+        !bad_plain_out.status.success()
+            && String::from_utf8_lossy(&bad_plain_out.stderr).contains("unproved = \"error\""),
+        "plain test assert condition must not be assumed afterwards, got:\n{}",
+        String::from_utf8_lossy(&bad_plain_out.stderr)
+    );
+
+    // 3. Reject: multi-block `test assert(opt(x) == 1)` condition is STILL NEVER assumed afterwards.
+    let bad_opt = dir.join("bad_opt");
+    fs::create_dir_all(bad_opt.join("src")).expect("mkdir bad_opt");
+    fs::write(
+        bad_opt.join("package.toml"),
+        "[package]\nname = \"bad_opt\"\nversion = \"0.1.0\"\n\n[checks]\nunproved = \"error\"\n",
+    )
+    .expect("write bad_opt package.toml");
+    fs::write(
+        bad_opt.join("src/main.den"),
+        r#"use std.os
+
+fn opt(v: int) -> Option[int] {
+    if v > 0 {
+        return v
+    }
+    return None
+}
+
+fn main() {
+    xs := list(10, 20)
+    idx := os.args().len - 1
+    test assert(opt(idx) == 1)
+    print("{xs[idx]}")
+}
+
+test "opt test assert cond not assumed" {
+    xs := list(10, 20)
+    idx := os.args().len - 1
+    test assert(opt(idx) == 1)
+    _ := xs[idx]
+}
+"#,
+    )
+    .expect("write bad_opt main.den");
+    let bad_opt_out = crate::common::denim_cmd()
+        .args(["test", bad_opt.to_str().unwrap()])
+        .output()
+        .expect("denim test bad_opt");
+    assert!(
+        !bad_opt_out.status.success()
+            && String::from_utf8_lossy(&bad_opt_out.stderr).contains("unproved = \"error\""),
+        "multi-block test assert(opt(x) == 1) condition must not be assumed afterwards, got:\n{}",
+        String::from_utf8_lossy(&bad_opt_out.stderr)
+    );
+
+    // 4. Reject: `test assert(o == 1)` on an Option local does not assume `o` is Some afterwards.
+    let bad_opt_local = dir.join("bad_opt_local");
+    fs::create_dir_all(bad_opt_local.join("src")).expect("mkdir bad_opt_local");
+    fs::write(
+        bad_opt_local.join("package.toml"),
+        "[package]\nname = \"bad_opt_local\"\nversion = \"0.1.0\"\n\n[checks]\nunproved = \"error\"\n",
+    )
+    .expect("write bad_opt_local package.toml");
+    fs::write(
+        bad_opt_local.join("src/main.den"),
+        r#"use std.os
+
+fn opt(v: int) -> Option[int] {
+    if v > 0 {
+        return v
+    }
+    return None
+}
+
+fn main() {
+    o := opt(os.args().len - 1)
+    test assert(o == 1)
+    assert(o != None)
+}
+"#,
+    )
+    .expect("write bad_opt_local main.den");
+    let bad_opt_local_out = crate::common::denim_cmd()
+        .args(["check", bad_opt_local.to_str().unwrap()])
+        .output()
+        .expect("denim check bad_opt_local");
+    assert!(
+        !bad_opt_local_out.status.success()
+            && String::from_utf8_lossy(&bad_opt_local_out.stderr).contains("unproved = \"error\""),
+        "test assert(o == 1) must not assume o != None afterwards, got:\n{}",
+        String::from_utf8_lossy(&bad_opt_local_out.stderr)
+    );
+}

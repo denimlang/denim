@@ -1,0 +1,18 @@
+// error-line: 17
+// error-contains: cannot infer type argument
+struct Box[T] {
+    val: T
+}
+
+struct Wrap[T] {
+    val: T
+}
+
+fn depth[T](b: Box[T]) -> int {
+    return 1
+}
+
+fn main() {
+    w := Wrap[int]{val: 10}
+    _ := depth(w)
+}

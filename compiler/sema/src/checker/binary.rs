@@ -787,13 +787,13 @@ impl<'a> Checker<'a> {
             && !super::first_use::is_undecided_or_literal_expr(rhs, ctx)
             && !r.ty.is_error()
         {
-            self.note_local_binary_use(lid, &r.ty, l.span, true, ctx);
+            self.note_local_binary_use(lid, &r.ty, l.span, rhs.span, true, ctx);
         }
         if let HirExprKind::Local(lid) = r.kind
             && !super::first_use::is_undecided_or_literal_expr(lhs, ctx)
             && !l.ty.is_error()
         {
-            self.note_local_binary_use(lid, &l.ty, r.span, true, ctx);
+            self.note_local_binary_use(lid, &l.ty, r.span, lhs.span, true, ctx);
         }
         (l, r)
     }
@@ -860,13 +860,13 @@ impl<'a> Checker<'a> {
             && !super::first_use::is_undecided_or_literal_expr(rhs, ctx)
             && !r.ty.is_error()
         {
-            self.note_local_binary_use(lid, &r.ty, l.span, false, ctx);
+            self.note_local_binary_use(lid, &r.ty, l.span, rhs.span, false, ctx);
         }
         if let HirExprKind::Local(lid) = r.kind
             && !super::first_use::is_undecided_or_literal_expr(lhs, ctx)
             && !l.ty.is_error()
         {
-            self.note_local_binary_use(lid, &l.ty, r.span, false, ctx);
+            self.note_local_binary_use(lid, &l.ty, r.span, lhs.span, false, ctx);
         }
         (l, r)
     }

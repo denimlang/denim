@@ -760,11 +760,19 @@ impl<'a> Checker<'a> {
                 && (is_pending
                     || !super::first_use::is_list_zero_candidate_expr(&args[idx].value, ctx))
             {
+                let arg_decided_here = !is_pending
+                    && match &super::first_use::strip_parens(&args[idx].value).kind {
+                        denim_syntax::ast::ExprKind::Ident(id) => ctx
+                            .lookup(&id.name)
+                            .and_then(|alid| ctx.decided_from_use.get(&alid))
+                            .is_some_and(|(_, decide_span)| *decide_span == args[idx].value.span),
+                        _ => false,
+                    };
                 let err_len = self.errors.len();
                 let hint_len = self.hints.len();
                 let def_len = self.definitions.len();
                 let probe = self.check_expr(&args[idx].value, None, ctx);
-                if !probe.ty.is_error() && !probe.ty.is_never() {
+                if !arg_decided_here && !probe.ty.is_error() && !probe.ty.is_never() {
                     let elem = if is_seq {
                         match probe.ty.peel_alias() {
                             Type::Array { elem, .. } | Type::View(elem) | Type::List(elem) => {

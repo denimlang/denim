@@ -17,6 +17,7 @@ use super::codec::{CERT_FORMAT_VERSION, encode_linear_summary};
 
 /// Computes the 128-bit hex proof-store key for one non-cyclic function.
 #[must_use]
+#[allow(clippy::too_many_arguments)]
 pub fn compute_fn_key(
     mir: &MirModule,
     func: &MirFn,
@@ -24,6 +25,7 @@ pub fn compute_fn_key(
     entry_fn: Option<FnId>,
     linear_sums: &BTreeMap<usize, LinearSummary>,
     const_specs: &[Vec<(usize, i128)>],
+    guarded_shrink_hints: &[(usize, Vec<usize>)],
     prover_version: &str,
 ) -> String {
     let mut ctx = KeyBuilder::new(mir, prover_version);
@@ -35,6 +37,14 @@ pub fn compute_fn_key(
         for &(pidx, val) in spec {
             ctx.h.write_usize(pidx);
             ctx.h.write_i128(val);
+        }
+    }
+    ctx.h.write_usize(guarded_shrink_hints.len());
+    for (pidx, fields) in guarded_shrink_hints {
+        ctx.h.write_usize(*pidx);
+        ctx.h.write_usize(fields.len());
+        for &fi in fields {
+            ctx.h.write_usize(fi);
         }
     }
     ctx.hash_referenced_items(functions, &[], linear_sums);

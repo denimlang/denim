@@ -599,6 +599,7 @@ fn proof_store_key_distinguishes_int_width_modes() {
         None,
         &empty,
         &[],
+        &[],
         super::PROVER_VERSION,
     );
     let k_pin = super::key::compute_fn_key(
@@ -607,6 +608,7 @@ fn proof_store_key_distinguishes_int_width_modes() {
         &mir_pin64.functions,
         None,
         &empty,
+        &[],
         &[],
         super::PROVER_VERSION,
     );

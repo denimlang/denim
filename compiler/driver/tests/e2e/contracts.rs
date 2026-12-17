@@ -3867,3 +3867,287 @@ fn main() {
         );
     }
 }
+
+#[test]
+fn guarded_shrink_summary_proves_and_rejects_loop_termination() {
+    let dir = temp_dir("guarded_shrink_summary");
+
+    // 1. Positive: `for s.depth > 0 { s.pop() }` proves under `unproved = "error"` and
+    //    `DENIM_STRICT_CERTIFY=1`, including across cold and warm proof store runs.
+    let ok_pkg = dir.join("ok_pop");
+    let store_dir = dir.join("proof_store");
+    fs::create_dir_all(ok_pkg.join("src")).expect("mkdir ok_pop");
+    fs::write(
+        ok_pkg.join("package.toml"),
+        "[package]\nname = \"ok_pop\"\nversion = \"0.1.0\"\n\n[checks]\nunproved = \"error\"\n",
+    )
+    .expect("write ok package.toml");
+    fs::write(
+        ok_pkg.join("src/main.den"),
+        r#"struct Stack {
+    depth: int >= 0
+}
+
+impl Stack {
+    fn pop(mut self) {
+        if self.depth > 0 {
+            self.depth -= 1
+        }
+    }
+}
+
+fn drain(mut s: Stack) -> int {
+    for s.depth > 0 {
+        s.pop()
+    }
+    return s.depth
+}
+
+fn main() {
+    mut s := Stack{depth: 3}
+    d := drain(mut s)
+    print("{d}")
+}
+"#,
+    )
+    .expect("write ok main.den");
+    for tag in ["cold", "warm"] {
+        let out = denim_cmd()
+            .current_dir(&ok_pkg)
+            .env("DENIM_PROOF_STORE_DIR", &store_dir)
+            .args(["run", "."])
+            .output()
+            .expect("denim run ok_pop");
+        assert!(
+            out.status.success() && String::from_utf8_lossy(&out.stdout).trim() == "0",
+            "{tag}: expected guarded pop loop to prove and certify:\nstdout:\n{}\nstderr:\n{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+
+    // 2. Reject cases that MUST still report "loop may not end":
+    //    (a) pop shrinks only on one branch under another condition
+    //    (b) pop shrinks and then grows back
+    //    (c) pop writes a different field
+    //    (d) pop's guard is `depth > 1` while the loop runs on `depth > 0`
+    let bad_cases = [
+        (
+            "bad_cond_branch",
+            r#"struct Stack {
+    depth: int >= 0
+}
+impl Stack {
+    fn pop(mut self, flag: bool) {
+        if self.depth > 0 && flag {
+            self.depth -= 1
+        }
+    }
+}
+fn drain(mut s: Stack, flag: bool) {
+    for s.depth > 0 {
+        s.pop(flag)
+    }
+}
+fn main() {
+    mut s := Stack{depth: 2}
+    drain(mut s, true)
+}
+"#,
+        ),
+        (
+            "bad_shrink_then_grow",
+            r#"struct Stack {
+    depth: int >= 0
+}
+impl Stack {
+    fn pop(mut self) {
+        if self.depth > 0 {
+            self.depth -= 1
+            self.depth += 1
+        }
+    }
+}
+fn drain(mut s: Stack) {
+    for s.depth > 0 {
+        s.pop()
+    }
+}
+fn main() {
+    mut s := Stack{depth: 2}
+    drain(mut s)
+}
+"#,
+        ),
+        (
+            "bad_other_field",
+            r#"struct Stack {
+    depth: int >= 0
+    other: int >= 0
+}
+impl Stack {
+    fn pop(mut self) {
+        if self.depth > 0 && self.other > 0 {
+            self.other -= 1
+        }
+    }
+}
+fn drain(mut s: Stack) {
+    for s.depth > 0 {
+        s.pop()
+    }
+}
+fn main() {
+    mut s := Stack{depth: 2, other: 2}
+    drain(mut s)
+}
+"#,
+        ),
+        (
+            "bad_guard_gt_one",
+            r#"struct Stack {
+    depth: int >= 0
+}
+impl Stack {
+    fn pop(mut self) {
+        if self.depth > 1 {
+            self.depth -= 1
+        }
+    }
+}
+fn drain(mut s: Stack) {
+    for s.depth > 0 {
+        s.pop()
+    }
+}
+fn main() {
+    mut s := Stack{depth: 2}
+    drain(mut s)
+}
+"#,
+        ),
+    ];
+
+    for (name, src) in bad_cases {
+        let pkg = dir.join(name);
+        fs::create_dir_all(pkg.join("src")).expect("mkdir bad pkg");
+        fs::write(
+            pkg.join("package.toml"),
+            format!("[package]\nname = \"{name}\"\nversion = \"0.1.0\"\n\n[checks]\nunproved = \"error\"\n"),
+        )
+        .expect("write bad package.toml");
+        fs::write(pkg.join("src/main.den"), src).expect("write bad main.den");
+        let chk = denim_cmd()
+            .current_dir(&pkg)
+            .args(["check", "."])
+            .output()
+            .expect("denim check bad");
+        let err = String::from_utf8_lossy(&chk.stderr);
+        assert!(
+            !chk.status.success() && err.contains("loop may not end"),
+            "{name}: expected `loop may not end`, got:\nstdout:\n{}\nstderr:\n{err}",
+            String::from_utf8_lossy(&chk.stdout)
+        );
+    }
+}
+
+#[test]
+fn rem_by_positive_const_bounds_signed_operand() {
+    let dir = temp_dir("rem_signed_bounds");
+    let pkg = dir.join("rem_ok");
+    fs::create_dir_all(pkg.join("src")).expect("mkdir rem_ok");
+    fs::write(
+        pkg.join("package.toml"),
+        "[package]\nname = \"rem_ok\"\nversion = \"0.1.0\"\n\n[checks]\nunproved = \"error\"\n",
+    )
+    .expect("write rem_ok package.toml");
+    fs::write(
+        pkg.join("src/main.den"),
+        r#"pub fn sum_mod(a: int, b: int) -> int {
+    return (a % 10) + (b % 10)
+}
+
+pub fn pick_mod(xs: [19]int, a: int) -> int {
+    return xs[a % 10 + 9]
+}
+
+fn main() {
+    xs := [19]int{}
+    print("{sum_mod(-17, 23)} {pick_mod(xs, -9)}")
+}
+"#,
+    )
+    .expect("write rem_ok main.den");
+    let out = denim_cmd()
+        .current_dir(&pkg)
+        .args(["run", "."])
+        .output()
+        .expect("denim run rem_ok");
+    assert!(
+        out.status.success() && String::from_utf8_lossy(&out.stdout).trim() == "-4 0",
+        "expected signed remainder bounds to prove and certify:\nstdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
+#[test]
+fn guarded_shrink_prioritises_loop_cond_field_past_four() {
+    let dir = temp_dir("guarded_shrink_five_fields");
+    let pkg = dir.join("wide_stack");
+    fs::create_dir_all(pkg.join("src")).expect("mkdir wide_stack");
+    fs::write(
+        pkg.join("package.toml"),
+        "[package]\nname = \"wide_stack\"\nversion = \"0.1.0\"\n\n[checks]\nunproved = \"error\"\n",
+    )
+    .expect("write package.toml");
+    fs::write(
+        pkg.join("src/main.den"),
+        r#"struct Wide {
+    a: int
+    b: int
+    c: int
+    d: int
+    e: int
+    depth: int >= 0
+}
+
+impl Wide {
+    fn pop(mut self) {
+        self.a = 1
+        self.b = 2
+        self.c = 3
+        self.d = 4
+        self.e = 5
+        if self.depth > 0 {
+            self.depth -= 1
+        }
+    }
+}
+
+fn drain(mut w: Wide) {
+    for w.depth > 0 {
+        w.pop()
+    }
+}
+
+fn main() {
+    mut w := Wide{a: 0, b: 0, c: 0, d: 0, e: 0, depth: 3}
+    drain(mut w)
+    print("{w.a} {w.e} {w.depth}")
+}
+"#,
+    )
+    .expect("write wide_stack main.den");
+    let out = denim_cmd()
+        .current_dir(&pkg)
+        .args(["run", "."])
+        .output()
+        .expect("denim run wide_stack");
+    assert!(
+        out.status.success() && String::from_utf8_lossy(&out.stdout).trim() == "1 5 0",
+        "expected loop over 6th field of Wide to prove termination and run:\nstdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+}

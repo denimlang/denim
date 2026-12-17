@@ -71,7 +71,12 @@ pub fn apply_call_summary(
     let ok = match state {
         AbsState::Bottom => false,
         AbsState::Live { core, .. } => {
-            apply_summary_facts_to_core(core, &rs.post_facts, &sym_to_caller, env)
+            let base_ok = apply_summary_facts_to_core(core, &rs.post_facts, &sym_to_caller, env);
+            if base_ok && !rs.guarded_shrinks.is_empty() {
+                apply_guarded_shrinks_to_core(core, rs, &sym_to_caller, env)
+            } else {
+                base_ok
+            }
         }
     };
     if !ok {
@@ -186,6 +191,58 @@ fn collect_summary_syms(
             f.collect_syms(&pred, out);
         }
     }
+    for (param_idx, fields, leaf) in &rs.guarded_shrinks {
+        let pre = SumSym::ParamPre {
+            param_idx: *param_idx,
+            fields: fields.clone(),
+            leaf: *leaf,
+        };
+        if pred(&pre) {
+            out.insert(pre);
+        }
+        let post = SumSym::ParamPost {
+            param_idx: *param_idx,
+            fields: fields.clone(),
+            leaf: *leaf,
+        };
+        if pred(&post) {
+            out.insert(post);
+        }
+    }
+}
+
+fn apply_guarded_shrinks_to_core(
+    core: &mut CoreState,
+    rs: &ReachableSummary,
+    sym_to_caller: &BTreeMap<SumSym, Sym>,
+    env: &FnEnv<'_>,
+) -> bool {
+    for (param_idx, fields, leaf) in &rs.guarded_shrinks {
+        let pre_sum = SumSym::ParamPre {
+            param_idx: *param_idx,
+            fields: fields.clone(),
+            leaf: *leaf,
+        };
+        let post_sum = SumSym::ParamPost {
+            param_idx: *param_idx,
+            fields: fields.clone(),
+            leaf: *leaf,
+        };
+        let (Some(pre_caller), Some(post_caller)) =
+            (sym_to_caller.get(&pre_sum), sym_to_caller.get(&post_sum))
+        else {
+            continue;
+        };
+        if core
+            .interval_of(pre_caller, env)
+            .lo
+            .is_some_and(|lo| lo >= 1)
+            && !core.add_diff(post_caller.clone(), pre_caller.clone(), -1, env)
+        {
+            return false;
+        }
+    }
+    true
 }
 
 fn snapshot_pre_args(

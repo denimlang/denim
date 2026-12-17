@@ -1,0 +1,85 @@
+// expect: main=42:hi:1
+// expect: generic_fn=99:yo
+// expect: tree=3:2
+// expect: enum=true:false
+struct Box[T] {
+    val: T
+}
+
+fn depth[T](b: Box[T]) -> int {
+    return 1
+}
+
+fn unbox[T](own b: Box[T]) -> T {
+    return b.val
+}
+
+fn forward[U](own b: Box[U]) -> U {
+    return unbox(own b)
+}
+
+struct Tree[T] {
+    val: T
+    left: Option[ref Tree[T]]
+    right: Option[ref Tree[T]]
+}
+
+fn tree_depth[T](t: ref Tree[T]) -> int {
+    ld := switch t.left {
+        case None: 0
+        case Some(l): tree_depth(l)
+    }
+    rd := switch t.right {
+        case None: 0
+        case Some(r): tree_depth(r)
+    }
+    if ld > rd {
+        return 1 + ld
+    }
+    return 1 + rd
+}
+
+enum Maybe[T] {
+    Just(val: T)
+    Empty
+}
+
+fn is_just[T](m: Maybe[T]) -> bool {
+    switch m {
+        case .Just(_):
+            return true
+        case .Empty:
+            return false
+    }
+}
+
+fn main() {
+    bi := Box[int]{val: 42}
+    bs := Box[string]{val: "hi"}
+    d := depth(bi)
+    print("main={unbox(own bi)}:{unbox(own bs)}:{d}")
+
+    bi2 := Box[int]{val: 99}
+    bs2 := Box[string]{val: "yo"}
+    print("generic_fn={forward(own bi2)}:{forward(own bs2)}")
+
+    t1 := ref Tree[int]{
+        val: 1,
+        left: Some(ref Tree[int]{
+            val: 2,
+            left: Some(ref Tree[int]{val: 3, left: None, right: None}),
+            right: None,
+        }),
+        right: Some(ref Tree[int]{val: 4, left: None, right: None}),
+    }
+    t2 := ref Tree[string]{
+        val: "root",
+        left: Some(ref Tree[string]{val: "leaf", left: None, right: None}),
+        right: None,
+    }
+    print("tree={tree_depth(t1)}:{tree_depth(t2)}")
+
+    m1 := Maybe[int].Just(7)
+    m2 := Maybe[string].Empty
+    print("enum={is_just(m1)}:{is_just(m2)}")
+}

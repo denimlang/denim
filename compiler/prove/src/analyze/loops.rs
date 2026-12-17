@@ -90,6 +90,32 @@ pub(super) fn refine_with_loop_inferences(
     )
 }
 
+pub(crate) fn collect_loop_exiting_blocks(func: &MirFn) -> BTreeSet<BlockId> {
+    if func.blocks.is_empty() {
+        return BTreeSet::new();
+    }
+    let (_, rpo_idx, loop_headers) = super::compute_rpo_and_headers(func);
+    if loop_headers.is_empty() {
+        return BTreeSet::new();
+    }
+    let loops = collect_natural_loops(func, &loop_headers, &rpo_idx);
+    let mut exiting = BTreeSet::new();
+    for lp in &loops {
+        for &bb in &lp.blocks {
+            if let Terminator::Branch {
+                then_bb, else_bb, ..
+            } = func.blocks[bb.0].terminator
+                && (bb == lp.header
+                    || !lp.blocks.contains(&then_bb)
+                    || !lp.blocks.contains(&else_bb))
+            {
+                exiting.insert(bb);
+            }
+        }
+    }
+    exiting
+}
+
 fn collect_natural_loops(
     func: &MirFn,
     loop_headers: &HashSet<BlockId>,

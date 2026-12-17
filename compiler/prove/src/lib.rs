@@ -16,7 +16,7 @@ mod recipe;
 pub mod store;
 mod summary;
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 use denim_certify::linear::{
     LinearBlockCert, LinearFnCert, LinearModuleCert, LinearSummary, SummaryLookup,
@@ -345,6 +345,7 @@ struct ProveState<'a> {
     fn_to_scc: BTreeMap<usize, usize>,
     analyzed_sccs: Vec<bool>,
     const_call_sites: BTreeMap<usize, Vec<Vec<(usize, i128)>>>,
+    loop_cond_fields: BTreeSet<(usize, Vec<usize>)>,
     static_barriers: Vec<bool>,
     fn_blocks_req: Vec<bool>,
     inferred_reqs: BTreeMap<usize, Vec<summary::InferredNeed>>,
@@ -375,6 +376,7 @@ fn init_prove_state<'a>(
     }
     let analyzed_sccs = vec![false; sccs.len()];
     let const_call_sites = collect_private_const_call_sites(mir, functions);
+    let loop_cond_fields = collect_loop_cond_fields(functions);
     // Start every callee as blocking (`true`) until its SCC finishes with no barriers
     // and no remaining runtime checks; unknown callees count as blocking.
     let fn_blocks_req = vec![true; functions.len()];
@@ -385,6 +387,7 @@ fn init_prove_state<'a>(
         fn_to_scc,
         analyzed_sccs,
         const_call_sites,
+        loop_cond_fields,
         static_barriers,
         fn_blocks_req,
         inferred_reqs: BTreeMap::new(),
@@ -868,6 +871,7 @@ fn prove_single_scc(
         .get(&functions[idx].id.0)
         .cloned()
         .unwrap_or_default();
+    let fn_shrink_hints = fn_loop_cond_hints(&functions[idx], &ps.loop_cond_fields);
     let store_key = store.as_deref().map(|s| {
         store::key::compute_fn_key(
             ps.mir,
@@ -876,6 +880,7 @@ fn prove_single_scc(
             entry_fn,
             &ps.linear_sums,
             &fn_specs,
+            &fn_shrink_hints,
             s.prover_version(),
         )
     });
@@ -897,7 +902,7 @@ fn prove_single_scc(
         &ps.summaries,
         &ps.fn_blocks_req,
     );
-    let spec_states = if entry_fn != Some(functions[idx].id) {
+    let mut spec_states = if entry_fn != Some(functions[idx].id) {
         populate_const_specs(
             ps.mir,
             &functions[idx],
@@ -908,6 +913,15 @@ fn prove_single_scc(
     } else {
         Vec::new()
     };
+    if entry_fn != Some(functions[idx].id) {
+        spec_states.extend(populate_guarded_shrinks(
+            ps.mir,
+            &functions[idx],
+            &ps.summaries,
+            &ps.loop_cond_fields,
+            &mut fn_sum,
+        ));
+    }
     ps.entries_by_fn[idx] = analyze::discharge_fn_with_barriers(
         ps.mir,
         ps.fn_names[idx].clone(),
@@ -1251,6 +1265,13 @@ fn ensure_prereq_summaries(ps: &mut ProveState<'_>, functions: &[denim_mir::MirF
                     specs,
                     &mut fn_sum,
                 );
+                let _ = populate_guarded_shrinks(
+                    ps.mir,
+                    &functions[idx],
+                    &ps.summaries,
+                    &ps.loop_cond_fields,
+                    &mut fn_sum,
+                );
                 if ps.build_certs {
                     cert::filter_const_specs_to_certified(
                         &mut fn_sum,
@@ -1338,9 +1359,274 @@ fn populate_const_specs(
         let (states, spec_sum) =
             analyze::analyze_fn_with_const_args(mir, func, summaries, spec_args);
         rs.const_specs.insert(spec_args.clone(), spec_sum);
-        spec_states.push((spec_args.clone(), states));
+        spec_states.push((cert::EntrySpecGuard::ConstArgs(spec_args.clone()), states));
     }
     spec_states
+}
+
+fn populate_guarded_shrinks(
+    mir: &MirModule,
+    func: &denim_mir::MirFn,
+    summaries: &BTreeMap<usize, FnSummary>,
+    loop_cond_fields: &BTreeSet<(usize, Vec<usize>)>,
+    fn_sum: &mut FnSummary,
+) -> Vec<cert::ConstSpecStates> {
+    if func.blocks.len() <= 1 || func.is_std {
+        return Vec::new();
+    }
+    let FnSummary::Reachable(rs) = fn_sum else {
+        return Vec::new();
+    };
+    let mut candidates: Vec<(bool, usize, Vec<usize>, domain::SymLeaf)> = Vec::new();
+    for (param_idx, &pid) in func.params.iter().enumerate() {
+        if !rs.param_is_mut.get(param_idx).copied().unwrap_or(false) {
+            continue;
+        }
+        let denim_mir::MirType::Ptr(inner_ty) = &func.locals[pid.0].ty else {
+            continue;
+        };
+        let struct_id = match inner_ty.as_ref() {
+            denim_mir::MirType::Struct(sid) => Some(sid.0),
+            _ => None,
+        };
+        let mut push_cand = |fields: Vec<usize>| {
+            let leaf = domain::SymLeaf::Value;
+            let pre_sum = summary::SumSym::ParamPre {
+                param_idx,
+                fields: fields.clone(),
+                leaf,
+            };
+            let post_sum = summary::SumSym::ParamPost {
+                param_idx,
+                fields: fields.clone(),
+                leaf,
+            };
+            if rs
+                .post_facts
+                .diffs
+                .get(&(post_sum, pre_sum))
+                .is_some_and(|&d| d <= -1)
+            {
+                return;
+            }
+            let in_loop_cond = struct_id.is_some_and(|sid| {
+                !fields.is_empty() && loop_cond_fields.contains(&(sid, fields.clone()))
+            });
+            candidates.push((in_loop_cond, param_idx, fields, leaf));
+        };
+        match rs.mut_writes.get(param_idx) {
+            Some(ParamWriteEffect::Partial { written_fields, .. }) => {
+                for fpath in written_fields {
+                    if field_path_is_int(mir, inner_ty, fpath) {
+                        push_cand(fpath.clone());
+                    }
+                }
+            }
+            Some(ParamWriteEffect::Full) => {
+                if matches!(inner_ty.as_ref(), denim_mir::MirType::Int(_)) {
+                    push_cand(Vec::new());
+                } else if let denim_mir::MirType::Struct(sid) = inner_ty.as_ref()
+                    && let Some(sdef) = mir.structs.get(sid.0)
+                {
+                    for (fi, fdef) in sdef.fields.iter().enumerate() {
+                        if matches!(fdef.ty, denim_mir::MirType::Int(_)) {
+                            push_cand(vec![fi]);
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    // Prioritise struct fields read in loop exit conditions so the cap of 4
+    // does not drop a loop's termination measure when a method writes 5+ int fields.
+    candidates.sort_by_key(|(in_loop_cond, _, _, _)| !*in_loop_cond);
+    candidates.truncate(4);
+    let mut spec_states = Vec::new();
+    for (_, param_idx, fields, leaf) in candidates {
+        let pre_sum = summary::SumSym::ParamPre {
+            param_idx,
+            fields: fields.clone(),
+            leaf,
+        };
+        let post_sum = summary::SumSym::ParamPost {
+            param_idx,
+            fields: fields.clone(),
+            leaf,
+        };
+        let (states, spec_sum) = analyze::analyze_fn_with_entry_lower_bound(
+            mir, func, summaries, param_idx, &fields, leaf, 1,
+        );
+        if let FnSummary::Reachable(spec_r) = &spec_sum
+            && spec_r
+                .post_facts
+                .diffs
+                .get(&(post_sum, pre_sum))
+                .is_some_and(|&d| d <= -1)
+        {
+            rs.guarded_shrinks.insert((param_idx, fields.clone(), leaf));
+            let vleaf = match leaf {
+                domain::SymLeaf::Value => denim_certify::linear::VarLeaf::Value,
+                domain::SymLeaf::Len => denim_certify::linear::VarLeaf::Len,
+                domain::SymLeaf::Tag => denim_certify::linear::VarLeaf::Tag,
+            };
+            spec_states.push((
+                cert::EntrySpecGuard::ParamGe {
+                    param_idx,
+                    fields,
+                    leaf: vleaf,
+                    min: 1,
+                },
+                states,
+            ));
+        }
+    }
+    spec_states
+}
+
+fn fn_loop_cond_hints(
+    func: &denim_mir::MirFn,
+    loop_cond_fields: &BTreeSet<(usize, Vec<usize>)>,
+) -> Vec<(usize, Vec<usize>)> {
+    if func.blocks.len() <= 1 || func.is_std || loop_cond_fields.is_empty() {
+        return Vec::new();
+    }
+    let mut hints = Vec::new();
+    for (param_idx, &pid) in func.params.iter().enumerate() {
+        if let denim_mir::MirType::Ptr(inner) = &func.locals[pid.0].ty
+            && let denim_mir::MirType::Struct(sid) = inner.as_ref()
+        {
+            for (cand_sid, fields) in loop_cond_fields {
+                if *cand_sid == sid.0 {
+                    hints.push((param_idx, fields.clone()));
+                }
+            }
+        }
+    }
+    hints
+}
+
+fn collect_loop_cond_fields(functions: &[denim_mir::MirFn]) -> BTreeSet<(usize, Vec<usize>)> {
+    let mut found = BTreeSet::new();
+    for func in functions {
+        let exiting = analyze::collect_loop_exiting_blocks(func);
+        if exiting.is_empty() {
+            continue;
+        }
+        for bb_id in exiting {
+            let bb = &func.blocks[bb_id.0];
+            let mut local_fields: BTreeMap<usize, Vec<(usize, Vec<usize>)>> = BTreeMap::new();
+            for stmt in &bb.stmts {
+                match stmt {
+                    MirStmt::Assign { place, rvalue, .. } => {
+                        if place.projections.is_empty()
+                            && let denim_mir::PlaceBase::Local(lid) = place.base
+                        {
+                            let mut deps = Vec::new();
+                            match rvalue.as_ref() {
+                                denim_mir::Rvalue::Use(op)
+                                | denim_mir::Rvalue::Unary { operand: op, .. }
+                                | denim_mir::Rvalue::Widen { operand: op, .. }
+                                | denim_mir::Rvalue::Convert { operand: op, .. } => {
+                                    collect_operand_struct_fields(op, &local_fields, &mut deps);
+                                }
+                                denim_mir::Rvalue::Binary { lhs, rhs, .. } => {
+                                    collect_operand_struct_fields(lhs, &local_fields, &mut deps);
+                                    collect_operand_struct_fields(rhs, &local_fields, &mut deps);
+                                }
+                                _ => {}
+                            }
+                            if deps.is_empty() {
+                                local_fields.remove(&lid.0);
+                            } else {
+                                local_fields.insert(lid.0, deps);
+                            }
+                        }
+                    }
+                    MirStmt::Call { dest: Some(d), .. } => {
+                        if d.projections.is_empty()
+                            && let denim_mir::PlaceBase::Local(lid) = d.base
+                        {
+                            local_fields.remove(&lid.0);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            if let denim_mir::Terminator::Branch { cond, .. } = &bb.terminator {
+                let mut deps = Vec::new();
+                collect_operand_struct_fields(cond, &local_fields, &mut deps);
+                for sf in deps {
+                    found.insert(sf);
+                }
+            }
+        }
+    }
+    found
+}
+
+fn collect_place_struct_fields(place: &denim_mir::Place, out: &mut Vec<(usize, Vec<usize>)>) {
+    if !matches!(
+        place.base,
+        denim_mir::PlaceBase::Local(_) | denim_mir::PlaceBase::Deref(_)
+    ) {
+        return;
+    }
+    let mut chain: Vec<(usize, usize)> = Vec::new();
+    for proj in &place.projections {
+        match proj {
+            denim_mir::Projection::Field {
+                struct_id,
+                field_idx,
+                ..
+            } => {
+                chain.push((struct_id.0, *field_idx));
+            }
+            _ => return,
+        }
+    }
+    for start in 0..chain.len() {
+        let sid = chain[start].0;
+        let path: Vec<usize> = chain[start..].iter().map(|&(_, fi)| fi).collect();
+        out.push((sid, path));
+    }
+}
+
+fn collect_operand_struct_fields(
+    op: &denim_mir::Operand,
+    local_fields: &BTreeMap<usize, Vec<(usize, Vec<usize>)>>,
+    out: &mut Vec<(usize, Vec<usize>)>,
+) {
+    let place = match op {
+        denim_mir::Operand::Copy(p) | denim_mir::Operand::Move(p) => p,
+        _ => return,
+    };
+    if place.projections.is_empty() {
+        if let denim_mir::PlaceBase::Local(lid) = place.base
+            && let Some(deps) = local_fields.get(&lid.0)
+        {
+            out.extend(deps.iter().cloned());
+        }
+    } else {
+        collect_place_struct_fields(place, out);
+    }
+}
+
+fn field_path_is_int<'a>(
+    mir: &'a MirModule,
+    mut ty: &'a denim_mir::MirType,
+    path: &[usize],
+) -> bool {
+    for &fi in path {
+        let denim_mir::MirType::Struct(sid) = ty else {
+            return false;
+        };
+        let Some(fdef) = mir.structs.get(sid.0).and_then(|s| s.fields.get(fi)) else {
+            return false;
+        };
+        ty = &fdef.ty;
+    }
+    matches!(ty, denim_mir::MirType::Int(_))
 }
 
 fn collect_private_const_call_sites(

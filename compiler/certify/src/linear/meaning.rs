@@ -1021,16 +1021,24 @@ fn step_rem(bank: &mut FactBank, p: &Affine, a: &Affine, b: &Affine) {
     ) {
         bank.add_guarded(vec![b_le_neg1, neg1_le_b], p_eq0, true);
     }
-    let (Some(a_ge0), Some(b_ge1)) = (Affine::constant(0).le(a), Affine::constant(1).le(b)) else {
+    let Some(b_ge1) = Affine::constant(1).le(b) else {
         return;
     };
-    if let Some(p_ge0) = Affine::constant(0).le(p) {
-        bank.add_guarded(vec![a_ge0.clone(), b_ge1.clone()], p_ge0, false);
+    if let Some(one_minus_b) = Affine::constant(1).checked_sub(b)
+        && let Some(lo_le_p) = one_minus_b.le(p)
+    {
+        bank.add_guarded(vec![b_ge1.clone()], lo_le_p, false);
     }
     if let Some(b_minus_1) = b.checked_sub(&Affine::constant(1))
         && let Some(p_lt_b) = p.le(&b_minus_1)
     {
-        bank.add_guarded(vec![a_ge0.clone(), b_ge1.clone()], p_lt_b, false);
+        bank.add_guarded(vec![b_ge1.clone()], p_lt_b, false);
+    }
+    let Some(a_ge0) = Affine::constant(0).le(a) else {
+        return;
+    };
+    if let Some(p_ge0) = Affine::constant(0).le(p) {
+        bank.add_guarded(vec![a_ge0.clone(), b_ge1.clone()], p_ge0, false);
     }
     if let Some(p_le_a) = p.le(a) {
         bank.add_guarded(vec![a_ge0, b_ge1], p_le_a, false);

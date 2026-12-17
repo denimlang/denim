@@ -287,7 +287,7 @@ pub(crate) fn compute_liveness(
     func: &MirFn,
 ) -> (Vec<HashSet<MirLocalId>>, Vec<HashSet<MirLocalId>>) {
     let n = func.blocks.len();
-    let mut order = super::qualify::rpo_blocks(func);
+    let mut order = super::qualify::cfg_rpo_blocks(func);
     order.reverse();
     let mut live_in: Vec<HashSet<MirLocalId>> = vec![HashSet::new(); n];
 

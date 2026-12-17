@@ -543,6 +543,9 @@ pub struct ReachableSummary {
     pub ret_bool: Option<BoolSummary>,
     pub needs: Vec<InferredNeed>,
     pub const_specs: BTreeMap<Vec<(usize, i128)>, FnSummary>,
+    /// Certified guarded shrink postconditions: `(param_idx, fields, leaf)` meaning
+    /// `ParamPre(param_idx, fields, leaf) >= 1 => ParamPost(param_idx, fields, leaf) <= ParamPre(...) - 1`.
+    pub guarded_shrinks: BTreeSet<(usize, Vec<usize>, SymLeaf)>,
 }
 
 /// Layer 1 summary of a private function.
@@ -581,6 +584,7 @@ impl FnSummary {
             ret_bool: None,
             needs: Vec::new(),
             const_specs: BTreeMap::new(),
+            guarded_shrinks: BTreeSet::new(),
         }))
     }
 
@@ -685,6 +689,7 @@ impl FnSummary {
                     ret_bool,
                     needs,
                     const_specs: BTreeMap::new(),
+                    guarded_shrinks: BTreeSet::new(),
                 }))
             }
         }

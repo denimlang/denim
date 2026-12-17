@@ -3817,3 +3817,65 @@ fn main() {
         "expected clean trace `D.==` -> `main` with no synthetic helper frame, got:\n{pub_err}"
     );
 }
+
+#[test]
+fn self_recursive_generic_fn_and_method() {
+    let dir = temp_dir("self_recursive_generic");
+    let src = dir.join("rec.den");
+    fs::write(
+        &src,
+        r#"fn count[T](xs: []T, i: int >= 0) -> int {
+    if i >= xs.len {
+        return 0
+    }
+    return 1 + count(xs, i + 1)
+}
+
+struct Counter {
+    step: int >= 1
+}
+
+impl Counter {
+    fn count[T](self, xs: []T, i: int >= 0) -> int {
+        if i >= xs.len {
+            return 0
+        }
+        return 1 + self.count(xs, i + self.step)
+    }
+}
+
+struct Boxed[A] {
+    tag: A
+}
+
+impl Boxed[A] {
+    fn scan[B](self, xs: []B, i: int >= 0) -> int {
+        if i >= xs.len {
+            return 0
+        }
+        return 1 + self.scan(xs, i + 1)
+    }
+}
+
+fn main() {
+    nums := list(10, 20, 30, 40)
+    words := list("a", "b", "c")
+    c := Counter{step: 2}
+    b := Boxed[string]{tag: "ok"}
+    print("{count(nums, 0)} {count(words, 0)} {c.count(nums, 0)} {c.count(words, 0)} {b.scan(nums, 0)} {b.tag}")
+}
+"#,
+    )
+    .expect("write rec.den");
+
+    let out = denim_cmd()
+        .args(["run", src.to_str().unwrap()])
+        .output()
+        .expect("denim run rec.den");
+    assert!(
+        out.status.success() && String::from_utf8_lossy(&out.stdout).trim() == "4 3 2 2 4 ok",
+        "expected self-recursive generic fn and methods to build and run:\nstdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
