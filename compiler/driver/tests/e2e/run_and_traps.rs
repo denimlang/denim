@@ -6050,3 +6050,161 @@ fn main() -> Result[void, fs.Error] {
     );
     assert_eq!(String::from_utf8_lossy(&run.stdout), "no-trap-ok\n");
 }
+
+#[test]
+fn fs_read_bytes_and_write_bytes_roundtrip_and_gating() {
+    if !clang_available() {
+        return;
+    }
+    let dir = TempDir::new("fs_bytes_e2e");
+    let pk = dir.0.join("fs_bytes.den");
+    fs::write(
+        &pk,
+        r##"use std.fs
+
+fn check_size(path: string, n: int) -> Result[void, fs.Error] {
+    mut data := [..]u8{}
+    for i in 0..n {
+        data.push(u8(i % 256))
+    }
+    fs.write_bytes(path, data[..])?
+    got := fs.read_bytes(path)?
+    if got.len != n {
+        panic("length mismatch for size {n}: got {got.len}")
+    }
+    for i in 0..n {
+        if got[i] != u8(i % 256) {
+            panic("byte mismatch at {i} for size {n}")
+        }
+    }
+    return
+}
+
+fn run_tests() -> Result[void, fs.Error] {
+    tmp := fs.make_temp_dir("denim-bytes-")?
+    defer {
+        _ := fs.remove_all(tmp)
+    }
+    fpath := "{tmp}/blob.bin"
+
+    check_size(fpath, 0)?
+    check_size(fpath, 1)?
+    check_size(fpath, 8191)?
+    check_size(fpath, 8192)?
+    check_size(fpath, 8193)?
+    check_size(fpath, 100000)?
+
+    // Writing a short file over a long one leaves only the short one.
+    short := [u8(0), 1, 255, 42, 0]
+    fs.write_bytes(fpath, short[..])?
+    got_short := fs.read_bytes(fpath)?
+    if got_short.len != 5 {
+        panic("expected short length 5, got {got_short.len}")
+    }
+    for i in 0..5 {
+        if got_short[i] != short[i] {
+            panic("short byte mismatch at {i}")
+        }
+    }
+
+    // Missing file gives NotFound.
+    missing := "{tmp}/does_not_exist.bin"
+    switch fs.read_bytes(missing) {
+        case Err(.NotFound(p)):
+            if p != missing {
+                panic("bad NotFound path")
+            }
+        default:
+            panic("expected NotFound from read_bytes on missing file")
+    }
+
+    // Folder gives Io.
+    switch fs.read_bytes(tmp) {
+        case Err(.Io(p)):
+            if p != tmp {
+                panic("bad Io path for read_bytes on folder")
+            }
+        default:
+            panic("expected Io from read_bytes on folder")
+    }
+    switch fs.write_bytes(tmp, short[..]) {
+        case Err(.Io(p)):
+            if p != tmp {
+                panic("bad Io path for write_bytes on folder")
+            }
+        default:
+            panic("expected Io from write_bytes on folder")
+    }
+
+    print("fs-bytes-ok")
+    return
+}
+
+fn main() -> Result[void, fs.Error] {
+    run_tests()?
+    return
+}
+"##,
+    )
+    .unwrap();
+
+    let san_bin = build_r14_san_binary(&pk, &dir.0, "fs_bytes");
+    let run = Command::new(&san_bin).output().unwrap();
+    assert!(
+        run.status.success(),
+        "fs_bytes_san failed:\nstdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&run.stdout),
+        String::from_utf8_lossy(&run.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&run.stdout), "fs-bytes-ok\n");
+
+    // Capability gating: dep calling fs.read_bytes or fs.write_bytes without allow = ["fs"] is rejected.
+    let app = dir.0.join("fs_bytes_gate_app");
+    let dep = dir.0.join("fs_bytes_gate_dep");
+    fs::create_dir_all(app.join("src")).unwrap();
+    fs::create_dir_all(dep.join("src")).unwrap();
+    fs::write(
+        dep.join("package.toml"),
+        "[package]\nname = \"fs_bytes_gate_dep\"\nversion = \"0.1.0\"\n",
+    )
+    .unwrap();
+    fs::write(
+        app.join("package.toml"),
+        format!(
+            "[package]\nname = \"fs_bytes_gate_app\"\nversion = \"0.1.0\"\n\n[deps]\nfs_bytes_gate_dep = {{ path = \"{}\" }}\n",
+            dep.display()
+        ),
+    )
+    .unwrap();
+    for (name, body) in [
+        (
+            "read_bytes",
+            "use std.fs\npub fn act() -> Result[[..]u8, fs.Error] {\n    return fs.read_bytes(\"a\")\n}\n",
+        ),
+        (
+            "write_bytes",
+            "use std.fs\npub fn act() -> Result[void, fs.Error] {\n    data := [u8(1)]\n    return fs.write_bytes(\"a\", data[..])\n}\n",
+        ),
+    ] {
+        fs::write(dep.join("src/lib.den"), body).unwrap();
+        fs::write(
+            app.join("src/main.den"),
+            "use fs_bytes_gate_dep\nfn main() {\n    _ := fs_bytes_gate_dep.act()\n}\n",
+        )
+        .unwrap();
+        let denied = crate::common::denim_cmd()
+            .current_dir(&app)
+            .args(["check"])
+            .output()
+            .unwrap();
+        assert!(
+            !denied.status.success(),
+            "fs.{name} in dep without allow = [\"fs\"] must be rejected"
+        );
+        let err = String::from_utf8_lossy(&denied.stderr);
+        assert!(
+            err.contains("uses `fs`"),
+            "expected fs gating error:\n{err}"
+        );
+    }
+}

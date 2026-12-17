@@ -1,0 +1,51 @@
+// expect: ok
+
+use std.mem
+use std.utf8
+
+fn main() -> Result[void, _] {
+    with Alloc = mem.none {
+        // Exact bytes for one code of each length (plus unused bytes == 0).
+        e1 := utf8.encode(0x41) or { panic("expected 1-byte") }
+        assert(e1.len == 1)
+        assert(e1.bytes[0] == 0x41 && e1.bytes[1] == 0 && e1.bytes[2] == 0 && e1.bytes[3] == 0)
+
+        e2 := utf8.encode(0x00e9) or { panic("expected 2-byte") }
+        assert(e2.len == 2)
+        assert(e2.bytes[0] == 0xc3 && e2.bytes[1] == 0xa9 && e2.bytes[2] == 0 && e2.bytes[3] == 0)
+
+        e3 := utf8.encode(0x20ac) or { panic("expected 3-byte") }
+        assert(e3.len == 3)
+        assert(e3.bytes[0] == 0xe2 && e3.bytes[1] == 0x82 && e3.bytes[2] == 0xac && e3.bytes[3] == 0)
+
+        e4 := utf8.encode(0x1f600) or { panic("expected 4-byte") }
+        assert(e4.len == 4)
+        assert(e4.bytes[0] == 0xf0 && e4.bytes[1] == 0x9f && e4.bytes[2] == 0x98 && e4.bytes[3] == 0x80)
+
+        // Every code from 0 to 0x110000: surrogates and 0x110000 give None,
+        // every other code decodes back with utf8.decode to the same code and length.
+        for cp in 0..=0x110000 {
+            c := u32(cp)
+            if (c >= 0xd800 && c <= 0xdfff) || c > 0x10ffff {
+                if _ := utf8.encode(c) {
+                    panic("expected None")
+                }
+            } else {
+                enc := utf8.encode(c) or { panic("expected Some") }
+                for j in enc.len..4 {
+                    assert(enc.bytes[j] == 0)
+                }
+                switch utf8.decode(enc.bytes[0..enc.len])? {
+                    case Some(d):
+                        assert(d.code == c)
+                        assert(d.len == enc.len)
+                    case None:
+                        panic("expected decoded value")
+                }
+            }
+        }
+    }
+
+    print("ok")
+    return
+}

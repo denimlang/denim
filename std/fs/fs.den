@@ -84,6 +84,38 @@ pub fn write(path: string, data: string) -> Result[void, Error] {
     return __rt_fs_write(path, data)
 }
 
+pub fn read_bytes(path: string) -> Result[[..]u8, Error] {
+    src := open(path)?
+    mut out := [..]u8{}
+    mut buf := [8192]u8{}
+    mut read_err := false
+    for n := next_copy_chunk(src, mut buf[..], mut read_err) {
+        if n <= 0 || n > buf.len {
+            _ := src.close()
+            return Err(.Io(path.clone()))
+        }
+        out.append(buf[0..n])
+    }
+    if read_err {
+        _ := src.close()
+        return Err(.Io(path.clone()))
+    }
+    _ := src.close()
+    return out
+}
+
+pub fn write_bytes(path: string, data: []u8) -> Result[void, Error] {
+    dst := create(path)?
+    dst.write_all(data) or _ {
+        _ := dst.close()
+        return Err(.Io(path.clone()))
+    }
+    dst.close() or _ {
+        return Err(.Io(path.clone()))
+    }
+    return
+}
+
 pub fn list(path: string) -> Result[[..]DirEntry, Error] {
     mut items := [..]DirEntry{}
     mut d := dir(path)?
