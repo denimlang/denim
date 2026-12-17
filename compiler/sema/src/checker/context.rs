@@ -155,6 +155,12 @@ pub(super) struct FnContext {
     pub(super) pending_locals: HashMap<LocalId, super::first_use::PendingLocal>,
     /// Pre-decided local types carried across first-use inference passes (keyed by decl name span).
     pub(super) predecided_locals: HashMap<Span, (Type, Span)>,
+    /// Source spans of expressions that decided a pending local's type on an earlier pass
+    /// (suppresses redundant same-type conversion hints on those deciding conversions).
+    pub(super) decider_spans: Vec<Span>,
+    /// Local currently being assigned to while checking its RHS (prevents the LHS's own type
+    /// flowing down as `expected` from falsely marking the LHS declaration redundant).
+    pub(super) self_assign_target: Option<LocalId>,
     /// Locals whose type was decided from their first use (for mismatch secondary spans).
     pub(super) decided_from_use: HashMap<LocalId, (Type, Span)>,
     /// Uses of `decided_from_use` locals: `(use_span, decided_ty, decide_span)`.
@@ -202,6 +208,8 @@ impl FnContext {
             mut_prefix_allowed_span: None,
             pending_locals: HashMap::new(),
             predecided_locals: HashMap::new(),
+            decider_spans: Vec::new(),
+            self_assign_target: None,
             decided_from_use: HashMap::new(),
             decided_local_uses: Vec::new(),
             redundant_decl_candidates: HashMap::new(),

@@ -1179,17 +1179,26 @@ fn main() {
     // Redundant `[..]int{}` and literal conversions emit safe-fix hints.
     let hint_list = check_single_hint(
         "\
-fn main() {
-    n := 1
+fn f(n: int) {
     mut xs := [..]int{}
     xs.push(n)
     _ := xs
 }
+fn main() { f(1) }
 ",
     );
     assert!(
         hint_list.contains("write `list()`") && hint_list.contains("fix │ mut xs := list()"),
         "got:\n{hint_list}"
+    );
+    // Undecided `n := 1` pushed into `[..]int{}` must NOT emit `write list()` because `list()` would not build.
+    let no_hint_res = crate::check(
+        "fn main() {\n    n := 1\n    mut xs := [..]int{}\n    xs.push(n)\n    _ := xs\n}\n",
+    );
+    assert!(
+        no_hint_res.errors.is_empty() && no_hint_res.hints.is_empty(),
+        "expected 0 hints when list() would be undecided, got: {:?}",
+        no_hint_res.hints
     );
 
     let hint_conv = check_single_hint(

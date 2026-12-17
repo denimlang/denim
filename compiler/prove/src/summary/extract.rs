@@ -158,6 +158,7 @@ fn extract_return_path_summary(
         ret_bool: out.ret_bool,
         needs: ctx.needs.to_vec(),
         const_specs: BTreeMap::new(),
+        guarded_shrinks: std::collections::BTreeSet::new(),
     }))
 }
 

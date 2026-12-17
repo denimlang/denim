@@ -26,6 +26,7 @@ use crate::summary::{
 };
 
 pub(crate) use env::compute_liveness;
+pub(crate) use loops::collect_loop_exiting_blocks;
 pub use transfer::{
     invalidate_all_derefs_and_addr_taken, invalidate_place_key, invalidate_write, transfer_stmt,
 };
@@ -127,7 +128,7 @@ pub fn analyze_fn(
     summaries: &BTreeMap<usize, FnSummary>,
 ) -> (Vec<AbsState>, FnSummary) {
     // Unknown callees count as blocking when no module-wide table is supplied.
-    analyze_fn_inner(module, func, summaries, &[], &[])
+    analyze_fn_inner(module, func, summaries, &[], None, &[])
 }
 
 /// Runs Layer 1 abstract interpretation using a precomputed `fn_blocks_req` table.
@@ -137,7 +138,7 @@ pub(crate) fn analyze_fn_with_barriers(
     summaries: &BTreeMap<usize, FnSummary>,
     fn_blocks_req: &[bool],
 ) -> (Vec<AbsState>, FnSummary) {
-    analyze_fn_inner(module, func, summaries, &[], fn_blocks_req)
+    analyze_fn_inner(module, func, summaries, &[], None, fn_blocks_req)
 }
 
 /// Runs Layer 1 abstract interpretation on a private `func` with specific read-only integer
@@ -148,7 +149,28 @@ pub fn analyze_fn_with_const_args(
     summaries: &BTreeMap<usize, FnSummary>,
     const_args: &[(usize, i128)],
 ) -> (Vec<AbsState>, FnSummary) {
-    analyze_fn_inner(module, func, summaries, const_args, &[])
+    analyze_fn_inner(module, func, summaries, const_args, None, &[])
+}
+
+/// Runs Layer 1 abstract interpretation on `func` with one mutable parameter leaf pinned to
+/// `>= min` at entry, returning both block entry states and the narrowed summary.
+pub(crate) fn analyze_fn_with_entry_lower_bound(
+    module: &MirModule,
+    func: &MirFn,
+    summaries: &BTreeMap<usize, FnSummary>,
+    param_idx: usize,
+    fields: &[usize],
+    leaf: crate::domain::SymLeaf,
+    min: i128,
+) -> (Vec<AbsState>, FnSummary) {
+    analyze_fn_inner(
+        module,
+        func,
+        summaries,
+        &[],
+        Some((param_idx, fields, leaf, min)),
+        &[],
+    )
 }
 
 fn analyze_fn_inner(
@@ -156,6 +178,7 @@ fn analyze_fn_inner(
     func: &MirFn,
     summaries: &BTreeMap<usize, FnSummary>,
     const_args: &[(usize, i128)],
+    entry_lb: Option<(usize, &[usize], crate::domain::SymLeaf, i128)>,
     fn_blocks_req: &[bool],
 ) -> (Vec<AbsState>, FnSummary) {
     if func.blocks.is_empty() {
@@ -170,7 +193,9 @@ fn analyze_fn_inner(
         bools_in,
     };
     let mut entry_state = build_entry_state(func, &env);
-    if !pin_const_entry_args(&mut entry_state, func, const_args, &env) {
+    if !pin_const_entry_args(&mut entry_state, func, const_args, &env)
+        || !pin_entry_lower_bound(&mut entry_state, func, entry_lb, &env)
+    {
         return (vec![AbsState::Bottom; func.blocks.len()], FnSummary::Bottom);
     }
 
@@ -252,6 +277,45 @@ fn pin_const_entry_args(
         }
     }
     true
+}
+
+fn pin_entry_lower_bound(
+    entry_state: &mut AbsState,
+    func: &MirFn,
+    entry_lb: Option<(usize, &[usize], crate::domain::SymLeaf, i128)>,
+    env: &FnEnv<'_>,
+) -> bool {
+    let Some((param_idx, fields, leaf, min)) = entry_lb else {
+        return true;
+    };
+    let AbsState::Live { core, .. } = entry_state else {
+        return false;
+    };
+    let Some(&pid) = func.params.get(param_idx) else {
+        return true;
+    };
+    let base = if matches!(func.locals[pid.0].ty, denim_mir::MirType::Ptr(_)) {
+        crate::domain::PlaceBaseKey::Deref(pid.0)
+    } else {
+        crate::domain::PlaceBaseKey::Local(pid.0)
+    };
+    let iv = crate::domain::Interval::at_least(min);
+    let live_sym = crate::domain::Sym::from_place_leaf(
+        crate::domain::PlaceKey {
+            base,
+            fields: fields.to_vec(),
+        },
+        leaf,
+    );
+    if !core.tighten_interval(&live_sym, iv, env) {
+        return false;
+    }
+    let entry_sym = crate::domain::Sym::EntryParam {
+        param_idx,
+        fields: fields.to_vec(),
+        leaf,
+    };
+    core.tighten_interval(&entry_sym, iv, env)
 }
 
 fn run_ascending_fixpoint(
@@ -650,7 +714,7 @@ fn step_synchronous(
     next
 }
 
-fn compute_rpo_and_headers(
+pub(super) fn compute_rpo_and_headers(
     func: &MirFn,
 ) -> (Vec<BlockId>, BTreeMap<BlockId, usize>, HashSet<BlockId>) {
     let mut visited = vec![false; func.blocks.len()];

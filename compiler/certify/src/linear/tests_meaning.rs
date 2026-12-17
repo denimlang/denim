@@ -557,7 +557,7 @@ fn row_07_rem_guards() {
     ));
     assert!(find_and_use_guarded(
         &bank,
-        &gs,
+        &[FactRef::Bank(b_ge1)],
         &Ineq::diff_le(val(&bank, 2), val(&bank, 1), -1)
     ));
     assert!(find_and_use_guarded(
@@ -594,6 +594,115 @@ fn row_07_rem_guards() {
         &neg1_gs,
         &Ineq::var_ge(val(&bank2, 2), 0).unwrap()
     ));
+}
+
+// Row 7b: `a % c` with unknown sign of `a` and `c > 0` gives `-(c - 1) <= p <= c - 1`,
+// and rejects tighter bounds, `p >= 0` with unknown sign, or divisors that may be <= 0.
+#[test]
+fn row_07b_rem_signed_bounds_accept_and_reject() {
+    let mir = empty_mir();
+    let mut bank = FactBank::new();
+    step_one(
+        &mut bank,
+        &assign(
+            int_place(2),
+            Rvalue::Binary {
+                op: BinaryOp::Rem,
+                lhs: Operand::Copy(int_place(0)),
+                rhs: Operand::ConstInt(10, IntKind::Int),
+                operand_ty: MirType::Int(IntKind::Int),
+                result_ty: MirType::Int(IntKind::Int),
+            },
+        ),
+        &mir,
+    );
+    let trivial_1_le_10 = bank.add_ineq(Affine::constant(1).le(&Affine::constant(10)).unwrap());
+    let p = val(&bank, 2);
+
+    // Accept: `-9 <= a % 10 <= 9`.
+    assert!(find_and_use_guarded(
+        &bank,
+        &[FactRef::Bank(trivial_1_le_10)],
+        &Ineq::var_ge(p.clone(), -9).unwrap()
+    ));
+    assert!(find_and_use_guarded(
+        &bank,
+        &[FactRef::Bank(trivial_1_le_10)],
+        &Ineq::var_le(p.clone(), 9)
+    ));
+
+    // Reject: one too tight (`a % 10 <= 8` and `a % 10 >= -8`).
+    assert!(
+        !find_and_use_guarded(
+            &bank,
+            &[FactRef::Bank(trivial_1_le_10)],
+            &Ineq::var_le(p.clone(), 8)
+        ),
+        "a % 10 <= 8 is one too tight and must be rejected"
+    );
+    assert!(
+        !find_and_use_guarded(
+            &bank,
+            &[FactRef::Bank(trivial_1_le_10)],
+            &Ineq::var_ge(p.clone(), -8).unwrap()
+        ),
+        "a % 10 >= -8 is one too tight and must be rejected"
+    );
+
+    // Reject: `a % 10 >= 0` with the sign of `a` unknown.
+    assert!(
+        !find_and_use_guarded(
+            &bank,
+            &[FactRef::Bank(trivial_1_le_10)],
+            &Ineq::var_ge(p, 0).unwrap()
+        ),
+        "a % 10 >= 0 must be rejected when sign of a is unknown"
+    );
+
+    // Reject: divisor `b` may be 0 or negative (`b >= 0` or `b >= -5` does not satisfy `b >= 1`).
+    for lo_bound in [0i128, -5i128] {
+        let mut bank_bad = FactBank::new();
+        let b_lo = bank_bad.add_ineq(Ineq::var_ge(val(&bank_bad, 1), lo_bound).unwrap());
+        step_one(
+            &mut bank_bad,
+            &assign(
+                int_place(2),
+                Rvalue::Binary {
+                    op: BinaryOp::Rem,
+                    lhs: Operand::Copy(int_place(0)),
+                    rhs: Operand::Copy(int_place(1)),
+                    operand_ty: MirType::Int(IntKind::Int),
+                    result_ty: MirType::Int(IntKind::Int),
+                },
+            ),
+            &mir,
+        );
+        let pb = val(&bank_bad, 2);
+        let b_var = val(&bank_bad, 1);
+        assert!(
+            !find_and_use_guarded(
+                &bank_bad,
+                &[FactRef::Bank(b_lo)],
+                &Ineq::diff_le(pb.clone(), b_var.clone(), -1)
+            ),
+            "rem upper bound must be rejected when divisor only satisfies b >= {lo_bound}"
+        );
+        // Also ensure no direct check recipe proves `p <= b - 1` when `b >= lo_bound`.
+        let goal_hi = Ineq::diff_le(pb, b_var, -1);
+        for idx in 0..bank_bad.facts.len() {
+            let f = &bank_bad.facts[idx];
+            if f.guards.len() == 1 {
+                let recipe = Recipe::from_steps(vec![Step::Use {
+                    fact: idx,
+                    guard_proofs: vec![FactRef::Bank(b_lo)],
+                }]);
+                assert!(
+                    !check_recipe(&bank_bad, &recipe, &goal_hi),
+                    "guard b >= 1 must not be satisfied by b >= {lo_bound}"
+                );
+            }
+        }
+    }
 }
 
 // Row 8: `a & b` (guard `b >= 0`: `0 <= p <= b`; guard `a >= 0`: `0 <= p <= a`)

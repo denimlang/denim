@@ -241,6 +241,7 @@ impl<'a> Checker<'a> {
         }
 
         let mut predecided: HashMap<Span, (Type, Span)> = HashMap::new();
+        let mut decider_spans: Vec<Span> = Vec::new();
         let mut final_out = None;
         for pass in 0..8 {
             let err_len = self.errors.len();
@@ -253,6 +254,7 @@ impl<'a> Checker<'a> {
             let mut ctx = FnContext::new(sig.owner, sig.receiver, sig.return_type.clone());
             ctx.in_unsafe = sig.is_unsafe;
             ctx.predecided_locals = predecided.clone();
+            ctx.decider_spans = decider_spans.clone();
 
             let mut hir_params = Vec::with_capacity(sig.params.len());
             for p in &sig.params {
@@ -293,6 +295,9 @@ impl<'a> Checker<'a> {
                     && predecided.get(&pend.decl_span).map(|(t, _)| t) != Some(ty)
                 {
                     predecided.insert(pend.decl_span, (ty.clone(), *use_span));
+                    if let Some(ds) = pend.decider_span {
+                        decider_spans.push(ds);
+                    }
                     changed = true;
                 }
             }

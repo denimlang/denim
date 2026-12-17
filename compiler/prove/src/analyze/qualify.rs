@@ -318,8 +318,19 @@ fn fn_has_loop(func: &MirFn) -> bool {
     false
 }
 
-/// Returns reachable basic blocks of `func` in reverse postorder from `bb0`.
+/// Returns reachable basic blocks of `func` in reverse postorder from `bb0`
+/// over the effective (non-test) CFG where `test_assert_regions` bypass directly to `after_bb`.
 pub(crate) fn rpo_blocks(func: &MirFn) -> Vec<usize> {
+    rpo_blocks_with(func, effective_succs)
+}
+
+/// Returns reachable basic blocks of `func` in reverse postorder from `bb0`
+/// over the full MIR CFG (including internal blocks of `test_assert_regions`).
+pub(crate) fn cfg_rpo_blocks(func: &MirFn) -> Vec<usize> {
+    rpo_blocks_with(func, |f, bb| block_succs(&f.blocks[bb].terminator))
+}
+
+fn rpo_blocks_with(func: &MirFn, succs_of: impl Fn(&MirFn, usize) -> Vec<usize>) -> Vec<usize> {
     let nb = func.blocks.len();
     if nb == 0 {
         return Vec::new();
@@ -328,14 +339,14 @@ pub(crate) fn rpo_blocks(func: &MirFn) -> Vec<usize> {
     let mut postorder = Vec::with_capacity(nb);
     let mut stack: Vec<(usize, Vec<usize>, usize)> = Vec::new();
     visited[0] = true;
-    stack.push((0, effective_succs(func, 0), 0));
+    stack.push((0, succs_of(func, 0), 0));
     while let Some((bb, succs, idx)) = stack.last_mut() {
         if *idx < succs.len() {
             let next = succs[*idx];
             *idx += 1;
             if next < nb && !visited[next] {
                 visited[next] = true;
-                stack.push((next, effective_succs(func, next), 0));
+                stack.push((next, succs_of(func, next), 0));
             }
         } else {
             postorder.push(*bb);

@@ -1291,8 +1291,37 @@ fn reachable_rem_loop_reports_normal_reasons_never_unreachable_and_ports_hold() 
             args
         );
         assert!(
-            stdout.contains("could overflow int") && !stdout.contains("f_nonneg"),
-            "expected normal overflow reasons in `f` and 0 runtime checks in `f_nonneg`:\n{stdout}"
+            stdout.contains("11 checks, 11 proved, 0 run at runtime"),
+            "expected all 11 checks in 244_rem_neg_loop_reachable.den to prove with signed rem bounds:\n{stdout}"
+        );
+    }
+
+    // Reachable unproved loop overflow must still report normal reasons, never "unreachable".
+    let dir = temp_dir("reachable_loop_overflow_reason");
+    let unp_path = dir.join("unp_loop.den");
+    fs::write(
+        &unp_path,
+        "fn f(k: int in -1..=5) -> int {\n    mut sum := 0\n    for _ in 0..10 {\n        sum = sum * 31 + k\n    }\n    return sum\n}\nfn main() {\n    print(\"{f(-1)}\")\n}\n",
+    )
+    .expect("write unp_loop.den");
+    for args in [
+        vec!["report", unp_path.to_str().unwrap()],
+        vec!["report", "--short", unp_path.to_str().unwrap()],
+    ] {
+        let out = crate::common::denim_cmd()
+            .args(&args)
+            .output()
+            .expect("denim report unp_loop");
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        assert!(
+            !stdout.contains("unreachable") && stdout.contains("could overflow int"),
+            "expected normal overflow reason without \"unreachable\" in {:?}:\n{stdout}",
+            args
         );
     }
 

@@ -760,20 +760,34 @@ fn compute_int_binary(
             out
         }
         BinaryOp::Rem => {
-            // Matches `certify/`'s `step_rem`: `a % -1 == 0`, and remainder bounds for `a >= 0, b >= 1`.
+            // Matches `certify/`'s `step_rem`: `a % -1 == 0`, `a % b <= b - 1` for `b >= 1`
+            // (plus `-(b.hi - 1)..=(b.hi - 1)` when `b` has a known upper bound),
+            // and `0 <= a % b <= min(a, b - 1)` when also `a >= 0`.
             if b.iv.as_exact() == Some(-1) {
                 ComputedInt::from_iv(Interval::exact(0))
-            } else if a.iv.lo.is_some_and(|l| l >= 0) && b.iv.lo.is_some_and(|l| l >= 1) {
-                let mut out = ComputedInt::from_iv(a.iv.rem_trunc(b.iv));
+            } else if b.iv.lo.is_some_and(|l| l >= 1) {
+                let mut out = if a.iv.lo.is_some_and(|l| l >= 0) {
+                    let mut c = ComputedInt::from_iv(a.iv.rem_trunc(b.iv));
+                    if let Some(sa) = a.sym.as_ref()
+                        && sa != dest_sym
+                    {
+                        c.upper_diffs.push((sa.clone(), 0));
+                    }
+                    c
+                } else {
+                    let iv = match b.iv.hi.and_then(|h| h.checked_sub(1)) {
+                        Some(hi) => Interval {
+                            lo: hi.checked_neg(),
+                            hi: Some(hi),
+                        },
+                        None => Interval::TOP,
+                    };
+                    ComputedInt::from_iv(iv)
+                };
                 if let Some(sb) = b.sym.as_ref()
                     && sb != dest_sym
                 {
                     out.upper_diffs.push((sb.clone(), -1));
-                }
-                if let Some(sa) = a.sym.as_ref()
-                    && sa != dest_sym
-                {
-                    out.upper_diffs.push((sa.clone(), 0));
                 }
                 out
             } else {

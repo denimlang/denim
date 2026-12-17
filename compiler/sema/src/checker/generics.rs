@@ -1446,13 +1446,13 @@ impl<'a> Checker<'a> {
         }
 
         for (param, arg) in param_sigs.iter().zip(args.iter()) {
-            if !param.ty.contains_type_param() {
+            if !self.type_mentions_any_param(&param.ty, type_params) {
                 continue;
             }
             if matches!(arg.value.kind, ExprKind::Ident(ref id) if id.name == "None") {
                 continue;
             }
-            let partial_hint = self.partial_subst_hint(&param.ty, &bindings, arg.span);
+            let partial_hint = self.partial_subst_hint(type_params, &param.ty, &bindings, arg.span);
             let saved_errs = self.errors.len();
             let saved_hints = self.hints.len();
             let inferred_ty = self.probe_arg_type(&arg.value, partial_hint.as_ref(), ctx);
@@ -1495,8 +1495,99 @@ impl<'a> Checker<'a> {
         Some(result)
     }
 
+    fn type_mentions_any_param(&self, ty: &Type, params: &[TypeParamId]) -> bool {
+        match ty {
+            Type::TypeParam { id, .. } => params.contains(id),
+            Type::Alias { target, .. } => self.type_mentions_any_param(target, params),
+            Type::Array { elem, .. }
+            | Type::View(elem)
+            | Type::List(elem)
+            | Type::Option(elem)
+            | Type::Ref(elem)
+            | Type::Weak(elem)
+            | Type::Ptr(elem)
+            | Type::MutPtr(elem)
+            | Type::Atomic(elem)
+            | Type::Lock(elem) => self.type_mentions_any_param(elem, params),
+            Type::Result { ok, err } => {
+                self.type_mentions_any_param(ok, params)
+                    || self.type_mentions_any_param(err, params)
+            }
+            Type::Fn {
+                params: fn_params,
+                ret,
+                ..
+            } => {
+                fn_params
+                    .iter()
+                    .any(|p| self.type_mentions_any_param(&p.ty, params))
+                    || self.type_mentions_any_param(ret, params)
+            }
+            Type::Struct(sid) => self
+                .owner_type_bindings(TypeOwner::Struct(*sid))
+                .is_some_and(|(_, bindings)| {
+                    bindings
+                        .iter()
+                        .any(|(_, a)| self.type_mentions_any_param(a, params))
+                }),
+            Type::Enum(eid) => {
+                self.owner_type_bindings(TypeOwner::Enum(*eid))
+                    .is_some_and(|(_, bindings)| {
+                        bindings
+                            .iter()
+                            .any(|(_, a)| self.type_mentions_any_param(a, params))
+                    })
+            }
+            _ => false,
+        }
+    }
+
+    pub(super) fn all_type_params_in_scope(&self, ty: &Type) -> bool {
+        match ty {
+            Type::TypeParam { id, .. } => self
+                .active_type_params
+                .iter()
+                .any(|scope| scope.values().any(|tp| tp == id)),
+            Type::Alias { target, .. } => self.all_type_params_in_scope(target),
+            Type::Array { elem, .. }
+            | Type::View(elem)
+            | Type::List(elem)
+            | Type::Option(elem)
+            | Type::Ref(elem)
+            | Type::Weak(elem)
+            | Type::Ptr(elem)
+            | Type::MutPtr(elem)
+            | Type::Atomic(elem)
+            | Type::Lock(elem) => self.all_type_params_in_scope(elem),
+            Type::Result { ok, err } => {
+                self.all_type_params_in_scope(ok) && self.all_type_params_in_scope(err)
+            }
+            Type::Fn { params, ret, .. } => {
+                params.iter().all(|p| self.all_type_params_in_scope(&p.ty))
+                    && self.all_type_params_in_scope(ret)
+            }
+            Type::Struct(sid) => self
+                .owner_type_bindings(TypeOwner::Struct(*sid))
+                .is_none_or(|(_, bindings)| {
+                    bindings
+                        .iter()
+                        .all(|(_, a)| self.all_type_params_in_scope(a))
+                }),
+            Type::Enum(eid) => {
+                self.owner_type_bindings(TypeOwner::Enum(*eid))
+                    .is_none_or(|(_, bindings)| {
+                        bindings
+                            .iter()
+                            .all(|(_, a)| self.all_type_params_in_scope(a))
+                    })
+            }
+            _ => true,
+        }
+    }
+
     fn partial_subst_hint(
         &mut self,
+        type_params: &[TypeParamId],
         param_ty: &Type,
         bindings: &HashMap<TypeParamId, (Type, Span)>,
         span: Span,
@@ -1510,7 +1601,19 @@ impl<'a> Checker<'a> {
             ret,
         } = sub.peel_alias()
         {
-            let hint_ret = if ret.contains_type_param() {
+            let unbound: Vec<TypeParamId> = type_params
+                .iter()
+                .copied()
+                .filter(|tp| !bindings.contains_key(tp))
+                .collect();
+            if !unbound.is_empty()
+                && params
+                    .iter()
+                    .any(|p| self.type_mentions_any_param(&p.ty, &unbound))
+            {
+                return None;
+            }
+            let hint_ret = if self.type_mentions_any_param(ret, type_params) {
                 Type::Error
             } else {
                 (**ret).clone()
@@ -1549,6 +1652,9 @@ impl<'a> Checker<'a> {
         let u = (callee_name, type_params, arg_span, call_span);
         match (pattern.peel_alias(), actual.peel_alias()) {
             (Type::TypeParam { id, .. }, _) => {
+                if !self.all_type_params_in_scope(actual) {
+                    return true;
+                }
                 if let Some((prev_ty, prev_span)) = bindings.get(id).cloned() {
                     if prev_ty == *actual {
                         return true;

@@ -27,6 +27,7 @@ pub(super) struct PendingLocal {
     pub(super) decl_span: Span,
     pub(super) init_span: Span,
     pub(super) decided: Option<(Type, Span)>,
+    pub(super) decider_span: Option<Span>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -148,7 +149,7 @@ impl<'a> Checker<'a> {
         expected: &Type,
         allow_lift: bool,
     ) -> Option<Type> {
-        if expected.is_error() || expected.is_never() {
+        if expected.is_error() || expected.is_never() || !self.all_type_params_in_scope(expected) {
             return None;
         }
         match kind {
@@ -222,15 +223,29 @@ impl<'a> Checker<'a> {
         allow_lift: bool,
         ctx: &mut FnContext,
     ) {
+        self.note_local_use_expected_with_decider(lid, expected, use_span, allow_lift, None, ctx);
+    }
+
+    pub(super) fn note_local_use_expected_with_decider(
+        &self,
+        lid: LocalId,
+        expected: &Type,
+        use_span: Span,
+        allow_lift: bool,
+        decider_span: Option<Span>,
+        ctx: &mut FnContext,
+    ) {
         if let Some(pend) = ctx.pending_locals.get(&lid)
             && pend.decided.is_none()
             && let Some(ty) = self.decided_type_for_pending(pend.kind, expected, allow_lift)
             && let Some(p) = ctx.pending_locals.get_mut(&lid)
         {
             p.decided = Some((ty, use_span));
+            p.decider_span = decider_span;
         }
 
-        if let Some(cand) = ctx.redundant_decl_candidates.get(&lid)
+        if !self.suppress_lit_conv_hint
+            && let Some(cand) = ctx.redundant_decl_candidates.get(&lid)
             && cand.matched.is_none()
         {
             if self.suppress_lit_conv_hint {
@@ -264,6 +279,7 @@ impl<'a> Checker<'a> {
         lid: LocalId,
         other_ty: &Type,
         use_span: Span,
+        other_span: Span,
         allow_lift: bool,
         ctx: &mut FnContext,
     ) {
@@ -274,7 +290,14 @@ impl<'a> Checker<'a> {
         {
             return;
         }
-        self.note_local_use_expected(lid, other_ty, use_span, allow_lift, ctx);
+        self.note_local_use_expected_with_decider(
+            lid,
+            other_ty,
+            use_span,
+            allow_lift,
+            Some(other_span),
+            ctx,
+        );
     }
 
     pub(super) fn note_list_local_elem_use(

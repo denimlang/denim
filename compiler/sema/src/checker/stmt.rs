@@ -350,6 +350,7 @@ impl<'a> Checker<'a> {
                     decl_span: name.span,
                     init_span: value.span,
                     decided: None,
+                    decider_span: None,
                 },
             );
         } else if let Some(cand) = redundant_cand {
@@ -557,6 +558,11 @@ impl<'a> Checker<'a> {
         } else {
             None
         };
+        let prev_self_assign = if let HirExprKind::Local(lid) = hir_target.kind {
+            ctx.self_assign_target.replace(lid)
+        } else {
+            ctx.self_assign_target
+        };
         let hir_val = self.check_assign_rhs(
             op_span,
             &target_ty,
@@ -567,6 +573,7 @@ impl<'a> Checker<'a> {
             value,
             ctx,
         );
+        ctx.self_assign_target = prev_self_assign;
         HirStmtKind::Assign {
             target: hir_target,
             op,
@@ -600,7 +607,14 @@ impl<'a> Checker<'a> {
                     if !inner.ty.is_error() && !inner.ty.is_never() {
                         let opt_ty =
                             Type::Option(Box::new(super::first_use::unruled_base(&inner.ty)));
-                        self.note_local_use_expected(lid, &opt_ty, value.span, false, ctx);
+                        self.note_local_use_expected_with_decider(
+                            lid,
+                            &opt_ty,
+                            value.span,
+                            false,
+                            Some(args[0].value.span),
+                            ctx,
+                        );
                     }
                 }
                 return Some(hir_error(value.span));
@@ -612,7 +626,14 @@ impl<'a> Checker<'a> {
                         Type::Option(_) => super::first_use::unruled_base(&rhs.ty),
                         _ => Type::Option(Box::new(super::first_use::unruled_base(&rhs.ty))),
                     };
-                    self.note_local_use_expected(lid, &opt_ty, value.span, false, ctx);
+                    self.note_local_use_expected_with_decider(
+                        lid,
+                        &opt_ty,
+                        value.span,
+                        false,
+                        Some(value.span),
+                        ctx,
+                    );
                 }
             }
             return Some(hir_error(value.span));
@@ -627,7 +648,14 @@ impl<'a> Checker<'a> {
             let def_len = self.definitions.len();
             let rhs = self.check_expr(value, None, ctx);
             if !rhs.ty.is_error() && !rhs.ty.is_never() {
-                self.note_local_use_expected(lid, &rhs.ty, value.span, false, ctx);
+                self.note_local_use_expected_with_decider(
+                    lid,
+                    &rhs.ty,
+                    value.span,
+                    false,
+                    Some(value.span),
+                    ctx,
+                );
             }
             if is_pending
                 && ctx
@@ -1896,6 +1924,7 @@ impl<'a> Checker<'a> {
                     decl_span: binding.span,
                     init_span: iter_span,
                     decided: None,
+                    decider_span: None,
                 },
             );
         }

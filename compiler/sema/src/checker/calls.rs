@@ -351,7 +351,7 @@ impl<'a> Checker<'a> {
                 && !lit.ty.is_error()
                 && expected.map(|t| peel_lift_target(t).peel_alias()) == Some(&Type::Int(target))
             {
-                self.emit_same_type_conversion_hint(target.name(), &arg.value, span);
+                self.emit_same_type_conversion_hint(target.name(), &arg.value, span, ctx);
             }
             return lit;
         }
@@ -405,7 +405,7 @@ impl<'a> Checker<'a> {
                     && self.checking_std_pkg.is_none()
                     && self.errors.len() == err_before
                 {
-                    self.emit_same_type_conversion_hint(target.name(), &arg.value, span);
+                    self.emit_same_type_conversion_hint(target.name(), &arg.value, span, ctx);
                 }
                 return hir_arg;
             }
@@ -532,7 +532,7 @@ impl<'a> Checker<'a> {
                 && !lit.ty.is_error()
                 && expected.map(|t| peel_lift_target(t).peel_alias()) == Some(&Type::Float(target))
             {
-                self.emit_same_type_conversion_hint(target.name(), &arg.value, span);
+                self.emit_same_type_conversion_hint(target.name(), &arg.value, span, ctx);
             }
             return lit;
         }
@@ -550,7 +550,7 @@ impl<'a> Checker<'a> {
                         && self.checking_std_pkg.is_none()
                         && self.errors.len() == err_before
                     {
-                        self.emit_same_type_conversion_hint(target.name(), &arg.value, span);
+                        self.emit_same_type_conversion_hint(target.name(), &arg.value, span, ctx);
                     }
                     return hir_arg;
                 }
@@ -1290,7 +1290,7 @@ impl<'a> Checker<'a> {
                 && self.checking_std_pkg.is_none()
                 && self.errors.len() == err_before
             {
-                self.emit_same_type_conversion_hint(target_name, &arg.value, span);
+                self.emit_same_type_conversion_hint(target_name, &arg.value, span, ctx);
             }
             return HirExpr {
                 kind: HirExprKind::DistinctCast(Box::new(hir_arg)),
@@ -1394,7 +1394,20 @@ impl<'a> Checker<'a> {
         }
     }
 
-    fn emit_same_type_conversion_hint(&mut self, target_name: &str, arg_expr: &Expr, span: Span) {
+    fn emit_same_type_conversion_hint(
+        &mut self,
+        target_name: &str,
+        arg_expr: &Expr,
+        span: Span,
+        ctx: &FnContext,
+    ) {
+        if ctx
+            .decider_spans
+            .iter()
+            .any(|ds| ds.start <= span.start && span.end <= ds.end)
+        {
+            return;
+        }
         let raw = self.slice(arg_expr.span).trim();
         let single_line = !raw.is_empty() && !raw.contains(['\n', '\r']);
         let msg = if single_line {
