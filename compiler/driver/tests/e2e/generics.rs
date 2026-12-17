@@ -3879,3 +3879,189 @@ fn main() {
         String::from_utf8_lossy(&out.stderr)
     );
 }
+
+#[test]
+#[allow(clippy::too_many_lines)]
+fn map_and_set_oom_error_and_limit_asan() {
+    let dir = temp_dir("map_set_oom_and_limit");
+
+    // 1. `[checks] oom = "error"` rejects `Map.set`, `Map.reserve`, `Set.add`, and `Set.reserve`.
+    let reject_pkg = dir.join("map_set_oom_reject");
+    fs::create_dir_all(reject_pkg.join("src")).expect("mkdir map_set_oom_reject");
+    fs::write(
+        reject_pkg.join("package.toml"),
+        "[package]\nname = \"map_set_oom_reject\"\nversion = \"0.1.0\"\n\n[checks]\noom = \"error\"\n",
+    )
+    .expect("write reject package.toml");
+    fs::write(
+        reject_pkg.join("src/main.den"),
+        r#"fn main() {
+    mut m := Map[int, int].of(hash_int)
+    m.reserve(16)
+    m.set(1, 10)
+    mut s := Set[int].of(hash_int)
+    s.reserve(16)
+    _ := s.add(2)
+}
+"#,
+    )
+    .expect("write reject main.den");
+    let rej_out = denim_cmd()
+        .args(["check", reject_pkg.to_str().unwrap()])
+        .output()
+        .expect("denim check map_set_oom_reject");
+    assert!(
+        !rej_out.status.success(),
+        "expected Map.set/reserve and Set.add/reserve to fail under oom = \"error\""
+    );
+    let rej_err = String::from_utf8_lossy(&rej_out.stderr);
+    assert!(
+        rej_err.contains("m.reserve(16)")
+            && rej_err.contains("m.set(1, 10)")
+            && rej_err.contains("s.reserve(16)")
+            && rej_err.contains("s.add(2)"),
+        "expected all four panicking calls reported under oom = \"error\", got:\n{rej_err}"
+    );
+
+    // 2. `[checks] oom = "error"` accepts the `try_` forms and non-allocating methods.
+    let ok_pkg = dir.join("map_set_oom_ok");
+    fs::create_dir_all(ok_pkg.join("src")).expect("mkdir map_set_oom_ok");
+    fs::write(
+        ok_pkg.join("package.toml"),
+        "[package]\nname = \"map_set_oom_ok\"\nversion = \"0.1.0\"\n\n[checks]\noom = \"error\"\n",
+    )
+    .expect("write ok package.toml");
+    fs::write(
+        ok_pkg.join("src/main.den"),
+        r#"fn run() -> Result[int, AllocError] {
+    mut m := Map[int, int].of(hash_int)
+    m.try_reserve(8)?
+    m.try_set(1, 10)?
+    m.try_set(2, 20)?
+    _ := m.update(2, v => {
+        v += 5
+    })
+    _ := m.remove(1)
+    mut sum := 0
+    for e in m {
+        sum += *e.value
+    }
+    m.clear()
+
+    mut s := Set[int].of(hash_int)
+    s.try_reserve(8)?
+    _ := s.try_add(100)?
+    _ := s.try_add(200)?
+    _ := s.remove(100)
+    for k in s {
+        sum += *k
+    }
+    s.clear()
+    return sum
+}
+
+fn main() {
+    switch run() {
+        case Ok(v):
+            print("{v}")
+        case Err(_):
+            print("err")
+    }
+}
+"#,
+    )
+    .expect("write ok main.den");
+    let ok_check = denim_cmd()
+        .args(["check", ok_pkg.to_str().unwrap()])
+        .output()
+        .expect("denim check map_set_oom_ok");
+    assert!(
+        ok_check.status.success(),
+        "expected try_ forms to pass oom = \"error\", stderr:\n{}",
+        String::from_utf8_lossy(&ok_check.stderr)
+    );
+    let ok_run = denim_cmd()
+        .args(["run", ok_pkg.to_str().unwrap()])
+        .output()
+        .expect("denim run map_set_oom_ok");
+    assert!(
+        ok_run.status.success(),
+        "map_set_oom_ok run failed:\n{}",
+        String::from_utf8_lossy(&ok_run.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&ok_run.stdout).trim(), "225");
+
+    // 3. Under ASan/UBSan:
+    //    - `mem.Limit` running out during `Map.try_reserve` / `Set.try_reserve` leaves them
+    //      unchanged and leaks nothing. (Note: `try_set`/`try_add` inside `with Alloc = lim`
+    //      currently hits a compiler arena-escape rejection on indirect `self.hash_fn` calls.)
+    //    - Owning `Map[string, string]` and `Set[string]` replace, remove, clear, and drop
+    //      without leaking memory.
+    let (_, san_out) = run_san(
+        &dir,
+        "map_set_limit_asan",
+        r#"use std.mem
+
+fn main() {
+    lim := mem.Limit.new(64)
+    mut map_oom := false
+    mut map_empty_after := false
+    with Alloc = lim {
+        mut m := Map[string, string].of(hash_string)
+        switch m.try_reserve(1000) {
+            case Ok:
+            case Err(_):
+                map_oom = true
+        }
+        map_empty_after = m.len() == 0 && m.is_empty()
+    }
+
+    lim_s := mem.Limit.new(64)
+    mut set_oom := false
+    mut set_empty_after := false
+    with Alloc = lim_s {
+        mut s := Set[string].of(hash_string)
+        switch s.try_reserve(1000) {
+            case Ok:
+            case Err(_):
+                set_oom = true
+        }
+        set_empty_after = s.len() == 0 && s.is_empty()
+    }
+
+    mut m2 := Map[string, string].of(hash_string)
+    m2.set("k0".clone(), "v0".clone())
+    m2.set("k1".clone(), "v1".clone())
+    m2.set("k0".clone(), "v0-new".clone())
+    _ := m2.update("k1", v => {
+        v = "{v}-upd"
+    })
+    mut seen := 0
+    mut map_intact := true
+    for e in m2 {
+        if seen == 0 && (e.key != "k0" || e.value != "v0-new") {
+            map_intact = false
+        }
+        if seen == 1 && (e.key != "k1" || e.value != "v1-upd") {
+            map_intact = false
+        }
+        seen += 1
+    }
+    map_intact = map_intact && seen == 2 && m2.len() == 2
+    _ := m2.remove("k0")
+    m2.set("k2".clone(), "v2".clone())
+    m2.clear()
+
+    mut s2 := Set[string].of(hash_string)
+    _ := s2.add("s0".clone())
+    _ := s2.add("s1".clone())
+    set_intact := s2.len() == 2 && s2.contains("s0") && s2.contains("s1")
+    _ := s2.remove("s0")
+    s2.clear()
+
+    print("{map_oom}:{map_empty_after}:{set_oom}:{set_empty_after}:{map_intact}:{set_intact}")
+}
+"#,
+    );
+    assert_eq!(san_out.trim(), "true:true:true:true:true:true");
+}

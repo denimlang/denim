@@ -1,0 +1,168 @@
+// expect: init=true:0
+// expect: ints=3:false:true:false:10:20:300
+// expect: strs=2:true:false:alpha-1:beta-2!
+// expect: update=true:false:25:beta-2!!
+// expect: remove=true:25:false:2:true:alpha-1:1
+// expect: iter_int=1:10,3:300,2:222,
+// expect: iter_str=b-2:beta-2!!,a-1:alpha-new,
+// expect: reserve_try=true:true:4:400
+// expect: clear=true:0:false:1:99
+// expect: none=true:false:10:beta-2!!
+
+use std.mem
+use std.strings
+
+fn main() {
+    mut mi := Map[int, int].of(hash_int)
+    print("init={mi.is_empty()}:{mi.len()}")
+
+    mi.set(1, 10)
+    mi.set(2, 20)
+    mi.set(3, 30)
+    mi.set(3, 300)
+    mut g1 := 0
+    if p := mi.get(1) {
+        g1 = p
+    }
+    mut g2 := 0
+    if p := mi.get(2) {
+        g2 = p
+    }
+    mut g3 := 0
+    if p := mi.get(3) {
+        g3 = p
+    }
+    print("ints={mi.len()}:{mi.is_empty()}:{mi.contains(2)}:{mi.contains(99)}:{g1}:{g2}:{g3}")
+
+    mut ms := Map[string, string].of(hash_string)
+    ms.set("a-{1}", "alpha-{1}")
+    ms.set("b-{2}", "beta-{2}")
+    ms.set("b-{2}", "beta-{2}!")
+    mut sa := ""
+    if p := ms.get("a-1") {
+        sa = p.clone()
+    }
+    mut sb := ""
+    if p := ms.get("b-2") {
+        sb = p.clone()
+    }
+    print("strs={ms.len()}:{ms.contains("a-1")}:{ms.contains("z")}:{sa}:{sb}")
+
+    mut u_ok := false
+    mut u_miss := true
+    with Alloc = mem.none {
+        u_ok = mi.update(2, v => {
+            v += 5
+        })
+        u_miss = mi.update(99, v => {
+            v += 1
+        })
+    }
+    _ := ms.update("b-2", v => {
+        v = "{v}!"
+    })
+    mut g2b := 0
+    if p := mi.get(2) {
+        g2b = p
+    }
+    mut sbb := ""
+    if p := ms.get("b-2") {
+        sbb = p.clone()
+    }
+    print("update={u_ok}:{u_miss}:{g2b}:{sbb}")
+
+    mut rem_i_ok := false
+    mut rem_i_val := 0
+    mut rem_i_miss := true
+    mut rem_s_ok := false
+    mut rem_s_val := ""
+    with Alloc = mem.none {
+        if v := mi.remove(2) {
+            rem_i_ok = true
+            rem_i_val = v
+        }
+        rem_i_miss = mi.remove(2) != None
+        if s := ms.remove("a-1") {
+            rem_s_ok = true
+            rem_s_val = own s
+        }
+    }
+    print("remove={rem_i_ok}:{rem_i_val}:{rem_i_miss}:{mi.len()}:{rem_s_ok}:{rem_s_val}:{ms.len()}")
+
+    // Re-adding removed keys puts them at the end; overwriting keeps place.
+    mi.set(2, 200)
+    mi.set(2, 222)
+    mut bi := strings.Builder{}
+    for e in mi {
+        bi.write("{e.key}:{e.value},")
+    }
+    print("iter_int={bi.str()}")
+
+    ms.set("a-{1}", "alpha-new")
+    mut bs := strings.Builder{}
+    for e in ms {
+        bs.write("{e.key}:{e.value},")
+    }
+    print("iter_str={bs.str()}")
+
+    // reserve, try_reserve, try_set, and max-len error check.
+    mut mr := Map[int, int].of(hash_int)
+    mr.reserve(32)
+    res_ok := mr.try_reserve(64).is_ok()
+    res_oom := mr.try_reserve(2147483647).is_err()
+    switch mr.try_set(4, 400) {
+        case Ok:
+        case Err(_):
+            panic("unexpected try_set err")
+    }
+    mut g4 := 0
+    if p := mr.get(4) {
+        g4 = p
+    }
+    print("reserve_try={res_ok}:{res_oom}:{mr.len() + 3}:{g4}")
+
+    // clear under mem.none, then reuse the cleared map.
+    with Alloc = mem.none {
+        mr.clear()
+    }
+    cleared_empty := mr.is_empty()
+    cleared_len := mr.len()
+    cleared_has := mr.contains(4)
+    mr.set(7, 99)
+    mut g7 := 0
+    if p := mr.get(7) {
+        g7 = p
+    }
+    print("clear={cleared_empty}:{cleared_len}:{cleared_has}:{mr.len()}:{g7}")
+
+    // Grow across multiple resizes.
+    mut big := Map[int, int].of(hash_int)
+    for i in 0..100 {
+        big.set(i, i * 10)
+    }
+    assert(big.len() == 100)
+    for i in 0..100 {
+        if p := big.get(i) {
+            assert(p == i * 10)
+        } else {
+            panic("missing key after growth")
+        }
+    }
+
+    with Alloc = mem.none {
+        c1 := mi.contains(1)
+        c2 := mi.contains(999)
+        mut v1 := 0
+        if p := mi.get(1) {
+            v1 = p
+        }
+        mut sum_iter := 0
+        for e in mi {
+            sum_iter += *e.value
+        }
+        assert(sum_iter == 532)
+        if ps := ms.get("b-2") {
+            print("none={c1}:{c2}:{v1}:{ps}")
+        }
+    }
+}

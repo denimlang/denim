@@ -1,0 +1,81 @@
+// expect: init=true:0
+// expect: ints=true:false:true:3:false:true:false
+// expect: rem=true:false:2:1,3,2,
+// expect: strs=true:false:2:b-2,a-1,
+// expect: try_res=true:true:true:false:2
+// expect: clear=true:0:false:1
+// expect: none=true:false:6
+
+use std.mem
+use std.strings
+
+fn main() {
+    mut si := Set[int].of(hash_int)
+    print("init={si.is_empty()}:{si.len()}")
+
+    a1 := si.add(1)
+    a1_dup := si.add(1)
+    a2 := si.add(2)
+    _ := si.add(3)
+    print("ints={a1}:{a1_dup}:{a2}:{si.len()}:{si.is_empty()}:{si.contains(2)}:{si.contains(99)}")
+
+    mut r2 := false
+    mut r2_again := true
+    with Alloc = mem.none {
+        r2 = si.remove(2)
+        r2_again = si.remove(2)
+    }
+    len_after_rem := si.len()
+    _ := si.add(2)
+    mut bi := strings.Builder{}
+    for k in si {
+        bi.write("{k},")
+    }
+    print("rem={r2}:{r2_again}:{len_after_rem}:{bi.str()}")
+
+    mut ss := Set[string].of(hash_string)
+    sa1 := ss.add("a-{1}")
+    sa1_dup := ss.add("a-{1}")
+    _ := ss.add("b-{2}")
+    _ := ss.remove("a-1")
+    _ := ss.add("a-{1}")
+    mut bs := strings.Builder{}
+    for k in ss {
+        bs.write("{k},")
+    }
+    print("strs={sa1}:{sa1_dup}:{ss.len()}:{bs.str()}")
+
+    mut sr := Set[int].of(hash_int)
+    sr.reserve(16)
+    res_ok := sr.try_reserve(32).is_ok()
+    res_oom := sr.try_reserve(2147483647).is_err()
+    ta1 := switch sr.try_add(10) {
+        case Ok(added): added
+        case Err(_): false
+    }
+    ta1_dup := switch sr.try_add(10) {
+        case Ok(added): added
+        case Err(_): true
+    }
+    _ := sr.try_add(20)
+    print("try_res={res_ok}:{res_oom}:{ta1}:{ta1_dup}:{sr.len()}")
+
+    with Alloc = mem.none {
+        sr.clear()
+    }
+    c_empty := sr.is_empty()
+    c_len := sr.len()
+    c_has := sr.contains(10)
+    _ := sr.add(77)
+    print("clear={c_empty}:{c_len}:{c_has}:{sr.len()}")
+
+    with Alloc = mem.none {
+        h1 := si.contains(1)
+        h9 := si.contains(9)
+        mut sum := 0
+        for k in si {
+            sum += *k
+        }
+        print("none={h1}:{h9}:{sum}")
+    }
+}

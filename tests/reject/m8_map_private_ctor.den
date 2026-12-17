@@ -1,0 +1,14 @@
+// error-line: 5
+// error-contains: private
+
+fn main() {
+    _ := Map[int, int]{
+        hash_fn: hash_int,
+        keys: list(),
+        vals: list(),
+        links: list(),
+        index: list(),
+        first: 0,
+        last: 0,
+    }
+}

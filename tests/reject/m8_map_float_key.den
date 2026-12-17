@@ -1,0 +1,12 @@
+// error-line: 10
+// error-contains: Key
+
+fn hash_f64(x: f64) -> u64 {
+    _ := x
+    return 0
+}
+
+fn main() {
+    mut m := Map[f64, int].of(hash_f64)
+    m.set(1.0, 1)
+}
