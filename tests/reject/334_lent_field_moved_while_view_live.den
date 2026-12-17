@@ -17,7 +17,7 @@ fn take(own o: Outer) -> int {
 }
 
 fn main() {
-    o := Outer{inner: Inner{ys: list(1, 2, 3)}}
+    o := Outer{inner: Inner{ys: [..]int{1, 2, 3}}}
     v := first_view(o.inner)
     _ := take(own o)
     print("{v[0]}")

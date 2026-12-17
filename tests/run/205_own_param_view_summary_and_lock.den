@@ -12,8 +12,8 @@ fn pass(own v: []int) -> []int {
 }
 
 fn main() {
-    base := list(0)
-    mut src := list(10, 20, 30)
+    base := [..]int{0}
+    mut src := [..]int{10, 20, 30}
     mut first := 0
     with mut h := Holder{v: base[..]} {
         h.put(src[..])

@@ -224,7 +224,7 @@ fn r8_leak_counter_catches_leaked_list_only_under_check_leaks() {
         &src,
         "\
 fn main() {
-    xs := list(1, 2, 3)
+    xs := [..]int{1, 2, 3}
     print(\"{xs.len}\")
 }
 ",
@@ -354,7 +354,7 @@ fn r10_probe_b_oom_error_and_try_make_mut_under_san() {
         "\
 struct S { xs: [..]int }
 fn run() -> Result[int, _] {
-    mut r := ref.try_new(S{ xs: try_list(1, 2, 3)? })?
+    mut r := ref.try_new(S{ xs: [1, 2, 3][..].try_clone()? })?
     r2 := r.clone()
     for mut x in r.xs { x += 1 }
     return Ok(r2.xs[0] + r.xs[0])
@@ -377,7 +377,7 @@ fn main() -> int {
         "\
 struct S { xs: [..]int }
 fn run() -> Result[int, _] {
-    mut r := ref.try_new(S{ xs: try_list(1, 2, 3)? })?
+    mut r := ref.try_new(S{ xs: [1, 2, 3][..].try_clone()? })?
     r2 := r.clone()
     with mut s := r.make_mut() {
         for mut x in s.xs { x += 1 }
@@ -403,7 +403,7 @@ fn main() -> int {
         "\
 struct S { xs: [..]int }
 fn run() -> Result[int, _] {
-    mut r := ref.try_new(S{ xs: try_list(1, 2, 3)? })?
+    mut r := ref.try_new(S{ xs: [1, 2, 3][..].try_clone()? })?
     r2 := r.clone()
     with mut s := r.try_make_mut()? {
         for mut x in s.xs { x += 1 }
@@ -435,7 +435,7 @@ fn r10_ref_readonly_and_make_mut_weak_clone_in_rejects() {
         ),
         (
             "with_mut_field.den",
-            "struct S { xs: [..]int }\nfn main() {\n    mut r := ref S{ xs: list(1) }\n    with mut xs := r.xs { xs.push(2) }\n}\n",
+            "struct S { xs: [..]int }\nfn main() {\n    mut r := ref S{ xs: [..]int{1} }\n    with mut xs := r.xs { xs.push(2) }\n}\n",
             &["read-only", "r.make_mut()"],
         ),
         (
@@ -445,12 +445,12 @@ fn r10_ref_readonly_and_make_mut_weak_clone_in_rejects() {
         ),
         (
             "mut_arg_field.den",
-            "struct S { xs: [..]int }\nfn add(mut xs: [..]int) { xs.push(1) }\nfn main() {\n    mut r := ref S{ xs: list(1) }\n    add(mut r.xs)\n}\n",
+            "struct S { xs: [..]int }\nfn add(mut xs: [..]int) { xs.push(1) }\nfn main() {\n    mut r := ref S{ xs: [..]int{1} }\n    add(mut r.xs)\n}\n",
             &["read-only", "r.make_mut()"],
         ),
         (
             "mut_view_binding.den",
-            "struct S { xs: [..]int }\nfn main() {\n    mut r := ref S{ xs: list(1) }\n    mut v := r.xs[..]\n    v[0] = 2\n}\n",
+            "struct S { xs: [..]int }\nfn main() {\n    mut r := ref S{ xs: [..]int{1} }\n    mut v := r.xs[..]\n    v[0] = 2\n}\n",
             &["cannot bind read-only view to `mut v`", "r.make_mut()"],
         ),
         (
@@ -475,7 +475,7 @@ fn r10_ref_readonly_and_make_mut_weak_clone_in_rejects() {
         ),
         (
             "try_clone_in_weak_list.den",
-            "use std.mem\nstruct Node { v: int }\nstruct Holder { w: weak Node }\nfn f() -> Result[int, _] {\n    r := ref Node{ v: 7 }\n    xs := list(Holder{ w: weak r })\n    c := xs.try_clone_in(mem.heap)?\n    return Ok(c.len)\n}\nfn main() { _ := f() }\n",
+            "use std.mem\nstruct Node { v: int }\nstruct Holder { w: weak Node }\nfn f() -> Result[int, _] {\n    r := ref Node{ v: 7 }\n    xs := [..]Holder{Holder{ w: weak r }}\n    c := xs.try_clone_in(mem.heap)?\n    return Ok(c.len)\n}\nfn main() { _ := f() }\n",
             &["holds `weak`"],
         ),
         (
@@ -601,7 +601,7 @@ fn r10_ref_readonly_extra_forms_and_borrow_rejects() {
     let cases: &[(&str, &str, &[&str])] = &[
         (
             "index_assign.den",
-            "struct S { xs: [..]int }\nfn main() {\n    mut r := ref S{ xs: list(1, 2) }\n    r.xs[0] = 9\n}\n",
+            "struct S { xs: [..]int }\nfn main() {\n    mut r := ref S{ xs: [..]int{1, 2} }\n    r.xs[0] = 9\n}\n",
             &["read-only", "r.make_mut()"],
         ),
         (
@@ -611,12 +611,12 @@ fn r10_ref_readonly_extra_forms_and_borrow_rejects() {
         ),
         (
             "for_mut_ref.den",
-            "struct S { xs: [..]int }\nfn main() {\n    mut r := ref S{ xs: list(1, 2) }\n    for mut x in r.xs { x += 1 }\n}\n",
+            "struct S { xs: [..]int }\nfn main() {\n    mut r := ref S{ xs: [..]int{1, 2} }\n    for mut x in r.xs { x += 1 }\n}\n",
             &["read-only", "r.make_mut()"],
         ),
         (
             "enum_weak_clone_in.den",
-            "use std.mem\nstruct Node { v: int }\nenum E { W(w: weak Node), Empty }\nfn main() {\n    r := ref Node{ v: 7 }\n    xs := list(E.W(weak r))\n    _ := xs.clone_in(mem.heap)\n}\n",
+            "use std.mem\nstruct Node { v: int }\nenum E { W(w: weak Node), Empty }\nfn main() {\n    r := ref Node{ v: 7 }\n    xs := [..]E{E.W(weak r)}\n    _ := xs.clone_in(mem.heap)\n}\n",
             &["holds `weak`"],
         ),
         (
@@ -940,7 +940,7 @@ fn r11_part1_probes_and_depth_rules_under_san() {
     let reject_cases: &[(&str, &str, &[&str])] = &[
         (
             "p4.den",
-            "fn main() {\n    mut f := () => 0\n    defer { print(\"{f()}\") }\n    xs := list(99)\n    f = () => xs[0]\n}\n",
+            "fn main() {\n    mut f := () => 0\n    defer { print(\"{f()}\") }\n    xs := [..]int{99}\n    f = () => xs[0]\n}\n",
             &[
                 "borrowing closure cannot escape into outer variable `f`",
                 "`xs` declared on line 4",
@@ -957,7 +957,7 @@ fn r11_part1_probes_and_depth_rules_under_san() {
         ),
         (
             "p4c.den",
-            "fn main() {\n    mut f := () => 0\n    defer { print(\"{f()}\") }\n    xs := list(5, 6, 7)\n    v := xs[0..3]\n    f = () => v[2]\n}\n",
+            "fn main() {\n    mut f := () => 0\n    defer { print(\"{f()}\") }\n    xs := [..]int{5, 6, 7}\n    v := xs[0..3]\n    f = () => v[2]\n}\n",
             &[
                 "borrowing closure cannot escape into outer variable `f`",
                 "`v` declared on line 5",
@@ -970,7 +970,7 @@ fn r11_part1_probes_and_depth_rules_under_san() {
         ),
         (
             "temp_view.den",
-            "fn main() {\n    v := list(1, 2)[..]\n    print(\"{v[0]}\")\n}\n",
+            "fn main() {\n    v := [..]int{1, 2}[..]\n    print(\"{v[0]}\")\n}\n",
             &["cannot hold a view of a temporary value"],
         ),
         (
@@ -1019,9 +1019,9 @@ fn main() {
     // 3. Accept `mut xs := list(1); mut v := xs[..]; mut ys := list(2); v = ys[..]` under ASan/UBSan + leak check.
     let rebind_view_src = "\
 fn main() {
-    mut xs := list(1)
+    mut xs := [..]int{1}
     mut v := xs[..]
-    mut ys := list(2)
+    mut ys := [..]int{2}
     v = ys[..]
     print(\"{v[0]}\")
 }
@@ -1039,7 +1039,7 @@ fn r11_part1_defer_order_option_and_with_mut_depth_under_san() {
     let reject_cases: &[(&str, &str, &[&str])] = &[
         (
             "defer_before_ys_view.den",
-            "fn main() {\n    mut xs := list(1)\n    mut v := xs[..]\n    defer { print(\"{v[0]}\") }\n    mut ys := list(2)\n    v = ys[..]\n}\n",
+            "fn main() {\n    mut xs := [..]int{1}\n    mut v := xs[..]\n    defer { print(\"{v[0]}\") }\n    mut ys := [..]int{2}\n    v = ys[..]\n}\n",
             &[
                 "`v` cannot hold a borrow of inner local `ys`",
                 "`ys` declared on line 5",
@@ -1047,7 +1047,7 @@ fn r11_part1_defer_order_option_and_with_mut_depth_under_san() {
         ),
         (
             "defer_before_ys_option_view.den",
-            "fn main() {\n    mut xs := list(1)\n    mut opt := Some(xs[..])\n    defer {\n        switch opt {\n            case Some(v): print(\"{v[0]}\")\n            case None:\n        }\n    }\n    mut ys := list(2)\n    opt = Some(ys[..])\n}\n",
+            "fn main() {\n    mut xs := [..]int{1}\n    mut opt := Some(xs[..])\n    defer {\n        switch opt {\n            case Some(v): print(\"{v[0]}\")\n            case None:\n        }\n    }\n    mut ys := [..]int{2}\n    opt = Some(ys[..])\n}\n",
             &[
                 "`opt` cannot hold a borrow of inner local `ys`",
                 "`ys` declared on line 10",
@@ -1063,7 +1063,7 @@ fn r11_part1_defer_order_option_and_with_mut_depth_under_san() {
         ),
         (
             "inner_block_view_escape.den",
-            "fn main() {\n    mut xs := list(1)\n    mut v := xs[..]\n    if true {\n        mut ys := list(5, 6)\n        v = ys[..]\n    }\n    print(\"{v[0]}\")\n}\n",
+            "fn main() {\n    mut xs := [..]int{1}\n    mut v := xs[..]\n    if true {\n        mut ys := [..]int{5, 6}\n        v = ys[..]\n    }\n    print(\"{v[0]}\")\n}\n",
             &[
                 "`v` cannot hold a borrow of inner local `ys`",
                 "`ys` declared on line 5",
@@ -1094,7 +1094,7 @@ fn r11_part1_defer_order_option_and_with_mut_depth_under_san() {
 fn main() {
     mut arr := [1, 2, 3, 4]
     mut v := arr[..]
-    mut ys := list(5, 6)
+    mut ys := [..]int{5, 6}
     defer { print(\"{v[0]}\") }
     v = ys[..]
 }
@@ -1107,9 +1107,9 @@ fn main() {
     // `Option[[]int]` rebound to later list view without `defer` runs clean under ASan/UBSan.
     let opt_rebind_src = "\
 fn main() {
-    mut xs := list(1)
+    mut xs := [..]int{1}
     mut opt := Some(xs[..])
-    mut ys := list(5, 6)
+    mut ys := [..]int{5, 6}
     opt = Some(ys[..])
     switch opt {
         case Some(v): print(\"{v[1]}\")
@@ -1157,11 +1157,11 @@ fn r11_part1_clone_ref_weak_and_clone_in_arena_under_san() {
         ),
         (
             "clone_list_ref.den",
-            "use std.mem\nstruct Node { x: int }\nfn main() {\n    mut saved := [..]ref Node{}\n    arena := mem.Arena.new(1024)\n    with Alloc = arena {\n        xs := list(ref Node{ x: 42 })\n        with Alloc = mem.heap {\n            saved = xs.clone()\n        }\n    }\n    print(\"{saved[0].x}\")\n}\n",
+            "use std.mem\nstruct Node { x: int }\nfn main() {\n    mut saved := [..]ref Node{}\n    arena := mem.Arena.new(1024)\n    with Alloc = arena {\n        xs := [..]ref Node{ref Node{ x: 42 }}\n        with Alloc = mem.heap {\n            saved = xs.clone()\n        }\n    }\n    print(\"{saved[0].x}\")\n}\n",
         ),
         (
             "clone_view_ref.den",
-            "use std.mem\nstruct Node { x: int }\nfn main() {\n    mut saved := [..]ref Node{}\n    arena := mem.Arena.new(1024)\n    with Alloc = arena {\n        xs := list(ref Node{ x: 42 })\n        v := xs[..]\n        with Alloc = mem.heap {\n            saved = v.clone()\n        }\n    }\n    print(\"{saved[0].x}\")\n}\n",
+            "use std.mem\nstruct Node { x: int }\nfn main() {\n    mut saved := [..]ref Node{}\n    arena := mem.Arena.new(1024)\n    with Alloc = arena {\n        xs := [..]ref Node{ref Node{ x: 42 }}\n        v := xs[..]\n        with Alloc = mem.heap {\n            saved = v.clone()\n        }\n    }\n    print(\"{saved[0].x}\")\n}\n",
         ),
     ];
 
@@ -1192,7 +1192,7 @@ fn r11_part1_clone_in_mem_heap_only_under_san() {
     let clone_in_rejects: &[(&str, &str, &[&str])] = &[
         (
             "clone_in_arena_reset_uaf.den",
-            "use std.mem\nstruct Bag { xs: [..]int }\nfn main() {\n    mut arena := mem.Arena.new(4096)\n    r := ref Bag{ xs: list(1, 2, 3) }\n    saved := r.clone_in(arena)\n    arena.reset()\n    print(\"{saved.xs[0]}\")\n}\n",
+            "use std.mem\nstruct Bag { xs: [..]int }\nfn main() {\n    mut arena := mem.Arena.new(4096)\n    r := ref Bag{ xs: [..]int{1, 2, 3} }\n    saved := r.clone_in(arena)\n    arena.reset()\n    print(\"{saved.xs[0]}\")\n}\n",
             &[
                 "`clone_in` only takes `mem.heap`",
                 "fix │ saved := r.clone_in(mem.heap)",
@@ -1258,11 +1258,11 @@ struct Bag { xs: [..]int }
 fn main() {
     mut arena := mem.Arena.new(4096)
     s := \"hello\"
-    mut kept := ref Bag{ xs: list(0) }
+    mut kept := ref Bag{ xs: [..]int{0} }
     with Alloc = arena {
         mut xs := [..]string{}
         xs.push(own s.clone())
-        r := ref Bag{ xs: list(7, 8, 9) }
+        r := ref Bag{ xs: [..]int{7, 8, 9} }
         kept = r.clone_in(mem.heap)
         print(\"{xs[0]}\")
     }
@@ -1297,12 +1297,12 @@ fn main() {
     mut kept := ref Bag{ label: \"\", xs: [..]int{} }
     with Alloc = arena {
         n := 42
-        b := ref Bag{ label: \"hello-{n}\", xs: list(10, 20, 30) }
+        b := ref Bag{ label: \"hello-{n}\", xs: [..]int{10, 20, 30} }
         kept = b.clone_in(mem.heap)
     }
     arena.reset()
     with Alloc = arena {
-        _ := list(1, 2, 3, 4, 5, 6, 7, 8)
+        _ := [..]int{1, 2, 3, 4, 5, 6, 7, 8}
     }
     try_label := copy_try(mut arena) or \"err\"
     print(\"{kept.label}:{kept.xs[2]}:{try_label}\")
@@ -1324,7 +1324,7 @@ fn option_view_clone_and_clone_in_keep_borrow_under_san() {
         &probe_clone,
         "\
 fn f() -> Option[[]int] {
-    ys := list(1, 2, 3)
+    ys := [..]int{1, 2, 3}
     o := Some(ys[..])
     return o.clone()
 }
@@ -1357,7 +1357,7 @@ fn main() {
         "\
 use std.mem
 fn f() -> Option[[]int] {
-    ys := list(1, 2, 3)
+    ys := [..]int{1, 2, 3}
     o := Some(ys[..])
     return o.clone_in(mem.heap)
 }
@@ -1394,7 +1394,7 @@ fn option_view_local_copy_and_top_view_clone_run_under_san() {
     let local_ok_src = "\
 use std.mem
 fn copy_top() -> [..]int {
-    xs := list(10, 20)
+    xs := [..]int{10, 20}
     v := xs[..]
     return v.clone()
 }
@@ -1402,7 +1402,7 @@ fn copy_top_heap() -> [..]int {
     mut arena := mem.Arena.new(4096)
     mut out := [..]int{}
     with Alloc = arena {
-        xs := list(10, 20)
+        xs := [..]int{10, 20}
         v := xs[..]
         out = v.clone_in(mem.heap)
     }
@@ -1410,7 +1410,7 @@ fn copy_top_heap() -> [..]int {
     return out
 }
 fn main() {
-    ys := list(1, 2, 3)
+    ys := [..]int{1, 2, 3}
     o := Some(ys[..])
     c1 := o.clone()
     c2 := o.clone_in(mem.heap)
@@ -1440,7 +1440,7 @@ fn own_param_view_return_rejected_and_return_own_runs_under_san() {
     let reject_cases: &[(&str, &str, &[&str])] = &[
         (
             "probe.den",
-            "fn bad(own xs: [..]int) -> []int {\n    return xs[..]\n}\nfn main() {\n    v := bad(list(1, 2, 3))\n    _ := v\n}\n",
+            "fn bad(own xs: [..]int) -> []int {\n    return xs[..]\n}\nfn main() {\n    v := bad([..]int{1, 2, 3})\n    _ := v\n}\n",
             &[
                 "cannot return a view borrowing `own` parameter `xs` (the parameter is dropped when the function returns)",
                 "hint: return the list itself or a copy",
@@ -1472,7 +1472,7 @@ fn own_param_view_return_rejected_and_return_own_runs_under_san() {
         ),
         (
             "closure_own_param.den",
-            "fn main() {\n    f := (own xs: [..]int) => xs[..]\n    _ := f(list(1, 2))\n}\n",
+            "fn main() {\n    f := (own xs: [..]int) => xs[..]\n    _ := f([..]int{1, 2})\n}\n",
             &[
                 "the parameter is dropped when the function returns",
                 "hint: return the list itself or a copy",
@@ -1512,8 +1512,8 @@ struct Bag {
 }
 fn id(own xs: [..]int) -> [..]int { return xs }
 fn main() {
-    a := id(list(1, 2, 3))
-    b := Bag{ xs: list(4, 5) }.take()
+    a := id([..]int{1, 2, 3})
+    b := Bag{ xs: [..]int{4, 5} }.take()
     print(\"{a[0]}:{b.xs[1]}\")
 }
 ";
@@ -1547,7 +1547,7 @@ fn r11_part2_reject_probes_and_messages() {
         ),
         (
             "c3.den",
-            "use std.mem\nfn each_row(n: int, mut cb: mut fn(int)) {\n    arena := mem.Arena.new(4096)\n    with Alloc = arena {\n        for i in 0..n { cb(i) }\n    }\n}\nfn main() {\n    mut saved := list(\"start\")\n    mut add := mut (i: int) => { saved.push(\"{i}\") }\n    each_row(2, mut add)\n    print(saved[1])\n}\n",
+            "use std.mem\nfn each_row(n: int, mut cb: mut fn(int)) {\n    arena := mem.Arena.new(4096)\n    with Alloc = arena {\n        for i in 0..n { cb(i) }\n    }\n}\nfn main() {\n    mut saved := [..]string{\"start\"}\n    mut add := mut (i: int) => { saved.push(\"{i}\") }\n    each_row(2, mut add)\n    print(saved[1])\n}\n",
             &[
                 "value cannot leave the arena block in `each_row` (stored into `saved`)",
                 "`saved` declared on line 9",
@@ -1564,7 +1564,7 @@ fn r11_part2_reject_probes_and_messages() {
         ),
         (
             "captured_closure_mut_arg_callee_arena.den",
-            "use std.mem\nfn run(cb: mut fn()) {\n    arena := mem.Arena.new(4096)\n    with Alloc = arena {\n        cb()\n    }\n}\nfn main() {\n    mut saved := list(\"start\")\n    inner := (mut xs: [..]string) => { xs.push(\"v{1}\") }\n    run(mut () => { inner(mut saved) })\n    print(saved[1])\n}\n",
+            "use std.mem\nfn run(cb: mut fn()) {\n    arena := mem.Arena.new(4096)\n    with Alloc = arena {\n        cb()\n    }\n}\nfn main() {\n    mut saved := [..]string{\"start\"}\n    inner := (mut xs: [..]string) => { xs.push(\"v{1}\") }\n    run(mut () => { inner(mut saved) })\n    print(saved[1])\n}\n",
             &[
                 "value cannot leave the arena block in `run` (stored into `saved`)",
                 "`saved` declared on line 9",
@@ -1612,9 +1612,9 @@ fn copy_out(s: string) -> string {
     return s.clone_in(mem.heap)
 }
 fn main() {
-    mut xs := list(1)
+    mut xs := [..]int{1}
     mut v := xs[..]
-    mut ys := list(2)
+    mut ys := [..]int{2}
     v = ys[..]
     mut nums := [..]int{}
     mut push_int := mut (i: int) => { nums.push(i) }
@@ -1624,7 +1624,7 @@ fn main() {
     mut keep := [..]string{}
     mut arena := mem.Arena.new(4096)
     with Alloc = arena {
-        data := list(-2, 4, 7)
+        data := [..]int{-2, 4, 7}
         pos = count_if(data[..], x => x > 0)
         s := \"a-{10}\"
         saved = copy_out(s)
@@ -1657,8 +1657,8 @@ fn pass(own v: []int) -> []int {
     return v
 }
 fn main() {
-    base := list(0)
-    mut src := list(10, 20, 30)
+    base := [..]int{0}
+    mut src := [..]int{10, 20, 30}
     mut first := 0
     with mut h := Holder{ v: base[..] } {
         h.put(own src[..])
@@ -2212,7 +2212,7 @@ fn main() {
 }
 
 fn main() {
-    mut data := list(u8(10), 20)
+    mut data := [..]u8{10, 20}
     mut lx := Lexer.new(data)
     data.push(30)
     print("{lx.bump()}")
@@ -2388,7 +2388,7 @@ fn std_mem_endian_oom_error_and_unproved_error_under_san() {
     // 1. `mem.append_*` is rejected under `oom = "error"`.
     let err_append = check_probe_b_case(
         &pkg,
-        "use std.mem\nfn main() {\n    mut buf := list()\n    mem.append_u16_be(mut buf, 0x0102)\n    print(\"{buf.len}\")\n}\n",
+        "use std.mem\nfn main() {\n    mut buf := [..]u8{}\n    mem.append_u16_be(mut buf, 0x0102)\n    print(\"{buf.len}\")\n}\n",
         false,
     );
     assert!(
@@ -2416,7 +2416,7 @@ fn encode_all(mut dst: [..]u8) -> Result[void, AllocError] {
 }
 
 fn main() -> Result[void, _] {
-    mut out := list()
+    mut out := [..]u8{}
     encode_all(mut out)?
     if out.len != 28 {
         return Err(CheckFail.Mismatch)
@@ -2442,7 +2442,7 @@ fn main() -> Result[void, _] {
     mut oom_hit := false
     mut untouched := false
     with Alloc = lim.alloc() {
-        mut tiny := list()
+        mut tiny := [..]u8{}
         oom_hit = mem.try_append_u64_le(mut tiny, 0x0102030405060708).is_err()
         untouched = tiny.len == 0
     }

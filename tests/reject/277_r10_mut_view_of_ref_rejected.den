@@ -2,7 +2,7 @@
 // error-contains: make_mut()
 struct S { xs: [..]int }
 fn main() {
-    r := ref S{ xs: list(1, 2, 3) }
+    r := ref S{ xs: [..]int{1, 2, 3} }
     mut v := r.xs[..]
     v[0] = 9
 }

@@ -14,7 +14,7 @@ struct Counter {
 }
 
 fn main() {
-    xs := list(1, 2, 3)
+    xs := [..]int{1, 2, 3}
     mut c := Counter{n: 1}
     mut e := c.edit()
     *e.n = 100

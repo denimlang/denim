@@ -2,7 +2,7 @@
 // error-contains: `s` is still used on line 8
 
 fn main() {
-    mut buf := list[u8](104)
+    mut buf := [..]u8{104}
     s := buf.raw_str()
     buf.push(105)
     print(s)

@@ -11,7 +11,7 @@ fn sum(x: [4]Nib) -> int { return take(int(x[0])) }
 fn sv(x: []Nib) -> int { return take(int(x[0])) }
 
 fn main() {
-    mut a := list()
+    mut a := [..]u8{}
     a.push(big())
     print("{sv(a)}")
 }

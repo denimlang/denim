@@ -2,16 +2,16 @@
 use std.mem
 
 fn copy_top_view() -> [..]int {
-    xs := list(10, 20)
+    xs := [..]int{10, 20}
     v := xs[..]
     return v.clone()
 }
 
 fn copy_top_view_heap() -> [..]int {
     mut arena := mem.Arena.new(4096)
-    mut out := list()
+    mut out := [..]int{}
     with Alloc = arena {
-        xs := list(10, 20)
+        xs := [..]int{10, 20}
         v := xs[..]
         out = v.clone_in(mem.heap)
     }
@@ -24,7 +24,7 @@ fn no_view() -> Option[[]int] {
 }
 
 fn main() {
-    ys := list(1, 2, 3)
+    ys := [..]int{1, 2, 3}
     o := Some(ys[..])
     c1 := o.clone()
     c2 := o.clone_in(mem.heap)

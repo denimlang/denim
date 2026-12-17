@@ -451,7 +451,7 @@ fn check_rvalue_operand_rule2(ctx: &mut ViewCheckCtx<'_>, rvalue: &Rvalue, span:
                 false,
                 args.as_slice(),
             ),
-            Rvalue::ListLit { elems, .. } | Rvalue::TryListLit { elems, .. } => (
+            Rvalue::ListLit { elems, .. } => (
                 "store_view_list",
                 "cannot store a borrowing closure in a list or `Lock`",
                 "cannot store a view in a list",

@@ -84,7 +84,7 @@ fn ptr_struct_literal_aliasing_rejected() {
             "\
 struct W { a: Ptr[int], b: MutPtr[[..]int] }
 fn main() {
-    mut xs := list(10, 20)
+    mut xs := [..]int{10, 20}
     mut w := W{a: xs[0], b: mut xs}
     for i in 0..10 {
         w.b.push(i)
@@ -132,7 +132,7 @@ fn ptr_closure_capturing_mutptr_holds_mutable_loan() {
             "ptr_closure_list",
             "\
 fn main() {
-    mut xs := list(10, 20)
+    mut xs := [..]int{10, 20}
     mp := MutPtr(xs)
     mut f := mut () => {
         mp.push(30)
@@ -147,7 +147,7 @@ fn main() {
             "ptr_closure_slice",
             "\
 fn main() {
-    mut xs := list(10, 20)
+    mut xs := [..]int{10, 20}
     mp := MutPtr(xs)
     mut f := mut () => {
         mp.push(30)
@@ -212,7 +212,7 @@ fn main() {
 struct Box { xs: [..]int }
 struct OptTx { b: Option[MutPtr[Box]] }
 fn main() {
-    mut b := Box{xs: list(10, 20)}
+    mut b := Box{xs: [..]int{10, 20}}
     mut tx := OptTx{b: mut b}
     if p1 := tx.b {
         elem := Ptr(p1.xs[0])
@@ -239,7 +239,7 @@ fn get_elem(tx: OptTx) -> Option[Ptr[int]] {
     return None
 }
 fn main() {
-    mut b := Box{xs: list(10, 20)}
+    mut b := Box{xs: [..]int{10, 20}}
     mut tx := OptTx{b: mut b}
     if e := get_elem(tx) {
         if p := tx.b {
@@ -259,7 +259,7 @@ fn main() {
 struct Box { xs: [..]int }
 struct OptTx { b: Option[MutPtr[Box]] }
 fn main() {
-    mut b := Box{xs: list(10, 20)}
+    mut b := Box{xs: [..]int{10, 20}}
     mut tx := OptTx{b: mut b}
     if p1 := tx.b {
         p1.xs.push(30)
@@ -300,8 +300,8 @@ fn main() {
 
     let two_mutptr = "\
 fn main() {
-    mut a := list(1, 2, 3)
-    mut b := list(10, 20, 30)
+    mut a := [..]int{1, 2, 3}
+    mut b := [..]int{10, 20, 30}
     pa := MutPtr(a[0])
     pb := MutPtr(b[1])
     *pa = *pb
@@ -400,7 +400,7 @@ fn main() {
 fn main() {
     x := 1
     y := 2
-    mut ps := list(Ptr(y))
+    mut ps := [..]Ptr[int]{Ptr(y)}
     p := Ptr(x)
     ps.push(p)
     ps.push(Ptr(x))
@@ -419,7 +419,7 @@ fn main() {
 fn main() {
     mut x := 1
     y := 2
-    mut ps := list(Ptr(y))
+    mut ps := [..]Ptr[int]{Ptr(y)}
     p := Ptr(x)
     ps.push(p)
     x = 99
@@ -481,7 +481,7 @@ fn bump(mp: MutPtr[Range]) {
     mp.hi = 35
 }
 fn main() {
-    mut xs := list(Range{lo: 1, hi: 10}, Range{lo: 2, hi: 50})
+    mut xs := [..]Range{Range{lo: 1, hi: 10}, Range{lo: 2, hi: 50}}
     mp := MutPtr(xs[0])
     mp.lo = 30
     mp.hi = 35
@@ -509,7 +509,7 @@ struct Range {
     hi: int >= lo
 }
 fn main() {
-    mut xs := list(Range{lo: 1, hi: 10})
+    mut xs := [..]Range{Range{lo: 1, hi: 10}}
     mp := MutPtr(xs[0])
     mp.lo = 30
     print(xs[0].lo)
@@ -825,7 +825,7 @@ fn main() {
     wcs := with_struct_closure(sb)
     wca := with_array_closure(a4)
 
-    hh := HeapHolder{xs: list(11, 22, 33)}
+    hh := HeapHolder{xs: [..]int{11, 22, 33}}
     mut out1 := SliceBox{s: s1}
     forward_heap_one_hop(hh, mut out1)
     mut out2 := SliceBox{s: s1}
@@ -1084,7 +1084,7 @@ fn via_read(h: Holder) -> []u8 {
     return x.bytes[0..2]
 }
 fn main() {
-    h := Holder{xs: list(1), bytes: [65, 66, 67, 68]}
+    h := Holder{xs: [..]int{1}, bytes: [65, 66, 67, 68]}
     print(via_read(h)[0])
 }
 ",
@@ -1115,7 +1115,7 @@ fn via_for(xs: [..]Holder) -> Option[[]u8] {
     return None
 }
 fn main() {
-    hs := list(Holder{xs: list(1), bytes: [65, 66, 67, 68]})
+    hs := [..]Holder{Holder{xs: [..]int{1}, bytes: [65, 66, 67, 68]}}
     if s := via_for(hs) { print(s[0]) }
 }
 ",

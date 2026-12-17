@@ -768,7 +768,6 @@ fn rvalue_mentions_local_or_indirection(rv: &Rvalue, target: MirLocalId) -> bool
         Rvalue::EnumLit { args, .. }
         | Rvalue::ArrayLit { elems: args, .. }
         | Rvalue::ListLit { elems: args, .. }
-        | Rvalue::TryListLit { elems: args, .. }
         | Rvalue::StdIntrinsic { args, .. } => args
             .iter()
             .any(|op| operand_mentions_local_or_indirection(op, target)),

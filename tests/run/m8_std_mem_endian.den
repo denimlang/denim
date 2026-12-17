@@ -247,7 +247,7 @@ fn check_variable_offsets() {
 }
 
 fn check_append_roundtrip() {
-    mut out := list()
+    mut out := [..]u8{}
     mem.append_u16_be(mut out, 0x0102)
     mem.append_u16_le(mut out, 0x0102)
     mem.append_u32_be(mut out, 0x01020304)
@@ -280,7 +280,7 @@ fn check_append_roundtrip() {
 }
 
 fn check_try_append_roundtrip() {
-    mut out := list()
+    mut out := [..]u8{}
     mem.try_append_u16_be(mut out, u16.MAX) or _ { panic("try u16_be") }
     mem.try_append_u16_le(mut out, 0) or _ { panic("try u16_le") }
     mem.try_append_u32_be(mut out, u32.MAX) or _ { panic("try u32_be") }
@@ -315,7 +315,7 @@ fn check_try_append_roundtrip() {
 fn check_try_append_oom() {
     mut lim := mem.Limit.new(0)
     with Alloc = lim.alloc() {
-        mut dst := list()
+        mut dst := [..]u8{}
         if !mem.try_append_u16_be(mut dst, 1).is_err() || dst.len != 0 {
             panic("oom u16_be")
         }

@@ -28,19 +28,19 @@ fn grow_from_other(mut a: [..]int, b: []int) -> int {
 }
 
 fn main() {
-    mut xs := list()
+    mut xs := [..]int{}
     xs.push(42)
     first := xs[0]
     r1 := grow_and_add(mut xs, first)
     print("{r1}")
 
-    mut s := S{xs: list(), ys: list()}
+    mut s := S{xs: [..]int{}, ys: [..]int{}}
     s.xs.push(7)
     s.ys.push(5)
     head := s.xs[0]
     print("{s.grow_with_val(head)}")
 
-    mut s2 := S{xs: list(), ys: list()}
+    mut s2 := S{xs: [..]int{}, ys: [..]int{}}
     s2.ys.push(5)
     r3 := grow_from_other(mut s2.xs, s2.ys)
     print("{r3}")

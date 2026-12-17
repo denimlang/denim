@@ -9,6 +9,6 @@ fn take(xs: []string) {
 }
 
 fn main() {
-    xs := list("a-{1}")
+    xs := [..]string{"a-{1}"}
     take(xs)
 }

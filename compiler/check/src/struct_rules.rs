@@ -226,9 +226,7 @@ fn rvalue_exposed_dirty(rv: &Rvalue, state: &DirtyState) -> Option<usize> {
             operand_exposed_dirty(op, state)
         }
         Rvalue::ResultOk(Some(op)) => operand_exposed_dirty(op, state),
-        Rvalue::ArrayLit { elems, .. }
-        | Rvalue::ListLit { elems, .. }
-        | Rvalue::TryListLit { elems, .. } => {
+        Rvalue::ArrayLit { elems, .. } | Rvalue::ListLit { elems, .. } => {
             elems.iter().find_map(|e| operand_exposed_dirty(e, state))
         }
         Rvalue::StructLit { fields, .. } => fields

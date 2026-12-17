@@ -17,6 +17,6 @@ fn bad(o: Outer) -> int {
 }
 
 fn main() {
-    o := Outer{inner: Inner{ys: list(1, 2)}}
+    o := Outer{inner: Inner{ys: [..]int{1, 2}}}
     print("{bad(o)}")
 }

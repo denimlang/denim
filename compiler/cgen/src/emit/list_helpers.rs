@@ -760,10 +760,11 @@ impl Emitter<'_> {
         fn_name
     }
 
-    /// Emits `List<E> denim_rt_list_lit_<E>(E *items, intptr_t count, const char *file, int32_t line)`:
-    /// single allocation of exact capacity `count`; traps on OOM.
-    pub(super) fn ensure_list_lit_helper(&mut self, elem_ty: &MirType) -> String {
-        let fn_name = format!("denim_rt_list_lit_{}", self.type_mangle(elem_ty));
+    /// Emits `List<E> denim_rt_list_alloc_<E>(intptr_t count, const char *file, int32_t line)`:
+    /// single allocation of exact capacity `count` with `len = cap = count`; traps on OOM.
+    /// Callers write elements directly into `list.data[i]` with no intermediate stack array.
+    pub(super) fn ensure_list_alloc_helper(&mut self, elem_ty: &MirType) -> String {
+        let fn_name = format!("denim_rt_list_alloc_{}", self.type_mangle(elem_ty));
         if !self.declared_rt_helpers.insert(fn_name.clone()) {
             return fn_name;
         }
@@ -781,7 +782,7 @@ impl Emitter<'_> {
         let al_id = CExpr::Ident("al".to_string());
         let nd_id = CExpr::Ident("nd".to_string());
         let oom_trap = oom_trap_stmt();
-        let mut body = vec![
+        let body = vec![
             CStmt::VarDecl {
                 name: "al".to_string(),
                 ty: CType::VoidPtr,
@@ -806,7 +807,7 @@ impl Emitter<'_> {
                 name: "nd".to_string(),
                 ty: elem_ptr_ty.clone(),
                 init: CInit::Expr(CExpr::Cast {
-                    ty: elem_ptr_ty.clone(),
+                    ty: elem_ptr_ty,
                     expr: Box::new(CExpr::Call {
                         callee: "denim_rt_a_alloc".to_string(),
                         args: vec![
@@ -828,23 +829,21 @@ impl Emitter<'_> {
                 then_body: vec![oom_trap],
                 else_body: Vec::new(),
             },
+            CStmt::Return(Some(CExpr::CompoundLit {
+                ty: list_c_ty.clone(),
+                init: Box::new(CInit::StructFields(vec![
+                    ("data".to_string(), CInit::Expr(nd_id)),
+                    ("len".to_string(), CInit::Expr(count_id.clone())),
+                    ("cap".to_string(), CInit::Expr(count_id)),
+                    ("alloc".to_string(), CInit::Expr(al_id)),
+                ])),
+            })),
         ];
-        push_copy_items_loop(&mut body, &nd_id, &count_id);
-        body.push(CStmt::Return(Some(CExpr::CompoundLit {
-            ty: list_c_ty.clone(),
-            init: Box::new(CInit::StructFields(vec![
-                ("data".to_string(), CInit::Expr(nd_id)),
-                ("len".to_string(), CInit::Expr(count_id.clone())),
-                ("cap".to_string(), CInit::Expr(count_id)),
-                ("alloc".to_string(), CInit::Expr(al_id)),
-            ])),
-        })));
         self.push_rt_helper(CFn {
             is_static: true,
             is_inline: false,
             name: fn_name.clone(),
             params: vec![
-                ("items".to_string(), elem_ptr_ty),
                 ("count".to_string(), CType::Int(IntKind::Int)),
                 ("file".to_string(), CType::ConstCharPtr),
                 ("line".to_string(), CType::Int(IntKind::I32)),
@@ -856,233 +855,6 @@ impl Emitter<'_> {
         });
         fn_name
     }
-
-    /// Emits `Result<List<E>, AllocError> denim_rt_try_list_lit_<E>_e<N>(E *items, intptr_t count)`:
-    /// single allocation of exact capacity `count`; on OOM frees moved `items` in reverse order.
-    pub(super) fn ensure_try_list_lit_helper(
-        &mut self,
-        elem_ty: &MirType,
-        err_enum: EnumId,
-    ) -> String {
-        let fn_name = format!(
-            "denim_rt_try_list_lit_{}_e{}",
-            self.type_mangle(elem_ty),
-            err_enum.0
-        );
-        if !self.declared_rt_helpers.insert(fn_name.clone()) {
-            return fn_name;
-        }
-        self.needs_alloc_fn = true;
-        self.needs_stddef_h = true;
-        self.std_helpers
-            .insert(crate::c_ast::StdRuntimeHelper::CurAlloc);
-        let elem_c = self.lower_type(elem_ty);
-        let list_mir_ty = MirType::List {
-            elem: Box::new(elem_ty.clone()),
-        };
-        let list_c_ty = self.lower_type(&list_mir_ty);
-        let res_mir_ty = MirType::Result {
-            ok: Box::new(list_mir_ty),
-            err: Box::new(MirType::Enum(err_enum)),
-        };
-        let res_c_ty = self.lower_type(&res_mir_ty);
-        let elem_ptr_ty = CType::Ptr(Box::new(elem_c.clone()));
-        let count_id = CExpr::Ident("count".to_string());
-        let oom_body = self.build_try_list_lit_oom_body(elem_ty, &count_id, res_c_ty.clone());
-        let body = build_try_list_lit_body(
-            elem_c,
-            elem_ptr_ty.clone(),
-            list_c_ty,
-            res_c_ty.clone(),
-            oom_body,
-        );
-        self.push_rt_helper(CFn {
-            is_static: true,
-            is_inline: false,
-            name: fn_name.clone(),
-            params: vec![
-                ("items".to_string(), elem_ptr_ty),
-                ("count".to_string(), CType::Int(IntKind::Int)),
-            ],
-            ret: res_c_ty,
-            locals: Vec::new(),
-            unused_params: Vec::new(),
-            body,
-        });
-        fn_name
-    }
-
-    fn build_try_list_lit_oom_body(
-        &mut self,
-        elem_ty: &MirType,
-        count_id: &CExpr,
-        res_c_ty: CType,
-    ) -> Vec<CStmt> {
-        let mut oom_body = Vec::new();
-        if self.mir.needs_drop(elem_ty) {
-            let elem_drop = self.ensure_drop_helper(elem_ty);
-            let di = CExpr::Ident("di".to_string());
-            oom_body.push(CStmt::VarDecl {
-                name: "di".to_string(),
-                ty: CType::Int(IntKind::Int),
-                init: CInit::Expr(count_id.clone()),
-            });
-            oom_body.push(CStmt::While {
-                cond: CExpr::Cmp {
-                    op: CCmpOp::Gt,
-                    lhs: Box::new(di.clone()),
-                    rhs: Box::new(CExpr::IntLit(0, IntKind::Int)),
-                },
-                body: vec![
-                    CStmt::Assign {
-                        lhs: di.clone(),
-                        rhs: CExpr::WrapArith {
-                            op: CWrapOp::Sub,
-                            kind: IntKind::Int,
-                            lhs: Box::new(di.clone()),
-                            rhs: Box::new(CExpr::IntLit(1, IntKind::Int)),
-                        },
-                    },
-                    CStmt::Expr(CExpr::Call {
-                        callee: elem_drop,
-                        args: vec![CExpr::AddrOf(Box::new(CExpr::Index {
-                            arr: Box::new(CExpr::Ident("items".to_string())),
-                            index: Box::new(di),
-                        }))],
-                    }),
-                ],
-            });
-        }
-        oom_body.push(CStmt::Return(Some(alloc_err_expr(res_c_ty))));
-        oom_body
-    }
-}
-
-fn build_try_list_lit_body(
-    elem_c: CType,
-    elem_ptr_ty: CType,
-    list_c_ty: CType,
-    res_c_ty: CType,
-    oom_body: Vec<CStmt>,
-) -> Vec<CStmt> {
-    let count_id = CExpr::Ident("count".to_string());
-    let al_id = CExpr::Ident("al".to_string());
-    let nd_id = CExpr::Ident("nd".to_string());
-    let mut body = vec![
-        CStmt::VarDecl {
-            name: "al".to_string(),
-            ty: CType::VoidPtr,
-            init: CInit::Expr(CExpr::Call {
-                callee: "denim_rt_cur_alloc".to_string(),
-                args: Vec::new(),
-            }),
-        },
-        CStmt::VarDecl {
-            name: "nd".to_string(),
-            ty: elem_ptr_ty.clone(),
-            init: CInit::Expr(CExpr::Ident("NULL".to_string())),
-        },
-        CStmt::If {
-            cond: CExpr::Cmp {
-                op: CCmpOp::LtEq,
-                lhs: Box::new(CExpr::CastToSize(Box::new(count_id.clone()))),
-                rhs: Box::new(CExpr::SizeDiv(
-                    Box::new(CExpr::Ident("SIZE_MAX".to_string())),
-                    Box::new(CExpr::SizeOf(elem_c.clone())),
-                )),
-            },
-            then_body: vec![CStmt::Assign {
-                lhs: nd_id.clone(),
-                rhs: CExpr::Cast {
-                    ty: elem_ptr_ty,
-                    expr: Box::new(CExpr::Call {
-                        callee: "denim_rt_a_alloc".to_string(),
-                        args: vec![
-                            al_id.clone(),
-                            CExpr::SizeMul(
-                                Box::new(CExpr::CastToSize(Box::new(count_id.clone()))),
-                                Box::new(CExpr::SizeOf(elem_c)),
-                            ),
-                        ],
-                    }),
-                },
-            }],
-            else_body: Vec::new(),
-        },
-        CStmt::If {
-            cond: CExpr::Cmp {
-                op: CCmpOp::Eq,
-                lhs: Box::new(nd_id.clone()),
-                rhs: Box::new(CExpr::Ident("NULL".to_string())),
-            },
-            then_body: oom_body,
-            else_body: Vec::new(),
-        },
-    ];
-    push_copy_items_loop(&mut body, &nd_id, &count_id);
-    let out_list = CExpr::CompoundLit {
-        ty: list_c_ty,
-        init: Box::new(CInit::StructFields(vec![
-            ("data".to_string(), CInit::Expr(nd_id)),
-            ("len".to_string(), CInit::Expr(count_id.clone())),
-            ("cap".to_string(), CInit::Expr(count_id)),
-            ("alloc".to_string(), CInit::Expr(al_id)),
-        ])),
-    };
-    body.push(CStmt::Return(Some(CExpr::CompoundLit {
-        ty: res_c_ty,
-        init: Box::new(CInit::StructFields(vec![
-            (
-                "tag".to_string(),
-                CInit::Expr(CExpr::IntLit(0, IntKind::I32)),
-            ),
-            (
-                "data".to_string(),
-                CInit::StructFields(vec![(
-                    "ok".to_string(),
-                    CInit::StructFields(vec![("f_0".to_string(), CInit::Expr(out_list))]),
-                )]),
-            ),
-        ])),
-    })));
-    body
-}
-
-fn push_copy_items_loop(body: &mut Vec<CStmt>, nd_id: &CExpr, count_id: &CExpr) {
-    let i_id = CExpr::Ident("i".to_string());
-    body.push(CStmt::VarDecl {
-        name: "i".to_string(),
-        ty: CType::Int(IntKind::Int),
-        init: CInit::Expr(CExpr::IntLit(0, IntKind::Int)),
-    });
-    body.push(CStmt::While {
-        cond: CExpr::Cmp {
-            op: CCmpOp::Lt,
-            lhs: Box::new(i_id.clone()),
-            rhs: Box::new(count_id.clone()),
-        },
-        body: vec![
-            CStmt::Assign {
-                lhs: CExpr::Index {
-                    arr: Box::new(nd_id.clone()),
-                    index: Box::new(i_id.clone()),
-                },
-                rhs: CExpr::Index {
-                    arr: Box::new(CExpr::Ident("items".to_string())),
-                    index: Box::new(i_id.clone()),
-                },
-            },
-            CStmt::Assign {
-                lhs: i_id.clone(),
-                rhs: CExpr::WrapArith {
-                    op: CWrapOp::Add,
-                    kind: IntKind::Int,
-                    lhs: Box::new(i_id),
-                    rhs: Box::new(CExpr::IntLit(1, IntKind::Int)),
-                },
-            },
-        ],
-    });
 }
 
 fn build_list_grow_on_full(

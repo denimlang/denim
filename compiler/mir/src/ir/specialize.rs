@@ -531,9 +531,7 @@ fn specialize_rvalue_tail(rv: &mut Rvalue, mapping: &[(TypeParamId, IntKind)]) {
             subst_operand(start, mapping);
             subst_operand(end, mapping);
         }
-        Rvalue::ArrayLit { elems, elem_ty }
-        | Rvalue::ListLit { elems, elem_ty }
-        | Rvalue::TryListLit { elems, elem_ty, .. } => {
+        Rvalue::ArrayLit { elems, elem_ty } | Rvalue::ListLit { elems, elem_ty } => {
             for e in elems {
                 subst_operand(e, mapping);
             }

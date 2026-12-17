@@ -237,7 +237,7 @@ impl<'a> Checker<'a> {
                 )
             };
             err = err.with_fix(fix);
-        } else if matches!(expected.peel_alias(), Type::List(_))
+        } else if let Type::List(exp_el) = expected.peel_alias()
             && matches!(expr.ty.peel_alias(), Type::Array { len, .. } if *len > 0)
             && matches!(expr.kind, HirExprKind::ArrayLit(_))
         {
@@ -246,7 +246,10 @@ impl<'a> Checker<'a> {
                 .and_then(|s| s.strip_suffix(']'))
             {
                 let inner = inner.trim();
-                let replacement = format!("list({inner})");
+                let elem_str = self
+                    .type_name_in_scope(exp_el)
+                    .unwrap_or_else(|| self.type_name(exp_el));
+                let replacement = format!("[..]{elem_str}{{{inner}}}");
                 err = if expr_text.contains('\n') {
                     err.with_hint(format!("write `{replacement}` to allocate a list"))
                 } else {

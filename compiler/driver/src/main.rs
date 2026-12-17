@@ -2150,13 +2150,13 @@ fn fix_package_dir(dir: &Path) -> bool {
         return false;
     }
     let mut had_syntax_error = false;
-    for _pass in 0..4 {
+    for _pass in 0..8 {
         match apply_pkg_syntax_fixes(&pk_paths, &mut applied_log) {
             Ok(true) => continue,
             Ok(false) => {}
             Err(()) => return false,
         }
-        let target = match load_target(dir, false) {
+        let target = match target::load_target_for_tests(dir, false) {
             Ok(t) => t,
             Err(e) => {
                 e.print("denim fix");
@@ -2182,7 +2182,7 @@ fn fix_package_dir(dir: &Path) -> bool {
             &target.packages,
             denim_sema::WorkspaceOptions {
                 oom_error,
-                is_test_build: false,
+                is_test_build: true,
                 std_offsets: target.std_offsets.clone(),
                 std_sources: Vec::new(),
             },
@@ -2254,8 +2254,14 @@ fn fix_single_file(path: &Path) -> bool {
     let label = display_target(path);
     let mut current = original.clone();
     let mut applied_lines: Vec<(u32, String)> = Vec::new();
-    for _pass in 0..4 {
-        let checked = denim_sema::check(&current);
+    for _pass in 0..8 {
+        let checked = denim_sema::check_with_options(
+            &current,
+            denim_sema::WorkspaceOptions {
+                is_test_build: true,
+                ..denim_sema::WorkspaceOptions::default()
+            },
+        );
         let raw_fixes = collect_safe_fixes_for_checked(&label, &current, None, &checked);
         let mut fixes: Vec<(denim_syntax::Span, String, String)> = raw_fixes
             .into_iter()

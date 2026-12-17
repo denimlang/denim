@@ -5,7 +5,7 @@ struct Packet {
 }
 
 fn bad() -> [..]u8 {
-    p := Packet{buf: list(1, 2, 3)}
+    p := Packet{buf: [..]u8{1, 2, 3}}
     b := p.buf
     return b
 }

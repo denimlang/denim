@@ -891,7 +891,6 @@ fn rvalue_borrowed_places(
             }
         }
         Rvalue::ListLit { elems, .. }
-        | Rvalue::TryListLit { elems, .. }
         | Rvalue::ArrayLit { elems, .. }
         | Rvalue::EnumLit { args: elems, .. } => {
             for op in elems {
@@ -991,7 +990,6 @@ fn rvalue_mut_borrowed_places(
             }
         }
         Rvalue::ListLit { elems, .. }
-        | Rvalue::TryListLit { elems, .. }
         | Rvalue::ArrayLit { elems, .. }
         | Rvalue::EnumLit { args: elems, .. } => {
             for op in elems {
@@ -1035,8 +1033,7 @@ pub(super) fn check_aggregate_aliasing(
         Rvalue::StructLit { fields, .. } => fields.iter().map(|(_, op)| op.clone()).collect(),
         Rvalue::EnumLit { args, .. }
         | Rvalue::ArrayLit { elems: args, .. }
-        | Rvalue::ListLit { elems: args, .. }
-        | Rvalue::TryListLit { elems: args, .. } => args.clone(),
+        | Rvalue::ListLit { elems: args, .. } => args.clone(),
         _ => return,
     };
     if ops.len() < 2 {

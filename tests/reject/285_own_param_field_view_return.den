@@ -10,5 +10,5 @@ fn bad(own w: Wrap) -> []int {
 }
 
 fn main() {
-    _ := bad(Wrap{ xs: list(1, 2, 3) })
+    _ := bad(Wrap{ xs: [..]int{1, 2, 3} })
 }

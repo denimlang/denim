@@ -258,6 +258,11 @@ impl<'a> Checker<'a> {
                         stack.push(&f.value);
                     }
                 }
+                ExprKind::ListLit(lit) => {
+                    for elem in lit.elems.iter().rev() {
+                        stack.push(elem);
+                    }
+                }
                 ExprKind::TypeConv(tc) => {
                     for arg in tc.args.iter().rev() {
                         stack.push(&arg.value);

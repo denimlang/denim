@@ -32,7 +32,7 @@ struct Pool[T] {
 
     fn get(self, idx: int) -> Option[Ptr[T]] {
         if idx >= 0 && idx < self.slots.len {
-            return Some(self.slots[idx])
+            return self.slots[idx]
         }
         return None
     }
@@ -92,7 +92,7 @@ fn main() {
     mp.lo = 10
     print(mp.lo)
 
-    mut pool := Pool[int]{slots: list(20, 30)}
+    mut pool := Pool[int]{slots: [..]int{20, 30}}
     if p0 := pool.get(0) {
         print(*p0)
     }

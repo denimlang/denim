@@ -3,5 +3,5 @@
 // error-contains: return the list itself or a copy
 fn main() {
     f := (own xs: [..]int) => xs[..]
-    _ := f(list(1, 2, 3))
+    _ := f([..]int{1, 2, 3})
 }

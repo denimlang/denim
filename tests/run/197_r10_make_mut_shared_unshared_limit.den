@@ -12,7 +12,7 @@ fn main() {
     lim := mem.Limit.new(4096)
     other_lim := mem.Limit.new(4096)
     with Alloc = lim {
-        mut r := ref S{count: 1, xs: list(10, 20)}
+        mut r := ref S{count: 1, xs: [..]int{10, 20}}
         used_init := lim.used()
 
         // Unshared (`strong == 1`): `make_mut()` mutates in place with zero copies/allocations.

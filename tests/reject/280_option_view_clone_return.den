@@ -1,13 +1,13 @@
 // error-line: 6
 // error-contains: a copy of an `Option` holding a view still borrows local `ys`
 fn f() -> Option[[]int] {
-    ys := list(1, 2, 3)
+    ys := [..]int{1, 2, 3}
     o := Some(ys[..])
     return o.clone()
 }
 fn main() {
     r := f()
-    junk := list(7, 7, 7, 7)
+    junk := [..]int{7, 7, 7, 7}
     _ := junk
     switch r {
     case Some(v): print("{v[0]}")

@@ -847,19 +847,6 @@ impl<'a> KeyBuilder<'a> {
                     self.hash_operand(e);
                 }
             }
-            Rvalue::TryListLit {
-                elem_ty,
-                elems,
-                err_enum,
-            } => {
-                self.h.write_u8(19);
-                self.hash_type(elem_ty);
-                self.note_enum(*err_enum);
-                self.h.write_usize(elems.len());
-                for e in elems {
-                    self.hash_operand(e);
-                }
-            }
             Rvalue::ArrayZero { len, elem_ty } => {
                 self.h.write_u8(9);
                 self.h.write_usize(*len);

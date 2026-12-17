@@ -3,7 +3,7 @@
 use std.mem
 struct S { xs: [..]int }
 fn main() -> int {
-    mut r := ref S{ xs: list(1, 2, 3) }
+    mut r := ref S{ xs: [..]int{1, 2, 3} }
     r2 := r.clone()
     with Alloc = mem.none {
         with mut s := r.make_mut() {

@@ -9,7 +9,7 @@ struct Outer {
 }
 
 fn main() {
-    o := Outer{items: list(Inner{ys: list(1, 2)})}
+    o := Outer{items: [..]Inner{Inner{ys: [..]int{1, 2}}}}
     x := own o.items[0]
     print("{x.ys.len}")
 }

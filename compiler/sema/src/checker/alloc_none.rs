@@ -252,11 +252,7 @@ impl<'a> Checker<'a> {
         fn_allocs: &HashMap<FnId, (Span, String)>,
     ) -> Option<String> {
         match &expr.kind {
-            HirExprKind::ListLit { fallible, .. } => Some(if *fallible {
-                "`try_list(...)` allocation".to_string()
-            } else {
-                "`list(...)` allocation".to_string()
-            }),
+            HirExprKind::ListLit { .. } => Some("`[..]T{...}` allocation".to_string()),
             HirExprKind::Ref(_) => Some("`ref` allocation".to_string()),
             HirExprKind::RefTryNew(_) => Some("`ref.try_new` allocation".to_string()),
             HirExprKind::Print { parts, .. } => self.parts_alloc_desc(parts, fn_allocs),

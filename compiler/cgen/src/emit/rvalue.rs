@@ -58,7 +58,6 @@ impl Emitter<'_> {
             | Rvalue::ReadString(_)
             | Rvalue::ListZero { .. }
             | Rvalue::ListLit { .. }
-            | Rvalue::TryListLit { .. }
             | Rvalue::ListPop { .. }
             | Rvalue::ListClone { .. }
             | Rvalue::ListTryClone { .. }
@@ -520,7 +519,6 @@ impl Emitter<'_> {
                 }
             }
             Rvalue::ListLit { .. }
-            | Rvalue::TryListLit { .. }
             | Rvalue::ListPop { .. }
             | Rvalue::ListClone { .. }
             | Rvalue::ListTryClone { .. }
@@ -584,55 +582,10 @@ impl Emitter<'_> {
         }
     }
 
-    fn emit_list_lit_items(&mut self, f: &MirFn, elem_ty: &MirType, elems: &[Operand]) -> CExpr {
-        let arr_mir_ty = MirType::Array {
-            len: elems.len(),
-            elem: Box::new(elem_ty.clone()),
-        };
-        let arr_c_ty = self.lower_type(&arr_mir_ty);
-        let elem_inits = elems
-            .iter()
-            .map(|e| CInit::Expr(self.emit_operand(f, e)))
-            .collect();
-        let arr_lit = CExpr::CompoundLit {
-            ty: arr_c_ty,
-            init: Box::new(CInit::StructFields(vec![(
-                "data".to_string(),
-                CInit::ArrayElems(elem_inits),
-            )])),
-        };
-        field_access(arr_lit, "data")
-    }
-
     fn emit_list_op_rvalue(&mut self, f: &MirFn, rv: &Rvalue, line: u32) -> CExpr {
         match rv {
-            Rvalue::ListLit { elem_ty, elems } => {
-                let helper = self.ensure_list_lit_helper(elem_ty);
-                let items = self.emit_list_lit_items(f, elem_ty, elems);
-                CExpr::Call {
-                    callee: helper,
-                    args: vec![
-                        items,
-                        CExpr::IntLit(i128::try_from(elems.len()).unwrap_or(0), IntKind::Int),
-                        CExpr::StringLit(self.cur_file.clone()),
-                        CExpr::IntLit(i128::from(line), IntKind::I32),
-                    ],
-                }
-            }
-            Rvalue::TryListLit {
-                elem_ty,
-                elems,
-                err_enum,
-            } => {
-                let helper = self.ensure_try_list_lit_helper(elem_ty, *err_enum);
-                let items = self.emit_list_lit_items(f, elem_ty, elems);
-                CExpr::Call {
-                    callee: helper,
-                    args: vec![
-                        items,
-                        CExpr::IntLit(i128::try_from(elems.len()).unwrap_or(0), IntKind::Int),
-                    ],
-                }
+            Rvalue::ListLit { .. } => {
+                unreachable!("Rvalue::ListLit is emitted directly in emit_assign_stmt")
             }
             Rvalue::ListPop { place, elem_ty } => {
                 let helper = self.ensure_list_pop_helper(elem_ty);

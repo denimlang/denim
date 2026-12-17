@@ -289,40 +289,8 @@ impl<'a> Checker<'a> {
             }
 
             let body = self.check_fn_body_block(&decl.body, &mut ctx);
-            let mut changed = false;
-            for pend in ctx.pending_locals.values() {
-                if let Some((ty, use_span)) = &pend.decided
-                    && predecided.get(&pend.decl_span).map(|(t, _)| t) != Some(ty)
-                {
-                    predecided.insert(pend.decl_span, (ty.clone(), *use_span));
-                    if let Some(ds) = pend.decider_span {
-                        decider_spans.push(ds);
-                    }
-                    changed = true;
-                }
-            }
-            if !changed
-                && ctx.pending_locals.values().any(|p| {
-                    p.decided.is_none()
-                        && matches!(
-                            p.kind,
-                            super::first_use::PendingKind::EmptyList
-                                | super::first_use::PendingKind::NoneLit
-                        )
-                })
-            {
-                for pend in ctx.pending_locals.values() {
-                    if pend.decided.is_none()
-                        && pend.kind == super::first_use::PendingKind::ForRangeLit
-                    {
-                        predecided.insert(
-                            pend.decl_span,
-                            (Type::Int(crate::types::IntKind::Int), pend.decl_span),
-                        );
-                        changed = true;
-                    }
-                }
-            }
+            let changed =
+                super::first_use::record_decided_locals(&ctx, &mut predecided, &mut decider_spans);
             if changed && pass + 1 < 8 {
                 self.errors.truncate(err_len);
                 self.hints.truncate(hint_len);

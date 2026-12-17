@@ -297,7 +297,6 @@ Slice
 StdIntrinsic
 StructLit
 TryCloneIn
-TryListLit
 Unary
 Use
 ValueClone

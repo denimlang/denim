@@ -151,7 +151,7 @@ pub(super) struct FnContext {
     pub(super) in_return_expr: bool,
     /// Span of the current direct call argument or struct field initializer where `mut <expr>` syntax is valid.
     pub(super) mut_prefix_allowed_span: Option<Span>,
-    /// Undecided locals initialized from a bare literal, `None`, or `list()`.
+    /// Undecided locals initialized from a bare literal, `None`, or the removed `list()` (for `denim fix`).
     pub(super) pending_locals: HashMap<LocalId, super::first_use::PendingLocal>,
     /// Pre-decided local types carried across first-use inference passes (keyed by decl name span).
     pub(super) predecided_locals: HashMap<Span, (Type, Span)>,

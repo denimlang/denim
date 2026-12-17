@@ -1363,7 +1363,7 @@ pub(super) fn rvalue_origin(
         Rvalue::ValueClone { place, ty } | Rvalue::ValueTryClone { place, ty, .. } => {
             clone_rvalue_origin(mir, place, Some(ty), dest_ty, &alloc(), info)
         }
-        Rvalue::ListLit { elems, .. } | Rvalue::TryListLit { elems, .. } => {
+        Rvalue::ListLit { elems, .. } => {
             alloc().join(&join_operand_origins(mir, func, elems.iter(), info))
         }
         Rvalue::RefNew { value, .. } | Rvalue::RefTryNew { value, .. } => {

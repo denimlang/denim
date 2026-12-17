@@ -1,6 +1,5 @@
 // error-line: 5
-// error-contains: `list` is a reserved built-in name and cannot be declared as a local
-// error-contains: fix │ my_list := 5
+// error-contains: cannot call value of type `int`
 fn main() {
     list := 5
     _ := list(1, 2)

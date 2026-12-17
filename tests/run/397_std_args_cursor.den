@@ -76,7 +76,7 @@ fn check_errors(argv_missing: []string, argv_unexp: []string) -> string {
 }
 
 fn main() {
-    mut argv := list()
+    mut argv := [..]string{}
     p0 := "prog-{0}"
     p1 := "-h"
     p2 := "--copy"
@@ -110,7 +110,7 @@ fn main() {
     line1 := run_parse(argv) or "err"
     print(line1)
 
-    miss_argv := list("prog", "--os")
-    unexp_argv := list("prog", "--copy=yes")
+    miss_argv := [..]string{"prog", "--os"}
+    unexp_argv := [..]string{"prog", "--copy=yes"}
     print(check_errors(miss_argv, unexp_argv))
 }

@@ -1,0 +1,16 @@
+// error-line: 14
+// error-contains: cannot both read and mutate `a` in the same call
+struct Bag {
+    items: [..]int
+}
+
+fn grow(x: Bag, mut y: Bag) -> int {
+    y.items.push(1)
+    return x.items.len
+}
+fn main() {
+    mut a := Bag{items: [..]int{1}}
+    p := Ptr(a)
+    n := grow(*p, mut a)
+    print("{n}")
+}

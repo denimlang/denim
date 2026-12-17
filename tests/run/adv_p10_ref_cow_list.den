@@ -1,7 +1,7 @@
 // expect: r=1 r2=2
 struct Box { xs: [..]int }
 fn main() {
-    mut l := list()
+    mut l := [..]int{}
     l.push(1)
     r := ref Box{xs: own l}
     mut r2 := r.clone()

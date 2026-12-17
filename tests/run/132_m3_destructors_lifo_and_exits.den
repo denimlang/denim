@@ -18,7 +18,7 @@ fn early_exit(flag: bool) -> int {
     mut a := [..]int{}
     a.push(1)
     defer print("defer-outer")
-    mut b := list()
+    mut b := [..]int{}
     b.push(2)
     b.push(3)
     if flag {
@@ -47,16 +47,16 @@ fn main() {
         case Some(_): true
         case None: false
     }
-    mut fallback := list()
+    mut fallback := [..]int{}
     fallback.push(99)
     chosen := fail_opt() or fallback
-    bag := Bag{items: list()}
+    bag := Bag{items: [..]int{}}
     item := Item.Full(bag.items.clone())
     _ := item
 
     mut count := 0
     for i in 0..5 {
-        mut tmp := list()
+        mut tmp := [..]int{}
         tmp.push(i)
         if i == 1 {
             continue

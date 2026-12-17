@@ -772,7 +772,7 @@ fn r7_refuted_split_req_and_struct_double_move_diagnostics() {
              b: [..]int\n\
          }\n\
          fn main() {\n\
-             a := list(1, 2)\n\
+             a := [..]int{1, 2}\n\
              p := P{a: own a, b: own a}\n\
              print(\"{p.a.len}\")\n\
          }\n",
@@ -807,7 +807,7 @@ fn exit_code(e: proc.Exit) -> int {{
 fn main() {{
     r1 := proc.run(proc.Cmd{{
         bin: \"/bin/echo\",
-        args: list(\"hello\", \"denim\"),
+        args: [..]string{{\"hello\", \"denim\"}},
         dir: None,
         input: \"\",
     }}) or e {{
@@ -829,7 +829,7 @@ fn main() {{
 
     r3 := proc.run(proc.Cmd{{
         bin: \"/bin/cat\",
-        args: list(\"note.txt\"),
+        args: [..]string{{\"note.txt\"}},
         dir: Some(\"{sub_str}\"),
         input: \"\",
     }}) or e {{
@@ -840,7 +840,7 @@ fn main() {{
 
     r4 := proc.run(proc.Cmd{{
         bin: \"/bin/test\",
-        args: list(\"a\", \"=\", \"b\"),
+        args: [..]string{{\"a\", \"=\", \"b\"}},
         dir: None,
         input: \"\",
     }}) or e {{
@@ -851,7 +851,7 @@ fn main() {{
 
     r5 := proc.run(proc.Cmd{{
         bin: \"/bin/cat\",
-        args: list(\"/nonexistent_denim_proc_file_xyz\"),
+        args: [..]string{{\"/nonexistent_denim_proc_file_xyz\"}},
         dir: None,
         input: \"\",
     }}) or e {{
@@ -1006,7 +1006,7 @@ use std.proc
 fn main() {
     cmd := proc.Cmd{
         bin: \"/bin/echo\",
-        args: list(\"a long line that will exceed the tiny allocator limit\"),
+        args: [..]string{\"a long line that will exceed the tiny allocator limit\"},
         dir: None,
         input: \"\",
     }
@@ -2287,12 +2287,12 @@ fn show_exit(e: proc.Exit) -> string {
 fn main() {
     r_env := proc.run(proc.Cmd{
         bin: \"/bin/sh\",
-        args: list(\"-c\", \"has_path=0; [ -n \\\"$PATH\\\" ] && has_path=1; printf '%s|%s|%s' \\\"$A\\\" \\\"$DENIM_OVERRIDE\\\" \\\"$has_path\\\"\"),
+        args: [..]string{\"-c\", \"has_path=0; [ -n \\\"$PATH\\\" ] && has_path=1; printf '%s|%s|%s' \\\"$A\\\" \\\"$DENIM_OVERRIDE\\\" \\\"$has_path\\\"\"},
         dir: None,
-        env: Some(list(
+        env: Some([..]os.Var{
             os.Var{ name: \"A\", value: \"1\" },
             os.Var{ name: \"DENIM_OVERRIDE\", value: \"after\" },
-        )),
+        }),
         input: \"\",
     }) or e {
         print(\"env err {e}\")
@@ -2302,7 +2302,7 @@ fn main() {
 
     r_empty := proc.run(proc.Cmd{
         bin: \"/bin/sh\",
-        args: list(\"-c\", \"has_path=0; [ -n \\\"$PATH\\\" ] && has_path=1; printf '%s|%s' \\\"$DENIM_OVERRIDE\\\" \\\"$has_path\\\"\"),
+        args: [..]string{\"-c\", \"has_path=0; [ -n \\\"$PATH\\\" ] && has_path=1; printf '%s|%s' \\\"$DENIM_OVERRIDE\\\" \\\"$has_path\\\"\"},
         dir: None,
         env: Some([..]os.Var{}),
         input: \"\",
@@ -2314,7 +2314,7 @@ fn main() {
 
     r_sig := proc.run(proc.Cmd{
         bin: \"/bin/sh\",
-        args: list(\"-c\", \"kill -9 $$\"),
+        args: [..]string{\"-c\", \"kill -9 $$\"},
         dir: None,
         input: \"\",
     }) or e {
@@ -2323,7 +2323,7 @@ fn main() {
     }
     r_code := proc.run(proc.Cmd{
         bin: \"/bin/sh\",
-        args: list(\"-c\", \"exit 137\"),
+        args: [..]string{\"-c\", \"exit 137\"},
         dir: None,
         input: \"\",
     }) or e {
@@ -2552,7 +2552,7 @@ use std.proc
 fn main() {
     r := proc.run(proc.Cmd{
         bin: \"/bin/sh\",
-        args: list(\"-c\", \"exit 7\"),
+        args: [..]string{\"-c\", \"exit 7\"},
         dir: None,
         input: \"\",
     }) or _ {
@@ -3835,7 +3835,7 @@ fn certain_traps_are_compile_errors_under_every_unproved_setting() {
     let cases = [
         (
             "index_past_end",
-            "fn main() {\n    xs := list(1, 2)\n    print(\"{xs[5]}\")\n}\n",
+            "fn main() {\n    xs := [..]int{1, 2}\n    print(\"{xs[5]}\")\n}\n",
             "3:13: index is out of bounds every time it runs",
             "xs.len == 2",
         ),
@@ -4879,7 +4879,7 @@ fn check_eq(got: string, want: string, label: string) {
 fn main() {
     cmd := proc.Cmd{
         bin: "git",
-        args: list(
+        args: [..]string{
             "hello world",
             "a\"b",
             "it's",
@@ -4887,9 +4887,9 @@ fn main() {
             "C:\\dir\\",
             "C:\\my dir\\",
             "plain_1@%+=:,./-",
-        ),
+        },
         dir: Some("/ignored/dir"),
-        env: Some(list(os.Var{ name: "IGNORED", value: "1" })),
+        env: Some([..]os.Var{os.Var{ name: "IGNORED", value: "1" }}),
         input: "ignored input",
     }
 
@@ -5027,7 +5027,7 @@ fn main() {
     }
     assert(count == 64)
 
-    mut xs := list("a", "b", "c")
+    mut xs := [..]string{"a", "b", "c"}
     taken_xs := xs.take()
     if xs.len != 0 || taken_xs.len != 3 || taken_xs[1] != "b" {
         panic("list take mismatch")
@@ -5638,7 +5638,7 @@ fn exit_code(e: proc.Exit) -> int {
 fn main() {
     e1 := proc.status(proc.Cmd{
         bin: "/bin/sh",
-        args: list("-c", "printf 'child-out\n'; printf 'child-err\n' >&2; exit 0"),
+        args: [..]string{"-c", "printf 'child-out\n'; printf 'child-err\n' >&2; exit 0"},
         dir: None,
         input: "",
     }) or e {
@@ -5648,7 +5648,7 @@ fn main() {
 
     e2 := proc.status(proc.Cmd{
         bin: "/bin/sh",
-        args: list("-c", "exit 42"),
+        args: [..]string{"-c", "exit 42"},
         dir: None,
         input: "",
     }) or e {
@@ -5668,9 +5668,9 @@ fn main() {
 
     e4 := proc.status(proc.Cmd{
         bin: "/bin/sh",
-        args: list("-c", "printf 'env=%s\n' \"$DENIM_STATUS_VAR\""),
+        args: [..]string{"-c", "printf 'env=%s\n' \"$DENIM_STATUS_VAR\""},
         dir: None,
-        env: Some(list(os.Var{ name: "DENIM_STATUS_VAR", value: "ok" })),
+        env: Some([..]os.Var{os.Var{ name: "DENIM_STATUS_VAR", value: "ok" }}),
         input: "",
     }) or e {
         panic("status 4 err: {e}")
@@ -5913,7 +5913,7 @@ fn proc_try_quote_for_and_oom_error_under_san() {
 use std.proc
 
 fn run() -> Result[void, AllocError] {
-    mut args := list()
+    mut args := [..]string{}
     args.try_push("hello world")?
     args.try_push("a\"b")?
     args.try_push("it's")?
@@ -5982,7 +5982,7 @@ fn main() {
 use std.proc
 
 fn main() {
-    cmd := proc.Cmd{ bin: "git", args: list(), dir: None, env: None, input: "" }
+    cmd := proc.Cmd{ bin: "git", args: [..]string{}, dir: None, env: None, input: "" }
     _ := proc.quote_for(os.Kind.Linux, cmd)
 }
 "##,

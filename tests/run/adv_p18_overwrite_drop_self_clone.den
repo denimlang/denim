@@ -1,6 +1,6 @@
 // expect: 4
 fn main() {
-    mut xs := list()
+    mut xs := [..][..]int{}
     mut a := [..]int{}
     a.push(4)
     xs.push(own a)

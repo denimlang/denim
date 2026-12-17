@@ -18,12 +18,12 @@ fn main() {
     v := arr[0..2]
     cloned := v.clone()
     total := keep(arr[0..2].clone())
-    tried := try_copy(arr[..]) or list()
+    tried := try_copy(arr[..]) or [..]int{}
 
     arena := mem.Arena.new(4096)
-    mut escaped := list()
+    mut escaped := [..]string{}
     with Alloc = arena {
-        words := list("hi", "world")
+        words := [..]string{"hi", "world"}
         wv := words[..]
         escaped = wv.clone_in(mem.heap)
     }

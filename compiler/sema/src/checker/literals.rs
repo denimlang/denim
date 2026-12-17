@@ -114,7 +114,7 @@ impl<'a> Checker<'a> {
     }
 
     /// Detects jagged nested array literals like `[[4], [5, 6]]` and reports them with a
-    /// `fix │ list(list(4), list(5, 6))` code fix.
+    /// `fix │ [..][..]int{[..]int{4}, [..]int{5, 6}}` code fix.
     fn check_empty_array_lit(
         &mut self,
         span: Span,
@@ -199,7 +199,7 @@ impl<'a> Checker<'a> {
                 }
             });
         }
-        let list_fix = self.format_array_lit_as_list(elems);
+        let list_fix = self.format_array_lit_as_list(elems, ctx);
         let noun = if first_len == 1 {
             "element"
         } else {
@@ -222,16 +222,251 @@ impl<'a> Checker<'a> {
         true
     }
 
-    fn format_array_lit_as_list(&self, elems: &[Expr]) -> String {
+    fn format_array_lit_as_list(&mut self, elems: &[Expr], ctx: &mut FnContext) -> String {
+        let inferred = self.infer_array_lit_elem_type_for_fix(elems, ctx);
+        self.format_array_lit_as_list_with_ty(elems, inferred.as_deref())
+    }
+
+    fn infer_array_lit_elem_type_for_fix(
+        &mut self,
+        elems: &[Expr],
+        ctx: &mut FnContext,
+    ) -> Option<String> {
+        let mut cur = elems;
+        let mut depth = 0usize;
+        loop {
+            let first_non_empty = cur.iter().find(|e| match &e.kind {
+                ExprKind::ArrayLit(inner) => !inner.is_empty(),
+                _ => true,
+            })?;
+            match &first_non_empty.kind {
+                ExprKind::ArrayLit(inner) => {
+                    depth += 1;
+                    cur = inner;
+                }
+                _ => {
+                    let saved_errs = self.errors.len();
+                    let saved_hints = self.hints.len();
+                    let saved_defs = self.definitions.len();
+                    let probe = self.check_expr(first_non_empty, None, ctx);
+                    self.errors.truncate(saved_errs);
+                    self.hints.truncate(saved_hints);
+                    self.definitions.truncate(saved_defs);
+                    if probe.ty.is_error() || probe.ty.is_never() {
+                        return None;
+                    }
+                    let mut ty_str = self.type_name(&probe.ty);
+                    for _ in 0..depth {
+                        ty_str = format!("[..]{ty_str}");
+                    }
+                    return Some(ty_str);
+                }
+            }
+        }
+    }
+
+    fn format_array_lit_as_list_with_ty(&self, elems: &[Expr], elem_ty: Option<&str>) -> String {
+        let ty_str = elem_ty.unwrap_or("T");
+        let inner_ty = ty_str.strip_prefix("[..]");
         let parts: Vec<String> = elems
             .iter()
             .map(|e| match &e.kind {
-                ExprKind::ArrayLit(inner) if inner.is_empty() => "[..]T{}".to_string(),
-                ExprKind::ArrayLit(inner) => self.format_array_lit_as_list(inner),
+                ExprKind::ArrayLit(inner) if inner.is_empty() => {
+                    format!("[..]{}{{}}", inner_ty.unwrap_or("T"))
+                }
+                ExprKind::ArrayLit(inner) => self.format_array_lit_as_list_with_ty(inner, inner_ty),
                 _ => self.slice(e.span).to_string(),
             })
             .collect();
-        format!("list({})", parts.join(", "))
+        format!("[..]{ty_str}{{{}}}", parts.join(", "))
+    }
+
+    pub(super) fn check_list_lit(
+        &mut self,
+        lit: &denim_syntax::ast::ListLitExpr,
+        span: Span,
+        expected: Option<&Type>,
+        ctx: &mut FnContext,
+    ) -> HirExpr {
+        let Some(ty_expr) = &lit.ty else {
+            return self.check_untyped_list_lit(&lit.elems, span, expected, ctx);
+        };
+        let resolved_ty = self.resolve_type(ty_expr);
+        if resolved_ty.is_error() {
+            for e in &lit.elems {
+                crate::hir_walk::walk_ast_expr_idents(e, &mut |name, _| {
+                    if let Some(lid) = ctx.lookup(name) {
+                        ctx.mark_used(lid);
+                    }
+                });
+            }
+            return hir_error(span);
+        }
+        let outer_ty = resolved_ty.clone();
+        let Type::List(elem_ty) = resolved_ty.peel_alias().clone() else {
+            return hir_error(span);
+        };
+        let elem_rule = self.extract_elem_rule(ty_expr, &Type::List(elem_ty.clone()), ctx);
+        if !self.validate_list_elem_type(&elem_ty, span) {
+            for e in &lit.elems {
+                crate::hir_walk::walk_ast_expr_idents(e, &mut |name, _| {
+                    if let Some(lid) = ctx.lookup(name) {
+                        ctx.mark_used(lid);
+                    }
+                });
+            }
+            return hir_error(span);
+        }
+        if lit.elems.is_empty() {
+            return HirExpr {
+                kind: HirExprKind::ListZero {
+                    elem: (*elem_ty).clone(),
+                    elem_rule: elem_rule.map(Box::new),
+                },
+                ty: outer_ty,
+                span,
+            };
+        }
+        let mut hir_elems = Vec::with_capacity(lit.elems.len());
+        let mut had_error = false;
+        for elem in &lit.elems {
+            let is_own = matches!(&elem.kind, ExprKind::Own(_));
+            let arg_text = self.slice(elem.span).trim().to_string();
+            if !Self::type_expects_ptr(&elem_ty) && !is_own {
+                self.emit_redundant_deref_hint(elem);
+            }
+            let prev_own = ctx.needs_own_on_unwrap;
+            ctx.needs_own_on_unwrap = !is_own;
+            let raw = self.check_expr(elem, Some(&elem_ty), ctx);
+            ctx.needs_own_on_unwrap = prev_own;
+            if raw.ty.is_error() {
+                had_error = true;
+                continue;
+            }
+            let is_copy = crate::hir::is_copy_type(
+                &raw.ty,
+                &self.struct_defs,
+                &self.enum_defs,
+                &self.distinct_defs,
+            );
+            let is_index = matches!(raw.kind, HirExprKind::Index { .. });
+            if !Self::type_expects_ptr(&elem_ty)
+                && !is_own
+                && !is_copy
+                && (super::calls::is_named_place_for_own(&raw) || is_index)
+            {
+                let borrowed = is_index || self.expr_is_borrowed_place(&raw, ctx);
+                let mut err = SemaError::new(
+                    if borrowed {
+                        format!("list literal moves `{arg_text}`, which is borrowed")
+                    } else {
+                        format!("list literal moves `{arg_text}`, so mark it `own` here")
+                    },
+                    elem.span,
+                );
+                let repl = if borrowed {
+                    format!("{arg_text}.clone()")
+                } else {
+                    format!("own {arg_text}")
+                };
+                err = if arg_text.contains('\n') {
+                    err.with_hint(format!("write `{repl}`"))
+                } else if !borrowed {
+                    err.with_safe_fix(elem.span, repl, "marked move `own`")
+                } else {
+                    err.with_code_fix(elem.span, repl)
+                };
+                self.errors.push(err);
+            }
+            let coerced = if let Some(ptr_coerced) =
+                self.try_coerce_into_ptr(raw.clone(), &elem_ty, false, ctx)
+            {
+                ptr_coerced
+            } else {
+                let raw = if !Self::type_expects_ptr(&elem_ty) {
+                    self.auto_deref_ptr(raw)
+                } else {
+                    raw
+                };
+                self.coerce_or_error(raw, &elem_ty)
+            };
+            if coerced.ty.is_error() {
+                had_error = true;
+                continue;
+            }
+            hir_elems.push(coerced);
+        }
+        if had_error {
+            return hir_error(span);
+        }
+        HirExpr {
+            kind: HirExprKind::ListLit { elems: hir_elems },
+            ty: outer_ty,
+            span,
+        }
+    }
+
+    fn check_untyped_list_lit(
+        &mut self,
+        elems: &[Expr],
+        span: Span,
+        expected: Option<&Type>,
+        ctx: &mut FnContext,
+    ) -> HirExpr {
+        for e in elems {
+            crate::hir_walk::walk_ast_expr_idents(e, &mut |name, _| {
+                if let Some(lid) = ctx.lookup(name) {
+                    ctx.mark_used(lid);
+                }
+            });
+        }
+        let expected_elem = match expected.map(|t| peel_lift_target(t).peel_alias()) {
+            Some(Type::List(el)) if !el.is_error() => Some(el.as_ref().clone()),
+            _ => None,
+        };
+        let inferred_elem = if expected_elem.is_some() {
+            expected_elem
+        } else if !elems.is_empty() {
+            let saved_errs = self.errors.len();
+            let saved_hints = self.hints.len();
+            let saved_defs = self.definitions.len();
+            let mut found = None;
+            for elem in elems {
+                if !super::expr::needs_expected_type_hint(elem) {
+                    let probe = self.check_expr(elem, None, ctx);
+                    if !probe.ty.is_error() && !probe.ty.is_never() {
+                        found = Some(probe.ty);
+                        break;
+                    }
+                }
+            }
+            self.errors.truncate(saved_errs);
+            self.hints.truncate(saved_hints);
+            self.definitions.truncate(saved_defs);
+            found
+        } else {
+            None
+        };
+        let mut err = SemaError::new("list literal needs an element type", span);
+        if let Some(el_ty) = inferred_elem {
+            let el_name = self.type_name(&el_ty);
+            let src = self.slice(span);
+            if let Some(brace_pos) = src.find('{') {
+                let body = &src[brace_pos..];
+                let repl = format!("[..]{el_name}{body}");
+                if !src.contains('\n') {
+                    err = err.with_code_fix(span, repl);
+                } else {
+                    err = err.with_fix(format!("write `[..]{el_name}{{...}}`"));
+                }
+            } else {
+                err = err.with_fix(format!("write `[..]{el_name}{{...}}`"));
+            }
+        } else {
+            err = err.with_fix("write `[..]T{...}` with the element type");
+        }
+        self.errors.push(err);
+        hir_error(span)
     }
 
     pub(super) fn check_struct_or_array_zero_lit(
@@ -239,7 +474,7 @@ impl<'a> Checker<'a> {
         ty_expr: &TypeExpr,
         fields: &[FieldInit],
         span: Span,
-        expected: Option<&Type>,
+        _expected: Option<&Type>,
         ctx: &mut FnContext,
     ) -> HirExpr {
         let resolved_ty = self.resolve_type(ty_expr);
@@ -283,35 +518,9 @@ impl<'a> Checker<'a> {
             }
             Type::List(elem) => {
                 let elem_rule = self.extract_elem_rule(ty_expr, &Type::List(elem.clone()), ctx);
-                let no_rule = elem_rule.is_none()
-                    && !matches!(outer_ty, Type::Alias { .. } | Type::Distinct(_))
-                    && !matches!(elem.as_ref(), Type::Alias { .. });
-                let mut res = self.check_list_zero_lit(elem.clone(), elem_rule, fields, span);
+                let mut res = self.check_list_zero_lit(elem, elem_rule, fields, span);
                 if !res.ty.is_error() {
-                    res.ty = outer_ty.clone();
-                    if fields.is_empty()
-                        && no_rule
-                        && !self.suppress_lit_conv_hint
-                        && self.checking_std_pkg.is_none()
-                        && let Some(Type::List(exp_el)) =
-                            expected.map(|t| peel_lift_target(t).peel_alias())
-                        && *exp_el == elem
-                    {
-                        let src = self.slice(span).trim();
-                        if !src.contains(['\n', '\r']) {
-                            self.hints.push(
-                                SemaError::hint(
-                                    format!("`{src}` is not needed here; write `list()`"),
-                                    span,
-                                )
-                                .with_safe_fix(
-                                    span,
-                                    "list()",
-                                    format!("replaced `{src}` with `list()`"),
-                                ),
-                            );
-                        }
-                    }
+                    res.ty = outer_ty;
                 }
                 res
             }

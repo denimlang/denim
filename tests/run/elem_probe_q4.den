@@ -1,7 +1,7 @@
 // expect: 3
 type Nib = u8 in 0..=15
 fn main() {
-    mut g := list()
+    mut g := [..][..]u8{}
     mut row := [..]Nib{}
     row.push(Nib(1))
     g.push(own row)

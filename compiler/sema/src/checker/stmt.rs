@@ -227,7 +227,10 @@ impl<'a> Checker<'a> {
             None
         };
         let pending_kind = if predecided.is_none() && name.name != "_" {
-            super::first_use::classify_pending_init(value, ctx)
+            super::first_use::classify_pending_init(value, ctx).or_else(|| {
+                self.is_removed_empty_list_call(value, ctx)
+                    .then_some(super::first_use::PendingKind::RemovedEmptyList)
+            })
         } else {
             None
         };
@@ -251,11 +254,8 @@ impl<'a> Checker<'a> {
                     ty: Type::Option(Box::new(Type::Error)),
                     span: value.span,
                 },
-                Some(super::first_use::PendingKind::EmptyList) => HirExpr {
-                    kind: HirExprKind::ListZero {
-                        elem: Type::Error,
-                        elem_rule: None,
-                    },
+                Some(super::first_use::PendingKind::RemovedEmptyList) => HirExpr {
+                    kind: HirExprKind::Error,
                     ty: Type::List(Box::new(Type::Error)),
                     span: value.span,
                 },

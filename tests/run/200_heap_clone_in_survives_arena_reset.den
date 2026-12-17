@@ -19,16 +19,16 @@ fn copy_try(mut arena: mem.Arena) -> Result[string, _] {
 
 fn main() {
     mut arena := mem.Arena.new(4096)
-    mut kept := ref Bag{label: "", xs: list()}
+    mut kept := ref Bag{label: "", xs: [..]int{}}
     with Alloc = arena {
         n := 42
-        b := ref Bag{label: "hello-{n}", xs: list(10, 20, 30)}
+        b := ref Bag{label: "hello-{n}", xs: [..]int{10, 20, 30}}
         kept = b.clone_in(mem.heap)
     }
     arena.reset()
     // Re-use the reset arena to overwrite freed arena memory before reading `kept`.
     with Alloc = arena {
-        _ := list(1, 2, 3, 4, 5, 6, 7, 8)
+        _ := [..]int{1, 2, 3, 4, 5, 6, 7, 8}
     }
     try_label := copy_try(mut arena) or "err"
     print("label={kept.label} len={kept.xs.len} last={kept.xs[2]} try_label={try_label}")

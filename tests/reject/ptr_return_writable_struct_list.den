@@ -10,7 +10,7 @@ fn edit(mut x: [..]int) -> Edit {
 }
 
 fn main() {
-    mut xs := list(1, 2, 3)
+    mut xs := [..]int{1, 2, 3}
     mut e := edit(mut xs)
     e.items.clear()
     print(xs[2])

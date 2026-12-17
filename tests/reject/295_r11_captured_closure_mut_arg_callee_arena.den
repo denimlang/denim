@@ -12,7 +12,7 @@ fn run(cb: mut fn()) {
 }
 
 fn main() {
-    mut saved := list("start")
+    mut saved := [..]string{"start"}
     inner := (mut xs: [..]string) => { xs.push("v{1}") }
     run(() => { inner(mut saved) })
     print(saved[1])

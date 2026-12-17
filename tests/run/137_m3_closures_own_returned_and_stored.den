@@ -1,6 +1,6 @@
 // expect: sum1=6 sum2=6 cnt=1,2,3
 fn make_adder(base: int) -> fn(int) -> int {
-    mut xs := list()
+    mut xs := [..]int{}
     xs.push(base)
     xs.push(base + 1)
     xs.push(base + 2)

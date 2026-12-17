@@ -23,7 +23,7 @@ struct BagIter[T] {
 }
 
 fn main() {
-    mut b := Bag[int]{items: list(1, 2, 3)}
+    mut b := Bag[int]{items: [..]int{1, 2, 3}}
     for x in b {
         _ := x
         b.items.push(99)

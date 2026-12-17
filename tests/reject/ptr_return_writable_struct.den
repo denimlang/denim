@@ -11,7 +11,7 @@ fn one(mut x: int) -> Pair {
 }
 
 fn main() {
-    xs := list(1, 2, 3)
+    xs := [..]int{1, 2, 3}
     mut i := 1
     mut p := one(mut i)
     *p.a = 100

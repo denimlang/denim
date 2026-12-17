@@ -80,6 +80,13 @@ pub struct CheckResult {
 /// Parses and type-checks `source`, returning a typed HIR module and all errors in line order.
 #[must_use]
 pub fn check(source: &str) -> CheckResult {
+    check_with_options(source, WorkspaceOptions::default())
+}
+
+/// Parses and type-checks a single source file with custom `WorkspaceOptions`
+/// (e.g. `is_test_build: true` for `denim fix`).
+#[must_use]
+pub fn check_with_options(source: &str, options: WorkspaceOptions) -> CheckResult {
     let parsed = denim_syntax::parse(source);
     let mut errors: Vec<SemaError> = parsed.errors.into_iter().map(SemaError::from).collect();
     if !errors.is_empty() {
@@ -107,7 +114,20 @@ pub fn check(source: &str) -> CheckResult {
             definitions: Vec::new(),
         };
     }
-    check_ast(source, &parsed.file)
+    let pkg = PackageInput {
+        name: None,
+        is_root: true,
+        allowed: AllowedCaps::all(),
+        dep_alias: None,
+        dep_path: None,
+        manifest_path: None,
+        dep_line: None,
+        deps: HashMap::new(),
+        test_deps: HashMap::new(),
+        int_width: crate::types::IntWidth::Portable32Or64,
+        files: vec![parsed.file],
+    };
+    check_workspace_with_options(source, &[pkg], options)
 }
 
 /// Sanitizes a package name into a C-safe identifier prefix (hyphens become `_`).
@@ -391,6 +411,185 @@ impl<'a> Checker<'a> {
 
     fn type_name(&self, ty: &Type) -> String {
         ty.display(&self.struct_names, &self.enum_names, &self.distinct_names)
+    }
+
+    pub(super) fn type_name_in_scope(&self, ty: &Type) -> Option<String> {
+        match ty {
+            Type::Int(k) => Some(k.name().to_string()),
+            Type::Float(k) => Some(k.name().to_string()),
+            Type::Bool => Some("bool".to_string()),
+            Type::String => Some("string".to_string()),
+            Type::Void => Some("void".to_string()),
+            Type::Never => Some("never".to_string()),
+            Type::Cap(kind) => Some(kind.name().to_string()),
+            Type::TypeParam { name, .. } => Some(name.clone()),
+            Type::Error => None,
+            Type::Array { len, elem } => Some(format!("[{len}]{}", self.type_name_in_scope(elem)?)),
+            Type::View(elem) => Some(format!("[]{}", self.type_name_in_scope(elem)?)),
+            Type::List(elem) => Some(format!("[..]{}", self.type_name_in_scope(elem)?)),
+            Type::Ptr(inner) => Some(format!("Ptr[{}]", self.type_name_in_scope(inner)?)),
+            Type::MutPtr(inner) => Some(format!("MutPtr[{}]", self.type_name_in_scope(inner)?)),
+            Type::RawPtr(inner) => Some(format!("RawPtr[{}]", self.type_name_in_scope(inner)?)),
+            Type::RawMutPtr(inner) => {
+                Some(format!("RawMutPtr[{}]", self.type_name_in_scope(inner)?))
+            }
+            Type::Ref(inner) => Some(format!("ref {}", self.type_name_in_scope(inner)?)),
+            Type::Weak(inner) => Some(format!("weak {}", self.type_name_in_scope(inner)?)),
+            Type::Atomic(inner) => Some(format!("Atomic[{}]", self.type_name_in_scope(inner)?)),
+            Type::Lock(inner) => Some(format!("Lock[{}]", self.type_name_in_scope(inner)?)),
+            Type::Option(inner) => Some(format!("Option[{}]", self.type_name_in_scope(inner)?)),
+            Type::Result { ok, err } => Some(format!(
+                "Result[{}, {}]",
+                self.type_name_in_scope(ok)?,
+                self.type_name_in_scope(err)?
+            )),
+            Type::Fn {
+                is_mut,
+                params,
+                ret,
+            } => {
+                let fn_prefix = if *is_mut { "mut fn" } else { "fn" };
+                let mut ps = Vec::with_capacity(params.len());
+                for p in params {
+                    let prefix = match p.mode {
+                        denim_syntax::ast::ParamMode::Read => "",
+                        denim_syntax::ast::ParamMode::Mut => "mut ",
+                        denim_syntax::ast::ParamMode::Own => "own ",
+                    };
+                    ps.push(format!("{prefix}{}", self.type_name_in_scope(&p.ty)?));
+                }
+                if matches!(ret.peel_alias(), Type::Void) {
+                    Some(format!("{fn_prefix}({})", ps.join(", ")))
+                } else {
+                    Some(format!(
+                        "{fn_prefix}({}) -> {}",
+                        ps.join(", "),
+                        self.type_name_in_scope(ret)?
+                    ))
+                }
+            }
+            Type::Alias { name, .. } => {
+                if self.type_map.contains_key(name) || name.contains('.') {
+                    return Some(name.clone());
+                }
+                let mut pkgs: Vec<&String> = self.pkg_exports.keys().collect();
+                pkgs.sort();
+                for pkg in pkgs {
+                    if let Some(exp) = self.pkg_exports.get(pkg) {
+                        if exp.types.contains_key(name) {
+                            return Some(format!("{pkg}.{name}"));
+                        }
+                        if let Some((tname, _)) =
+                            exp.types.iter().find(|(_, td)| td.display_name == *name)
+                        {
+                            return Some(format!("{pkg}.{tname}"));
+                        }
+                    }
+                }
+                Some(name.clone())
+            }
+            Type::Distinct(did) => {
+                if let Some((name, _)) = self
+                    .type_map
+                    .iter()
+                    .find(|(_, td)| td.distinct_id == Some(*did))
+                {
+                    return Some(name.clone());
+                }
+                let mut pkgs: Vec<&String> = self.pkg_exports.keys().collect();
+                pkgs.sort();
+                for pkg in pkgs {
+                    if let Some(exp) = self.pkg_exports.get(pkg)
+                        && let Some((name, _)) = exp
+                            .types
+                            .iter()
+                            .find(|(_, td)| td.distinct_id == Some(*did))
+                    {
+                        return Some(format!("{pkg}.{name}"));
+                    }
+                }
+                self.distinct_names.get(did.0).cloned()
+            }
+            Type::Struct(sid) => {
+                let sdef = self.struct_defs.get(sid.0)?;
+                if let Some((tmpl_id, ref type_args)) = sdef.template {
+                    let base = self.struct_base_name_in_scope(tmpl_id)?;
+                    let mut args = Vec::with_capacity(type_args.len());
+                    for arg in type_args {
+                        args.push(self.type_name_in_scope(arg)?);
+                    }
+                    Some(format!("{base}[{}]", args.join(", ")))
+                } else {
+                    self.struct_base_name_in_scope(*sid)
+                }
+            }
+            Type::Enum(eid) => {
+                let edef = self.enum_defs.get(eid.0)?;
+                if edef.is_error_set {
+                    return None;
+                }
+                if let Some((tmpl_id, ref type_args)) = edef.template {
+                    let base = self.enum_base_name_in_scope(tmpl_id)?;
+                    let mut args = Vec::with_capacity(type_args.len());
+                    for arg in type_args {
+                        args.push(self.type_name_in_scope(arg)?);
+                    }
+                    Some(format!("{base}[{}]", args.join(", ")))
+                } else {
+                    self.enum_base_name_in_scope(*eid)
+                }
+            }
+        }
+    }
+
+    fn struct_base_name_in_scope(&self, sid: StructId) -> Option<String> {
+        let sdef = self.struct_defs.get(sid.0)?;
+        if self.struct_map.get(&sdef.name) == Some(&sid) {
+            return Some(sdef.name.clone());
+        }
+        if self
+            .std_cache
+            .get(&StdPkg::Core)
+            .and_then(|c| c.structs.get(&sdef.name))
+            == Some(&sid)
+        {
+            return Some(sdef.name.clone());
+        }
+        let mut pkgs: Vec<&String> = self.pkg_exports.keys().collect();
+        pkgs.sort();
+        for pkg in pkgs {
+            if let Some(exp) = self.pkg_exports.get(pkg)
+                && let Some((name, _)) = exp.structs.iter().find(|(_, id)| **id == sid)
+            {
+                return Some(format!("{pkg}.{name}"));
+            }
+        }
+        Some(sdef.name.clone())
+    }
+
+    fn enum_base_name_in_scope(&self, eid: EnumId) -> Option<String> {
+        let edef = self.enum_defs.get(eid.0)?;
+        if self.enum_map.get(&edef.name) == Some(&eid) {
+            return Some(edef.name.clone());
+        }
+        if self
+            .std_cache
+            .get(&StdPkg::Core)
+            .and_then(|c| c.enums.get(&edef.name))
+            == Some(&eid)
+        {
+            return Some(edef.name.clone());
+        }
+        let mut pkgs: Vec<&String> = self.pkg_exports.keys().collect();
+        pkgs.sort();
+        for pkg in pkgs {
+            if let Some(exp) = self.pkg_exports.get(pkg)
+                && let Some((name, _)) = exp.enums.iter().find(|(_, id)| **id == eid)
+            {
+                return Some(format!("{pkg}.{name}"));
+            }
+        }
+        Some(edef.name.clone())
     }
 
     /// Peels both transparent aliases and `distinct` wrappers to the concrete representation type.

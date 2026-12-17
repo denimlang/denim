@@ -226,10 +226,7 @@ impl FnBuilder<'_, '_> {
             &expr.kind,
             HirExprKind::ListZero { .. }
                 | HirExprKind::ArrayZero { .. }
-                | HirExprKind::ListLit {
-                    fallible: false,
-                    ..
-                }
+                | HirExprKind::ListLit { .. }
                 | HirExprKind::ArrayLit(_)
         );
         if is_fresh_collection {
@@ -1377,8 +1374,8 @@ impl FnBuilder<'_, '_> {
     fn lower_aggregate_expr(&mut self, expr: &HirExpr, dest: Place, hir_fn: &HirFn) {
         match &expr.kind {
             HirExprKind::ArrayLit(elems) => self.lower_array_lit(elems, dest, hir_fn),
-            HirExprKind::ListLit { elems, fallible } => {
-                self.lower_list_lit(elems, *fallible, dest, hir_fn);
+            HirExprKind::ListLit { elems } => {
+                self.lower_list_lit(elems, dest, hir_fn);
             }
             HirExprKind::ArrayZero {
                 len,
@@ -1531,22 +1528,11 @@ impl FnBuilder<'_, '_> {
         );
     }
 
-    fn lower_list_lit(&mut self, elems: &[HirExpr], fallible: bool, dest: Place, hir_fn: &HirFn) {
+    fn lower_list_lit(&mut self, elems: &[HirExpr], dest: Place, hir_fn: &HirFn) {
         let lit_elem_rule = self.active_lit_elem_rule.take();
-        let (elem_ty, err_enum) = match &dest.ty {
-            MirType::List { elem } => ((**elem).clone(), None),
-            MirType::Result { ok, err } => {
-                let elem = match ok.as_ref() {
-                    MirType::List { elem } => (**elem).clone(),
-                    _ => MirType::Int(IntKind::Int),
-                };
-                let eid = match err.as_ref() {
-                    MirType::Enum(eid) => Some(*eid),
-                    _ => None,
-                };
-                (elem, eid)
-            }
-            _ => (MirType::Int(IntKind::Int), None),
+        let elem_ty = match &dest.ty {
+            MirType::List { elem } => (**elem).clone(),
+            _ => MirType::Int(IntKind::Int),
         };
         let mut lowered = Vec::with_capacity(elems.len());
         for (i, e) in elems.iter().enumerate() {
@@ -1568,19 +1554,13 @@ impl FnBuilder<'_, '_> {
             };
             lowered.push(op);
         }
-        let rv = if fallible {
-            Rvalue::TryListLit {
-                elem_ty,
-                elems: lowered,
-                err_enum: err_enum.unwrap_or(denim_sema::EnumId(0)),
-            }
-        } else {
+        self.emit_assign(
+            dest,
             Rvalue::ListLit {
                 elem_ty,
                 elems: lowered,
-            }
-        };
-        self.emit_assign(dest, rv);
+            },
+        );
     }
 
     fn lower_struct_lit(

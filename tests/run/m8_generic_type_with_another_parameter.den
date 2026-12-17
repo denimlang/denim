@@ -5,7 +5,7 @@ struct Stack[T] {
     items: [..]T
 
     fn new() -> Stack[T] {
-        return Stack[T]{items: list()}
+        return Stack[T]{items: [..]T{}}
     }
 
     fn push(mut self, own x: T) {

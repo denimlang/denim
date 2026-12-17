@@ -338,3 +338,39 @@ fn main() {
         "a=20 acc=17 step=3 sum=46\n"
     );
 }
+
+#[test]
+fn list_literal_writes_directly_to_heap_without_stack_array_copy() {
+    let src = "\
+fn make(n: int) -> [..]int {
+    return [..]int{n, n + 1, 7, 8}
+}
+
+fn main() {
+    xs := make(5)
+    print(\"{xs[0]} {xs[1]} {xs[2]} {xs[3]}\")
+}
+";
+    let c = compile_m3_to_c("list_lit_direct.den", src, false);
+    assert!(
+        c.contains("denim_rt_list_alloc_int"),
+        "expected single-alloc helper in C:\n{c}"
+    );
+    assert!(
+        !c.contains("denim_rt_arr_"),
+        "list literal must not construct an intermediate stack array:\n{c}"
+    );
+    assert!(
+        !c.contains("denim_rt_list_lit_"),
+        "list literal must not copy through a list_lit helper:\n{c}"
+    );
+    let Some(out) = build_and_run_c_mode("list-lit-direct", &c, true) else {
+        return;
+    };
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        out.status.success(),
+        "program failed:\nstderr: {stderr}\nC:\n{c}"
+    );
+    assert_eq!(String::from_utf8_lossy(&out.stdout), "5 6 7 8\n");
+}

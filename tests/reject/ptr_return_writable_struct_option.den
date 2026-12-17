@@ -10,7 +10,7 @@ fn one(mut x: int) -> Option[Pair] {
 }
 
 fn main() {
-    xs := list(1, 2, 3)
+    xs := [..]int{1, 2, 3}
     mut i := 1
     mut p := one(mut i) or { return }
     *p.a = 100

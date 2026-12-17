@@ -315,7 +315,7 @@ b.den:3:12: `data[..]` borrows `data`, which is freed when `test` returns
     let coerced_file = dir.join("d.den");
     fs::write(
         &coerced_file,
-        "fn test() -> []int {\n    data := list()\n    return data\n}\n",
+        "fn test() -> []int {\n    data := [..]int{}\n    return data\n}\n",
     )
     .expect("write d.den");
     let coerced_out = crate::common::denim_cmd()
@@ -340,7 +340,7 @@ d.den:1:14: `test` returns a view of `data`, which is freed when `test` returns
     let multi_file = dir.join("m.den");
     fs::write(
         &multi_file,
-        "fn test(flag: bool) -> []int {\n    data := list()\n    if flag {\n        return data\n    }\n    return data\n}\n",
+        "fn test(flag: bool) -> []int {\n    data := [..]int{}\n    if flag {\n        return data\n    }\n    return data\n}\n",
     )
     .expect("write m.den");
     let multi_out = crate::common::denim_cmd()
@@ -402,7 +402,7 @@ fn unused_pure_call_emits_hint_without_fix() {
         &file,
         "\
 fn test() -> [..]int {
-    data := list()
+    data := [..]int{}
     return data
 }
 
@@ -528,7 +528,7 @@ fn one_message_per_mistake_and_test_assert_hint() {
     // Return view of `own` param -> no false `use of moved value` at call site.
     let ret_view = check_case(
         "ret_view.den",
-        "fn bad(own xs: [..]int) -> []int {\n    return xs[..]\n}\nfn main() {\n    xs := list(1, 2)\n    v := bad(own xs)\n    _ := v.len\n}\n",
+        "fn bad(own xs: [..]int) -> []int {\n    return xs[..]\n}\nfn main() {\n    xs := [..]int{1, 2}\n    v := bad(own xs)\n    _ := v.len\n}\n",
     );
     assert!(
         ret_view.contains("ret_view.den: 1 error") && !ret_view.contains("use of moved value"),
@@ -603,7 +603,7 @@ fn refusal_hints_and_with_issues() {
     let move_elem = check_err_in(
         &dir,
         "move_elem.den",
-        "fn main() {\n    ds := list(list(1))\n    mut d := ds[0]\n    _ := d\n}\n",
+        "fn main() {\n    ds := [..][..]int{[..]int{1}}\n    mut d := ds[0]\n    _ := d\n}\n",
     );
     assert!(
         move_elem.contains("with mut d := ds[0] { ... }"),
@@ -684,7 +684,7 @@ type Ints = distinct [..]int
 fn ret_ints() -> Ints {
     arena := mem.Arena.new(1024)
     with Alloc = arena {
-        xs := list(1, 2)
+        xs := [..]int{1, 2}
         return Ints(own xs)
     }
 }
@@ -719,7 +719,7 @@ fn main() {
     let i12 = check_err_in(
         &dir,
         "i12.den",
-        "fn main() {\n    mut xs := list(1)\n    mut v := xs[..]\n    if true {\n        mut ys := list(2)\n        v = ys[..]\n    }\n    _ := v\n}\n",
+        "fn main() {\n    mut xs := [..]int{1}\n    mut v := xs[..]\n    if true {\n        mut ys := [..]int{2}\n        v = ys[..]\n    }\n    _ := v\n}\n",
     );
     assert!(
         i12.contains("`ys` dies on line 7") && i12.contains("declare `ys` before `v`"),
@@ -797,10 +797,10 @@ fn reset(mut o: Outer) -> int {
 }
 fn other(mut o: Outer) -> [..]int {
     o.inner.clear()
-    return list(1)
+    return [..]int{1}
 }
 fn main() {
-    mut o := Outer{ inner: list(1, 2) }
+    mut o := Outer{ inner: [..]int{1, 2} }
     _ := two(o.inner, reset(mut o))
     _ := o.inner == other(mut o)
 }
@@ -1081,7 +1081,7 @@ fn with_call_form_and_arena_own_fix_lines_build() {
     );
 
     // I11: `own` stays in an assignment as it does in a return.
-    let own_src = "use std.mem\ntype Ints = distinct [..]int\nfn main() {\n    mut outer := Ints(list(0))\n    arena := mem.Arena.new(1024)\n    with Alloc = arena {\n        xs := list(1, 2)\n        outer = Ints(own xs)\n    }\n    _ := outer\n}\n";
+    let own_src = "use std.mem\ntype Ints = distinct [..]int\nfn main() {\n    mut outer := Ints([..]int{0})\n    arena := mem.Arena.new(1024)\n    with Alloc = arena {\n        xs := [..]int{1, 2}\n        outer = Ints(own xs)\n    }\n    _ := outer\n}\n";
     let i11 = check_err_in(&dir, "i11_assign.den", own_src);
     assert!(
         i11.contains("fix │ outer = Ints(own xs.clone_in(mem.heap))"),
@@ -1097,13 +1097,13 @@ fn with_call_form_and_arena_own_fix_lines_build() {
 fn first_use_generic_sort_by_and_deciding_conv_hints() {
     let dir = temp_dir("first_use_sort_by_and_conv");
 
-    // 1. `list()` with `mut i := 0; for i < n { o.try_push(i)... }` and `for i in 0..3 { o.push(i) }`
-    //    followed by `sort_by` must infer `[..]int` without leaking `T`.
+    // 1. `[..]int{}` with `mut i := 0; for i < n { o.try_push(i)... }` and `for i in 0..3 { o.push(i) }`
+    //    followed by `sort_by` must build and run cleanly.
     let ok_lists = dir.join("lists_sort_by.den");
     fs::write(
         &ok_lists,
         r#"fn from_counter(n: int) -> [..]int {
-    mut o := list()
+    mut o := [..]int{}
     mut i := 0
     for i < n {
         o.try_push(i) or _ {
@@ -1116,7 +1116,7 @@ fn first_use_generic_sort_by_and_deciding_conv_hints() {
 }
 
 fn from_range() -> [..]int {
-    mut o := list()
+    mut o := [..]int{}
     for i in 0..3 {
         o.push(i)
     }
@@ -1139,20 +1139,21 @@ fn main() {
     assert!(
         ok_lists_out.status.success()
             && String::from_utf8_lossy(&ok_lists_out.stdout).trim() == "3 3",
-        "expected list() + sort_by to build and run cleanly:\nstdout:\n{}\nstderr:\n{}",
+        "expected [..]int{{}} + sort_by to build and run cleanly:\nstdout:\n{}\nstderr:\n{}",
         String::from_utf8_lossy(&ok_lists_out.stdout),
         String::from_utf8_lossy(&ok_lists_out.stderr)
     );
 
-    // 2. Undecided `list()` with `mut i := 0; o.push(i)` (no deciding use) must stay an error,
-    //    and `[..]int{}` in the same shape must NOT emit a bogus `write list()` hint.
+    // 2. Undecided `list()` must error and ask for the element type,
+    //    and `[..]int{}` in the same shape must emit no `write list()` hint.
     let undecided_err = check_err_in(
         &dir,
         "undecided_list.den",
         "fn f() {\n    mut o := list()\n    mut i := 0\n    o.push(i)\n    _ := o.len\n}\nfn main() { f() }\n",
     );
     assert!(
-        undecided_err.contains("cannot tell the element type of `list()` here"),
+        undecided_err.contains("`list()` is no longer built in")
+            && undecided_err.contains("write the element type: `[..]T{}`"),
         "expected undecided list() error, got:\n{undecided_err}"
     );
 
@@ -1169,7 +1170,7 @@ fn main() {
     let no_hint_err = String::from_utf8_lossy(&no_hint_out.stderr);
     assert!(
         no_hint_out.status.success() && !no_hint_err.contains("write `list()`"),
-        "must not emit bogus `write list()` hint when list() would not build:\n{no_hint_err}"
+        "must not emit bogus `write list()` hint:\n{no_hint_err}"
     );
 
     // 3. No bogus `already has type` hint on a conversion that decides a pending local (`w64(10)`),

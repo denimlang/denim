@@ -9,8 +9,8 @@ fn first_view(x: Inner) -> []int {
 }
 
 fn main() {
-    mut arr := list(Inner{ys: list(1, 2)})
+    mut arr := [..]Inner{Inner{ys: [..]int{1, 2}}}
     v := first_view(arr[0])
-    arr.push(Inner{ys: list(3)})
+    arr.push(Inner{ys: [..]int{3}})
     print("{v[0]}")
 }

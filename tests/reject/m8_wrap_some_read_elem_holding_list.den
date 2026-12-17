@@ -5,7 +5,7 @@ struct Row {
 }
 
 fn main() {
-    rows := list(Row{vals: list(1, 2)})
+    rows := [..]Row{Row{vals: [..]int{1, 2}}}
     e := rows[0]
     opt := Some(e)
     if v := opt {

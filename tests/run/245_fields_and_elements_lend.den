@@ -79,28 +79,28 @@ fn say(s: io.Stream, msg: string) -> Result[int, io.Error] {
 
 fn make_outer() -> Outer {
     return Outer{
-        inner: Inner{ys: list(5, 7)},
-        ys: list(1),
+        inner: Inner{ys: [..]int{5, 7}},
+        ys: [..]int{1},
     }
 }
 
 fn main() -> Result[void, io.Error] {
     o := Outer{
-        inner: Inner{ys: list(10, 20, 30)},
-        ys: list(1, 2, 3),
+        inner: Inner{ys: [..]int{10, 20, 30}},
+        ys: [..]int{1, 2, 3},
     }
     print("total={total(o.inner)}")
     print("total2={total(o.inner)}")
     print("count={count(o.ys)}")
 
-    arr := list(Inner{ys: list(10, 20)}, Inner{ys: list(30, 40)})
+    arr := [..]Inner{Inner{ys: [..]int{10, 20}}, Inner{ys: [..]int{30, 40}}}
     print("elem={total(arr[0])}")
 
-    fixed := [Inner{ys: list(7, 8)}, Inner{ys: list(9)}]
+    fixed := [Inner{ys: [..]int{7, 8}}, Inner{ys: [..]int{9}}]
     print("fixed={total(fixed[0])}")
 
     mut r := Reader{
-        s: Source{data: list[u8](65, 66, 67)},
+        s: Source{data: [..]u8{65, 66, 67}},
         reads: 0,
     }
     mut tmp := [4]u8{}
@@ -108,8 +108,8 @@ fn main() -> Result[void, io.Error] {
     print("read={n}:{tmp[0]},{tmp[1]},{tmp[2]}")
 
     ro := ref Outer{
-        inner: Inner{ys: list(10, 20, 30)},
-        ys: list(1),
+        inner: Inner{ys: [..]int{10, 20, 30}},
+        ys: [..]int{1},
     }
     print("ref={total(ro.inner)}")
     print("temp={total(make_outer().inner)}")

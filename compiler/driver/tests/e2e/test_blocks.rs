@@ -542,13 +542,13 @@ fn guard_check(xs: []int) -> int {
 }
 
 fn main() {
-    xs := list(1, 1)
+    xs := [..]int{1, 1}
     loop_check(xs[..])
     print("{guard_check(xs[..])}")
 }
 
 test "opt cmp keeps prior facts" {
-    xs := list(1, 1)
+    xs := [..]int{1, 1}
     for x in xs {
         test assert(opt(x) == 1)
     }
@@ -624,14 +624,14 @@ fn opt(v: int) -> Option[int] {
 }
 
 fn main() {
-    xs := list(10, 20)
+    xs := [..]int{10, 20}
     idx := os.args().len - 1
     test assert(opt(idx) == 1)
     print("{xs[idx]}")
 }
 
 test "opt test assert cond not assumed" {
-    xs := list(10, 20)
+    xs := [..]int{10, 20}
     idx := os.args().len - 1
     test assert(opt(idx) == 1)
     _ := xs[idx]

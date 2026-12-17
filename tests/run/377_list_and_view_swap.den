@@ -14,18 +14,18 @@ fn swap_first_two(mut xs: []int) {
 }
 
 fn main() {
-    mut nums := list(1, 2, 3)
+    mut nums := [..]int{1, 2, 3}
     nums.swap(0, 2)
     print("list={nums[0]},{nums[1]},{nums[2]}")
     nums.swap(1, 1)
     print("same={nums[0]},{nums[1]},{nums[2]}")
 
-    mut words := list("c" .clone(), "a" .clone(), "b" .clone())
+    mut words := [..]string{"c" .clone(), "a" .clone(), "b" .clone()}
     swap_ends(mut words)
     words.swap(0, 1)
     print("owned={words[0]},{words[1]},{words[2]}")
 
-    mut pair := list(1, 2)
+    mut pair := [..]int{1, 2}
     swap_first_two(mut pair)
     print("proved={pair[0]},{pair[1]}")
 }

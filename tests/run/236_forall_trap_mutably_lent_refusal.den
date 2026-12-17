@@ -25,7 +25,7 @@ fn check_lent(mut nodes: [..]Node, k: int in 0..nodes.len) -> int {
 }
 
 fn main() {
-    mut nodes := list()
+    mut nodes := [..]Node{}
     nodes.push(Node{parent: -1})
     nodes.push(Node{parent: 0})
     r := check_lent(mut nodes, 1)

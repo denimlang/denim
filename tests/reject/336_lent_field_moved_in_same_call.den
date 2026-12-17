@@ -13,6 +13,6 @@ fn both(x: Inner, own o: Outer) -> int {
 }
 
 fn main() {
-    o := Outer{inner: Inner{ys: list(1, 2)}}
+    o := Outer{inner: Inner{ys: [..]int{1, 2}}}
     print("{both(o.inner, own o)}")
 }

@@ -14,7 +14,7 @@ fn both(x: Inner, mut o: Outer) -> int {
 }
 
 fn main() {
-    mut o := Outer{inner: Inner{ys: list(1, 2)}}
+    mut o := Outer{inner: Inner{ys: [..]int{1, 2}}}
     r := both(o.inner, mut o)
     print("{r}")
 }

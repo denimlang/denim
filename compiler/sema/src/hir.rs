@@ -751,10 +751,9 @@ pub enum HirExprKind {
         inclusive: bool,
     },
     ArrayLit(Vec<HirExpr>),
-    /// Built-in `list(e0, ...)` or `try_list(e0, ...)` heap list constructor.
+    /// Growable list literal `[..]T{e0, ...}`.
     ListLit {
         elems: Vec<HirExpr>,
-        fallible: bool,
     },
     /// Struct literal with unspecified fields zero-initialized.
     StructLit {

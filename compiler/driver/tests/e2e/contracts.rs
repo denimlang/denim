@@ -2211,55 +2211,55 @@ fn struct_rule_checked_when_mut_lend_of_rule_field_ends() {
         (
             "reslice",
             format!(
-                "{hdr}fn main() {{\n    mut s := Sorted{{ items: list(1, 2, 3) }}\n    mut sub := s.items[0..s.items.len]\n    mut sub2 := sub[0..2]\n    scramble(mut sub2)\n    print(\"{{s.items[0]}}\")\n}}\n"
+                "{hdr}fn main() {{\n    mut s := Sorted{{ items: [..]int{{1, 2, 3}} }}\n    mut sub := s.items[0..s.items.len]\n    mut sub2 := sub[0..2]\n    scramble(mut sub2)\n    print(\"{{s.items[0]}}\")\n}}\n"
             ),
             "trap: rule failed: is_sorted(items)",
         ),
         (
             "temp_view_coercion_arg",
             format!(
-                "{hdr}fn main() {{\n    mut s := Sorted{{ items: list(1, 2, 3) }}\n    scramble(mut s.items)\n    print(\"{{s.items[0]}}\")\n}}\n"
+                "{hdr}fn main() {{\n    mut s := Sorted{{ items: [..]int{{1, 2, 3}} }}\n    scramble(mut s.items)\n    print(\"{{s.items[0]}}\")\n}}\n"
             ),
             "trap: rule failed: is_sorted(items)",
         ),
         (
             "with_mut_field",
             format!(
-                "{hdr}fn main() {{\n    mut s := Sorted{{ items: list(1, 2, 3) }}\n    with mut xs := s.items {{ scramble(mut xs) }}\n    print(\"{{s.items[0]}}\")\n}}\n"
+                "{hdr}fn main() {{\n    mut s := Sorted{{ items: [..]int{{1, 2, 3}} }}\n    with mut xs := s.items {{ scramble(mut xs) }}\n    print(\"{{s.items[0]}}\")\n}}\n"
             ),
             "trap: rule failed: is_sorted(items)",
         ),
         (
             "for_mut_field",
             format!(
-                "{hdr}fn main() {{\n    mut s := Sorted{{ items: list(1, 2, 3) }}\n    for mut x in s.items {{ x = 99 - x }}\n    print(\"{{s.items[0]}}\")\n}}\n"
+                "{hdr}fn main() {{\n    mut s := Sorted{{ items: [..]int{{1, 2, 3}} }}\n    for mut x in s.items {{ x = 99 - x }}\n    print(\"{{s.items[0]}}\")\n}}\n"
             ),
             "trap: rule failed: is_sorted(items)",
         ),
         (
             "nested_struct",
             format!(
-                "{hdr}struct Outer {{ inner: Sorted }}\nfn main() {{\n    mut o := Outer{{ inner: Sorted{{ items: list(1, 2, 3) }} }}\n    mut sub := o.inner.items[0..o.inner.items.len]\n    scramble(mut sub)\n    print(\"{{o.inner.items[0]}}\")\n}}\n"
+                "{hdr}struct Outer {{ inner: Sorted }}\nfn main() {{\n    mut o := Outer{{ inner: Sorted{{ items: [..]int{{1, 2, 3}} }} }}\n    mut sub := o.inner.items[0..o.inner.items.len]\n    scramble(mut sub)\n    print(\"{{o.inner.items[0]}}\")\n}}\n"
             ),
             "trap: rule failed: is_sorted(items)",
         ),
         (
             "indexed_container_mutated_index",
             format!(
-                "{hdr}fn main() {{\n    mut arr := list(Sorted{{ items: list(1, 2, 3) }}, Sorted{{ items: list(4, 5, 6) }})\n    mut i := 0\n    mut sub := arr[i].items[0..3]\n    i = 1\n    scramble(mut sub)\n    print(\"{{arr[0].items[0]}}\")\n}}\n"
+                "{hdr}fn main() {{\n    mut arr := [..]Sorted{{Sorted{{ items: [..]int{{1, 2, 3}} }}, Sorted{{ items: [..]int{{4, 5, 6}} }}}}\n    mut i := 0\n    mut sub := arr[i].items[0..3]\n    i = 1\n    scramble(mut sub)\n    print(\"{{arr[0].items[0]}}\")\n}}\n"
             ),
             "trap: rule failed: is_sorted(items)",
         ),
         (
             "mut_param_struct",
             format!(
-                "{hdr}fn bad(mut s: Sorted) {{\n    mut sub := s.items[0..s.items.len]\n    scramble(mut sub)\n    print(\"{{s.items[0]}}\")\n}}\nfn main() {{\n    mut s := Sorted{{ items: list(1, 2, 3) }}\n    bad(mut s)\n}}\n"
+                "{hdr}fn bad(mut s: Sorted) {{\n    mut sub := s.items[0..s.items.len]\n    scramble(mut sub)\n    print(\"{{s.items[0]}}\")\n}}\nfn main() {{\n    mut s := Sorted{{ items: [..]int{{1, 2, 3}} }}\n    bad(mut s)\n}}\n"
             ),
             "trap: rule failed: is_sorted(items)",
         ),
         (
             "elem_rule_field",
-            "type CodeLen = int in 0..=15\nstruct Codes { xs: [..]CodeLen }\nfn break_first(mut x: int) { x = 99 }\nfn main() {\n    mut c := Codes{ xs: list(1, 2, 3) }\n    mut sub := c.xs[0..c.xs.len]\n    if sub.len > 0 { break_first(mut sub[0]) }\n    print(\"{c.xs[0]}\")\n}\n".to_string(),
+            "type CodeLen = int in 0..=15\nstruct Codes { xs: [..]CodeLen }\nfn break_first(mut x: int) { x = 99 }\nfn main() {\n    mut c := Codes{ xs: [..]CodeLen{1, 2, 3} }\n    mut sub := c.xs[0..c.xs.len]\n    if sub.len > 0 { break_first(mut sub[0]) }\n    print(\"{c.xs[0]}\")\n}\n".to_string(),
             "trap: rule failed:",
         ),
     ];
@@ -2277,7 +2277,7 @@ fn struct_rule_mut_lend_branches_and_non_rule_fields() {
     fs::write(
         &branch_pk,
         format!(
-            "use std.os\n{hdr}fn fix_first(mut xs: []int) {{ if xs.len > 0 {{ xs[0] = 0 }} }}\nfn main() {{\n    mut s := Sorted{{ items: list(1, 2, 3) }}\n    mut sub := s.items[0..s.items.len]\n    scramble(mut sub)\n    if os.args().len > 1 {{\n        fix_first(mut sub)\n        print(\"fixed={{s.items[0]}}\")\n    }} else {{\n        print(\"broken={{s.items[0]}}\")\n    }}\n}}\n"
+            "use std.os\n{hdr}fn fix_first(mut xs: []int) {{ if xs.len > 0 {{ xs[0] = 0 }} }}\nfn main() {{\n    mut s := Sorted{{ items: [..]int{{1, 2, 3}} }}\n    mut sub := s.items[0..s.items.len]\n    scramble(mut sub)\n    if os.args().len > 1 {{\n        fix_first(mut sub)\n        print(\"fixed={{s.items[0]}}\")\n    }} else {{\n        print(\"broken={{s.items[0]}}\")\n    }}\n}}\n"
         ),
     )
     .expect("write branch_end");
@@ -2296,7 +2296,7 @@ fn struct_rule_mut_lend_branches_and_non_rule_fields() {
     fs::write(
         &cond_idx_pk,
         format!(
-            "use std.os\n{hdr}fn main() {{\n    mut arr := [..]Sorted{{}}\n    mut other := list(1, 2, 3)\n    mut sub := other[0..3]\n    if os.args().len > 1 {{\n        arr.push(Sorted{{ items: list(1, 2, 3) }})\n        sub = arr[0].items[0..3]\n    }}\n    scramble(mut sub)\n    print(\"ok={{other[0]}}\")\n}}\n"
+            "use std.os\n{hdr}fn main() {{\n    mut arr := [..]Sorted{{}}\n    mut other := [..]int{{1, 2, 3}}\n    mut sub := other[0..3]\n    if os.args().len > 1 {{\n        arr.push(Sorted{{ items: [..]int{{1, 2, 3}} }})\n        sub = arr[0].items[0..3]\n    }}\n    scramble(mut sub)\n    print(\"ok={{other[0]}}\")\n}}\n"
         ),
     )
     .expect("write cond_idx");
@@ -2314,7 +2314,7 @@ fn struct_rule_mut_lend_branches_and_non_rule_fields() {
     fs::write(
         &non_rule_pk,
         format!(
-            "{hdr}struct Mix {{\n    items: [..]int\n    tag: [..]int\n    assert(is_sorted(items))\n}}\nfn main() {{\n    mut m := Mix{{ items: list(1, 2, 3), tag: list(1, 2, 3) }}\n    m.items[0] = 50\n    mut t := m.tag[0..m.tag.len]\n    scramble(mut t)\n    m.items[0] = 1\n    print(\"{{m.items[0]}},{{m.tag[0]}}\")\n}}\n"
+            "{hdr}struct Mix {{\n    items: [..]int\n    tag: [..]int\n    assert(is_sorted(items))\n}}\nfn main() {{\n    mut m := Mix{{ items: [..]int{{1, 2, 3}}, tag: [..]int{{1, 2, 3}} }}\n    m.items[0] = 50\n    mut t := m.tag[0..m.tag.len]\n    scramble(mut t)\n    m.items[0] = 1\n    print(\"{{m.items[0]}},{{m.tag[0]}}\")\n}}\n"
         ),
     )
     .expect("write non_rule_field");
@@ -2715,7 +2715,7 @@ fn fresh_ruled_list_push_builds_and_runs() {
 fn main() {{
     mut g := [..][..]Nib{{}}
     g.push([..]Nib{{}})
-    g.push(list(Nib(1), Nib(2)))
+    g.push([..]Nib{{Nib(1), Nib(2)}})
     print(\"{{g.len}},{{g[0].len}},{{u8(g[1][0])}},{{u8(g[1][1])}}\")
 }}
 "
@@ -2742,7 +2742,7 @@ type Nib = u8 in 0..=15
 fn big() -> u8 { if os.args().len > 0 { return u8(200) } else { return u8(0) } }
 fn main() {
     mut g := [..][..]Nib{}
-    g.push(list(Nib(1), big()))
+    g.push([..]Nib{Nib(1), big()})
     print(\"{g[0][1]}\")
 }
 ";
@@ -2762,9 +2762,9 @@ fn append_unruled_list_into_ruled_list_passes_and_traps() {
 type Nib = u8 in 0..=15
 fn main() {
     mut xs := [..]Nib{}
-    ys := list(u8(1), u8(2))
+    ys := [..]u8{1, 2}
     xs.append(ys)
-    xs.append(list(u8(3), u8(4)))
+    xs.append([..]u8{3, 4})
     print(\"{xs.len},{xs[0]},{xs[1]},{xs[2]},{xs[3]}\")
 }
 ";
@@ -2787,7 +2787,7 @@ fn main() {
 type Nib = u8 in 0..=15
 fn main() {
     mut xs := [..]Nib{}
-    ys := list(u8(1), u8(200))
+    ys := [..]u8{1, 200}
     xs.append(ys)
     print(\"{xs.len}\")
 }
@@ -2803,7 +2803,7 @@ fn main() {
 type Nib = u8 in 0..=15
 fn main() {
     mut xs := [..]Nib{}
-    xs.append(list(u8(3), u8(200)))
+    xs.append([..]u8{3, 200})
     print(\"{xs.len}\")
 }
 ";
@@ -2836,7 +2836,7 @@ fn elem_rule_rejects_unruled_mut_slice_lend_and_rebind() {
              struct Codes { xs: [..]CodeLen }\n\
              fn break_first(mut xs: []int) { if xs.len > 0 { xs[0] = 99 } }\n\
              fn main() {\n\
-                 mut c := Codes{ xs: list(1, 2, 3) }\n\
+                 mut c := Codes{ xs: [..]CodeLen{1, 2, 3} }\n\
                  mut sub := c.xs[0..c.xs.len]\n\
                  break_first(mut sub)\n\
              }\n",

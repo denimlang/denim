@@ -471,7 +471,7 @@ fn lit_bytes() -> u8 {
 }
 
 fn field_list() -> int {
-    bag := Bag{ items: list(1, 2, 3) }
+    bag := Bag{ items: [..]int{1, 2, 3} }
     return bag.items[0] + bag.items[2]
 }
 ";

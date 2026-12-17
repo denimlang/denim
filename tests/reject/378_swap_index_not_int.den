@@ -1,6 +1,6 @@
 // error-line: 5
 // error-contains: expected `int`
 fn main() {
-    mut nums := list(1, 2)
+    mut nums := [..]int{1, 2}
     nums.swap(0, "1")
 }

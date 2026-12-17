@@ -9,10 +9,10 @@ struct Holder {
 }
 
 fn main() {
-    base := list(0)
-    mut src := list(10, 20, 30)
+    base := [..]int{0}
+    mut src := [..]int{10, 20, 30}
     with mut h := Holder{ v: base[..] } {
-        h.put(own src[..])
+        h.put(src[..])
         src.push(40)
         print("{h.v[0]}")
     }

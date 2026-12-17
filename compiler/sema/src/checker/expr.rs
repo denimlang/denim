@@ -81,6 +81,7 @@ impl<'a> Checker<'a> {
                 self.check_index_or_slice_expr(object, index, expr.span, ctx)
             }
             ExprKind::ArrayLit(elems) => self.check_array_lit(elems, expr.span, expected, ctx),
+            ExprKind::ListLit(lit) => self.check_list_lit(lit, expr.span, expected, ctx),
             ExprKind::StructLit { ty, fields } => {
                 self.check_struct_or_array_zero_lit(ty, fields, expr.span, expected, ctx)
             }
@@ -1152,16 +1153,6 @@ impl<'a> Checker<'a> {
                 )
                 .with_fix(fix),
             );
-            return hir_error(ident.span);
-        }
-        if matches!(ident.name.as_str(), "list" | "try_list") {
-            self.errors.push(SemaError::new(
-                format!(
-                    "`{}` is built in and can only be called: `{}(...)`",
-                    ident.name, ident.name
-                ),
-                ident.span,
-            ));
             return hir_error(ident.span);
         }
         if matches!(ident.name.as_str(), "panic" | "print" | "eprint") {

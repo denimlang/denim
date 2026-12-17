@@ -1928,9 +1928,7 @@ impl<'a> ElemRuleChecker<'a> {
         match rvalue {
             Rvalue::ListZero { .. } => true,
             Rvalue::ArrayZero { len, .. } => *len == 0,
-            Rvalue::ArrayLit { elems, .. }
-            | Rvalue::ListLit { elems, .. }
-            | Rvalue::TryListLit { elems, .. } => elems.is_empty(),
+            Rvalue::ArrayLit { elems, .. } | Rvalue::ListLit { elems, .. } => elems.is_empty(),
             Rvalue::Use(Operand::ConstRef(const_id)) => {
                 self.mir.consts.get(const_id.0).is_some_and(|constant| {
                     matches!(&constant.init, MirConstInit::Array { elems, .. } if elems.is_empty())
@@ -2061,9 +2059,7 @@ impl<'a> ElemRuleChecker<'a> {
             Rvalue::ArrayZero { len, .. } => {
                 *len == 0 || (*len > 0 && self.has_preceding_check_call(pos, None, leaf_rule(rule)))
             }
-            Rvalue::ArrayLit { elems, .. }
-            | Rvalue::ListLit { elems, .. }
-            | Rvalue::TryListLit { elems, .. } => {
+            Rvalue::ArrayLit { elems, .. } | Rvalue::ListLit { elems, .. } => {
                 if let Some(elem_coll_rule) = peel_rule_layer(rule) {
                     elems
                         .iter()

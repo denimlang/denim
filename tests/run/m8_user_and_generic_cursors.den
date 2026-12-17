@@ -60,7 +60,7 @@ enum Countdown {
     }
 
     fn next(mut self) -> Option[int] {
-        mut out := Option[int](None)
+        mut out := None
         switch self {
             case .Going(n):
                 out = n
@@ -87,14 +87,14 @@ fn main() {
     }
     print("count={sum}")
 
-    bi := Bag[int]{items: list(10, 20, 30)}
+    bi := Bag[int]{items: [..]int{10, 20, 30}}
     mut bsum := 0
     for x in bi {
         bsum = bsum + x
     }
     print("bag_int={bsum}")
 
-    bs := Bag[string]{items: list("a-{1}", "b-{2}")}
+    bs := Bag[string]{items: [..]string{"a-{1}", "b-{2}"}}
     bs_copy := bs.clone()
     mut joined := ""
     for s in bs_copy {

@@ -5,7 +5,7 @@ fn trunc(mut xs: [..]int, n: int) {
 }
 
 fn main() {
-    mut xs := list()
+    mut xs := [..]int{}
     xs.push(1)
     trunc(mut xs, -1)
 }

@@ -50,7 +50,7 @@ fn main() {
     r.set_unordered(25, 20)
     print("{r.lo}..{r.hi}")
 
-    mut b := Bag{items: list(), count: 0}
+    mut b := Bag{items: [..]int{}, count: 0}
     b.push_one(10)
     b.push_one(42)
     print("{b.summary()}")

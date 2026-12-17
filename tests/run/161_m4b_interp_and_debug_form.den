@@ -109,13 +109,13 @@ fn main() {
     }
     print("{big=}")
 
-    mut many := list()
+    mut many := [..]int{}
     for i in 0..25 {
         many.push(i)
     }
     print("{many=}")
 
-    mut wide := list()
+    mut wide := [..]int{}
     for i in 0..16 {
         wide.push(10000000 + i)
     }

@@ -243,11 +243,9 @@ impl<'a> Checker<'a> {
 
     fn expr_directly_stops_on_oom(&self, expr: &HirExpr, stopping: &HashSet<FnId>) -> bool {
         let direct = match &expr.kind {
-            HirExprKind::ListLit {
-                fallible: false, ..
+            HirExprKind::ListLit { .. } | HirExprKind::Ref(_) | HirExprKind::StringInterp(_) => {
+                true
             }
-            | HirExprKind::Ref(_)
-            | HirExprKind::StringInterp(_) => true,
             HirExprKind::Print { parts, .. } => parts_stop_on_oom(parts, stopping),
             HirExprKind::Closure(c) => c.is_own && !c.captures.is_empty(),
             HirExprKind::Call { callee, .. } => stopping.contains(callee),
@@ -777,11 +775,9 @@ impl<'a> Checker<'a> {
                     instantiated,
                     pkg_display,
                 ),
-            HirExprKind::ListLit {
-                fallible: false, ..
-            } => Some(mk(
-                "`list(...)` stops on out-of-memory (`[checks] oom = \"error\"`)",
-                "use `try_list(...)?` instead",
+            HirExprKind::ListLit { .. } => Some(mk(
+                "`[..]T{...}` stops on out-of-memory (`[checks] oom = \"error\"`)",
+                "use `[...][..].try_clone()?` or `try_reserve` and `push` instead",
             )),
             HirExprKind::Ref(_) => Some(mk(
                 "`ref` allocation stops on out-of-memory (`[checks] oom = \"error\"`)",

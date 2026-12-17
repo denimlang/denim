@@ -24,14 +24,14 @@ fn head_byte(a: [4]u8) -> u8 {
 }
 
 fn main() {
-    mut r1 := Row(list())
+    mut r1 := Row([..]int{})
     r1.push(1)
     r1.push(2)
     r1.push(3)
     v := sum_view(r1[..])
     s1 := keep([..]int(own r1))
 
-    mut r2 := Row(list())
+    mut r2 := Row([..]int{})
     r2.push(4)
     r2.push(5)
     s2 := keep(Ints(own r2))

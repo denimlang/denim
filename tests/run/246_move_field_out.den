@@ -39,7 +39,7 @@ fn take_stdout(own o: Output) -> string {
 fn run_echo() -> Result[string, proc.Error] {
     cmd := proc.Cmd{
         bin: "/bin/echo",
-        args: list("hello", "denim"),
+        args: [..]string{"hello", "denim"},
         dir: None,
         input: "",
     }
@@ -69,7 +69,7 @@ fn main() -> Result[void, proc.Error] {
     out := run_echo()?
     print("proc={out[0..11]}")
 
-    p := Parsed{nodes: list(1, 2, 3), src: "src-{2}"}
+    p := Parsed{nodes: [..]int{1, 2, 3}, src: "src-{2}"}
     d := Doc{nodes: own p.nodes}
     print("doc={d.nodes.len}:{p.src}")
 
@@ -87,7 +87,7 @@ fn main() -> Result[void, proc.Error] {
     got := consume_str(own o2.stdout)
     print("call={got}:{o2.stderr}")
 
-    pair := Pair{nums: list(10, 20), label: "moved-{1}"}
+    pair := Pair{nums: [..]int{10, 20}, label: "moved-{1}"}
     v := pair.nums[0..1]
     lbl := pair.label
     print("view_ok={v[0]}:{lbl}")

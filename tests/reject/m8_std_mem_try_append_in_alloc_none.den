@@ -4,7 +4,7 @@
 use std.mem
 
 fn main() {
-    mut dst := list()
+    mut dst := [..]u8{}
     with Alloc = mem.none {
         _ := mem.try_append_u16_be(mut dst, 0x0102)
     }

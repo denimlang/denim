@@ -13,7 +13,7 @@ fn first_view(x: Inner) -> []int {
 }
 
 fn main() {
-    mut o := Outer{inner: Inner{ys: list(1, 2, 3)}}
+    mut o := Outer{inner: Inner{ys: [..]int{1, 2, 3}}}
     v := first_view(o.inner)
     o.inner.ys.push(4)
     print("{v[0]}")

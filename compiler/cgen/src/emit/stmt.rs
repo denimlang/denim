@@ -300,6 +300,11 @@ impl Emitter<'_> {
             self.emit_fmt_assign(f, dest, kind, parts, effective_line, out);
             return;
         }
+        if let Rvalue::ListLit { elem_ty, elems } = rvalue {
+            let dest = (!self.is_dead_plain_local(place, live_locals)).then_some(place);
+            self.emit_list_lit_assign(f, dest, elem_ty, elems, effective_line, out);
+            return;
+        }
         if self.is_dead_plain_local(place, live_locals) {
             if rvalue_has_side_effect(rvalue) {
                 let rhs = self.emit_rvalue(f, rvalue, &place.ty, effective_line);
@@ -335,6 +340,83 @@ impl Emitter<'_> {
         }
         let rhs = self.emit_rvalue(f, rvalue, &place.ty, effective_line);
         out.push(CStmt::Assign { lhs, rhs });
+    }
+
+    /// Emits direct heap allocation + element stores for `Rvalue::ListLit`:
+    /// allocates once via `denim_rt_list_alloc_<E>` and writes each element straight
+    /// into `target.data[i]` with no intermediate stack array or copy loop.
+    fn emit_list_lit_assign(
+        &mut self,
+        f: &MirFn,
+        dest: Option<&Place>,
+        elem_ty: &MirType,
+        elems: &[Operand],
+        line: u32,
+        out: &mut Vec<CStmt>,
+    ) {
+        if elems.is_empty() {
+            if let Some(place) = dest {
+                let lhs = self.emit_place(f, place);
+                let rhs = self.emit_rvalue(
+                    f,
+                    &Rvalue::ListZero {
+                        elem_ty: elem_ty.clone(),
+                    },
+                    &place.ty,
+                    line,
+                );
+                out.push(CStmt::Assign { lhs, rhs });
+            }
+            return;
+        }
+        let helper = self.ensure_list_alloc_helper(elem_ty);
+        let alloc_call = CExpr::Call {
+            callee: helper,
+            args: vec![
+                CExpr::IntLit(i128::try_from(elems.len()).unwrap_or(0), IntKind::Int),
+                CExpr::StringLit(self.cur_file.clone()),
+                CExpr::IntLit(i128::from(line), IntKind::I32),
+            ],
+        };
+
+        let direct_local = dest.filter(|p| {
+            p.projections.is_empty()
+                && matches!(p.base, PlaceBase::Local(id)
+                    if !elems.iter().any(|e| operand_mentions_local(e, id)))
+        });
+
+        let (target_expr, assign_dest) = if let Some(p) = direct_local {
+            (self.emit_place(f, p), None)
+        } else {
+            let list_c_ty = self.lower_type(&MirType::List {
+                elem: Box::new(elem_ty.clone()),
+            });
+            let tmp_name = format!("denim_ll_{}", self.cur_extra_locals.len());
+            self.cur_extra_locals.push((tmp_name.clone(), list_c_ty));
+            (CExpr::Ident(tmp_name), dest)
+        };
+
+        out.push(CStmt::Assign {
+            lhs: target_expr.clone(),
+            rhs: alloc_call,
+        });
+        for (i, elem) in elems.iter().enumerate() {
+            let val = self.emit_operand(f, elem);
+            out.push(CStmt::Assign {
+                lhs: CExpr::Index {
+                    arr: Box::new(field_access(target_expr.clone(), "data")),
+                    index: Box::new(CExpr::IntLit(i128::try_from(i).unwrap_or(0), IntKind::Int)),
+                },
+                rhs: val,
+            });
+        }
+        if let Some(p) = assign_dest {
+            let lhs = self.emit_place(f, p);
+            out.push(CStmt::Assign {
+                lhs,
+                rhs: target_expr,
+            });
+        }
     }
 
     /// Emits a borrowing closure with its capture environment on the stack (no heap alloc, no drop).
@@ -1176,5 +1258,22 @@ fn push_int_fmt_part(
             fmt_parts.push(CFmtPart::Macro("PRIu64"));
             args.push(cast_int_lit(expr, IntKind::U64));
         }
+    }
+}
+
+fn place_mentions_local(place: &Place, target: MirLocalId) -> bool {
+    if matches!(place.base, PlaceBase::Local(id) if id == target) {
+        return true;
+    }
+    place.projections.iter().any(|proj| match proj {
+        Projection::Index { index, .. } => operand_mentions_local(index, target),
+        _ => false,
+    })
+}
+
+fn operand_mentions_local(op: &Operand, target: MirLocalId) -> bool {
+    match op {
+        Operand::Copy(p) | Operand::Move(p) => place_mentions_local(p, target),
+        _ => false,
     }
 }

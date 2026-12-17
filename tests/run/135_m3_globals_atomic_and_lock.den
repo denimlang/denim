@@ -25,17 +25,17 @@ fn main() {
     VALUE.set(42)
     lv := VALUE.get()
 
-    mut first := list()
+    mut first := [..]int{}
     first.push(1)
     first.push(2)
     ITEMS.set(own first)
 
-    mut second := list()
+    mut second := [..]int{}
     second.push(99)
     old := ITEMS.replace(own second)
 
     // Leave `second` inside global `ITEMS` so main's global teardown must drop it!
-    mut third := list()
+    mut third := [..]int{}
     third.push(7)
     replaced := ITEMS.replace(own third)
     print("lock_int={lv} old_len={old.len} new_len={replaced.len}")

@@ -13,12 +13,12 @@ fn next_val(mut c: int) -> int {
 }
 
 fn proved_third() -> int {
-    xs := list(10, 20, 30)
+    xs := [..]int{10, 20, 30}
     return xs[2]
 }
 
 fn try_build() -> Result[int, _] {
-    ys := try_list(4, 5)?
+    ys := [4, 5][..].try_clone()?
     return (ys[0] + ys[1])
 }
 
@@ -35,15 +35,15 @@ fn shadow_index_call() -> int {
 }
 
 fn main() {
-    magic := list[u8](0x89, 0x32)
-    rows := list(list(4), list(5, 6))
-    a := list(10, 20)
-    b := list(30)
-    moved := list(own a, own b)
+    magic := [..]u8{0x89, 0x32}
+    rows := [..][..]int{[..]int{4}, [..]int{5, 6}}
+    a := [..]int{10, 20}
+    b := [..]int{30}
+    moved := [..][..]int{own a, own b}
     mut c := 0
-    ordered := list(next_val(mut c), next_val(mut c))
+    ordered := [..]int{next_val(mut c), next_val(mut c)}
     ok_sum := try_build() or 0
     print("{magic.len + rows.len} {magic[0]} {magic[1]} {rows[0].len} {rows[1].len} {ordered[0]} {ordered[1]} {proved_third()} {ok_sum} {shadow_builtin()} {shadow_index_call()}")
-    _ := take_list(list(1, 2))
+    _ := take_list([..]int{1, 2})
     _ := moved.len
 }

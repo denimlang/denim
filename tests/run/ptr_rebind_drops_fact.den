@@ -5,9 +5,9 @@ fn main() {
     a := 0
     b := 99
     mut p := Ptr(a)
-    xs := list(10, 20)
-    if *p == 0 {
-        p = Ptr(b)
+    xs := [..]int{10, 20}
+    if p == 0 {
+        p = b
         print(xs[*p])
     }
 }

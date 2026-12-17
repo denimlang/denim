@@ -1,6 +1,6 @@
 // error-line: 5
-// error-contains: `list` moves `a`, so mark it `own` here
+// error-contains: list literal moves `a`, so mark it `own` here
 fn main() {
-    a := list(1, 2)
-    _ := list(a)
+    a := [..]int{1, 2}
+    _ := [..][..]int{a}
 }

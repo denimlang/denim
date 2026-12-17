@@ -41,7 +41,7 @@ fn read_no_alloc(xs: []string) -> int {
 }
 
 fn main() {
-    mut xs := list()
+    mut xs := [..]string{}
     s1 := "alpha-{1}"
     s2 := "beta-{2}"
     s3 := "gamma-{3}"

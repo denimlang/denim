@@ -1,6 +1,6 @@
 // expect: 10:30:70:ab:cd
 fn split_bytes(buf: []u8) -> [..][]u8 {
-    mut parts := list()
+    mut parts := [..][]u8{}
     parts.push(buf[0..2])
     parts.push(buf[2..4])
     return parts
@@ -8,7 +8,7 @@ fn split_bytes(buf: []u8) -> [..][]u8 {
 
 fn clone_str_parts(n: int) -> [..]string {
     s := "{n}abcd"
-    mut parts := list()
+    mut parts := [..]string{}
     parts.push(s[1..3])
     parts.push(s[3..5])
     return parts.clone()

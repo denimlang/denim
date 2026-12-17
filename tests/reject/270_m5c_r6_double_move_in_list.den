@@ -1,6 +1,6 @@
 // error-line: 5
 // error-contains: `a` is moved twice in this call
 fn main() {
-    a := list(1, 2)
-    _ := list(own a, own a)
+    a := [..]int{1, 2}
+    _ := [..][..]int{own a, own a}
 }

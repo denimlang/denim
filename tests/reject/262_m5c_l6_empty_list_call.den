@@ -1,5 +1,5 @@
 // error-line: 4
-// error-contains: `list()` takes at least one element
+// error-contains: `list()` is no longer built in
 fn main() {
     _ := list()
 }
