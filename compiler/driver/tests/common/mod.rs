@@ -168,6 +168,46 @@ pub fn denim_cmd() -> Command {
     cmd
 }
 
+/// Runs `f` over every item in `items` across `available_parallelism()` scoped worker threads.
+/// Returns all failure messages pushed by `f`, sorted for stable output.
+/// Any panic in a worker propagates when `thread::scope` joins.
+pub fn run_in_parallel<T: Sync, F>(items: &[T], f: F) -> Vec<String>
+where
+    F: Fn(&T, &mut Vec<String>) + Sync,
+{
+    if items.is_empty() {
+        return Vec::new();
+    }
+    let worker_count = std::thread::available_parallelism()
+        .map(std::num::NonZeroUsize::get)
+        .unwrap_or(4)
+        .min(items.len());
+    let next_idx = AtomicUsize::new(0);
+    let failures: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+
+    std::thread::scope(|scope| {
+        for _ in 0..worker_count {
+            scope.spawn(|| {
+                let mut local = Vec::new();
+                loop {
+                    let idx = next_idx.fetch_add(1, Ordering::Relaxed);
+                    let Some(item) = items.get(idx) else {
+                        break;
+                    };
+                    f(item, &mut local);
+                }
+                if !local.is_empty() {
+                    failures.lock().expect("lock failures").extend(local);
+                }
+            });
+        }
+    });
+
+    let mut failures = failures.into_inner().expect("unwrap failures");
+    failures.sort();
+    failures
+}
+
 /// clang flags for compiling emitted C with AddressSanitizer, UBSan, and runtime leak checks.
 pub const CLANG_SAN_FLAGS: &[&str] = &[
     "-std=c11",

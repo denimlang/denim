@@ -18,7 +18,6 @@ use common::clang_runs as clang_available;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
-use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 const MIN_RUN_TESTS: usize = 60;
@@ -658,39 +657,18 @@ fn corpus_run_tests() {
         return;
     }
 
-    let worker_count = std::thread::available_parallelism()
-        .map(std::num::NonZeroUsize::get)
-        .unwrap_or(4)
-        .min(cases.len().max(1));
-    let next_idx = AtomicUsize::new(0);
     let total_checks = AtomicUsize::new(0);
     let proved_checks = AtomicUsize::new(0);
-    let failures: Mutex<Vec<String>> = Mutex::new(Vec::new());
 
-    std::thread::scope(|s| {
-        for _ in 0..worker_count {
-            s.spawn(|| {
-                loop {
-                    let idx = next_idx.fetch_add(1, Ordering::Relaxed);
-                    let Some(case) = cases.get(idx) else {
-                        break;
-                    };
-                    match run_soundness_gate(case) {
-                        Ok(counts) => {
-                            total_checks.fetch_add(counts.total_checks, Ordering::Relaxed);
-                            proved_checks.fetch_add(counts.proved_checks, Ordering::Relaxed);
-                        }
-                        Err(err) => {
-                            failures.lock().expect("lock failures").push(err);
-                        }
-                    }
-                }
-            });
-        }
-    });
+    let failures =
+        common::run_in_parallel(&cases, |case, failures| match run_soundness_gate(case) {
+            Ok(counts) => {
+                total_checks.fetch_add(counts.total_checks, Ordering::Relaxed);
+                proved_checks.fetch_add(counts.proved_checks, Ordering::Relaxed);
+            }
+            Err(err) => failures.push(err),
+        });
 
-    let mut failures = failures.into_inner().expect("unwrap failures");
-    failures.sort();
     assert!(
         failures.is_empty(),
         "{} of {} run corpus tests failed:\n\n{}",
@@ -729,19 +707,18 @@ fn corpus_reject_tests() {
         );
     }
 
-    let mut failures = Vec::new();
-    for path in &files {
+    let failures = common::run_in_parallel(&files, |path, failures| {
         let case = match parse_reject_case(path.clone()) {
             Ok(c) => c,
             Err(e) => {
                 failures.push(e);
-                continue;
+                return;
             }
         };
         if let Err(e) = check_single_reject_case(&case) {
             failures.push(e);
         }
-    }
+    });
 
     assert!(
         failures.is_empty(),
@@ -802,7 +779,7 @@ fn corpus_diagnostics_and_reports_have_no_compiler_made_names() {
     // 1. Check every `denim report` and `denim report --short` output across `tests/run/*.den`.
     let run_files =
         collect_filtered_pk_files("run", filter.as_deref()).expect("collect tests/run/*.den");
-    for path in &run_files {
+    violations.extend(common::run_in_parallel(&run_files, |path, failures| {
         for report_args in [&["report"][..], &["report", "--short"][..]] {
             let out = Command::new(env!("CARGO_BIN_EXE_denim"))
                 .env("DENIM_PROOF_STORE_DIR", "off")
@@ -816,19 +793,19 @@ fn corpus_diagnostics_and_reports_have_no_compiler_made_names() {
                 String::from_utf8_lossy(&out.stderr)
             );
             if let Some(marker) = contains_compiler_made_name(&combined) {
-                violations.push(format!(
+                failures.push(format!(
                     "{}: `denim {}` leaked compiler-made name `{marker}`:\n{combined}",
                     path.display(),
                     report_args.join(" ")
                 ));
             }
         }
-    }
+    }));
 
     // 2. Check every error message across `tests/reject/*.den`.
     let reject_files =
         collect_filtered_pk_files("reject", filter.as_deref()).expect("collect tests/reject/*.den");
-    for path in &reject_files {
+    violations.extend(common::run_in_parallel(&reject_files, |path, failures| {
         let source = fs::read_to_string(path).expect("read reject file");
         let file_name = path
             .file_name()
@@ -870,7 +847,7 @@ fn corpus_diagnostics_and_reports_have_no_compiler_made_names() {
             }
         };
         if let Some(marker) = contains_compiler_made_name(&rendered) {
-            violations.push(format!(
+            failures.push(format!(
                 "{}: error diagnostic leaked compiler-made name `{marker}`:\n{rendered}",
                 path.display()
             ));
@@ -881,20 +858,21 @@ fn corpus_diagnostics_and_reports_have_no_compiler_made_names() {
                 || rendered.contains("--> ")
                 || rendered.contains("::: ")
             {
-                violations.push(format!(
+                failures.push(format!(
                     "{}: check diagnostic did not use standard `│` frame:\n{rendered}",
                     path.display()
                 ));
             }
             if rendered.contains("wait until") {
-                violations.push(format!(
+                failures.push(format!(
                     "{}: check diagnostic still contains vague `wait until` fix:\n{rendered}",
                     path.display()
                 ));
             }
         }
-    }
+    }));
 
+    violations.sort();
     assert!(
         violations.is_empty(),
         "found {} compiler-made name leak(s):\n\n{}",

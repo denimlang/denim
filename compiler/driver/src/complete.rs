@@ -1210,6 +1210,7 @@ fn collect_value_members_inner(
             );
             add_clone_members(&ty_str, prefix, items);
         }
+        // Matches when type is `ref`, `Type` is the type inside
         Type::Ref(inner) => {
             add_ref_members(prefix, items);
             collect_value_members_inner(ctx, inner, prefix, false, items);
@@ -1240,6 +1241,18 @@ fn collect_value_members_inner(
             prefix,
             items,
         ),
+        Type::MutPtr(t) => {
+            // Apply the same method on the inner value/s of `Type`
+            // MutPtr[Option[T]] doesn't work, so include_snippets should be false
+            collect_value_members_inner(ctx, t, prefix, false, items);
+        }
+        // Remember items.len() has been populated, so most reasonably
+        // i is much less than items.len() which has been populated
+        // but this is not always true
+        Type::Ptr(inner) => {
+            collect_value_members_inner(ctx, inner, prefix, false, items);
+            items.retain(|x| !x.detail.contains("(mut self"));
+        }
         _ => {}
     }
 }

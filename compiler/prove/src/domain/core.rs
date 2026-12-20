@@ -116,7 +116,13 @@ impl CoreState {
         if x == y {
             return Some(0);
         }
-        let explicit = self.diffs.get(&(x.clone(), y.clone())).copied();
+        self.diff_bound_for_key(&(x.clone(), y.clone()), env)
+    }
+
+    /// [`Self::diff_bound`] for callers that already hold the `(x, y)` key with `x != y`.
+    pub(super) fn diff_bound_for_key(&self, key: &(Sym, Sym), env: &FnEnv<'_>) -> Option<i128> {
+        let (x, y) = key;
+        let explicit = self.diffs.get(key).copied();
         let ix = self.interval_of(x, env);
         let iy = self.interval_of(y, env);
         let from_iv = ix.hi.zip(iy.lo).and_then(|(xh, yl)| xh.checked_sub(yl));
@@ -295,18 +301,14 @@ impl CoreState {
     ) -> Option<Vec<(Sym, Sym, i128, u32)>> {
         let mut incoming: Vec<(Sym, i128, u32)> = Vec::new();
         let mut outgoing: Vec<(Sym, i128, u32)> = Vec::new();
-        for ((u, v), &w) in &self.diffs {
-            let l = self
-                .prov
-                .diff_line
-                .get(&(u.clone(), v.clone()))
-                .copied()
-                .unwrap_or(0);
+        let line_of = |key: &(Sym, Sym)| self.prov.diff_line.get(key).copied().unwrap_or(0);
+        for (key, &w) in &self.diffs {
+            let (u, v) = key;
             if v == x && u != y {
-                incoming.push((u.clone(), w, l));
+                incoming.push((u.clone(), w, line_of(key)));
             }
             if u == y && v != x {
-                outgoing.push((v.clone(), w, l));
+                outgoing.push((v.clone(), w, line_of(key)));
             }
         }
 

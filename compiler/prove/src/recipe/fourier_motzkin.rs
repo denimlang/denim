@@ -167,13 +167,14 @@ pub(super) fn prove_with_cap(
     let (prim_lhs, info) = normalize_goal(goal)?;
     // Try a focused 3-hop neighborhood first so large functions don't waste the FM cap on
     // unrelated difference constraints; fall back to the full connected component if needed.
-    let local_comp = collect_connected_facts(available, goal.lhs.terms.keys().cloned(), Some(3));
+    let by_var = facts_by_var(available);
+    let local_comp = collect_connected_facts(available, &by_var, goal, Some(3));
     if (!is_difference_ineq(goal) || local_comp.iter().any(|f| !is_difference_ineq(f.ineq)))
         && let Some(combo) = solve_component(&local_comp, &prim_lhs, &info, cap)
     {
         return Some(combo);
     }
-    let full_comp = collect_connected_facts(available, goal.lhs.terms.keys().cloned(), None);
+    let full_comp = collect_connected_facts(available, &by_var, goal, None);
     if full_comp.len() == local_comp.len() {
         return None;
     }
@@ -271,34 +272,35 @@ fn normalize_goal(goal: &Ineq) -> Option<(LinExpr, GoalInfo)> {
     ))
 }
 
-/// Collects facts reachable from `seed_vars` via shared non-hub variables, optionally
+/// Indexes `available` by variable, so every search for one goal shares a single scan.
+fn facts_by_var<'a>(available: &[AvailableFact<'a>]) -> BTreeMap<&'a Var, Vec<usize>> {
+    let mut by_var: BTreeMap<&Var, Vec<usize>> = BTreeMap::new();
+    for (idx, fact) in available.iter().enumerate() {
+        for var in fact.ineq.lhs.terms.keys() {
+            by_var.entry(var).or_default().push(idx);
+        }
+    }
+    by_var
+}
+
+/// Collects facts reachable from the variables of `goal` via shared non-hub variables, optionally
 /// bounded to `max_hops` variable hops. `MinInt`/`MaxInt` only expand to axioms mentioning
 /// `MinInt`/`MaxInt` alone so unrelated `int` variables never get merged into one component.
 fn collect_connected_facts<'a>(
     available: &[AvailableFact<'a>],
-    seed_vars: impl IntoIterator<Item = Var>,
+    by_var: &BTreeMap<&'a Var, Vec<usize>>,
+    goal: &Ineq,
     max_hops: Option<usize>,
 ) -> Vec<AvailableFact<'a>> {
-    let mut var_to_facts: BTreeMap<&Var, Vec<usize>> = BTreeMap::new();
-    for (idx, fact) in available.iter().enumerate() {
-        for var in fact.ineq.lhs.terms.keys() {
-            var_to_facts.entry(var).or_default().push(idx);
-        }
-    }
-    let mut seen_vars: BTreeSet<Var> = BTreeSet::new();
-    let mut queue: VecDeque<(Var, usize)> = VecDeque::new();
-    for var in seed_vars {
-        if seen_vars.insert(var.clone()) {
-            queue.push_back((var, 0));
-        }
-    }
+    let mut seen_vars: BTreeSet<&Var> = goal.lhs.terms.keys().collect();
+    let mut queue: VecDeque<(&Var, usize)> = goal.lhs.terms.keys().map(|v| (v, 0)).collect();
     let mut seen_facts = vec![false; available.len()];
     while let Some((var, depth)) = queue.pop_front() {
         if max_hops.is_some_and(|limit| depth >= limit) {
             continue;
         }
-        let hub = is_hub_var(&var);
-        let Some(fact_indices) = var_to_facts.get(&var) else {
+        let hub = is_hub_var(var);
+        let Some(fact_indices) = by_var.get(var) else {
             continue;
         };
         for &fi in fact_indices {
@@ -310,8 +312,8 @@ fn collect_connected_facts<'a>(
             }
             seen_facts[fi] = true;
             for next_var in available[fi].ineq.lhs.terms.keys() {
-                if seen_vars.insert(next_var.clone()) {
-                    queue.push_back((next_var.clone(), depth + 1));
+                if seen_vars.insert(next_var) {
+                    queue.push_back((next_var, depth + 1));
                 }
             }
         }
@@ -626,24 +628,14 @@ fn merge_scaled_pairs(
 
 /// Keeps the tightest inequality for each distinct `terms` vector (equalities are kept as-is).
 fn deduplicate_rows(rows: Vec<FmRow>) -> Vec<FmRow> {
-    let mut best_ineq: BTreeMap<Vec<(usize, i128)>, FmRow> = BTreeMap::new();
-    let mut out = Vec::new();
-    for row in rows {
-        if row.is_tautology() {
-            continue;
-        }
-        if row.is_eq {
-            out.push(row);
-            continue;
-        }
-        match best_ineq.get(&row.terms) {
-            Some(prev) if prev.rhs <= row.rhs => {}
-            _ => {
-                best_ineq.insert(row.terms.clone(), row);
-            }
-        }
-    }
-    out.extend(best_ineq.into_values());
+    let (mut out, mut ineqs): (Vec<FmRow>, Vec<FmRow>) = rows
+        .into_iter()
+        .filter(|row| !row.is_tautology())
+        .partition(|row| row.is_eq);
+    // The tightest of each group of equal `terms` sorts first, so `dedup_by` keeps it.
+    ineqs.sort_by(|a, b| a.terms.cmp(&b.terms).then(a.rhs.cmp(&b.rhs)));
+    ineqs.dedup_by(|later, kept| later.terms == kept.terms);
+    out.extend(ineqs);
     out
 }
 

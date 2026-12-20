@@ -2145,6 +2145,78 @@ fn check_json_complete_list_lit_and_no_primitive_clone() {
 }
 
 #[test]
+fn check_json_complete_through_pointers() {
+    let dir = temp_dir("complete_through_pointers");
+    let base = "struct Counter {
+    pub val: int
+}
+
+impl Counter {
+    pub fn peek(self) -> int { return self.val }
+    pub fn bump(mut self) { self.val += 1 }
+    pub fn reset(mut self) { self.val = 0 }
+}
+
+fn main() {
+    mut c := Counter{val: 1}
+    mut o := Some(1)
+    p := PLACEHOLDER
+    p.
+}
+";
+    let query = |pointer: &str| -> String {
+        let out = run_denim_with_stdin(
+            &dir,
+            &["check", "--json", "--complete", "15:7", "--stdin", "a.den"],
+            &base.replace("PLACEHOLDER", pointer),
+        );
+        assert!(
+            out.status.success(),
+            "complete failed:\n{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        String::from_utf8_lossy(&out.stdout).into_owned()
+    };
+    let offers = |json: &str, label: &str| json.contains(&format!("\"label\":\"{label}\""));
+
+    let mut_ptr = query("MutPtr(c)");
+    for label in ["val", "peek", "bump", "reset"] {
+        assert!(
+            offers(&mut_ptr, label),
+            "`MutPtr` must offer `{label}`:\n{mut_ptr}"
+        );
+    }
+
+    // `bump` and `reset` are neighbours in the list, so a filter that skips an item
+    // after removing one would leave `reset` behind.
+    let ptr = query("Ptr(c)");
+    for label in ["val", "peek"] {
+        assert!(offers(&ptr, label), "`Ptr` must offer `{label}`:\n{ptr}");
+    }
+    for label in ["bump", "reset"] {
+        assert!(
+            !offers(&ptr, label),
+            "`Ptr` is read-only and must not offer `{label}`:\n{ptr}"
+        );
+    }
+
+    // `p or 0`, `if v := p` and `switch p` do not compile on a pointer to an `Option`.
+    for pointer in ["Ptr(o)", "MutPtr(o)"] {
+        let json = query(pointer);
+        assert!(
+            offers(&json, "clone"),
+            "`{pointer}` must offer `clone`:\n{json}"
+        );
+        for label in ["or", "if", "switch"] {
+            assert!(
+                !offers(&json, label),
+                "`{pointer}` must not offer `{label}`:\n{json}"
+            );
+        }
+    }
+}
+
+#[test]
 fn check_json_complete_option_result_snippets() {
     let dir = temp_dir("complete_opt_res_snippets");
     let query = |src: &str, line: usize, col: usize| -> String {
@@ -3583,7 +3655,6 @@ fn verify_pkg_fmt_idempotent_and_same_c(pkg_dir: &Path, label: &str) {
         }
     };
 
-    let before = try_emit_c(&dir.join("before.c"), &dir.join("before_bin"));
     let mut pk_files = Vec::new();
     let mut stack = vec![copy.clone()];
     while let Some(d) = stack.pop() {
@@ -3599,6 +3670,7 @@ fn verify_pkg_fmt_idempotent_and_same_c(pkg_dir: &Path, label: &str) {
     pk_files.sort();
     assert!(!pk_files.is_empty(), "{label}: no .den files found");
 
+    let mut changed = Vec::new();
     for pk in &pk_files {
         let src = fs::read_to_string(pk).unwrap();
         let fmt1 = denim_syntax::format_source(&src)
@@ -3606,9 +3678,18 @@ fn verify_pkg_fmt_idempotent_and_same_c(pkg_dir: &Path, label: &str) {
         let fmt2 = denim_syntax::format_source(&fmt1)
             .unwrap_or_else(|e| panic!("{label}: {}: fmt2 failed: {e:?}", pk.display()));
         assert_eq!(fmt2, fmt1, "{label}: {}: fmt not idempotent", pk.display());
-        fs::write(pk, &fmt1).unwrap();
+        if fmt1 != src {
+            changed.push((pk.clone(), fmt1));
+        }
+    }
+    if changed.is_empty() {
+        return;
     }
 
+    let before = try_emit_c(&dir.join("before.c"), &dir.join("before_bin"));
+    for (pk, fmt1) in &changed {
+        fs::write(pk, fmt1).unwrap();
+    }
     let after = try_emit_c(&dir.join("after.c"), &dir.join("after_bin"));
     match (before, after) {
         (Ok(c_before), Ok(c_after)) => {
@@ -3645,20 +3726,42 @@ fn fmt_corpus_ports_and_lsp_idempotent_with_identical_c() {
     single_files.sort();
     assert!(!single_files.is_empty());
 
-    for path in &single_files {
+    let failures = crate::common::run_in_parallel(&single_files, |path, failures| {
         let fname = path.file_name().unwrap().to_str().unwrap();
         let src = fs::read_to_string(path).unwrap();
-        let fmt1 = denim_syntax::format_source(&src)
-            .unwrap_or_else(|e| panic!("{fname}: fmt1 failed: {e:?}"));
-        let fmt2 = denim_syntax::format_source(&fmt1)
-            .unwrap_or_else(|e| panic!("{fname}: fmt2 failed: {e:?}"));
-        assert_eq!(fmt2, fmt1, "{fname}: fmt not idempotent");
+        let fmt1 = match denim_syntax::format_source(&src) {
+            Ok(s) => s,
+            Err(e) => {
+                failures.push(format!("{fname}: fmt1 failed: {e:?}"));
+                return;
+            }
+        };
+        let fmt2 = match denim_syntax::format_source(&fmt1) {
+            Ok(s) => s,
+            Err(e) => {
+                failures.push(format!("{fname}: fmt2 failed: {e:?}"));
+                return;
+            }
+        };
+        if fmt2 != fmt1 {
+            failures.push(format!("{fname}: fmt not idempotent"));
+            return;
+        }
         if fmt1 != src {
             let c_before = emit_single_file_c_for_fmt(fname, &src);
             let c_after = emit_single_file_c_for_fmt(fname, &fmt1);
-            assert_eq!(c_after, c_before, "{fname}: emitted C changed after fmt");
+            if c_after != c_before {
+                failures.push(format!("{fname}: emitted C changed after fmt"));
+            }
         }
-    }
+    });
+    assert!(
+        failures.is_empty(),
+        "{} of {} fmt corpus checks failed:\n\n{}",
+        failures.len(),
+        single_files.len(),
+        failures.join("\n\n")
+    );
 
     let lsp_dir = manifest_dir.join("../../../editor/lsp");
     if lsp_dir.is_dir() {

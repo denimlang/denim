@@ -533,59 +533,41 @@ fn tidy_build_modes_match() {
 
     let cache = common::TestDir::new("tidy", "build-modes");
     let cache_dir = cache.path().to_path_buf();
-    let workers = std::thread::available_parallelism()
-        .map(|n| n.get())
-        .unwrap_or(4)
-        .min(files.len());
-    let next = std::sync::atomic::AtomicUsize::new(0);
-    let failures: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
 
-    std::thread::scope(|scope| {
-        for _ in 0..workers {
-            scope.spawn(|| {
-                loop {
-                    let idx = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                    if idx >= files.len() {
-                        break;
-                    }
-                    let path = &files[idx];
-                    let debug = common::denim_cmd()
-                        .env("DENIM_CACHE_DIR", &cache_dir)
-                        .args(["run", "--debug"])
-                        .arg(path)
-                        .output()
-                        .expect("denim run --debug");
-                    let release = common::denim_cmd()
-                        .env("DENIM_CACHE_DIR", &cache_dir)
-                        .args(["run", "--release"])
-                        .arg(path)
-                        .output()
-                        .expect("denim run --release");
+    let failures = common::run_in_parallel(&files, |path, failures| {
+        let debug = common::denim_cmd()
+            .env("DENIM_CACHE_DIR", &cache_dir)
+            .args(["run", "--debug"])
+            .arg(path)
+            .output()
+            .expect("denim run --debug");
+        let release = common::denim_cmd()
+            .env("DENIM_CACHE_DIR", &cache_dir)
+            .args(["run", "--release"])
+            .arg(path)
+            .output()
+            .expect("denim run --release");
 
-                    if status_key(&debug.status) != status_key(&release.status)
-                        || debug.stdout != release.stdout
-                        || debug.stderr != release.stderr
-                    {
-                        let name = path
-                            .file_name()
-                            .and_then(|s| s.to_str())
-                            .unwrap_or("<unknown>");
-                        failures.lock().unwrap().push(format!(
-                            "{name}:\n  debug   exit={:?} stdout={:?} stderr={:?}\n  release exit={:?} stdout={:?} stderr={:?}",
-                            status_key(&debug.status),
-                            String::from_utf8_lossy(&debug.stdout),
-                            String::from_utf8_lossy(&debug.stderr),
-                            status_key(&release.status),
-                            String::from_utf8_lossy(&release.stdout),
-                            String::from_utf8_lossy(&release.stderr),
-                        ));
-                    }
-                }
-            });
+        if status_key(&debug.status) != status_key(&release.status)
+            || debug.stdout != release.stdout
+            || debug.stderr != release.stderr
+        {
+            let name = path
+                .file_name()
+                .and_then(|s| s.to_str())
+                .unwrap_or("<unknown>");
+            failures.push(format!(
+                "{name}:\n  debug   exit={:?} stdout={:?} stderr={:?}\n  release exit={:?} stdout={:?} stderr={:?}",
+                status_key(&debug.status),
+                String::from_utf8_lossy(&debug.stdout),
+                String::from_utf8_lossy(&debug.stderr),
+                status_key(&release.status),
+                String::from_utf8_lossy(&release.stdout),
+                String::from_utf8_lossy(&release.stderr),
+            ));
         }
     });
 
-    let failures = failures.into_inner().unwrap();
     assert!(
         failures.is_empty(),
         "debug and release modes diverged on {} e2e test(s):\n{}",

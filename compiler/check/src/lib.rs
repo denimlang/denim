@@ -192,30 +192,17 @@ pub(crate) fn span_of_line(source: &str, line_no: u32) -> Span {
     if line_no == 0 {
         return Span::new(0, 0);
     }
-    let mut cur_line = 1u32;
-    let mut start = 0usize;
-    for (idx, b) in source.bytes().enumerate() {
-        if cur_line == line_no {
-            let line_end = source[start..]
-                .find('\n')
-                .map_or(source.len(), |off| start + off);
-            let slice = &source[start..line_end];
-            let trimmed_start = start + slice.len().saturating_sub(slice.trim_start().len());
-            let trimmed_end = trimmed_start + slice.trim().len();
-            return Span::new(trimmed_start, trimmed_end.max(trimmed_start));
-        }
-        if b == b'\n' {
-            cur_line += 1;
-            start = idx + 1;
-        }
-    }
-    if cur_line == line_no && start <= source.len() {
-        let slice = &source[start..];
-        let trimmed_start = start + slice.len().saturating_sub(slice.trim_start().len());
-        let trimmed_end = trimmed_start + slice.trim().len();
-        return Span::new(trimmed_start, trimmed_end.max(trimmed_start));
-    }
-    Span::new(0, 0)
+    let start = if line_no == 1 {
+        0
+    } else {
+        let Some((newline, _)) = source.match_indices('\n').nth(line_no as usize - 2) else {
+            return Span::new(0, 0);
+        };
+        newline + 1
+    };
+    let line = source[start..].split('\n').next().unwrap_or("");
+    let trimmed_start = start + line.len() - line.trim_start().len();
+    Span::new(trimmed_start, trimmed_start + line.trim().len())
 }
 
 pub(crate) fn line_of_offset(source: &str, byte_offset: usize) -> u32 {

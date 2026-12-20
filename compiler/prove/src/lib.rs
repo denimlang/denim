@@ -344,6 +344,9 @@ struct ProveState<'a> {
     sccs: Vec<summary::CallScc>,
     fn_to_scc: BTreeMap<usize, usize>,
     analyzed_sccs: Vec<bool>,
+    /// Functions whose stored summary came from a full analysis of their current body, so an
+    /// empty `needs` list means "none" rather than "not computed" (cached proofs omit needs).
+    needs_known: Vec<bool>,
     const_call_sites: BTreeMap<usize, Vec<Vec<(usize, i128)>>>,
     static_barriers: Vec<bool>,
     fn_blocks_req: Vec<bool>,
@@ -384,6 +387,7 @@ fn init_prove_state<'a>(
         sccs,
         fn_to_scc,
         analyzed_sccs,
+        needs_known: vec![false; functions.len()],
         const_call_sites,
         static_barriers,
         fn_blocks_req,
@@ -558,6 +562,7 @@ fn collect_new_needs_for_fn(
     let fn_id = functions[idx].id.0;
     let raw_needs = match ps.summaries.get(&fn_id) {
         Some(FnSummary::Reachable(r)) if !r.needs.is_empty() => r.needs.clone(),
+        Some(_) if ps.needs_known[idx] => return Vec::new(),
         _ => {
             ensure_prereq_summaries(ps, functions, scc_i);
             let (_, fn_sum) = analyze::analyze_fn_with_barriers(
@@ -885,6 +890,7 @@ fn prove_single_scc(
         && certs.len() == 1
     {
         let fc = certs.remove(0);
+        ps.needs_known[idx] = false;
         apply_cached_single_fn(ps, functions, scc_i, idx, fc);
         return None;
     }
@@ -920,6 +926,7 @@ fn prove_single_scc(
     let has_summary = entry_fn != Some(functions[idx].id);
     if has_summary {
         ps.summaries.insert(functions[idx].id.0, fn_sum);
+        ps.needs_known[idx] = true;
     }
     if ps.build_certs {
         build_single_fn_cert(

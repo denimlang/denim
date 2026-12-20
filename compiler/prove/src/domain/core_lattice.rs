@@ -166,20 +166,22 @@ impl CoreState {
     }
 
     fn join_diffs(&self, other: &Self, env: &FnEnv<'_>, out: &mut Self) {
-        let mut diff_keys: BTreeSet<(Sym, Sym)> = self.diffs.keys().cloned().collect();
-        diff_keys.extend(other.diffs.keys().cloned());
-        for (x, y) in diff_keys {
-            if let (Some(ca), Some(cb)) =
-                (self.diff_bound(&x, &y, env), other.diff_bound(&x, &y, env))
-            {
-                let key = (x, y);
+        let only_in_other = other
+            .diffs
+            .keys()
+            .filter(|key| !self.diffs.contains_key(*key));
+        for key in self.diffs.keys().chain(only_in_other) {
+            if let (Some(ca), Some(cb)) = (
+                self.diff_bound_for_key(key, env),
+                other.diff_bound_for_key(key, env),
+            ) {
                 if let Some(l) = merge_lines(
-                    self.prov.diff_line.get(&key).copied(),
-                    other.prov.diff_line.get(&key).copied(),
+                    self.prov.diff_line.get(key).copied(),
+                    other.prov.diff_line.get(key).copied(),
                 ) {
                     out.prov.diff_line.insert(key.clone(), l);
                 }
-                out.diffs.insert(key, ca.max(cb));
+                out.diffs.insert(key.clone(), ca.max(cb));
             }
         }
         let shared_syms: Vec<&Sym> = out.intervals.keys().collect();
@@ -189,22 +191,24 @@ impl CoreState {
         for (ix, &x) in shared_syms.iter().enumerate() {
             let x_iv = out.intervals[x];
             for (iy, &y) in shared_syms.iter().enumerate() {
-                if ix == iy
-                    || out.diffs.len() >= MAX_DIFFS
-                    || out.diffs.contains_key(&(x.clone(), y.clone()))
-                {
+                if ix == iy || out.diffs.len() >= MAX_DIFFS {
                     continue;
                 }
-                if let (Some(ca), Some(cb)) =
-                    (self.diff_bound(x, y, env), other.diff_bound(x, y, env))
-                {
+                let key = (x.clone(), y.clone());
+                if out.diffs.contains_key(&key) {
+                    continue;
+                }
+                if let (Some(ca), Some(cb)) = (
+                    self.diff_bound_for_key(&key, env),
+                    other.diff_bound_for_key(&key, env),
+                ) {
                     let c = ca.max(cb);
                     let y_iv = out.intervals[y];
                     let iv_implied = x_iv
                         .hi
                         .and_then(|xh| y_iv.lo.and_then(|yl| xh.checked_sub(yl)));
                     if iv_implied.is_none_or(|imp| c < imp) {
-                        out.diffs.insert((x.clone(), y.clone()), c);
+                        out.diffs.insert(key, c);
                     }
                 }
             }

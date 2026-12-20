@@ -564,7 +564,6 @@ impl<'a> Checker<'a> {
     }
 
     #[allow(clippy::too_many_arguments)]
-    #[allow(clippy::too_many_arguments)]
     fn check_switch_pattern_list(
         &mut self,
         pats: &[Pattern],
