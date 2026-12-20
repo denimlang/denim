@@ -3152,3 +3152,448 @@ fn main() {
         format!("{}:{}", i64::MIN, i64::MAX)
     );
 }
+
+#[test]
+fn custom_eq_struct_enum_distinct_generic_and_key_under_san() {
+    let dir = temp_dir("custom-eq-e2e");
+    let src = dir.join("custom_eq.den");
+    fs::write(
+        &src,
+        r#"
+struct CaseKey {
+    id: int
+    tag: string
+}
+
+impl CaseKey {
+    fn eq(self, other: CaseKey) -> bool {
+        return self.id == other.id
+    }
+}
+
+enum Shade {
+    Light
+    Pale
+    Dark
+}
+
+impl Shade {
+    fn eq(self, other: Shade) -> bool {
+        a := switch self {
+            case .Dark: 1
+            default: 0
+        }
+        b := switch other {
+            case .Dark: 1
+            default: 0
+        }
+        return a == b
+    }
+}
+
+enum TaggedVal {
+    Num(v: int, label: string)
+    Empty
+}
+
+impl TaggedVal {
+    fn eq(self, other: TaggedVal) -> bool {
+        switch self {
+            case .Num(v1, _):
+                switch other {
+                    case .Num(v2, _):
+                        return v1 == v2
+                    case .Empty:
+                        return false
+                }
+            case .Empty:
+                switch other {
+                    case .Empty:
+                        return true
+                    case .Num(_, _):
+                        return false
+                }
+        }
+    }
+}
+
+type Mod10 = distinct int
+
+impl Mod10 {
+    fn eq(self, other: Mod10) -> bool {
+        return int(self) % 10 == int(other) % 10
+    }
+}
+
+struct WrapMod {
+    m: Mod10
+    n: int
+}
+
+enum ModOr {
+    One(m: Mod10)
+    Zero
+}
+
+struct Boxed[T: Key] {
+    val: T
+    meta: int
+}
+
+impl Boxed[T] {
+    fn eq(self, other: Boxed[T]) -> bool {
+        return self.val == other.val
+    }
+}
+
+struct FnBox {
+    id: int
+    f: fn(int) -> int
+}
+
+impl FnBox {
+    fn eq(self, other: FnBox) -> bool {
+        return self.id == other.id
+    }
+}
+
+type NestedMod10 = distinct Mod10
+
+fn inc(x: int) -> int {
+    return x + 1
+}
+
+fn same[K: Key](a: K, b: K) -> bool {
+    return a == b
+}
+
+fn main() {
+    k1 := CaseKey{ id: 7, tag: "alpha" }
+    k2 := CaseKey{ id: 7, tag: "beta" }
+    k3 := CaseKey{ id: 8, tag: "alpha" }
+    s_ok := k1 == k2 && k1 != k3 && same(k1, k2) && !same(k1, k3)
+
+    // Option, list, view, array, and outer struct use custom struct eq
+    ok1 := Some(CaseKey{ id: 7, tag: "alpha" })
+    ok2 := Some(CaseKey{ id: 7, tag: "beta" })
+    ok_opt := ok1 == ok2 && ok1 == k2 && ok1 != k3 && Option[CaseKey](None) != k1
+    l1 := list(CaseKey{ id: 1, tag: "a" }, CaseKey{ id: 2, tag: "b" })
+    l2 := list(CaseKey{ id: 1, tag: "x" }, CaseKey{ id: 2, tag: "y" })
+    ok_list := l1 == l2 && l1[..] == l2[..]
+
+    // Unit enum custom eq equating distinct variants + Option[Shade] niche
+    e_ok := Shade.Light == Shade.Pale && Shade.Light != Shade.Dark &&
+        Some(Shade.Light) == Some(Shade.Pale) &&
+        Some(Shade.Light) == Shade.Pale &&
+        Some(Shade.Light) != None &&
+        Option[Shade](None) == None
+
+    // Payload enum custom eq
+    tv1 := TaggedVal.Num(42, "one")
+    tv2 := TaggedVal.Num(42, "two")
+    tv3 := TaggedVal.Num(99, "one")
+    tv_ok := tv1 == tv2 && tv1 != tv3 && tv1 != TaggedVal.Empty && Some(own tv1) == Some(own tv2)
+
+    // Distinct custom eq: direct, Option, list, view, array, struct, enum, Result, ref, Key
+    m1 := Mod10(13)
+    m2 := Mod10(23)
+    m3 := Mod10(14)
+    om1 := Option[Mod10](Some(m1))
+    om2 := Option[Mod10](Some(m2))
+    ml1 := list(Mod10(11), Mod10(22))
+    ml2 := list(Mod10(31), Mod10(42))
+    ma1 := [Mod10(5), Mod10(16)]
+    ma2 := [Mod10(25), Mod10(36)]
+    w1 := WrapMod{ m: m1, n: 1 }
+    w2 := WrapMod{ m: m2, n: 1 }
+    mo1 := ModOr.One(m1)
+    mo2 := ModOr.One(m2)
+    r1 := Result[Mod10, int](Ok(m1))
+    r2 := Result[Mod10, int](Ok(m2))
+    rf1 := ref(m1)
+    rf2 := ref(m2)
+    nm1 := NestedMod10(m1)
+    nm2 := NestedMod10(m2)
+    nm3 := NestedMod10(m3)
+    onm1 := Option[NestedMod10](Some(nm1))
+    onm2 := Option[NestedMod10](Some(nm2))
+    nml1 := list(nm1)
+    nml2 := list(nm2)
+    d_ok := m1 == m2 && m1 != m3 && same(m1, m2) &&
+        om1 == om2 && om1 == m2 && om1 != m3 &&
+        ml1 == ml2 && ml1[..] == ml2[..] && ma1 == ma2 &&
+        w1 == w2 && mo1 == mo2 && r1 == r2 && rf1 == rf2 &&
+        nm1 == nm2 && nm1 != nm3 && same(nm1, nm2) &&
+        onm1 == onm2 && onm1 == nm2 && nml1 == nml2
+
+    // Generic struct with custom eq (including nested custom eq)
+    b1 := Boxed[int]{ val: 5, meta: 1 }
+    b2 := Boxed[int]{ val: 5, meta: 2 }
+    b3 := Boxed[CaseKey]{ val: CaseKey{ id: 3, tag: "p" }, meta: 10 }
+    b4 := Boxed[CaseKey]{ val: CaseKey{ id: 3, tag: "q" }, meta: 20 }
+    g_ok := b1 == b2 && same(b1, b2) && b3 == b4 && same(b3, b4) && Some(own b3) == Some(own b4)
+
+    // Struct holding a non-mut fn field with custom eq satisfies Key
+    fb1 := FnBox{ id: 10, f: inc }
+    fb2 := FnBox{ id: 10, f: inc }
+    fb3 := FnBox{ id: 11, f: inc }
+    fn_ok := fb1 == fb2 && fb1 != fb3 && same(fb1, fb2) && Some(own fb1) == Some(own fb2)
+
+    print("{s_ok} {ok_opt} {ok_list} {e_ok} {tv_ok} {d_ok} {g_ok} {fn_ok}")
+}
+"#,
+    )
+    .expect("write custom_eq.den");
+
+    let (_, run, san_run) = build_emit_and_run_san(&src, &dir, "custom_eq");
+    let want = "true true true true true true true true";
+    assert!(
+        run.status.success(),
+        "run failed: {}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&run.stdout).trim(), want);
+    assert!(
+        san_run.status.success(),
+        "san failed: {}",
+        String::from_utf8_lossy(&san_run.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&san_run.stdout).trim(), want);
+}
+
+#[test]
+fn custom_eq_reject_impure_and_invalid_signatures() {
+    let dir = temp_dir("custom-eq-reject");
+
+    let cases: &[(&str, &str, &str)] = &[
+        (
+            "impure_print.den",
+            "struct S { x: int }\nimpl S {\n    fn eq(self, other: S) -> bool {\n        print(\"hi\")\n        return self.x == other.x\n    }\n}\nfn main() { _ := S{x: 1} == S{x: 1} }\n",
+            "must be pure",
+        ),
+        (
+            "impure_global.den",
+            "mut g := 0\nstruct S { x: int }\nimpl S {\n    fn eq(self, other: S) -> bool {\n        return self.x == other.x && g == 0\n    }\n}\nfn main() { _ := S{x: 1} == S{x: 1} }\n",
+            "must be pure",
+        ),
+        (
+            "impure_transitive.den",
+            "use std.os\nfn helper() -> int { return os.args().len }\nstruct S { x: int }\nimpl S {\n    fn eq(self, other: S) -> bool {\n        return self.x == other.x && helper() >= 0\n    }\n}\nfn main() { _ := S{x: 1} == S{x: 1} }\n",
+            "must be pure",
+        ),
+        (
+            "impure_mut_fn.den",
+            "struct S {\n    x: int\n    f: mut fn() -> int\n}\nimpl S {\n    fn eq(self, other: S) -> bool {\n        return self.f() == other.x\n    }\n}\nfn main() {}\n",
+            "must be pure",
+        ),
+        (
+            "impure_fn_value.den",
+            "struct S {\n    x: int\n    f: fn(int) -> int\n}\nimpl S {\n    fn eq(self, other: S) -> bool {\n        return self.f(self.x) == other.f(other.x)\n    }\n}\nfn main() {}\n",
+            "must be pure",
+        ),
+        (
+            "bad_mut_self.den",
+            "struct S { x: int }\nimpl S {\n    fn eq(mut self, other: S) -> bool {\n        return self.x == other.x\n    }\n}\nfn main() {}\n",
+            "must have signature `fn eq(self, other: S) -> bool`",
+        ),
+        (
+            "bad_own_self.den",
+            "struct S { x: int }\nimpl S {\n    fn eq(own self, other: S) -> bool {\n        return self.x == other.x\n    }\n}\nfn main() {}\n",
+            "must have signature `fn eq(self, other: S) -> bool`",
+        ),
+        (
+            "bad_ret_type.den",
+            "struct S { x: int }\nimpl S {\n    fn eq(self, other: S) -> int {\n        return self.x - other.x\n    }\n}\nfn main() {}\n",
+            "must have signature `fn eq(self, other: S) -> bool`",
+        ),
+        (
+            "bad_param_type.den",
+            "struct S { x: int }\nimpl S {\n    fn eq(self, other: int) -> bool {\n        return self.x == other\n    }\n}\nfn main() {}\n",
+            "must have signature `fn eq(self, other: S) -> bool`",
+        ),
+        (
+            "bad_param_mode.den",
+            "struct S { x: int }\nimpl S {\n    fn eq(self, mut other: S) -> bool {\n        return self.x == other.x\n    }\n}\nfn main() {}\n",
+            "must have signature `fn eq(self, other: S) -> bool`",
+        ),
+        (
+            "bad_type_params.den",
+            "struct S { x: int }\nimpl S {\n    fn eq[T](self, other: S) -> bool {\n        return self.x == other.x\n    }\n}\nfn main() {}\n",
+            "must have signature `fn eq(self, other: S) -> bool`",
+        ),
+        (
+            "const_custom_eq.den",
+            "struct S { x: int }\nimpl S {\n    fn eq(self, other: S) -> bool {\n        return self.x == other.x\n    }\n}\nconst SAME: bool = S{ x: 1 } == S{ x: 1 }\nfn main() {}\n",
+            "const",
+        ),
+        (
+            "fn_field_no_eq.den",
+            "struct NoEq { f: fn(int) -> int }\nfn id(x: int) -> int { return x }\nfn main() {\n    a := NoEq{ f: id }\n    b := NoEq{ f: id }\n    _ := a == b\n}\n",
+            "cannot be compared",
+        ),
+    ];
+
+    for (name, code, want) in cases {
+        let p = dir.join(name);
+        fs::write(&p, code).expect("write reject case");
+        let out = crate::common::denim_cmd()
+            .args(["check"])
+            .arg(&p)
+            .output()
+            .expect("denim check");
+        assert!(!out.status.success(), "{name} should fail");
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            err.to_lowercase().contains(&want.to_lowercase()),
+            "{name}: expected `{want}` in:\n{err}"
+        );
+    }
+}
+
+#[test]
+fn custom_eq_prover_never_concludes_field_equality() {
+    let dir = temp_dir("custom-eq-prover");
+
+    // 1. Struct with custom `eq` checking `self.x == other.x`:
+    //    `if a == b` must NOT let the prover conclude `a.x == b.x` to prove `xs[b.x]`.
+    let struct_pkg = dir.join("struct_prover");
+    fs::create_dir_all(struct_pkg.join("src")).expect("mkdir struct_prover");
+    fs::write(
+        struct_pkg.join("package.toml"),
+        "[package]\nname = \"struct_prover\"\nversion = \"0.1.0\"\n\n[checks]\nunproved = \"error\"\n",
+    )
+    .expect("write package.toml");
+    fs::write(
+        struct_pkg.join("src/main.den"),
+        r#"
+struct Pair {
+    x: int
+    y: int
+}
+
+impl Pair {
+    fn eq(self, other: Pair) -> bool {
+        return self.x == other.x && self.y == other.y
+    }
+}
+
+fn read_at_b(a: Pair, b: Pair, xs: []int) -> int {
+    if a.x >= 0 && a.x < xs.len {
+        if a == b {
+            return xs[b.x]
+        }
+    }
+    return 0
+}
+
+fn main() {
+    xs := [10, 20, 30]
+    print("{read_at_b(Pair{ x: 1, y: 2 }, Pair{ x: 1, y: 2 }, xs)}")
+}
+"#,
+    )
+    .expect("write struct main.den");
+
+    let struct_out = crate::common::denim_cmd()
+        .args(["check", struct_pkg.to_str().unwrap()])
+        .output()
+        .expect("denim check struct_prover");
+    assert!(
+        !struct_out.status.success(),
+        "prover must NOT conclude a.x == b.x from custom struct `==`"
+    );
+
+    // 2. Distinct type with custom `eq` checking `int(self) == int(other)`:
+    //    `if a == b` must NOT let the prover conclude `int(a) == int(b)` to prove `xs[int(b)]`.
+    let dist_pkg = dir.join("distinct_prover");
+    fs::create_dir_all(dist_pkg.join("src")).expect("mkdir distinct_prover");
+    fs::write(
+        dist_pkg.join("package.toml"),
+        "[package]\nname = \"distinct_prover\"\nversion = \"0.1.0\"\n\n[checks]\nunproved = \"error\"\n",
+    )
+    .expect("write package.toml");
+    fs::write(
+        dist_pkg.join("src/main.den"),
+        r#"
+type Tag = distinct int
+
+impl Tag {
+    fn eq(self, other: Tag) -> bool {
+        return int(self) == int(other)
+    }
+}
+
+fn read_at_b(a: Tag, b: Tag, xs: []int) -> int {
+    if int(a) >= 0 && int(a) < xs.len {
+        if a == b {
+            return xs[int(b)]
+        }
+    }
+    return 0
+}
+
+fn main() {
+    xs := [10, 20, 30]
+    print("{read_at_b(Tag(1), Tag(1), xs)}")
+}
+"#,
+    )
+    .expect("write distinct main.den");
+
+    let dist_out = crate::common::denim_cmd()
+        .args(["check", dist_pkg.to_str().unwrap()])
+        .output()
+        .expect("denim check distinct_prover");
+    assert!(
+        !dist_out.status.success(),
+        "prover must NOT conclude int(a) == int(b) from custom distinct `==`"
+    );
+}
+
+#[test]
+fn custom_eq_oom_error_rejects_allocating_eq() {
+    let dir = temp_dir("custom-eq-oom");
+    let pkg = dir.join("oom_eq");
+    fs::create_dir_all(pkg.join("src")).expect("mkdir oom_eq");
+    fs::write(
+        pkg.join("package.toml"),
+        "[package]\nname = \"oom_eq\"\nversion = \"0.1.0\"\n\n[checks]\noom = \"error\"\n",
+    )
+    .expect("write package.toml");
+    fs::write(
+        pkg.join("src/main.den"),
+        r#"
+struct Boxed[T: Key] {
+    v: T
+}
+
+impl Boxed[T] {
+    fn eq(self, other: Boxed[T]) -> bool {
+        tmp := list(1)
+        return self.v == other.v && tmp.len == 1
+    }
+}
+
+fn main() {
+    a := Boxed[int]{ v: 1 }
+    b := Boxed[int]{ v: 1 }
+    _ := a == b
+}
+"#,
+    )
+    .expect("write main.den");
+
+    let out = crate::common::denim_cmd()
+        .args(["check", pkg.to_str().unwrap()])
+        .output()
+        .expect("denim check oom_eq");
+    assert!(
+        !out.status.success(),
+        "expected `[checks] oom = \"error\"` to reject allocating custom generic `eq`"
+    );
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        err.contains("out-of-memory"),
+        "expected out-of-memory diagnostic, got:\n{err}"
+    );
+}

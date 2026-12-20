@@ -145,6 +145,7 @@ impl<'a> Checker<'a> {
                 is_resource: false,
                 is_cursor: false,
                 has_rules: !s.rules.is_empty(),
+                eq_fn: None,
                 is_copy: true,
                 needs_drop: false,
                 span: s.name.span,
@@ -216,6 +217,7 @@ impl<'a> Checker<'a> {
                 template: None,
                 variants: Vec::new(),
                 is_error_set: false,
+                eq_fn: None,
                 is_copy: true,
                 needs_drop: false,
                 span: e.name.span,
@@ -408,6 +410,7 @@ impl<'a> Checker<'a> {
             }
         }
         self.mark_cursor_structs();
+        self.populate_eq_fns();
         method_ast
     }
 

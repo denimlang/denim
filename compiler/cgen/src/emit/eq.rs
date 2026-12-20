@@ -18,6 +18,7 @@ struct EqVariant {
 impl Emitter<'_> {
     fn emit_tagged_eq(&mut self, ty: &MirType, lhs: CExpr, rhs: CExpr, negate: bool) -> CExpr {
         if let MirType::Enum(eid) = ty
+            && self.mir.enums[eid.0].eq_fn.is_none()
             && self.mir.enums[eid.0]
                 .variants
                 .iter()
@@ -127,6 +128,25 @@ impl Emitter<'_> {
         let c_ty = self.lower_type(ty);
         let a_expr = CExpr::Ident("a".to_string());
         let b_expr = CExpr::Ident("b".to_string());
+
+        if let MirType::Enum(eid) = ty
+            && let Some(eq_fid) = self.mir.enums[eid.0].eq_fn
+        {
+            let body = vec![CStmt::Return(Some(
+                self.emit_custom_eq_call(eq_fid, a_expr, b_expr),
+            ))];
+            self.push_rt_helper(CFn {
+                is_static: true,
+                is_inline: false,
+                name: fn_name.clone(),
+                params: vec![("a".to_string(), c_ty.clone()), ("b".to_string(), c_ty)],
+                ret: CType::Bool,
+                locals: Vec::new(),
+                unused_params: Vec::new(),
+                body,
+            });
+            return fn_name;
+        }
 
         let mut body = vec![CStmt::IfGoto {
             cond: CExpr::Cmp {
@@ -535,10 +555,11 @@ impl Emitter<'_> {
                 }
             }
             OptionLayout::EnumNiche(enum_id) => {
-                if self.mir.enums[enum_id.0]
-                    .variants
-                    .iter()
-                    .all(|v| v.fields.is_empty())
+                if self.mir.enums[enum_id.0].eq_fn.is_none()
+                    && self.mir.enums[enum_id.0]
+                        .variants
+                        .iter()
+                        .all(|v| v.fields.is_empty())
                 {
                     CExpr::Cmp {
                         op: CCmpOp::Eq,
@@ -643,30 +664,71 @@ impl Emitter<'_> {
         let b_id = CExpr::Ident("b".to_string());
         let a_tag = field_access(a_id.clone(), "tag");
         let b_tag = field_access(b_id.clone(), "tag");
-        let body = vec![
-            CStmt::If {
-                cond: CExpr::Cmp {
-                    op: CCmpOp::NotEq,
-                    lhs: Box::new(a_tag.clone()),
-                    rhs: Box::new(b_tag),
+        let body = if self.mir.enums[enum_id.0].eq_fn.is_some() {
+            vec![
+                CStmt::If {
+                    cond: CExpr::LogicalAnd(
+                        Box::new(CExpr::Cmp {
+                            op: CCmpOp::Eq,
+                            lhs: Box::new(a_tag.clone()),
+                            rhs: Box::new(CExpr::IntLit(0, tag_kind)),
+                        }),
+                        Box::new(CExpr::Cmp {
+                            op: CCmpOp::Eq,
+                            lhs: Box::new(b_tag.clone()),
+                            rhs: Box::new(CExpr::IntLit(0, tag_kind)),
+                        }),
+                    ),
+                    then_body: vec![CStmt::Return(Some(CExpr::BoolLit(true)))],
+                    else_body: Vec::new(),
                 },
-                then_body: vec![CStmt::Return(Some(CExpr::BoolLit(false)))],
-                else_body: Vec::new(),
-            },
-            CStmt::If {
-                cond: CExpr::Cmp {
-                    op: CCmpOp::Eq,
-                    lhs: Box::new(a_tag),
-                    rhs: Box::new(CExpr::IntLit(0, tag_kind)),
+                CStmt::If {
+                    cond: CExpr::LogicalOr(
+                        Box::new(CExpr::Cmp {
+                            op: CCmpOp::Eq,
+                            lhs: Box::new(a_tag),
+                            rhs: Box::new(CExpr::IntLit(0, tag_kind)),
+                        }),
+                        Box::new(CExpr::Cmp {
+                            op: CCmpOp::Eq,
+                            lhs: Box::new(b_tag),
+                            rhs: Box::new(CExpr::IntLit(0, tag_kind)),
+                        }),
+                    ),
+                    then_body: vec![CStmt::Return(Some(CExpr::BoolLit(false)))],
+                    else_body: Vec::new(),
                 },
-                then_body: vec![CStmt::Return(Some(CExpr::BoolLit(true)))],
-                else_body: Vec::new(),
-            },
-            CStmt::Return(Some(CExpr::Call {
-                callee: enum_eq,
-                args: vec![a_id, b_id],
-            })),
-        ];
+                CStmt::Return(Some(CExpr::Call {
+                    callee: enum_eq,
+                    args: vec![a_id, b_id],
+                })),
+            ]
+        } else {
+            vec![
+                CStmt::If {
+                    cond: CExpr::Cmp {
+                        op: CCmpOp::NotEq,
+                        lhs: Box::new(a_tag.clone()),
+                        rhs: Box::new(b_tag),
+                    },
+                    then_body: vec![CStmt::Return(Some(CExpr::BoolLit(false)))],
+                    else_body: Vec::new(),
+                },
+                CStmt::If {
+                    cond: CExpr::Cmp {
+                        op: CCmpOp::Eq,
+                        lhs: Box::new(a_tag),
+                        rhs: Box::new(CExpr::IntLit(0, tag_kind)),
+                    },
+                    then_body: vec![CStmt::Return(Some(CExpr::BoolLit(true)))],
+                    else_body: Vec::new(),
+                },
+                CStmt::Return(Some(CExpr::Call {
+                    callee: enum_eq,
+                    args: vec![a_id, b_id],
+                })),
+            ]
+        };
         self.push_rt_helper(CFn {
             is_static: true,
             is_inline: false,
@@ -771,15 +833,60 @@ impl Emitter<'_> {
         }
     }
 
+    fn emit_custom_eq_call(&self, eq_fid: denim_sema::FnId, a: CExpr, b: CExpr) -> CExpr {
+        let a_arg = if self
+            .const_ptr_params
+            .get(eq_fid.0)
+            .and_then(|p| p.first())
+            .copied()
+            .unwrap_or(false)
+        {
+            CExpr::AddrOf(Box::new(a))
+        } else {
+            a
+        };
+        let b_arg = if self
+            .const_ptr_params
+            .get(eq_fid.0)
+            .and_then(|p| p.get(1))
+            .copied()
+            .unwrap_or(false)
+        {
+            CExpr::AddrOf(Box::new(b))
+        } else {
+            b
+        };
+        CExpr::Call {
+            callee: self.fn_c_names[eq_fid.0].clone(),
+            args: vec![a_arg, b_arg],
+        }
+    }
+
     fn ensure_struct_eq_helper(&mut self, sid: StructId, mir_ty: &MirType) -> String {
         let fn_name = format!("denim_rt_eq_{}", self.type_mangle(mir_ty));
         if !self.declared_rt_helpers.insert(fn_name.clone()) {
             return fn_name;
         }
         let c_ty = self.lower_type(mir_ty);
-        let fields = self.mir.structs[sid.0].fields.clone();
         let a_expr = CExpr::Ident("a".to_string());
         let b_expr = CExpr::Ident("b".to_string());
+        if let Some(eq_fid) = self.mir.structs[sid.0].eq_fn {
+            let body = vec![CStmt::Return(Some(
+                self.emit_custom_eq_call(eq_fid, a_expr, b_expr),
+            ))];
+            self.push_rt_helper(CFn {
+                is_static: true,
+                is_inline: false,
+                name: fn_name.clone(),
+                params: vec![("a".to_string(), c_ty.clone()), ("b".to_string(), c_ty)],
+                ret: CType::Bool,
+                locals: Vec::new(),
+                unused_params: Vec::new(),
+                body,
+            });
+            return fn_name;
+        }
+        let fields = self.mir.structs[sid.0].fields.clone();
 
         let (body, unused_params) = if fields.is_empty() {
             (

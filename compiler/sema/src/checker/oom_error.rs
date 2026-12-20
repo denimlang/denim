@@ -254,6 +254,16 @@ impl<'a> Checker<'a> {
                     _ => false,
                 }
             }
+            HirExprKind::Binary {
+                op: denim_syntax::ast::BinaryOp::Eq | denim_syntax::ast::BinaryOp::NotEq,
+                lhs,
+                rhs,
+            } => {
+                let mut fids = Vec::new();
+                self.collect_eq_fns_in_type(&lhs.ty, &mut fids);
+                self.collect_eq_fns_in_type(&rhs.ty, &mut fids);
+                fids.iter().any(|fid| stopping.contains(fid))
+            }
             _ => false,
         }
     }
@@ -644,6 +654,30 @@ impl<'a> Checker<'a> {
                 "`own` closure with captures allocates and stops on out-of-memory (`[checks] oom = \"error\"`)",
                 "use a borrowing closure or pass captured values explicitly",
             )),
+            HirExprKind::Binary {
+                op: denim_syntax::ast::BinaryOp::Eq | denim_syntax::ast::BinaryOp::NotEq,
+                lhs,
+                rhs,
+            } => {
+                let mut fids = Vec::new();
+                self.collect_eq_fns_in_type(&lhs.ty, &mut fids);
+                self.collect_eq_fns_in_type(&rhs.ty, &mut fids);
+                for fid in fids {
+                    if stopping.contains(&fid)
+                        && let Some(err) = self.oom_error_for_callee(
+                            fid,
+                            expr.span,
+                            root_pkg,
+                            stopping,
+                            instantiated,
+                            pkg_display,
+                        )
+                    {
+                        return Some(err);
+                    }
+                }
+                None
+            }
             _ => None,
         }
     }

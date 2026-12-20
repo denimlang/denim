@@ -7,6 +7,7 @@ mod conds;
 mod consts;
 mod contracts;
 mod control;
+mod distinct_eq;
 mod expr;
 mod loops;
 mod loops_term;
@@ -354,6 +355,7 @@ fn lower_structs(hir: &HirModule) -> Vec<MirStruct> {
             is_resource: s.is_resource,
             is_copy: s.is_copy,
             needs_drop: s.needs_drop,
+            eq_fn: s.eq_fn,
             rule_check_fn: None,
             rules: Vec::new(),
             ruled_fields: Vec::new(),
@@ -402,6 +404,7 @@ fn lower_enums(hir: &HirModule) -> Vec<MirEnum> {
             is_error_set: e.is_error_set,
             is_copy: e.is_copy,
             needs_drop: e.needs_drop,
+            eq_fn: e.eq_fn,
         })
         .collect()
 }
@@ -413,6 +416,7 @@ fn lower_distincts(hir: &HirModule) -> Vec<MirDistinct> {
             id: d.id,
             pkg: d.pkg.clone(),
             name: d.name.clone(),
+            eq_fn: d.eq_fn,
         })
         .collect()
 }

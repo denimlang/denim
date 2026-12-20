@@ -1,35 +1,21 @@
 //! Custom `fn format(self, mut w: fmt.Writer)` lookup and purity/restriction checks.
 
-use std::collections::{HashMap, HashSet};
-
-use denim_syntax::Span;
 use denim_syntax::ast::ParamMode;
 
-use crate::diagnostic::SemaError;
-use crate::hir::{HirExprKind, HirFn, HirMethod, HirStmtKind, HirStringPart};
-use crate::hir_walk::{HirNode, walk_block_nodes};
-use crate::types::{ConceptBound, FnId, StdIntrinsic, Type, TypeOwner, TypeParamId};
+use crate::hir::HirFn;
+use crate::types::{ConceptBound, FnId, Type, TypeOwner, TypeParamId};
 
 use super::Checker;
+use super::purity::PureMethodPolicy;
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum FormatViolation {
-    Cap,
-    Global,
-    Lock,
-    Atomic,
-}
-
-impl FormatViolation {
-    const fn desc(self) -> &'static str {
-        match self {
-            Self::Cap => "a capability",
-            Self::Global => "a global variable",
-            Self::Lock => "`Lock`",
-            Self::Atomic => "`Atomic`",
-        }
-    }
-}
+const FORMAT_PURITY_POLICY: PureMethodPolicy = PureMethodPolicy {
+    reject_fn_calls: false,
+    cap_desc: "a capability",
+    direct_prefix: "`format` cannot use",
+    direct_fix: "write only to `w` without capabilities, globals, `Lock`, or `Atomic`",
+    callee_prefix: "`format` cannot call",
+    callee_fix: "write only to `w` without capabilities, globals, `Lock`, or `Atomic`",
+};
 
 impl<'a> Checker<'a> {
     pub(super) fn is_format_fn_sig(&self, sig: &super::context::FnSigInfo) -> bool {
@@ -110,188 +96,8 @@ impl<'a> Checker<'a> {
     }
 
     pub(super) fn check_format_method_restrictions(&mut self, hir_fns: &[HirFn]) {
-        let mut direct_bad: HashMap<FnId, (FormatViolation, Span)> = HashMap::new();
-        let mut edges: HashMap<FnId, Vec<(FnId, Span)>> = HashMap::new();
-
-        for f in hir_fns {
-            if f.pkg.as_deref().is_some_and(|p| p.starts_with("std_")) {
-                continue;
-            }
-            let mut fn_edges = Vec::new();
-            let mut first_bad: Option<(FormatViolation, Span)> = None;
-            for p in &f.params {
-                if let Some(v) = self.type_format_violation(&p.ty) {
-                    first_bad.get_or_insert((v, p.span));
-                }
-            }
-            walk_block_nodes(&f.body, &mut |node| match node {
-                HirNode::Stmt(stmt) => {
-                    if let HirStmtKind::WithContext { .. } = &stmt.kind {
-                        first_bad.get_or_insert((FormatViolation::Cap, stmt.span));
-                    }
-                }
-                HirNode::Expr(e) => {
-                    if let Some(v) = self.expr_format_violation(e) {
-                        first_bad.get_or_insert((v, e.span));
-                    }
-                    self.collect_format_callees(e, &mut fn_edges);
-                }
-            });
-            if let Some(bad) = first_bad {
-                direct_bad.insert(f.id, bad);
-            }
-            if !fn_edges.is_empty() {
-                edges.insert(f.id, fn_edges);
-            }
-        }
-
-        // Propagate violations transitively through call edges.
-        let mut trans_bad: HashMap<FnId, FormatViolation> =
-            direct_bad.iter().map(|(&id, &(v, _))| (id, v)).collect();
-        for _ in 0..=hir_fns.len() {
-            let mut changed = false;
-            for (&caller, callees) in &edges {
-                if trans_bad.contains_key(&caller) {
-                    continue;
-                }
-                for &(callee, _) in callees {
-                    if let Some(&v) = trans_bad.get(&callee) {
-                        trans_bad.insert(caller, v);
-                        changed = true;
-                        break;
-                    }
-                }
-            }
-            if !changed {
-                break;
-            }
-        }
-
-        for f in hir_fns {
-            if f.pkg.as_deref().is_some_and(|p| p.starts_with("std_"))
-                || f.instantiated_from.is_some()
-                || !self.is_format_fn_sig(&self.fn_sigs[f.id.0])
-            {
-                continue;
-            }
-            if let Some(&(v, span)) = direct_bad.get(&f.id) {
-                self.errors.push(
-                    SemaError::new(format!("`format` cannot use {}", v.desc()), span).with_fix(
-                        "write only to `w` without capabilities, globals, `Lock`, or `Atomic`",
-                    ),
-                );
-                continue;
-            }
-            if let Some(callees) = edges.get(&f.id) {
-                let mut seen = HashSet::new();
-                for &(callee, span) in callees {
-                    if let Some(&v) = trans_bad.get(&callee)
-                        && seen.insert((v as u8, span.start))
-                    {
-                        self.errors.push(
-                            SemaError::new(
-                                format!(
-                                    "`format` cannot call `{}` because it uses {}",
-                                    self.fn_sigs[callee.0].name,
-                                    v.desc()
-                                ),
-                                span,
-                            )
-                            .with_fix("write only to `w` without capabilities, globals, `Lock`, or `Atomic`"),
-                        );
-                    }
-                }
-            }
-        }
-    }
-
-    fn type_format_violation(&self, ty: &Type) -> Option<FormatViolation> {
-        match ty.peel_alias() {
-            Type::Cap(_) => Some(FormatViolation::Cap),
-            Type::Lock(_) => Some(FormatViolation::Lock),
-            Type::Atomic(_) => Some(FormatViolation::Atomic),
-            _ => None,
-        }
-    }
-
-    fn expr_format_violation(&self, e: &crate::hir::HirExpr) -> Option<FormatViolation> {
-        match &e.kind {
-            HirExprKind::Global(_) => Some(FormatViolation::Global),
-            HirExprKind::LockNew(_) => Some(FormatViolation::Lock),
-            HirExprKind::AtomicNew(_) => Some(FormatViolation::Atomic),
-            HirExprKind::Print { .. } => Some(FormatViolation::Cap),
-            HirExprKind::MethodCall { method, .. } => match method {
-                HirMethod::LockGet | HirMethod::LockSet | HirMethod::LockReplace => {
-                    Some(FormatViolation::Lock)
-                }
-                HirMethod::AtomicLoad | HirMethod::AtomicStore | HirMethod::AtomicAdd => {
-                    Some(FormatViolation::Atomic)
-                }
-                HirMethod::User(fid) | HirMethod::ConceptDispatched(fid) => {
-                    self.std_callee_format_violation(*fid)
-                }
-                _ => None,
-            },
-            HirExprKind::Call { callee, .. } => self.std_callee_format_violation(*callee),
-            HirExprKind::StdIntrinsic { kind, .. } => {
-                if matches!(
-                    kind,
-                    StdIntrinsic::BytesToStr
-                        | StdIntrinsic::ListCap
-                        | StdIntrinsic::BytesIntoStr
-                        | StdIntrinsic::ParseF64
-                        | StdIntrinsic::FmtWriterWriteStr
-                        | StdIntrinsic::FmtWriterWriteBytes
-                        | StdIntrinsic::FmtWriterWriteByte
-                ) {
-                    None
-                } else {
-                    Some(FormatViolation::Cap)
-                }
-            }
-            _ => self.type_format_violation(&e.ty),
-        }
-    }
-
-    fn std_callee_format_violation(&self, fid: FnId) -> Option<FormatViolation> {
-        let pkg = self.fn_sigs[fid.0].pkg.as_deref()?;
-        if matches!(
-            pkg,
-            "std_io" | "std_os" | "std_fs" | "std_proc" | "std_sim" | "std_rand"
-        ) {
-            Some(FormatViolation::Cap)
-        } else {
-            None
-        }
-    }
-
-    fn collect_format_callees(&self, e: &crate::hir::HirExpr, out: &mut Vec<(FnId, Span)>) {
-        match &e.kind {
-            HirExprKind::Call { callee, .. } | HirExprKind::GenericCall { callee, .. } => {
-                out.push((*callee, e.span));
-            }
-            HirExprKind::MethodCall {
-                method:
-                    HirMethod::User(fid)
-                    | HirMethod::UserGeneric { fn_id: fid, .. }
-                    | HirMethod::ConceptDispatched(fid),
-                ..
-            } => {
-                out.push((*fid, e.span));
-            }
-            HirExprKind::StringInterp(parts) | HirExprKind::Print { parts, .. } => {
-                for p in parts {
-                    if let HirStringPart::Expr {
-                        format_fn: Some(fid),
-                        expr,
-                        ..
-                    } = p
-                    {
-                        out.push((*fid, expr.span));
-                    }
-                }
-            }
-            _ => {}
-        }
+        self.check_pure_methods(hir_fns, &FORMAT_PURITY_POLICY, |checker, fid| {
+            checker.is_format_fn_sig(&checker.fn_sigs[fid.0])
+        });
     }
 }

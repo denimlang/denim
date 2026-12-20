@@ -189,6 +189,14 @@ impl MirModule {
         self.is_view_type(&MirType::Struct(sid))
     }
 
+    /// Returns `true` if `fid` is a user-defined custom `eq` method on any struct, enum, or distinct type.
+    #[must_use]
+    pub fn is_custom_eq_fn(&self, fid: FnId) -> bool {
+        self.structs.iter().any(|s| s.eq_fn == Some(fid))
+            || self.enums.iter().any(|e| e.eq_fn == Some(fid))
+            || self.distincts.iter().any(|d| d.eq_fn == Some(fid))
+    }
+
     /// Returns `true` if `ty` is a `MutPtr[T]` or contains one transitively.
     #[must_use]
     pub fn contains_mut_ptr(&self, ty: &MirType) -> bool {
@@ -313,6 +321,17 @@ impl MirModule {
                                     push_op(op, &mut stack, &reachable);
                                 }
                             }
+                            super::Rvalue::Binary {
+                                op: denim_sema::BinaryOp::Eq | denim_sema::BinaryOp::NotEq,
+                                lhs,
+                                rhs,
+                                operand_ty,
+                                ..
+                            } => {
+                                push_op(lhs, &mut stack, &reachable);
+                                push_op(rhs, &mut stack, &reachable);
+                                self.push_eq_fns_in_type(operand_ty, &mut stack, &reachable);
+                            }
                             super::Rvalue::Format { parts, .. } => {
                                 push_format_part_fns(parts, &mut stack, &reachable);
                             }
@@ -335,6 +354,78 @@ impl MirModule {
             }
         }
         reachable
+    }
+
+    /// Pushes all custom `eq` functions reachable from structural equality on `ty`.
+    pub fn push_eq_fns_in_type(
+        &self,
+        ty: &MirType,
+        stack: &mut Vec<FnId>,
+        reachable: &HashSet<FnId>,
+    ) {
+        let mut vs = HashSet::new();
+        let mut ve = HashSet::new();
+        self.push_eq_fns_in_type_inner(ty, &mut vs, &mut ve, stack, reachable);
+    }
+
+    fn push_eq_fns_in_type_inner(
+        &self,
+        ty: &MirType,
+        vs: &mut HashSet<StructId>,
+        ve: &mut HashSet<EnumId>,
+        stack: &mut Vec<FnId>,
+        reachable: &HashSet<FnId>,
+    ) {
+        match ty {
+            MirType::Array { elem: inner, .. }
+            | MirType::View { elem: inner }
+            | MirType::List { elem: inner }
+            | MirType::Option(inner)
+            | MirType::Ref { inner }
+            | MirType::Ptr(inner)
+            | MirType::ViewPtr { inner, .. } => {
+                self.push_eq_fns_in_type_inner(inner, vs, ve, stack, reachable);
+            }
+            MirType::Result { ok, err } => {
+                self.push_eq_fns_in_type_inner(ok, vs, ve, stack, reachable);
+                self.push_eq_fns_in_type_inner(err, vs, ve, stack, reachable);
+            }
+            MirType::Struct(sid) => {
+                if !vs.insert(*sid) {
+                    return;
+                }
+                if let Some(s) = self.structs.get(sid.0) {
+                    if let Some(fid) = s.eq_fn {
+                        if !reachable.contains(&fid) {
+                            stack.push(fid);
+                        }
+                        return;
+                    }
+                    for f in &s.fields {
+                        self.push_eq_fns_in_type_inner(&f.ty, vs, ve, stack, reachable);
+                    }
+                }
+            }
+            MirType::Enum(eid) => {
+                if !ve.insert(*eid) {
+                    return;
+                }
+                if let Some(e) = self.enums.get(eid.0) {
+                    if let Some(fid) = e.eq_fn {
+                        if !reachable.contains(&fid) {
+                            stack.push(fid);
+                        }
+                        return;
+                    }
+                    for v in &e.variants {
+                        for f in &v.fields {
+                            self.push_eq_fns_in_type_inner(&f.ty, vs, ve, stack, reachable);
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
     }
 }
 
@@ -361,6 +452,7 @@ pub struct MirDistinct {
     pub id: DistinctId,
     pub pkg: Option<String>,
     pub name: String,
+    pub eq_fn: Option<FnId>,
 }
 
 /// A lowered enum layout (tagged union).
@@ -378,6 +470,7 @@ pub struct MirEnum {
     pub is_copy: bool,
     /// Decided by `denim-sema`: true iff this enum owns resources needing drop.
     pub needs_drop: bool,
+    pub eq_fn: Option<FnId>,
 }
 
 /// One variant of a lowered MIR enum.
@@ -402,6 +495,7 @@ pub struct MirStruct {
     pub is_copy: bool,
     /// Decided by `denim-sema`: true iff this struct owns resources needing drop.
     pub needs_drop: bool,
+    pub eq_fn: Option<FnId>,
     /// Synthetic `__check_rule_S` function checking all rules of this struct, if any.
     pub rule_check_fn: Option<FnId>,
     /// Ordered list of rules checked by `rule_check_fn`.

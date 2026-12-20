@@ -243,7 +243,7 @@ fn map_return_operand(
                 map_return_tagged(ctx, &ret_pk, core, variants, base_map, out);
             }
         }
-        MirType::Bool => {
+        MirType::Bool if !ctx.env.module.is_custom_eq_fn(ctx.func.id) => {
             out.ret_bool = Some(extract_bool_summary(
                 ret_op, core, bools, base_map, ctx.func, ctx.env,
             ));

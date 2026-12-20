@@ -108,6 +108,7 @@ impl<'a> Checker<'a> {
             template: None,
             variants: Vec::new(),
             is_error_set: true,
+            eq_fn: None,
             is_copy: true,
             needs_drop: false,
             span,

@@ -1384,6 +1384,7 @@ fn hand_check_4_option_summary_and_write_effect() {
         rules: Vec::new(),
         ruled_fields: Vec::new(),
         cross_ruled_fields: Vec::new(),
+        eq_fn: None,
     });
     let parser_ty = MirType::Struct(StructId(0));
     let toks_ty = MirType::View {

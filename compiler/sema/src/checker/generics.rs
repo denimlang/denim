@@ -429,7 +429,7 @@ impl<'a> Checker<'a> {
                     format!("`{name}` does not satisfy `Key`: {reason}"),
                     span,
                 )
-                .with_fix("`Key` requires built-in `==` with no float, `weak`, `Lock`, `Atomic`, or OS handle"),
+                .with_fix("`Key` requires `==` (built-in with no float, `weak`, `Lock`, `Atomic`, or OS handle, or a custom `fn eq(self, other: Self) -> bool`)"),
             );
             return false;
         }
@@ -468,6 +468,9 @@ impl<'a> Checker<'a> {
                 if s.is_resource {
                     return Some("holds an OS handle".to_string());
                 }
+                if self.find_user_eq_fn(ty).is_some() {
+                    return None;
+                }
                 for f in &s.fields {
                     if let Some(r) = self.find_non_key_reason(&f.ty, vs, ve) {
                         return Some(r);
@@ -477,6 +480,9 @@ impl<'a> Checker<'a> {
             }
             Type::Enum(eid) => {
                 if !ve.insert(*eid) {
+                    return None;
+                }
+                if self.find_user_eq_fn(ty).is_some() {
                     return None;
                 }
                 let e = &self.enum_defs[eid.0];
@@ -490,6 +496,9 @@ impl<'a> Checker<'a> {
                 None
             }
             Type::Distinct(did) => {
+                if self.find_user_eq_fn(ty).is_some() {
+                    return None;
+                }
                 let repr = self.distinct_defs[did.0].repr_ty.clone();
                 self.find_non_key_reason(&repr, vs, ve)
             }
@@ -758,6 +767,7 @@ impl<'a> Checker<'a> {
             is_resource: tmpl.is_resource,
             is_cursor: tmpl.is_cursor,
             has_rules: tmpl.has_rules,
+            eq_fn: tmpl.eq_fn,
             is_copy: true,
             needs_drop: false,
             span: tmpl.span,
@@ -836,6 +846,7 @@ impl<'a> Checker<'a> {
             template: Some((template_id, type_args.to_vec())),
             variants: Vec::new(),
             is_error_set: false,
+            eq_fn: tmpl.eq_fn,
             is_copy: true,
             needs_drop: false,
             span: tmpl.span,

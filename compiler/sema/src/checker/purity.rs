@@ -3,11 +3,12 @@
 use std::collections::{HashMap, HashSet};
 
 use denim_syntax::Span;
+use denim_syntax::ast::BinaryOp;
 
 use crate::diagnostic::SemaError;
 use crate::hir::{
     HirBlock, HirCallArg, HirExpr, HirExprKind, HirFn, HirForKind, HirMethod, HirOrFallback,
-    HirStmt, HirStmtKind,
+    HirStmt, HirStmtKind, HirStringPart,
 };
 use crate::hir_walk::{HirNode, walk_block_nodes, walk_expr};
 use crate::types::{FnId, StdIntrinsic, Type};
@@ -824,4 +825,260 @@ fn expr_has_no_effect(expr: &HirExpr, known_fns: &HashSet<FnId>, impure: &HashSe
         }
     });
     pure
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PureMethodViolation {
+    Cap,
+    Global,
+    Lock,
+    Atomic,
+    FnValue,
+}
+
+/// Policy and diagnostic wording for pure method passes (`format` and `eq`).
+pub(super) struct PureMethodPolicy {
+    pub reject_fn_calls: bool,
+    pub cap_desc: &'static str,
+    pub direct_prefix: &'static str,
+    pub direct_fix: &'static str,
+    pub callee_prefix: &'static str,
+    pub callee_fix: &'static str,
+}
+
+impl PureMethodPolicy {
+    const fn violation_desc(&self, v: PureMethodViolation) -> &'static str {
+        match v {
+            PureMethodViolation::Cap => self.cap_desc,
+            PureMethodViolation::Global => "a global variable",
+            PureMethodViolation::Lock => "`Lock`",
+            PureMethodViolation::Atomic => "`Atomic`",
+            PureMethodViolation::FnValue => "a `fn(...)` call",
+        }
+    }
+}
+
+fn is_pure_method_intrinsic(kind: StdIntrinsic) -> bool {
+    kind.is_pure_int_op()
+        || matches!(
+            kind,
+            StdIntrinsic::BytesToStr
+                | StdIntrinsic::ListCap
+                | StdIntrinsic::BytesIntoStr
+                | StdIntrinsic::ParseF64
+                | StdIntrinsic::TargetOs
+                | StdIntrinsic::FmtWriterWriteStr
+                | StdIntrinsic::FmtWriterWriteBytes
+                | StdIntrinsic::FmtWriterWriteByte
+        )
+}
+
+fn is_impure_std_pkg(pkg: &str) -> bool {
+    matches!(
+        pkg,
+        "std_io" | "std_os" | "std_fs" | "std_proc" | "std_sim" | "std_rand"
+    )
+}
+
+impl<'a> Checker<'a> {
+    /// Shared transitive purity check for special pure methods (`format`, `eq`).
+    pub(super) fn check_pure_methods(
+        &mut self,
+        hir_fns: &[HirFn],
+        policy: &PureMethodPolicy,
+        is_target: impl Fn(&Self, FnId) -> bool,
+    ) {
+        let mut direct_bad: HashMap<FnId, (PureMethodViolation, Span)> = HashMap::new();
+        let mut edges: HashMap<FnId, Vec<(FnId, Span)>> = HashMap::new();
+
+        for f in hir_fns {
+            if f.pkg.as_deref().is_some_and(|p| p.starts_with("std_")) {
+                continue;
+            }
+            let mut fn_edges = Vec::new();
+            let mut first_bad: Option<(PureMethodViolation, Span)> = None;
+            for p in &f.params {
+                if let Some(v) = Self::type_pure_method_violation(&p.ty) {
+                    first_bad.get_or_insert((v, p.span));
+                }
+            }
+            walk_block_nodes(&f.body, &mut |node| match node {
+                HirNode::Stmt(stmt) => {
+                    if let HirStmtKind::WithContext { .. } = &stmt.kind {
+                        first_bad.get_or_insert((PureMethodViolation::Cap, stmt.span));
+                    }
+                }
+                HirNode::Expr(e) => {
+                    if let Some(v) = self.expr_pure_method_violation(e, policy.reject_fn_calls) {
+                        first_bad.get_or_insert((v, e.span));
+                    }
+                    self.collect_pure_method_callees(e, &mut fn_edges);
+                }
+            });
+            if let Some(bad) = first_bad {
+                direct_bad.insert(f.id, bad);
+            }
+            if !fn_edges.is_empty() {
+                edges.insert(f.id, fn_edges);
+            }
+        }
+
+        let mut trans_bad: HashMap<FnId, PureMethodViolation> =
+            direct_bad.iter().map(|(&id, &(v, _))| (id, v)).collect();
+        for _ in 0..=hir_fns.len() {
+            let mut changed = false;
+            for (&caller, callees) in &edges {
+                if trans_bad.contains_key(&caller) {
+                    continue;
+                }
+                for &(callee, _) in callees {
+                    if let Some(&v) = trans_bad.get(&callee) {
+                        trans_bad.insert(caller, v);
+                        changed = true;
+                        break;
+                    }
+                }
+            }
+            if !changed {
+                break;
+            }
+        }
+
+        for f in hir_fns {
+            if f.pkg.as_deref().is_some_and(|p| p.starts_with("std_"))
+                || f.instantiated_from.is_some()
+                || !is_target(self, f.id)
+            {
+                continue;
+            }
+            if let Some(&(v, span)) = direct_bad.get(&f.id) {
+                self.errors.push(
+                    SemaError::new(
+                        format!("{} {}", policy.direct_prefix, policy.violation_desc(v)),
+                        span,
+                    )
+                    .with_fix(policy.direct_fix),
+                );
+                continue;
+            }
+            if let Some(callees) = edges.get(&f.id) {
+                let mut seen = HashSet::new();
+                for &(callee, span) in callees {
+                    if let Some(&v) = trans_bad.get(&callee)
+                        && seen.insert((v as u8, span.start))
+                    {
+                        self.errors.push(
+                            SemaError::new(
+                                format!(
+                                    "{} `{}` because it uses {}",
+                                    policy.callee_prefix,
+                                    self.fn_sigs[callee.0].name,
+                                    policy.violation_desc(v)
+                                ),
+                                span,
+                            )
+                            .with_fix(policy.callee_fix),
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    fn type_pure_method_violation(ty: &Type) -> Option<PureMethodViolation> {
+        match ty.peel_alias() {
+            Type::Cap(_) => Some(PureMethodViolation::Cap),
+            Type::Lock(_) => Some(PureMethodViolation::Lock),
+            Type::Atomic(_) => Some(PureMethodViolation::Atomic),
+            _ => None,
+        }
+    }
+
+    fn expr_pure_method_violation(
+        &self,
+        e: &HirExpr,
+        reject_fn_calls: bool,
+    ) -> Option<PureMethodViolation> {
+        match &e.kind {
+            HirExprKind::Global(_) => Some(PureMethodViolation::Global),
+            HirExprKind::LockNew(_) => Some(PureMethodViolation::Lock),
+            HirExprKind::AtomicNew(_) => Some(PureMethodViolation::Atomic),
+            HirExprKind::Print { .. } => Some(PureMethodViolation::Cap),
+            HirExprKind::CallIndirect { .. } if reject_fn_calls => {
+                Some(PureMethodViolation::FnValue)
+            }
+            HirExprKind::MethodCall { method, .. } => match method {
+                HirMethod::LockGet | HirMethod::LockSet | HirMethod::LockReplace => {
+                    Some(PureMethodViolation::Lock)
+                }
+                HirMethod::AtomicLoad | HirMethod::AtomicStore | HirMethod::AtomicAdd => {
+                    Some(PureMethodViolation::Atomic)
+                }
+                HirMethod::User(fid) | HirMethod::ConceptDispatched(fid) => {
+                    self.std_callee_pure_method_violation(*fid)
+                }
+                _ => None,
+            },
+            HirExprKind::Call { callee, .. } => self.std_callee_pure_method_violation(*callee),
+            HirExprKind::StdIntrinsic { kind, .. } => {
+                if is_pure_method_intrinsic(*kind) {
+                    None
+                } else {
+                    Some(PureMethodViolation::Cap)
+                }
+            }
+            _ => Self::type_pure_method_violation(&e.ty),
+        }
+    }
+
+    fn std_callee_pure_method_violation(&self, fid: FnId) -> Option<PureMethodViolation> {
+        let pkg = self.fn_sigs[fid.0].pkg.as_deref()?;
+        if is_impure_std_pkg(pkg) {
+            Some(PureMethodViolation::Cap)
+        } else {
+            None
+        }
+    }
+
+    fn collect_pure_method_callees(&self, e: &HirExpr, out: &mut Vec<(FnId, Span)>) {
+        match &e.kind {
+            HirExprKind::Call { callee, .. } | HirExprKind::GenericCall { callee, .. } => {
+                out.push((*callee, e.span));
+            }
+            HirExprKind::MethodCall {
+                method:
+                    HirMethod::User(fid)
+                    | HirMethod::UserGeneric { fn_id: fid, .. }
+                    | HirMethod::ConceptDispatched(fid),
+                ..
+            } => {
+                out.push((*fid, e.span));
+            }
+            HirExprKind::Binary {
+                op: BinaryOp::Eq | BinaryOp::NotEq,
+                lhs,
+                rhs,
+            } => {
+                let mut fids = Vec::new();
+                self.collect_eq_fns_in_type(&lhs.ty, &mut fids);
+                self.collect_eq_fns_in_type(&rhs.ty, &mut fids);
+                for fid in fids {
+                    out.push((fid, e.span));
+                }
+            }
+            HirExprKind::StringInterp(parts) | HirExprKind::Print { parts, .. } => {
+                for p in parts {
+                    if let HirStringPart::Expr {
+                        format_fn: Some(fid),
+                        expr,
+                        ..
+                    } = p
+                    {
+                        out.push((*fid, expr.span));
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
 }

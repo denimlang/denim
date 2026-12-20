@@ -268,6 +268,24 @@ impl<'a> Checker<'a> {
                     _ => None,
                 }
             }
+            HirExprKind::Binary {
+                op: denim_syntax::ast::BinaryOp::Eq | denim_syntax::ast::BinaryOp::NotEq,
+                lhs,
+                rhs,
+            } => {
+                let mut fids = Vec::new();
+                self.collect_eq_fns_in_type(&lhs.ty, &mut fids);
+                self.collect_eq_fns_in_type(&rhs.ty, &mut fids);
+                for fid in fids {
+                    if fn_allocs.contains_key(&fid) {
+                        return Some(format!(
+                            "call to allocating `eq` method `{}`",
+                            self.fn_sigs[fid.0].name
+                        ));
+                    }
+                }
+                None
+            }
             _ => None,
         }
     }

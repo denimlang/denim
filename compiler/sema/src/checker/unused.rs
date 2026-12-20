@@ -333,6 +333,27 @@ impl<'a> Checker<'a> {
             }
         }
         for &(_, fid, _) in methods {
+            if self.is_eq_fn_sig(&self.fn_sigs[fid.0])
+                && let Some(owner) = self.fn_sigs[fid.0].owner
+            {
+                let owner_used = match owner {
+                    TypeOwner::Struct(sid) => {
+                        used.structs.contains(&sid)
+                            || self.struct_defs[sid.0].vis == Visibility::Pub
+                    }
+                    TypeOwner::Enum(eid) => {
+                        used.enums.contains(&eid) || self.enum_defs[eid.0].vis == Visibility::Pub
+                    }
+                    TypeOwner::Distinct(did) => {
+                        used.distincts.contains(&did)
+                            || self.distinct_defs[did.0].vis == Visibility::Pub
+                    }
+                    _ => false,
+                };
+                if owner_used {
+                    used.fns.insert(fid);
+                }
+            }
             if used.fns.contains(&fid)
                 && let Some(owner) = self.fn_sigs[fid.0].owner
             {

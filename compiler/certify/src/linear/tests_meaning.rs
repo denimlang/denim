@@ -202,6 +202,7 @@ fn row_01_use_widen_and_struct_copy() {
         rules: Vec::new(),
         ruled_fields: Vec::new(),
         cross_ruled_fields: Vec::new(),
+        eq_fn: None,
     });
     let st_ty = MirType::Struct(StructId(0));
     let mut bank = FactBank::new();
@@ -1250,6 +1251,7 @@ fn row_19_struct_lit_sets_each_field() {
         rules: Vec::new(),
         ruled_fields: Vec::new(),
         cross_ruled_fields: Vec::new(),
+        eq_fn: None,
     });
     let mut bank = FactBank::new();
     step_one(
@@ -1300,6 +1302,7 @@ fn row_20_tagged_constructors() {
         is_error_set: false,
         is_copy: true,
         needs_drop: false,
+        eq_fn: None,
     });
     let mut bank = FactBank::new();
     let opt_ty = MirType::Option(Box::new(MirType::Int(IntKind::Int)));

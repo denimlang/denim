@@ -143,6 +143,7 @@ impl<'a> Checker<'a> {
 
         // Run cross-package type, purity, allocation, and authority checks once on the full workspace.
         self.check_format_method_restrictions(&all_functions);
+        self.check_eq_methods(&all_functions);
         self.check_unconditional_self_recursion(&all_functions);
         self.check_target_os_branches(&all_functions);
         self.check_recursive_types();

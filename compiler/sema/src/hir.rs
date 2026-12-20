@@ -81,6 +81,7 @@ pub struct HirDistinct {
     pub repr_ty: Type,
     pub rule: Option<HirRule>,
     pub elem_rule: Option<HirRule>,
+    pub eq_fn: Option<FnId>,
     pub is_copy: bool,
     pub needs_drop: bool,
     pub span: Span,
@@ -183,6 +184,8 @@ pub struct HirStruct {
     pub is_cursor: bool,
     /// True if this struct declares any field rule or `assert(...)` invariant rule.
     pub has_rules: bool,
+    /// Custom `fn eq(self, other: Self) -> bool` method, if defined.
+    pub eq_fn: Option<FnId>,
     /// True iff this struct owns nothing and copies freely.
     pub is_copy: bool,
     /// True iff this struct owns resources that need cleanup on drop.
@@ -228,6 +231,8 @@ pub struct HirEnum {
     pub variants: Vec<HirEnumVariant>,
     /// True iff this enum was synthesized for an inferred error set `Result[T, _]`.
     pub is_error_set: bool,
+    /// Custom `fn eq(self, other: Self) -> bool` method, if defined.
+    pub eq_fn: Option<FnId>,
     /// True iff this enum owns nothing and copies freely.
     pub is_copy: bool,
     /// True iff this enum owns resources that need cleanup on drop.
@@ -1423,6 +1428,9 @@ fn contains_fn_or_sync_inner(
                 return None;
             }
             let s = structs.get(sid.0)?;
+            if s.eq_fn.is_some() {
+                return None;
+            }
             for f in &s.fields {
                 if let Some(k) = contains_fn_or_sync_inner(
                     &f.ty, structs, enums, distincts, visited_s, visited_e,
@@ -1437,6 +1445,9 @@ fn contains_fn_or_sync_inner(
                 return None;
             }
             let e = enums.get(eid.0)?;
+            if e.eq_fn.is_some() {
+                return None;
+            }
             for v in &e.variants {
                 for f in &v.fields {
                     if let Some(k) = contains_fn_or_sync_inner(
@@ -1450,7 +1461,10 @@ fn contains_fn_or_sync_inner(
         }
         Type::Distinct(did) => {
             let d = distincts.get(did.0)?;
-            contains_fn_or_sync_inner(&d.repr_ty, structs, enums, distincts, visited_s, visited_e)
+            if d.eq_fn.is_some() {
+                return None;
+            }
+            contains_fn_or_sync_inner(&d.base_ty, structs, enums, distincts, visited_s, visited_e)
         }
         _ => None,
     }

@@ -15,6 +15,7 @@ mod contracts;
 mod control_flow;
 mod cycles;
 mod decls;
+mod eq_check;
 mod error_sets;
 mod exhaustiveness;
 mod expr;
@@ -358,6 +359,7 @@ impl<'a> Checker<'a> {
                 span: Span::new(0, 0),
             }],
             is_error_set: false,
+            eq_fn: None,
             is_copy: true,
             needs_drop: false,
             span: Span::new(0, 0),

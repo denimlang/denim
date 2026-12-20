@@ -81,6 +81,7 @@ impl<'a> Checker<'a> {
                     repr_ty: Type::Error,
                     rule: None,
                     elem_rule: None,
+                    eq_fn: None,
                     is_copy: true,
                     needs_drop: false,
                     span: decl.name.span,

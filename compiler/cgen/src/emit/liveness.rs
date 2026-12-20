@@ -175,7 +175,7 @@ pub(super) fn collect_reachable_fns(mir: &MirModule, roots: &[FnId]) -> HashSet<
                         }
                     }
                     MirStmt::Assign { rvalue, .. } => {
-                        collect_rvalue_fn_refs(rvalue, &reachable, &mut stack);
+                        collect_rvalue_fn_refs(mir, rvalue, &reachable, &mut stack);
                     }
                     MirStmt::ListPush { value, .. }
                     | MirStmt::ListInsert { value, .. }
@@ -244,7 +244,12 @@ fn collect_operand_fn_refs(op: &Operand, reachable: &HashSet<FnId>, stack: &mut 
     }
 }
 
-fn collect_rvalue_fn_refs(rv: &Rvalue, reachable: &HashSet<FnId>, stack: &mut Vec<FnId>) {
+fn collect_rvalue_fn_refs(
+    mir: &MirModule,
+    rv: &Rvalue,
+    reachable: &HashSet<FnId>,
+    stack: &mut Vec<FnId>,
+) {
     match rv {
         Rvalue::MakeClosure {
             fn_id, captures, ..
@@ -272,7 +277,20 @@ fn collect_rvalue_fn_refs(rv: &Rvalue, reachable: &HashSet<FnId>, stack: &mut Ve
             collect_operand_fn_refs(op, reachable, stack);
         }
         Rvalue::ResultOk(Some(op)) => collect_operand_fn_refs(op, reachable, stack),
-        Rvalue::Binary { lhs, rhs, .. } | Rvalue::RefSame { lhs, rhs, .. } => {
+        Rvalue::Binary {
+            op,
+            lhs,
+            rhs,
+            operand_ty,
+            ..
+        } => {
+            collect_operand_fn_refs(lhs, reachable, stack);
+            collect_operand_fn_refs(rhs, reachable, stack);
+            if matches!(op, denim_sema::BinaryOp::Eq | denim_sema::BinaryOp::NotEq) {
+                mir.push_eq_fns_in_type(operand_ty, stack, reachable);
+            }
+        }
+        Rvalue::RefSame { lhs, rhs, .. } => {
             collect_operand_fn_refs(lhs, reachable, stack);
             collect_operand_fn_refs(rhs, reachable, stack);
         }
