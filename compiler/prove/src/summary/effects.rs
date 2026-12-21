@@ -46,7 +46,8 @@ pub fn find_mutated_value_params(func: &MirFn, env: &FnEnv<'_>) -> BTreeSet<MirL
                 | MirStmt::LiveEnd { .. }
                 | MirStmt::ContextPush { .. }
                 | MirStmt::ContextPop { .. }
-                | MirStmt::Drop { .. } => None,
+                | MirStmt::Drop { .. }
+                | MirStmt::RawWrite { .. } => None,
             };
             if let Some(p) = written
                 && let PlaceBase::Local(lid) = p.base
@@ -212,7 +213,9 @@ pub(super) fn compute_mut_writes(
                     | Rvalue::Replace { place: rp, .. }
                     | Rvalue::ListTryPush { place: rp, .. }
                     | Rvalue::ListTryInsert { place: rp, .. }
-                    | Rvalue::AddrOfPayload { place: rp, .. } = rvalue.as_ref()
+                    | Rvalue::AddrOfPayload { place: rp, .. }
+                    // A pointer made here may be written through later, by this function or a callee.
+                    | Rvalue::ViewAddrOf { place: rp, .. } = rvalue.as_ref()
                     {
                         record_deref_place_write(&mut effects, rp, &param_index_of, module);
                     }
@@ -281,7 +284,8 @@ pub(super) fn compute_mut_writes(
                 | MirStmt::LiveEnd { .. }
                 | MirStmt::ContextPush { .. }
                 | MirStmt::ContextPop { .. }
-                | MirStmt::Drop { .. } => {}
+                | MirStmt::Drop { .. }
+                | MirStmt::RawWrite { .. } => {}
             }
         }
     }

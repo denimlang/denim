@@ -1,0 +1,15 @@
+// trap: m8_trap_mut_param_ptr_raw.den:14
+// trap-contains: is out of bounds for length
+fn bump(mut x: int) {
+    unsafe {
+        p := RawMutPtr(x)
+        p.write(9)
+    }
+}
+
+fn main() {
+    xs := [1, 2, 3, 4]
+    mut i := 2
+    bump(mut i)
+    print("{xs[i]}")
+}

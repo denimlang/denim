@@ -279,6 +279,7 @@ fn rvalue_side_effects_allowed(func: &MirFn, rvalue: &Rvalue, writes: &[WriteEff
         | Rvalue::ListTryInsert { place, .. } => len_write_allowed(func, place, writes),
         Rvalue::Use(Operand::AddrOf(place))
         | Rvalue::AddrOfPayload { place, .. }
+        | Rvalue::ViewAddrOf { place, .. }
         | Rvalue::RefMakeMut { place, .. }
         | Rvalue::RefTryMakeMut { place, .. } => place_write_allowed(func, place, writes),
         Rvalue::MakeClosure { captures, .. } => captures.iter().all(|c| match &c.operand {

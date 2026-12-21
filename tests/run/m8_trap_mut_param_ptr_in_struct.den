@@ -1,0 +1,14 @@
+// trap: m8_trap_mut_param_ptr_in_struct.den:13
+// trap-contains: is out of bounds for length
+struct W { p: MutPtr[int] }
+fn put(mut w: W) { *w.p = 9 }
+fn bump(mut x: int) {
+    mut w := W{p: mut x}
+    put(mut w)
+}
+fn main() {
+    xs := [1, 2, 3, 4]
+    mut i := 2
+    bump(mut i)
+    print("{xs[i]}")
+}

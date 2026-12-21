@@ -1,0 +1,33 @@
+// expect: 9 9
+fn inner(mut x: int) {
+    p := MutPtr(x)
+    *p = 9
+}
+
+fn outer(mut x: int) {
+    inner(mut x)
+}
+
+struct S {
+    n: int
+}
+
+fn whole(mut s: S) {
+    q := MutPtr(s)
+    q.n = 9
+}
+
+fn main() {
+    xs := [1, 2, 3, 4]
+    mut i := 2
+    outer(mut i)
+    if i < xs.len {
+        print("bad")
+    }
+    mut s := S{n: 2}
+    whole(mut s)
+    if s.n < xs.len {
+        print("bad")
+    }
+    print("{i} {s.n}")
+}

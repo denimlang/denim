@@ -1,0 +1,12 @@
+// trap: m8_trap_mut_param_ptr_local.den:11
+// trap-contains: is out of bounds for length
+fn bump(mut x: int) {
+    p := MutPtr(x)
+    *p = 9
+}
+fn main() {
+    xs := [1, 2, 3, 4]
+    mut i := 2
+    bump(mut i)
+    print("{xs[i]}")
+}
