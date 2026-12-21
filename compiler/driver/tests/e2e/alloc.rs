@@ -2378,3 +2378,97 @@ fn main() {
     );
     assert_eq!(String::from_utf8_lossy(&san_opt.stdout).trim(), "37");
 }
+
+#[test]
+fn std_mem_endian_oom_error_and_unproved_error_under_san() {
+    let dir = TempDir::new("std_mem_endian_oom");
+    let pkg = dir.0.join("endian_oom");
+    fs::create_dir_all(pkg.join("src")).expect("mkdir src");
+    fs::write(
+        pkg.join("package.toml"),
+        "[package]\nname = \"endian_oom\"\nversion = \"0.1.0\"\n\n[checks]\nunproved = \"error\"\noom = \"error\"\n",
+    )
+    .expect("write package.toml");
+
+    // 1. `mem.append_*` is rejected under `oom = "error"`.
+    let err_append = check_probe_b_case(
+        &pkg,
+        "use std.mem\nfn main() {\n    mut buf := list()\n    mem.append_u16_be(mut buf, 0x0102)\n    print(\"{buf.len}\")\n}\n",
+        false,
+    );
+    assert!(
+        err_append.contains("out-of-memory"),
+        "expected OOM error for mem.append_u16_be under oom = \"error\", got:\n{err_append}"
+    );
+
+    // 2. `mem.try_append_*`, `mem.read_*`, and `mem.write_*` pass `unproved = "error"` + `oom = "error"`
+    //    and run cleanly under ASan/UBSan + `-DDENIM_CHECK_LEAKS`.
+    let ok_src = r#"
+use std.mem
+
+enum CheckFail {
+    Mismatch
+}
+
+fn encode_all(mut dst: [..]u8) -> Result[void, AllocError] {
+    mem.try_append_u16_be(mut dst, 0x0102)?
+    mem.try_append_u16_le(mut dst, 0x0102)?
+    mem.try_append_u32_be(mut dst, 0x01020304)?
+    mem.try_append_u32_le(mut dst, 0x01020304)?
+    mem.try_append_u64_be(mut dst, 0x0102030405060708)?
+    mem.try_append_u64_le(mut dst, u64.MAX)?
+    return
+}
+
+fn main() -> Result[void, _] {
+    mut out := list()
+    encode_all(mut out)?
+    if out.len != 28 {
+        return Err(CheckFail.Mismatch)
+    }
+
+    with Alloc = mem.none {
+        a := mem.read_u16_be(out[0..]) or 0
+        b := mem.read_u16_le(out[2..]) or 0
+        c := mem.read_u32_be(out[4..]) or 0
+        d := mem.read_u32_le(out[8..]) or 0
+        e := mem.read_u64_be(out[12..]) or 0
+        f := mem.read_u64_le(out[20..]) or 0
+        if a != 0x0102 || b != 0x0102 || c != 0x01020304 || d != 0x01020304 || e != 0x0102030405060708 || f != u64.MAX {
+            return Err(CheckFail.Mismatch)
+        }
+        mut scratch := [8]u8{}
+        if !mem.write_u64_be(mut scratch, 0x1122334455667788) || mem.read_u64_be(scratch) != 0x1122334455667788 {
+            return Err(CheckFail.Mismatch)
+        }
+    }
+
+    lim := mem.Limit.new(0)
+    mut oom_hit := false
+    mut untouched := false
+    with Alloc = lim.alloc() {
+        mut tiny := list()
+        oom_hit = mem.try_append_u64_le(mut tiny, 0x0102030405060708).is_err()
+        untouched = tiny.len == 0
+    }
+    if !oom_hit || !untouched {
+        return Err(CheckFail.Mismatch)
+    }
+    print("endian-oom-ok")
+    return
+}
+"#;
+    check_probe_b_case(&pkg, ok_src, true);
+    let (_, run_ok, san_ok) =
+        crate::common::build_emit_and_run_san(&pkg.join("src/main.den"), &dir.0, "endian_oom_ok");
+    assert!(
+        run_ok.status.success() && san_ok.status.success(),
+        "endian_oom_ok failed:\n{}\n{}",
+        String::from_utf8_lossy(&run_ok.stderr),
+        String::from_utf8_lossy(&san_ok.stderr)
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&san_ok.stdout).trim(),
+        "endian-oom-ok"
+    );
+}
