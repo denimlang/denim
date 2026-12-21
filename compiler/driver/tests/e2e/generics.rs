@@ -3110,7 +3110,7 @@ int main(void) {{
     denim_ty_std_core_Pool_int p = denim_fn_std_core_8Pool_int_3new();
     denim_ty_std_core_Handle_int h0 = denim_fn_std_core_8Pool_int_3add(&p, 100);
     _Static_assert(
-        sizeof(denim_fn_std_core_8Pool_int_3get(p, h0)) == sizeof(void *),
+        sizeof(denim_fn_std_core_8Pool_int_3get(&p, &h0)) == sizeof(void *),
         "Option[Ptr[T]] from Pool.get must be a single pointer"
     );
     assert(h0.f_idx == 0U && h0.f_gen == 1U);
@@ -3126,9 +3126,9 @@ int main(void) {{
     assert(h_max.f_idx == 0U && h_max.f_gen == 0xFFFFFFFFU);
     assert(p.f_slots.len == 1);
     assert(!denim_fn_std_core_8Pool_int_8contains(p, h0));
-    assert(denim_fn_std_core_8Pool_int_3get(p, h0) == NULL);
+    assert(denim_fn_std_core_8Pool_int_3get(&p, &h0) == NULL);
     assert(denim_fn_std_core_8Pool_int_8contains(p, h_max));
-    assert(*denim_fn_std_core_8Pool_int_3get(p, h_max) == 200);
+    assert(*denim_fn_std_core_8Pool_int_3get(&p, &h_max) == 200);
 
     // Removing at u32.MAX must retire slot 0 (never wrap gen, never push onto free_head).
     assert(denim_fn_std_core_8Pool_int_6remove(&p, h_max).tag == 1U);
@@ -3145,11 +3145,11 @@ int main(void) {{
     // Neither the retired handle nor a wrapped gen=0 handle may alias anything.
     denim_ty_std_core_Handle_int h_zero = {{ .f_idx = 0U, .f_gen = 0U }};
     assert(!denim_fn_std_core_8Pool_int_8contains(p, h_max));
-    assert(denim_fn_std_core_8Pool_int_3get(p, h_max) == NULL);
+    assert(denim_fn_std_core_8Pool_int_3get(&p, &h_max) == NULL);
     assert(!denim_fn_std_core_8Pool_int_8contains(p, h_zero));
-    assert(denim_fn_std_core_8Pool_int_3get(p, h_zero) == NULL);
+    assert(denim_fn_std_core_8Pool_int_3get(&p, &h_zero) == NULL);
     assert(denim_fn_std_core_8Pool_int_8contains(p, h_new));
-    assert(*denim_fn_std_core_8Pool_int_2at(p, h_new) == 300);
+    assert(*denim_fn_std_core_8Pool_int_2at(&p, &h_new) == 300);
     {drop_pool}(&p);
 
     // Verify 2^31 - 1 capacity cap returns Err(.OutOfMemory) on try_add for Pool and AddPool.
@@ -3162,10 +3162,10 @@ int main(void) {{
     denim_ty_std_core_AddPool_int ap = denim_fn_std_core_11AddPool_int_3new();
     denim_ty_std_core_Id_int id0 = denim_fn_std_core_11AddPool_int_3add(&ap, 400);
     _Static_assert(
-        sizeof(denim_fn_std_core_11AddPool_int_3get(ap, id0)) == sizeof(void *),
+        sizeof(denim_fn_std_core_11AddPool_int_3get(&ap, &id0)) == sizeof(void *),
         "Option[Ptr[T]] from AddPool.get must be a single pointer"
     );
-    assert(*denim_fn_std_core_11AddPool_int_3get(ap, id0) == 400);
+    assert(*denim_fn_std_core_11AddPool_int_3get(&ap, &id0) == 400);
     {drop_add_pool}(&ap);
 
     denim_ty_std_core_AddPool_int ap_cap = denim_fn_std_core_11AddPool_int_3new();

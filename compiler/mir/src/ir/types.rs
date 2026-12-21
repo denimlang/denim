@@ -130,6 +130,12 @@ impl MirModule {
         self.is_view_type_inner(ty, &mut vs, &mut ve)
     }
 
+    /// Returns `true` if `ty` may hold a borrowed view, pointer, or string view.
+    #[must_use]
+    pub fn ty_may_borrow(&self, ty: &MirType) -> bool {
+        ty.may_borrow(&self.structs, &self.enums)
+    }
+
     fn is_view_type_inner(
         &self,
         ty: &MirType,
@@ -1003,6 +1009,61 @@ pub enum MirType {
 }
 
 impl MirType {
+    /// Returns `true` if `self` is a `View`, `ViewPtr`, `String`, or transitively contains one.
+    #[must_use]
+    pub fn may_borrow(&self, structs: &[MirStruct], enums: &[MirEnum]) -> bool {
+        let mut vs = HashSet::new();
+        let mut ve = HashSet::new();
+        self.may_borrow_inner(structs, enums, &mut vs, &mut ve)
+    }
+
+    fn may_borrow_inner(
+        &self,
+        structs: &[MirStruct],
+        enums: &[MirEnum],
+        vs: &mut HashSet<StructId>,
+        ve: &mut HashSet<EnumId>,
+    ) -> bool {
+        match self {
+            Self::View { .. } | Self::ViewPtr { .. } | Self::String => true,
+            Self::Ptr(inner)
+            | Self::Array { elem: inner, .. }
+            | Self::Option(inner)
+            | Self::List { elem: inner }
+            | Self::Ref { inner }
+            | Self::Weak { inner }
+            | Self::Lock { inner }
+            | Self::Atomic { inner } => inner.may_borrow_inner(structs, enums, vs, ve),
+            Self::Result { ok: a, err: b } => {
+                a.may_borrow_inner(structs, enums, vs, ve)
+                    || b.may_borrow_inner(structs, enums, vs, ve)
+            }
+            Self::Struct(sid) => {
+                if !vs.insert(*sid) {
+                    return false;
+                }
+                structs.get(sid.0).is_some_and(|s| {
+                    s.fields
+                        .iter()
+                        .any(|f| f.ty.may_borrow_inner(structs, enums, vs, ve))
+                })
+            }
+            Self::Enum(eid) => {
+                if !ve.insert(*eid) {
+                    return false;
+                }
+                enums.get(eid.0).is_some_and(|e| {
+                    e.variants.iter().any(|v| {
+                        v.fields
+                            .iter()
+                            .any(|f| f.ty.may_borrow_inner(structs, enums, vs, ve))
+                    })
+                })
+            }
+            _ => false,
+        }
+    }
+
     /// Returns `true` if `self` is or contains a `TypeParam`.
     #[must_use]
     pub fn contains_type_param(&self) -> bool {

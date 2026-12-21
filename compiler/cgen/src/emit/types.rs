@@ -474,6 +474,8 @@ impl Emitter<'_> {
             let base = self.lower_type(&p.ty);
             let p_c = if p.mode == ParamMode::Mut {
                 CType::Ptr(Box::new(base))
+            } else if super::opt::param_passes_by_borrow_ptr(self.mir, p.mode, &p.ty, ret) {
+                CType::ConstPtr(Box::new(base))
             } else {
                 base
             };

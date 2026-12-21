@@ -16,6 +16,7 @@ pub(super) const LOCAL_ESCAPE: u32 = u32::MAX;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub(crate) enum OriginSource {
     Param(usize),
+    ParamSlot(usize),
     ClosureParam(usize),
     CtxAlloc,
 }
@@ -283,6 +284,7 @@ struct ClosureInvokeArgs<'a> {
     alloc: &'a Origin,
     args: &'a [Origin],
     borrows: &'a [Origin],
+    slot_borrows: &'a [Origin],
     mut_places: &'a [Vec<Place>],
 }
 
@@ -556,6 +558,7 @@ fn step_direct_call_origin(
     let subst = CallSubst::direct(
         &arg_origins.vals,
         &arg_origins.borrows,
+        &arg_origins.slot_borrows,
         &cf.param_modes,
         &ctx_alloc,
     );
@@ -608,6 +611,7 @@ fn step_direct_call_origin(
             alloc: &sub_inv.alloc_origin,
             args: &sub_inv.arg_origins,
             borrows: &sub_inv.arg_borrow_origins,
+            slot_borrows: &sub_inv.arg_slot_borrow_origins,
             mut_places: &mut_places,
         };
         changed |= propagate_closure_invoke_writes(ctx, cb_arg, &inv_args, info);
@@ -666,6 +670,7 @@ fn step_indirect_call_origin(
         alloc: &ctx_alloc,
         args: &arg_origins.vals,
         borrows: &arg_origins.borrows,
+        slot_borrows: &arg_origins.slot_borrows,
         mut_places: &mut_places,
     };
     changed |= propagate_closure_invoke_writes(ctx, call.callee, &inv_args, info);
@@ -697,6 +702,7 @@ fn collect_indirect_call_effects(
                     let subst = CallSubst::direct(
                         &arg_origins.vals,
                         &arg_origins.borrows,
+                        &arg_origins.slot_borrows,
                         &cf.param_modes,
                         ctx_alloc,
                     );
@@ -713,6 +719,7 @@ fn collect_indirect_call_effects(
                     let subst = CallSubst {
                         arg_vals: &arg_origins.vals,
                         arg_borrows: &arg_origins.borrows,
+                        arg_slot_borrows: &arg_origins.slot_borrows,
                         param_modes: &cf.param_modes,
                         cap_vals: &cap_vals,
                         cap_borrows: &cap_borrows,
@@ -738,9 +745,17 @@ fn collect_indirect_call_effects(
             if ctx.mir.holds_type_param_without_view(&d.ty) {
                 ret_acc.is_view = false;
             } else {
-                for (ab, &mode) in arg_origins.borrows.iter().zip(call.arg_modes) {
+                for ((ab, (asb, aty)), &mode) in arg_origins
+                    .borrows
+                    .iter()
+                    .zip(arg_origins.slot_borrows.iter().zip(&arg_origins.tys))
+                    .zip(call.arg_modes)
+                {
                     if mode != ParamMode::Own {
                         ret_acc = ret_acc.join(ab);
+                        if needs_slot_borrow(ctx.mir, &d.ty, aty) {
+                            ret_acc = ret_acc.join(asb);
+                        }
                     }
                 }
                 if ctx.mir.is_view_type(&d.ty) || matches!(d.ty, MirType::Cap(_)) {
@@ -758,10 +773,18 @@ fn collect_indirect_call_effects(
                 && !owns_nothing(ctx.mir, &ap.ty)
             {
                 let mut mw = worst.clone();
-                for (j, (ab, &amode)) in arg_origins.borrows.iter().zip(call.arg_modes).enumerate()
+                for (j, ((ab, (asb, aty)), &amode)) in arg_origins
+                    .borrows
+                    .iter()
+                    .zip(arg_origins.slot_borrows.iter().zip(&arg_origins.tys))
+                    .zip(call.arg_modes)
+                    .enumerate()
                 {
                     if j != i && amode != ParamMode::Own {
                         mw = mw.join(ab);
+                        if needs_slot_borrow(ctx.mir, &ap.ty, aty) {
+                            mw = mw.join(asb);
+                        }
                     }
                 }
                 *slot = slot.join(&mw);
@@ -791,9 +814,17 @@ fn step_concept_call_origin(
         if matches!(d.ty, MirType::TypeParam { .. }) {
             ret_orig.is_view = false;
         } else {
-            for (ab, &mode) in arg_origins.borrows.iter().zip(arg_modes) {
+            for ((ab, (asb, aty)), &mode) in arg_origins
+                .borrows
+                .iter()
+                .zip(arg_origins.slot_borrows.iter().zip(&arg_origins.tys))
+                .zip(arg_modes)
+            {
                 if mode != ParamMode::Own {
                     ret_orig = ret_orig.join(ab);
+                    if needs_slot_borrow(ctx.mir, &d.ty, aty) {
+                        ret_orig = ret_orig.join(asb);
+                    }
                 }
             }
             if ctx.mir.is_view_type(&d.ty) || matches!(d.ty, MirType::Cap(_)) {
@@ -808,9 +839,18 @@ fn step_concept_call_origin(
             && !owns_nothing(ctx.mir, &ap.ty)
         {
             let mut mw = worst.clone();
-            for (j, (ab, &amode)) in arg_origins.borrows.iter().zip(arg_modes).enumerate() {
+            for (j, ((ab, (asb, aty)), &amode)) in arg_origins
+                .borrows
+                .iter()
+                .zip(arg_origins.slot_borrows.iter().zip(&arg_origins.tys))
+                .zip(arg_modes)
+                .enumerate()
+            {
                 if j != i && amode != ParamMode::Own {
                     mw = mw.join(ab);
+                    if needs_slot_borrow(ctx.mir, &ap.ty, aty) {
+                        mw = mw.join(asb);
+                    }
                 }
             }
             changed |= join_place_write_origin(ctx.mir, ctx.func, ap, &mw, info);
@@ -879,6 +919,7 @@ fn collect_closure_invoke_writes(
             let subst = CallSubst {
                 arg_vals: inv.args,
                 arg_borrows: inv.borrows,
+                arg_slot_borrows: inv.slot_borrows,
                 param_modes: &cf.param_modes,
                 cap_vals: &cap_vals,
                 cap_borrows: &cap_borrows,
@@ -922,6 +963,7 @@ fn collect_closure_invoke_writes(
                         alloc: &sub.alloc_origin,
                         args: &sub.arg_origins,
                         borrows: &sub.arg_borrow_origins,
+                        slot_borrows: &sub.arg_slot_borrow_origins,
                         mut_places: &next_mut_places,
                     };
                     collect_closure_invoke_writes(ctx, &cap_op, &next_inv, info, visited, pending);
@@ -1275,9 +1317,8 @@ pub(super) fn rvalue_origin(
         }
         Rvalue::ResultOk(Some(op)) => operand_origin(mir, func, op, info),
         Rvalue::OptionNone | Rvalue::ResultOk(None) | Rvalue::PtrSame { .. } => Origin::empty(),
-        Rvalue::ArrayToView { place, .. } | Rvalue::ListToView { place, .. } => {
-            place_borrow_origin(mir, func, place, info)
-        }
+        Rvalue::ArrayToView { place, .. } => fixed_array_borrow_origin(mir, func, place, info),
+        Rvalue::ListToView { place, .. } => place_borrow_origin(mir, func, place, info),
         Rvalue::ViewAddrOf { place, mutable } => {
             view_addr_of_origin(mir, func, place, *mutable, info)
         }
@@ -1292,6 +1333,11 @@ pub(super) fn rvalue_origin(
             orig.may_own = false;
             orig
         }
+        Rvalue::Slice {
+            place,
+            container: IndexContainer::FixedArray(_),
+            ..
+        } => fixed_array_borrow_origin(mir, func, place, info),
         Rvalue::Slice { place, .. } => place_borrow_origin(mir, func, place, info),
         Rvalue::ReadPayload { place, .. } | Rvalue::AddrOfPayload { place, .. } => {
             place_origin(mir, place, info)
@@ -1930,7 +1976,7 @@ fn view_addr_of_origin(
                 min_sink: None,
             };
             orig = orig.join(&borrow);
-        } else if loc.is_param && loc.mode != ParamMode::Mut && !place_derefs_heap(place) {
+        } else if is_byval_param_slot_borrow(mir, func, place, root_id, false) {
             let borrow = Origin {
                 sources: BTreeSet::new(),
                 max_scope: 1,
@@ -1947,7 +1993,11 @@ fn view_addr_of_origin(
             };
             orig = orig.join(&borrow);
         } else if let Some(src) = local_param_source(func, root_id) {
-            orig.sources.insert(src);
+            let mapped = match src {
+                OriginSource::Param(k) if !place_derefs_heap(place) => OriginSource::ParamSlot(k),
+                other => other,
+            };
+            orig.sources.insert(mapped);
         }
     }
     if mutable {
@@ -2054,4 +2104,222 @@ pub(super) fn place_borrow_origin(
         }
     }
     orig
+}
+
+fn is_byval_param_slot_borrow(
+    mir: &MirModule,
+    func: &MirFn,
+    place: &Place,
+    root_id: MirLocalId,
+    allow_type_param: bool,
+) -> bool {
+    let loc = &func.locals[root_id.0];
+    if !(loc.decl_depth == 0
+        && loc.is_param
+        && loc.mode != ParamMode::Mut
+        && !place_derefs_heap(place))
+    {
+        return false;
+    }
+    let ty_passes = matches!(
+        strip_ptr(&loc.ty),
+        MirType::Struct(_) | MirType::Array { .. }
+    ) || (allow_type_param
+        && matches!(strip_ptr(&loc.ty), MirType::TypeParam { .. }));
+    let passed_by_borrow_ptr =
+        loc.mode == ParamMode::Read && ty_passes && mir.ty_may_borrow(&func.return_type);
+    !passed_by_borrow_ptr
+}
+
+fn fixed_array_borrow_origin(
+    mir: &MirModule,
+    func: &MirFn,
+    place: &Place,
+    info: &FlowInfo,
+) -> Origin {
+    if !place_traverses_view(func, place)
+        && !place_derefs_heap(place)
+        && let Some(root_id) = root_local_of_place(place, &info.loan_roots)
+    {
+        let mut orig = place_origin(mir, place, info);
+        orig.is_view = true;
+        orig.may_own = false;
+        let loc = &func.locals[root_id.0];
+        let d = loc.decl_depth;
+        if d > 0 {
+            let borrow = Origin {
+                sources: BTreeSet::new(),
+                max_scope: d,
+                cause: Some(ScopeCause::Borrow {
+                    local: root_id,
+                    span: loc.decl_span,
+                    is_closure: false,
+                    copy: BorrowCopy::None,
+                    read_string_span: None,
+                }),
+                is_view: true,
+                may_own: false,
+                min_sink: None,
+            };
+            return orig.join(&borrow);
+        }
+        if is_byval_param_slot_borrow(mir, func, place, root_id, false) {
+            let borrow = Origin {
+                sources: BTreeSet::new(),
+                max_scope: 1,
+                cause: Some(ScopeCause::Borrow {
+                    local: root_id,
+                    span: loc.decl_span,
+                    is_closure: false,
+                    copy: BorrowCopy::None,
+                    read_string_span: None,
+                }),
+                is_view: true,
+                may_own: false,
+                min_sink: None,
+            };
+            return orig.join(&borrow);
+        }
+        if let Some(OriginSource::Param(k)) = local_param_source(func, root_id) {
+            orig.sources.insert(OriginSource::ParamSlot(k));
+            return orig;
+        }
+    }
+    place_borrow_origin(mir, func, place, info)
+}
+
+pub(super) fn arg_slot_borrow_origin(
+    mir: &MirModule,
+    func: &MirFn,
+    op: &Operand,
+    info: &FlowInfo,
+) -> Origin {
+    match op {
+        Operand::Copy(p) | Operand::Move(p) | Operand::AddrOf(p) => {
+            place_slot_borrow_origin(mir, func, p, info)
+        }
+        _ => Origin::empty(),
+    }
+}
+
+pub(super) fn place_slot_borrow_origin(
+    mir: &MirModule,
+    func: &MirFn,
+    place: &Place,
+    info: &FlowInfo,
+) -> Origin {
+    if place_traverses_view(func, place) {
+        let mut orig = match place.base {
+            PlaceBase::Local(id) | PlaceBase::Deref(id) => {
+                info.origins.get(&id).cloned().unwrap_or_else(Origin::empty)
+            }
+            PlaceBase::Global(_) => Origin::empty(),
+        };
+        orig.is_view = true;
+        orig.may_own = false;
+        return orig;
+    }
+    let mut orig = place_origin(mir, place, info);
+    orig.is_view = true;
+    orig.may_own = false;
+    if let Some(root_id) = root_local_of_place(place, &info.loan_roots) {
+        let loc = &func.locals[root_id.0];
+        let d = loc.decl_depth;
+        if d > 0 {
+            let borrow = Origin {
+                sources: BTreeSet::new(),
+                max_scope: d,
+                cause: Some(ScopeCause::Borrow {
+                    local: root_id,
+                    span: loc.decl_span,
+                    is_closure: false,
+                    copy: BorrowCopy::None,
+                    read_string_span: None,
+                }),
+                is_view: true,
+                may_own: false,
+                min_sink: None,
+            };
+            orig = orig.join(&borrow);
+        } else if is_byval_param_slot_borrow(mir, func, place, root_id, true) {
+            let borrow = Origin {
+                sources: BTreeSet::new(),
+                max_scope: 1,
+                cause: Some(ScopeCause::Borrow {
+                    local: root_id,
+                    span: loc.decl_span,
+                    is_closure: false,
+                    copy: BorrowCopy::None,
+                    read_string_span: None,
+                }),
+                is_view: true,
+                may_own: false,
+                min_sink: None,
+            };
+            orig = orig.join(&borrow);
+        } else if let Some(src) = local_param_source(func, root_id) {
+            let mapped = match src {
+                OriginSource::Param(k) if !place_derefs_heap(place) => OriginSource::ParamSlot(k),
+                other => other,
+            };
+            orig.sources.insert(mapped);
+        }
+    }
+    orig
+}
+
+pub(super) fn type_contains_view_ptr(mir: &MirModule, ty: &MirType) -> bool {
+    type_contains_view_ptr_inner(mir, ty, &mut HashSet::new(), &mut HashSet::new())
+}
+
+fn type_contains_view_ptr_inner(
+    mir: &MirModule,
+    ty: &MirType,
+    seen_s: &mut HashSet<usize>,
+    seen_e: &mut HashSet<usize>,
+) -> bool {
+    match ty {
+        MirType::ViewPtr { .. } => true,
+        MirType::Ptr(inner)
+        | MirType::Array { elem: inner, .. }
+        | MirType::View { elem: inner }
+        | MirType::Option(inner)
+        | MirType::List { elem: inner }
+        | MirType::Ref { inner }
+        | MirType::Weak { inner }
+        | MirType::Lock { inner }
+        | MirType::Atomic { inner } => type_contains_view_ptr_inner(mir, inner, seen_s, seen_e),
+        MirType::Result { ok, err } => {
+            type_contains_view_ptr_inner(mir, ok, seen_s, seen_e)
+                || type_contains_view_ptr_inner(mir, err, seen_s, seen_e)
+        }
+        MirType::Struct(sid) => {
+            seen_s.insert(sid.0)
+                && mir.structs.get(sid.0).is_some_and(|s| {
+                    s.fields
+                        .iter()
+                        .any(|f| type_contains_view_ptr_inner(mir, &f.ty, seen_s, seen_e))
+                })
+        }
+        MirType::Enum(eid) => {
+            seen_e.insert(eid.0)
+                && mir.enums.get(eid.0).is_some_and(|e| {
+                    e.variants.iter().any(|v| {
+                        v.fields
+                            .iter()
+                            .any(|f| type_contains_view_ptr_inner(mir, &f.ty, seen_s, seen_e))
+                    })
+                })
+        }
+        _ => false,
+    }
+}
+
+pub(super) fn needs_slot_borrow(mir: &MirModule, target_ty: &MirType, arg_ty: &MirType) -> bool {
+    type_contains_view_ptr(mir, target_ty)
+        || (mir.ty_may_borrow(target_ty)
+            && matches!(
+                strip_ptr(arg_ty),
+                MirType::Struct(_) | MirType::Array { .. } | MirType::TypeParam { .. }
+            ))
 }
