@@ -819,14 +819,22 @@ fn clone_fix(source: &str, span: Span) -> Option<(Span, String)> {
     if t.is_empty() || raw.contains(['\n', '\r']) || t.contains('=') {
         return None;
     }
-    let t = t.strip_prefix("own ").map(str::trim_start).unwrap_or(t);
+    let stripped = t.strip_prefix("own ").map(str::trim_start);
+    // Inside a call `own` marks the argument and stays; after `=` the clone is a fresh value.
+    let in_call_args = source[..span.start].trim_end().ends_with(['(', ',']);
+    let own = if stripped.is_some() && in_call_args {
+        "own "
+    } else {
+        ""
+    };
+    let t = stripped.unwrap_or(t);
     if t.is_empty() {
         return None;
     }
     if let Some(base) = t.strip_suffix(".clone()") {
         let base = base.trim_end();
         if !base.is_empty() {
-            return Some((span, format!("{base}.clone_in(mem.heap)")));
+            return Some((span, format!("{own}{base}.clone_in(mem.heap)")));
         }
     }
     let lead = raw.len() - raw.trim_start().len();
@@ -839,9 +847,9 @@ fn clone_fix(source: &str, span: Span) -> Option<(Span, String)> {
     Some((
         span,
         if parens {
-            format!("({t}).clone_in(mem.heap)")
+            format!("{own}({t}).clone_in(mem.heap)")
         } else {
-            format!("{t}.clone_in(mem.heap)")
+            format!("{own}{t}.clone_in(mem.heap)")
         },
     ))
 }

@@ -1049,3 +1049,46 @@ fn format_spec_errors_and_fix_lines() {
         String::from_utf8_lossy(&fmt_out.stderr)
     );
 }
+
+#[test]
+fn with_call_form_and_arena_own_fix_lines_build() {
+    let dir = temp_dir("batch1_fix_lines");
+    let builds = |name: &str, src: &str| {
+        let p = dir.join(name);
+        fs::write(&p, src).expect("write fixed case");
+        let out = crate::common::denim_cmd()
+            .current_dir(&dir)
+            .args(["check", name])
+            .output()
+            .expect("denim check");
+        assert!(
+            out.status.success(),
+            "fix line does not build:\n{src}\n{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    };
+
+    // I3: a capability written like a function call gets the `with Kind = value` form.
+    let with_src = "use std.mem\nfn main() {\n    arena := mem.Arena.new(64)\n    with alloc(arena) { _ := 1 }\n}\n";
+    let i3 = check_err_in(&dir, "i3_call.den", with_src);
+    assert!(
+        i3.contains("fix │ with Alloc = arena { _ := 1 }") && !i3.contains("unknown function"),
+        "{i3}"
+    );
+    builds(
+        "i3_fixed.den",
+        &with_src.replace("with alloc(arena)", "with Alloc = arena"),
+    );
+
+    // I11: `own` stays in an assignment as it does in a return.
+    let own_src = "use std.mem\ntype Ints = distinct [..]int\nfn main() {\n    mut outer := Ints(list(0))\n    arena := mem.Arena.new(1024)\n    with Alloc = arena {\n        xs := list(1, 2)\n        outer = Ints(own xs)\n    }\n    _ := outer\n}\n";
+    let i11 = check_err_in(&dir, "i11_assign.den", own_src);
+    assert!(
+        i11.contains("fix │ outer = Ints(own xs.clone_in(mem.heap))"),
+        "{i11}"
+    );
+    builds(
+        "i11_fixed.den",
+        &own_src.replace("Ints(own xs)", "Ints(own xs.clone_in(mem.heap))"),
+    );
+}

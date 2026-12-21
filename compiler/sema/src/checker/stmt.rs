@@ -1066,6 +1066,26 @@ impl<'a> Checker<'a> {
         ctx: &mut FnContext,
     ) -> HirStmtKind {
         let header_span = Span::new(w.kind.span.start, val_expr.span.end);
+        if let ExprKind::Call { callee, args } = &val_expr.kind
+            && let ExprKind::Ident(name) = &callee.kind
+            && let [arg] = args.as_slice()
+            && let Some(kind) = nearest_cap_kind(&name.name)
+        {
+            let arg_src = self.slice(arg.value.span).trim().to_string();
+            self.errors.push(
+                SemaError::new(
+                    format!("`{}` is not written as a function; a capability block is `with Kind = value`", name.name),
+                    header_span,
+                )
+                .with_code_fix(header_span, format!("with {kind} = {arg_src}")),
+            );
+            let body = self.check_block(&w.body, ctx, true);
+            return HirStmtKind::WithContext {
+                kind: CapKind::Alloc,
+                value: hir_error(val_expr.span),
+                body,
+            };
+        }
         let alloc_target = if let ExprKind::MethodCall {
             receiver,
             method,
