@@ -4652,3 +4652,42 @@ fn main() {
         String::from_utf8_lossy(&pure_drop_out.stderr)
     );
 }
+
+#[test]
+fn std_math_bitcast_under_san_and_unproved_error() {
+    let dir = temp_dir("std-math-bitcast-e2e");
+    let pkg = dir.join("bitcast_app");
+    fs::create_dir_all(pkg.join("src")).expect("mkdir src");
+    fs::write(
+        pkg.join("package.toml"),
+        "[package]\nname = \"bitcast_app\"\nversion = \"0.1.0\"\n\n[checks]\nunproved = \"error\"\n",
+    )
+    .expect("write package.toml");
+    let src = include_str!("../../../../tests/run/m8_std_math_bitcast.den");
+    let main_den = pkg.join("src/main.den");
+    fs::write(&main_den, src).expect("write src/main.den");
+
+    let chk = crate::common::denim_cmd()
+        .args(["check", pkg.to_str().unwrap()])
+        .output()
+        .expect("denim check");
+    assert!(
+        chk.status.success(),
+        "denim check failed:\n{}",
+        String::from_utf8_lossy(&chk.stderr)
+    );
+
+    let (_, run, san_run) = build_emit_and_run_san(&main_den, &dir, "std_math_bitcast");
+    assert!(
+        run.status.success(),
+        "run failed: {}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&run.stdout).trim(), "ok");
+    assert!(
+        san_run.status.success(),
+        "san failed: {}",
+        String::from_utf8_lossy(&san_run.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&san_run.stdout).trim(), "ok");
+}
