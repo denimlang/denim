@@ -23,15 +23,15 @@ fn try_build() -> Result[int, _] {
 }
 
 fn shadow_builtin() -> int {
-    list := (x: int) => x + 1
-    return list(6)
+    inc := (x: int) => x + 1
+    return inc(6)
 }
 
 fn shadow_index_call() -> int {
     f := (x: int) => x * 2
-    list := [own f]
+    fns := [own f]
     i := 0
-    return list[i](21)
+    return fns[i](21)
 }
 
 fn main() {

@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, HashMap};
 
 use denim_syntax::Span;
 use denim_syntax::ast::{
-    Ident, ParamMode, Pattern, PatternKind, SwitchCaseBody, SwitchCaseHeader, SwitchExpr,
+    ExprKind, Ident, ParamMode, Pattern, PatternKind, SwitchCaseBody, SwitchCaseHeader, SwitchExpr,
 };
 
 use crate::diagnostic::SemaError;
@@ -85,6 +85,11 @@ impl<'a> Checker<'a> {
             scrut_rule.is_none() && matches!(self.peel_distinct(&scrut_ty), Type::Int(_));
         let mut state = SwitchCheckState::new(is_plain_int);
 
+        let unwrap_scrutinee = match &super::first_use::strip_parens(&sw.scrutinee).kind {
+            ExprKind::Ident(id) => Some(id.name.as_str()),
+            _ => None,
+        };
+
         for (case_idx, case) in sw.cases.iter().enumerate() {
             ctx.push_scope();
             let hir_pats = match &case.header {
@@ -101,6 +106,7 @@ impl<'a> Checker<'a> {
                     scrutinee_is_mut,
                     Self::is_place_expr_kind(&scrutinee),
                     mut_reaches_view,
+                    unwrap_scrutinee,
                     &scrut_ty,
                     scrut_rule.as_ref(),
                     &mut state,
@@ -571,6 +577,7 @@ impl<'a> Checker<'a> {
         scrutinee_is_mut: bool,
         scrutinee_is_place: bool,
         mut_reaches_view: bool,
+        unwrap_scrutinee: Option<&str>,
         scrut_ty: &Type,
         scrut_rule: Option<&HirRule>,
         state: &mut SwitchCheckState,
@@ -584,7 +591,7 @@ impl<'a> Checker<'a> {
             let hir_pat = if switchable {
                 if pat_idx == 0 {
                     let locals_before = ctx.locals.len();
-                    let hp = self.check_pattern(pat, scrut_ty, false, ctx);
+                    let hp = self.check_pattern(pat, scrut_ty, false, unwrap_scrutinee, ctx);
                     if scrutinee_is_mut {
                         for lid in locals_before..ctx.locals.len() {
                             ctx.locals[lid].mutable = true;
@@ -613,7 +620,14 @@ impl<'a> Checker<'a> {
                     }
                     hp
                 } else {
-                    self.check_switch_alt_pattern(pat, scrut_ty, &first_bindings, err_before, ctx)
+                    self.check_switch_alt_pattern(
+                        pat,
+                        scrut_ty,
+                        unwrap_scrutinee,
+                        &first_bindings,
+                        err_before,
+                        ctx,
+                    )
                 }
             } else {
                 if pat_idx == 0 {
@@ -649,13 +663,15 @@ impl<'a> Checker<'a> {
         &mut self,
         pat: &Pattern,
         scrut_ty: &Type,
+        unwrap_scrutinee: Option<&str>,
         first_bindings: &[(String, LocalId, Type)],
         err_before: usize,
         ctx: &mut FnContext,
     ) -> HirPattern {
+        let saved_case_scope = ctx.scopes.pop();
         ctx.push_scope();
         let locals_before = ctx.locals.len();
-        let mut hp = self.check_pattern(pat, scrut_ty, false, ctx);
+        let mut hp = self.check_pattern(pat, scrut_ty, false, unwrap_scrutinee, ctx);
         let alt_bindings: Vec<(String, LocalId, Type, Span)> = (locals_before..ctx.locals.len())
             .map(|lid| {
                 let entry = {
@@ -667,6 +683,9 @@ impl<'a> Checker<'a> {
             })
             .collect();
         ctx.pop_scope();
+        if let Some(s) = saved_case_scope {
+            ctx.scopes.push(s);
+        }
         if self.errors.len() == err_before {
             let mut remap: HashMap<LocalId, LocalId> = HashMap::new();
             let mut compatible = alt_bindings.len() == first_bindings.len();
@@ -862,6 +881,7 @@ impl<'a> Checker<'a> {
         &mut self,
         ident: &Ident,
         ty: Type,
+        allow_same_name_unwrap: bool,
         ctx: &mut FnContext,
     ) -> HirPattern {
         if ident.name == "_" {
@@ -879,9 +899,13 @@ impl<'a> Checker<'a> {
             );
             return HirPattern::Wildcard;
         }
+        let bad_name = self.check_local_decl_name(ident, "a local", allow_same_name_unwrap, ctx);
         let elem_rule = self.collection_type_elem_rule(&ty);
         let lid = ctx.declare(ident.name.clone(), false, ty, ident.span);
         ctx.locals[lid.0].elem_rule = elem_rule;
+        if bad_name {
+            ctx.mark_used(lid);
+        }
         HirPattern::Binding(lid)
     }
 

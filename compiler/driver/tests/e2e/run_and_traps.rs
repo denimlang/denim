@@ -5196,29 +5196,29 @@ fn run_checks() -> Result[void, fs.Error] {
         default: panic("make_temp_dir not folder")
     }
 
-    target := "{tmp}/tool.sh"
-    fs.write(target, "#!/bin/sh\necho hi\n")?
-    fs.set_mode(target, 0o755)?
-    st_t := fs.stat(target)?
+    tool_path := "{tmp}/tool.sh"
+    fs.write(tool_path, "#!/bin/sh\necho hi\n")?
+    fs.set_mode(tool_path, 0o755)?
+    st_t := fs.stat(tool_path)?
     if st_t.mode != 0o755 { panic("expected mode 0o755") }
     if st_t.modified_ns <= 0 { panic("expected positive modified_ns") }
 
     link_path := "{tmp}/tool_link"
-    fs.link(target, link_path)?
+    fs.link(tool_path, link_path)?
     got_target := fs.read_link(link_path)?
-    if got_target != target { panic("read_link mismatch") }
+    if got_target != tool_path { panic("read_link mismatch") }
 
-    rp_target := fs.real_path(target)?
+    rp_target := fs.real_path(tool_path)?
     rp_link := fs.real_path(link_path)?
     if rp_link != rp_target { panic("real_path mismatch") }
 
     // set_mode follows symlinks
     fs.set_mode(link_path, 0o644)?
-    st_t2 := fs.stat(target)?
+    st_t2 := fs.stat(tool_path)?
     if st_t2.mode != 0o644 { panic("set_mode via symlink failed") }
 
     // read_link on non-symlink returns Error.Io
-    switch fs.read_link(target) {
+    switch fs.read_link(tool_path) {
         case Err(fs.Error.Io(_)):
             _ := 0
         default: panic("expected Io from read_link on regular file")

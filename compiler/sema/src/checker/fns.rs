@@ -28,7 +28,9 @@ impl<'a> Checker<'a> {
         let mut params = Vec::with_capacity(decl.params.len());
 
         for p in &decl.params {
-            if p.name.name != "_" {
+            if p.name.name != "_"
+                && !self.reject_reserved_builtin_name(&p.name, "a parameter", false)
+            {
                 if let Some(&prev_span) = seen.get(&p.name.name) {
                     self.errors.push(
                         SemaError::new(

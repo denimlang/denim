@@ -29,6 +29,9 @@ impl<'a> Checker<'a> {
         decl: &'src TypeDecl,
         out: &mut Vec<(usize, &'src TypeDecl)>,
     ) {
+        if self.reject_reserved_builtin_name(&decl.name, "a type", true) {
+            return;
+        }
         let name = &decl.name.name;
         if let Some(prev) = self.type_map.get(name) {
             self.errors.push(

@@ -824,12 +824,12 @@ fn main() {
     fs::write(
         bs_dir.join("src/main.den"),
         "\
-fn bsearch(xs: []int, target: int) -> int {
+fn bsearch(xs: []int, needle: int) -> int {
     mut lo := 0
     mut hi := xs.len
     for lo < hi {
         mid := lo + (hi - lo) / 2
-        if xs[mid] < target {
+        if xs[mid] < needle {
             lo = mid
         } else {
             hi = mid

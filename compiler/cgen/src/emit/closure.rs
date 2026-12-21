@@ -153,22 +153,38 @@ impl Emitter<'_> {
         }
         let target_name = self.fn_c_names[fid.0].clone();
         let ret_mir = self.mir.functions[fid.0].return_type.clone();
-        let param_mir_tys: Vec<MirType> = self.mir.functions[fid.0]
+        let param_info: Vec<(MirType, denim_mir::ParamMode)> = self.mir.functions[fid.0]
             .params
             .iter()
-            .map(|&pid| self.mir.functions[fid.0].locals[pid.0].ty.clone())
+            .enumerate()
+            .map(|(i, &pid)| {
+                let ty = self.mir.functions[fid.0].locals[pid.0].ty.clone();
+                let mode = self.mir.functions[fid.0]
+                    .param_modes
+                    .get(i)
+                    .copied()
+                    .unwrap_or(denim_mir::ParamMode::Read);
+                (ty, mode)
+            })
             .collect();
         let ret_c = self.lower_type(&ret_mir);
         let mut params = vec![("denim_env".to_string(), CType::VoidPtr)];
-        let mut call_args = Vec::with_capacity(param_mir_tys.len());
-        for (i, pty) in param_mir_tys.iter().enumerate() {
+        let mut call_args = Vec::with_capacity(param_info.len());
+        for (i, (pty, mode)) in param_info.iter().enumerate() {
             let pname = format!("a_{i}");
-            params.push((pname.clone(), self.lower_type(pty)));
+            let borrow_ptr = super::opt::param_passes_by_borrow_ptr(self.mir, *mode, pty, &ret_mir);
+            let base_c = self.lower_type(pty);
+            let thunk_pty = if borrow_ptr {
+                CType::ConstPtr(Box::new(base_c))
+            } else {
+                base_c
+            };
+            params.push((pname.clone(), thunk_pty));
             let pass_const_ptr = self.const_ptr_params[fid.0]
                 .get(i)
                 .copied()
                 .unwrap_or(false);
-            if pass_const_ptr {
+            if pass_const_ptr && !borrow_ptr {
                 call_args.push(CExpr::AddrOf(Box::new(CExpr::Ident(pname))));
             } else {
                 call_args.push(CExpr::Ident(pname));

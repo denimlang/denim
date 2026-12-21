@@ -153,8 +153,9 @@ fn rejects_struct_array_const_and_interpolation_errors() {
             .contains("field `x` is already defined on struct `A`")
     );
     assert!(
-        check_single_error("fn f() {\n    x := 1\n    x := 2\n}\n")
-            .contains("`x` is already declared in this scope")
+        check_single_error("fn f() {\n    x := 1\n    x := 2\n}\n").contains(
+            "`x` is already declared on line 2; assign with `x = ...` or pick a new name"
+        )
     );
 
     // Unknown impl target & field/method collision

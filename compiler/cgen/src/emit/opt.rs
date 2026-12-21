@@ -6,8 +6,8 @@
 use std::collections::{HashMap, HashSet};
 
 use denim_mir::{
-    CheckFact, MirFn, MirLocalId, MirModule, MirStmt, MirType, Operand, Place, PlaceBase, Rvalue,
-    Terminator,
+    CheckFact, MirFn, MirLocalId, MirModule, MirStmt, MirType, Operand, ParamMode, Place,
+    PlaceBase, Rvalue, Terminator,
 };
 use denim_sema::{ConstId, IntKind, StructId};
 
@@ -18,57 +18,60 @@ use denim_sema::{ConstId, IntKind, StructId};
 /// two registers, while larger structs copy on the stack or via hidden pointer.
 const CONST_PTR_PARAM_MIN_BYTES: usize = 17;
 
+/// Returns true if a return value of `ty` may borrow from a parameter (either
+/// via a view/`Ptr` type or via a borrowed `string` such as `bytes.to_str`).
+pub(super) fn fn_ret_may_borrow(mir: &MirModule, ty: &MirType) -> bool {
+    mir.ty_may_borrow(ty)
+}
+
+/// Returns true when a read-only struct or array parameter must be passed by
+/// `const T *` so any returned view or `Ptr` points into the caller's value
+/// rather than a dead callee parameter copy.
+///
+/// Depends solely on the function signature (`mode`, `param_ty`, `ret_ty`), so
+/// direct calls, methods, generics, closures, `fn` values, and thunks agree on
+/// the exact same C11 ABI.
+pub(super) fn param_passes_by_borrow_ptr(
+    mir: &MirModule,
+    mode: ParamMode,
+    param_ty: &MirType,
+    ret_ty: &MirType,
+) -> bool {
+    mode == ParamMode::Read
+        && matches!(param_ty, MirType::Struct(_) | MirType::Array { .. })
+        && fn_ret_may_borrow(mir, ret_ty)
+}
+
 /// Computes, for every `MirFn` in `mir`, which parameters pass by `const T *`.
 ///
-/// # Safety / Aliasing Argument
-/// Passing a read-only struct parameter `p: T` as `const T *` instead of a
-/// by-value copy is observationally identical when ALL of the following hold:
-/// 1. **Non-closure direct ABI:** `!f.is_closure` (closures are called via
-///    `CallIndirect` using `MirType::Fn`'s uniform by-value ABI; direct
-///    functions taken as `FnRef` go through `ensure_fn_thunk`, which passes
-///    `&a_i` from its own by-value parameter).
-/// 2. **Copy-only read-only parameter:** `p` has type `MirType::Struct(_)`
-///    (not `MirType::Ptr`, i.e., not a `mut` parameter), `!mir.needs_drop(&ty)`
-///    (so the callee never drops or zeroes it on move), and the callee body
-///    never mutates, slices into a mutable view, takes the address of, or
-///    passes `p` to any helper expecting a non-`const` pointer.
-/// 3. **No aliasing at the call site:**
-///    - **Projected read-only arguments** (e.g., `use_both(ws[0], mut ws)` or
-///      `use_both(o.inner, mut o)` in either argument order): `denim-check`
-///      permits these calls, and they stay safe because MIR lowering
-///      (`FnBuilder::lower_expr_operand` in `mir/src/lower/expr.rs`) only
-///      passes bare `Local`, `SelfRef`, and `Global` expressions directly as
-///      `Operand::Copy`; every projected expression (`Index`, `Field`, etc.) is
-///      copied into a fresh caller temporary via `lower_expr_into` before the
-///      call, so `cgen` takes the address of that independent temporary rather
-///      than the mutated container or struct.
-///    - **Unprojected read-only locals/parameters** (`Local` / `SelfRef`):
-///      these stay `Operand::Copy(Local/Deref)` in `MirStmt::Call`, where
-///      `denim-check` (`check_call_aliasing_and_uses` in
-///      `check/src/ownership/borrows.rs`) enforces the one-writer
-///      loan rule and rejects passing the same or an overlapping place as
-///      `mut`, or passing it alongside a `mut` closure that captures it (the
-///      closure holds an active `LoanKind::Mut` loan while live).
-///    - **Globals, `RefDeref`, and rvalues:** At `MirStmt::Call`, we pass
-///      `&place` directly only for `PlaceBase::Local` / `PlaceBase::Deref`
-///      without `Projection::RefDeref`, for `Operand::ConstRef` (`static const`),
-///      or when forwarding an existing `const T *` parameter; arguments rooted
-///      at `PlaceBase::Global`, projected through `RefDeref`, or arbitrary
-///      rvalues copy into a caller temporary before taking `&`, preventing
-///      aliasing with global or shared-`ref` mutations inside the callee.
+/// Two disjoint reasons qualify a parameter:
+/// - **Borrow-preserving ABI** (`param_passes_by_borrow_ptr`): any `Read`
+///   struct or fixed-array parameter of a function/closure whose return type
+///   may borrow (`[]T`, `Ptr[T]`, `string`, or an `Option`/`Result`/struct/enum
+///   containing one). Passing by `const T *` guarantees returned views point
+///   into the caller's storage instead of a dead callee stack frame.
+/// - **Copy-elision optimization** (`!f.is_closure`): read-only Copy structs
+///   >= 17 bytes whose parameter is never mutated or address-taken.
 pub(super) fn compute_const_ptr_params(mir: &MirModule) -> Vec<Vec<bool>> {
     mir.functions
         .iter()
         .map(|f| {
-            if f.is_closure {
-                return vec![false; f.params.len()];
-            }
-            let disqualified = collect_disqualified_const_ptr_locals(f);
+            let disqualified = if f.is_closure {
+                HashSet::new()
+            } else {
+                collect_disqualified_const_ptr_locals(f)
+            };
             f.params
                 .iter()
-                .map(|&pid| {
+                .enumerate()
+                .map(|(i, &pid)| {
                     let loc = &f.locals[pid.0];
-                    matches!(loc.ty, MirType::Struct(_))
+                    let mode = f.param_modes.get(i).copied().unwrap_or(ParamMode::Read);
+                    if param_passes_by_borrow_ptr(mir, mode, &loc.ty, &f.return_type) {
+                        return true;
+                    }
+                    !f.is_closure
+                        && matches!(loc.ty, MirType::Struct(_))
                         && !mir.needs_drop(&loc.ty)
                         && approx_type_bytes(mir, &loc.ty, 0) >= CONST_PTR_PARAM_MIN_BYTES
                         && !disqualified.contains(&pid)

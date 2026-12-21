@@ -354,15 +354,15 @@ fn main() {
 #[test]
 fn end_to_end_proved_checks_disappear_from_emitted_c_and_run_cleanly() {
     let src = "\
-fn bsearch(a: []int, target: int) -> int {
+fn bsearch(a: []int, needle: int) -> int {
     mut lo := 0
     mut hi := a.len
     for lo < hi {
         mid := lo + (hi - lo) / 2
         v := a[mid]
-        if v == target {
+        if v == needle {
             return mid
-        } else if v < target {
+        } else if v < needle {
             lo = mid + 1
         } else {
             hi = mid

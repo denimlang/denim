@@ -147,8 +147,22 @@ impl Emitter<'_> {
                 dest, callee, args, ..
             } => self.emit_call_stmt(f, dest.as_ref(), *callee, args, cur_line, live_locals, out),
             MirStmt::CallIndirect {
-                dest, callee, args, ..
-            } => self.emit_call_indirect_stmt(f, dest.as_ref(), callee, args, live_locals, out),
+                dest,
+                callee,
+                args,
+                arg_modes,
+                ret_ty,
+                ..
+            } => self.emit_call_indirect_stmt(
+                f,
+                dest.as_ref(),
+                callee,
+                args,
+                arg_modes,
+                ret_ty,
+                live_locals,
+                out,
+            ),
             MirStmt::ListPush { .. }
             | MirStmt::ListInsert { .. }
             | MirStmt::ListClear { .. }
@@ -504,7 +518,20 @@ impl Emitter<'_> {
                 .copied()
                 .unwrap_or(false);
             if pass_const_ptr {
-                c_args.push(self.emit_const_ptr_call_arg(f, callee, i, a, out));
+                let callee_fn = &self.mir.functions[callee.0];
+                let param_ty = callee_fn.locals[callee_fn.params[i].0].ty.clone();
+                let mode = callee_fn
+                    .param_modes
+                    .get(i)
+                    .copied()
+                    .unwrap_or(denim_mir::ParamMode::Read);
+                let is_borrow = super::opt::param_passes_by_borrow_ptr(
+                    self.mir,
+                    mode,
+                    &param_ty,
+                    &callee_fn.return_type,
+                );
+                c_args.push(self.emit_const_ptr_call_arg(f, &param_ty, is_borrow, a, out));
             } else {
                 c_args.push(self.emit_operand(f, a));
             }
@@ -520,22 +547,57 @@ impl Emitter<'_> {
         self.emit_call_result(f, dest, call, live_locals, out);
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn emit_call_indirect_stmt(
         &mut self,
         f: &MirFn,
         dest: Option<&Place>,
         callee: &Operand,
         args: &[Operand],
+        arg_modes: &[denim_mir::ParamMode],
+        ret_ty: &MirType,
         live_locals: &HashSet<MirLocalId>,
         out: &mut Vec<CStmt>,
     ) {
+        let callee_param_tys: Vec<MirType> = match callee {
+            Operand::Copy(p) | Operand::Move(p) => {
+                let inner = match &p.ty {
+                    MirType::Ptr(t) => t.as_ref(),
+                    other => other,
+                };
+                match inner {
+                    MirType::Fn { params, .. } => params.iter().map(|p| p.ty.clone()).collect(),
+                    _ => Vec::new(),
+                }
+            }
+            Operand::FnRef(fid) => self.mir.functions[fid.0]
+                .params
+                .iter()
+                .map(|&pid| self.mir.functions[fid.0].locals[pid.0].ty.clone())
+                .collect(),
+            _ => Vec::new(),
+        };
         let callee_c = self.emit_operand(f, callee);
         let fn_ptr = field_access(callee_c.clone(), "fn");
         let env_ptr = field_access(callee_c, "env");
         let mut c_args = Vec::with_capacity(args.len() + 1);
         c_args.push(env_ptr);
-        for a in args {
-            c_args.push(self.emit_operand(f, a));
+        for (i, a) in args.iter().enumerate() {
+            let mode = arg_modes
+                .get(i)
+                .copied()
+                .unwrap_or(denim_mir::ParamMode::Read);
+            let param_ty = callee_param_tys.get(i).cloned().or_else(|| match a {
+                Operand::Copy(p) | Operand::Move(p) | Operand::AddrOf(p) => Some(p.ty.clone()),
+                _ => None,
+            });
+            if let Some(pty) = param_ty
+                && super::opt::param_passes_by_borrow_ptr(self.mir, mode, &pty, ret_ty)
+            {
+                c_args.push(self.emit_const_ptr_call_arg(f, &pty, true, a, out));
+            } else {
+                c_args.push(self.emit_operand(f, a));
+            }
         }
         let call = CExpr::CallIndirect {
             fn_expr: Box::new(fn_ptr),
@@ -899,11 +961,20 @@ impl Emitter<'_> {
         CExpr::Ident(local_c_name(&f.locals[id.0]))
     }
 
+    pub(super) fn place_is_const_qualified(&self, place: &Place) -> bool {
+        matches!(
+            place.base,
+            PlaceBase::Local(id)
+                if self.cur_const_ptr_params.contains(&id)
+                    || self.cur_const_aliases.contains_key(&id)
+        )
+    }
+
     fn emit_const_ptr_call_arg(
         &mut self,
         f: &MirFn,
-        callee: denim_sema::FnId,
-        arg_idx: usize,
+        param_ty: &MirType,
+        is_borrow: bool,
         op: &Operand,
         out: &mut Vec<CStmt>,
     ) -> CExpr {
@@ -920,11 +991,12 @@ impl Emitter<'_> {
                         return self.emit_local_base(f, id);
                     }
                 }
-                let safe_direct = matches!(place.base, PlaceBase::Local(_) | PlaceBase::Deref(_))
-                    && !place
-                        .projections
-                        .iter()
-                        .any(|p| matches!(p, Projection::RefDeref { .. }));
+                let safe_direct = is_borrow
+                    || (matches!(place.base, PlaceBase::Local(_) | PlaceBase::Deref(_))
+                        && !place
+                            .projections
+                            .iter()
+                            .any(|p| matches!(p, Projection::RefDeref { .. })));
                 if safe_direct {
                     let p_expr = self.emit_place(f, place);
                     return CExpr::AddrOf(Box::new(p_expr));
@@ -936,11 +1008,9 @@ impl Emitter<'_> {
             }
             _ => {}
         }
-        // Fallback (e.g. `PlaceBase::Global` or `Projection::RefDeref`): materialize
-        // a caller-side copy so mutations to globals or shared refs cannot alias.
-        let callee_fn = &self.mir.functions[callee.0];
-        let param_ty = callee_fn.locals[callee_fn.params[arg_idx].0].ty.clone();
-        let c_ty = self.lower_type(&param_ty);
+        // Fallback (e.g. non-borrowing `PlaceBase::Global` / `RefDeref` or rvalues): materialize
+        // a caller-side local so its address stays valid for the duration of the call.
+        let c_ty = self.lower_type(param_ty);
         let tmp_name = format!("_denim_carg_{}", self.cur_extra_locals.len());
         self.cur_extra_locals.push((tmp_name.clone(), c_ty));
         let val_expr = self.emit_operand(f, op);
@@ -1053,7 +1123,15 @@ impl Emitter<'_> {
                     return self.emit_local_base(f, id);
                 }
                 let p = self.emit_place(f, place);
-                CExpr::AddrOf(Box::new(p))
+                let addr = CExpr::AddrOf(Box::new(p));
+                if self.place_is_const_qualified(place) {
+                    CExpr::Cast {
+                        ty: CType::Ptr(Box::new(self.lower_type(&place.ty))),
+                        expr: Box::new(addr),
+                    }
+                } else {
+                    addr
+                }
             }
             Operand::FnRef(fid) => {
                 let fn_ty = self.fn_type_of_mir_fn(*fid);

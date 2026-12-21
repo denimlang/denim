@@ -341,8 +341,8 @@ pub fn copy_all(from: string, to: string) -> Result[void, Error] {
     st := stat(clean_from)?
     switch st.kind {
         case .Link:
-            target := read_link(clean_from)?
-            return link(target, clean_to)
+            dest := read_link(clean_from)?
+            return link(dest, clean_to)
         case .File:
             return copy(clean_from, clean_to)
         case .Folder:
@@ -367,8 +367,8 @@ pub fn copy_all(from: string, to: string) -> Result[void, Error] {
     }
 }
 
-pub fn link(target: string, at: string) -> Result[void, Error] {
-    return __rt_fs_link(target, at)
+pub fn link(dest: string, at: string) -> Result[void, Error] {
+    return __rt_fs_link(dest, at)
 }
 
 pub fn read_link(path: string) -> Result[string, Error] {

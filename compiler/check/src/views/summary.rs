@@ -7,9 +7,9 @@ use denim_mir::{
 
 use super::origin::{
     ClosureRefInfo, FlowInfo, FnTarget, LOCAL_ESCAPE, Origin, OriginSource, ScopeCause,
-    arg_borrow_origin, cur_alloc_origin, extract_fn_targets, is_fn_type, is_owned_slot_place,
-    operand_origin, owns_nothing, place_borrow_origin, place_origin, propagate_origins,
-    root_local_of_place, rvalue_origin, strip_ptr,
+    arg_borrow_origin, arg_slot_borrow_origin, cur_alloc_origin, extract_fn_targets, is_fn_type,
+    is_owned_slot_place, needs_slot_borrow, operand_origin, owns_nothing, place_borrow_origin,
+    place_origin, propagate_origins, root_local_of_place, rvalue_origin, strip_ptr,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -26,6 +26,7 @@ pub(super) struct FnInvokeSummary {
     pub alloc_origin: Origin,
     pub arg_origins: Vec<Origin>,
     pub arg_borrow_origins: Vec<Origin>,
+    pub arg_slot_borrow_origins: Vec<Origin>,
     pub mut_arg_targets: Vec<BTreeSet<WriteTarget>>,
     pub invoke_span: Span,
 }
@@ -59,6 +60,22 @@ impl FnInvokeSummary {
             .arg_borrow_origins
             .iter_mut()
             .zip(&other.arg_borrow_origins)
+        {
+            let next = dst.join(src);
+            if next != *dst {
+                *dst = next;
+                changed = true;
+            }
+        }
+        if self.arg_slot_borrow_origins.len() < other.arg_slot_borrow_origins.len() {
+            self.arg_slot_borrow_origins
+                .resize(other.arg_slot_borrow_origins.len(), Origin::empty());
+            changed = true;
+        }
+        for (dst, src) in self
+            .arg_slot_borrow_origins
+            .iter_mut()
+            .zip(&other.arg_slot_borrow_origins)
         {
             let next = dst.join(src);
             if next != *dst {
@@ -275,6 +292,7 @@ fn normalize_for_summary(orig: &Origin, callee_id: FnId, invoke_span: Span) -> O
 pub(super) struct CallSubst<'a> {
     pub arg_vals: &'a [Origin],
     pub arg_borrows: &'a [Origin],
+    pub arg_slot_borrows: &'a [Origin],
     pub param_modes: &'a [ParamMode],
     pub cap_vals: &'a [Origin],
     pub cap_borrows: &'a [Origin],
@@ -285,12 +303,14 @@ impl<'a> CallSubst<'a> {
     pub(super) fn direct(
         arg_vals: &'a [Origin],
         arg_borrows: &'a [Origin],
+        arg_slot_borrows: &'a [Origin],
         param_modes: &'a [ParamMode],
         ctx_alloc: &'a Origin,
     ) -> Self {
         Self {
             arg_vals,
             arg_borrows,
+            arg_slot_borrows,
             param_modes,
             cap_vals: &[],
             cap_borrows: &[],
@@ -312,6 +332,20 @@ pub(super) fn substitute_origin(summary_orig: &Origin, subst: &CallSubst<'_>) ->
                     summary_orig.is_view && subst.param_modes.get(j) != Some(&ParamMode::Own);
                 let slice = if use_borrow {
                     subst.arg_borrows
+                } else {
+                    subst.arg_vals
+                };
+                if let Some(ao) = slice.get(j) {
+                    acc = acc.join(ao);
+                }
+            }
+            OriginSource::ParamSlot(j) => {
+                let slice = if subst.param_modes.get(j) != Some(&ParamMode::Own) {
+                    if !subst.arg_slot_borrows.is_empty() {
+                        subst.arg_slot_borrows
+                    } else {
+                        subst.arg_borrows
+                    }
                 } else {
                     subst.arg_vals
                 };
@@ -391,6 +425,7 @@ pub(super) fn opaque_stored_worst_case(
 pub(super) struct CallArgOrigins {
     pub vals: Vec<Origin>,
     pub borrows: Vec<Origin>,
+    pub slot_borrows: Vec<Origin>,
     pub tys: Vec<MirType>,
 }
 
@@ -402,13 +437,20 @@ pub(super) fn call_arg_origins(
 ) -> CallArgOrigins {
     let mut vals = Vec::with_capacity(args.len());
     let mut borrows = Vec::with_capacity(args.len());
+    let mut slot_borrows = Vec::with_capacity(args.len());
     let mut tys = Vec::with_capacity(args.len());
     for arg in args {
         vals.push(operand_origin(mir, func, arg, info));
         borrows.push(arg_borrow_origin(mir, func, arg, info));
+        slot_borrows.push(arg_slot_borrow_origin(mir, func, arg, info));
         tys.push(operand_ty(arg));
     }
-    CallArgOrigins { vals, borrows, tys }
+    CallArgOrigins {
+        vals,
+        borrows,
+        slot_borrows,
+        tys,
+    }
 }
 
 fn operand_ty(op: &Operand) -> MirType {
@@ -471,6 +513,7 @@ fn bodyless_worst_case_summary(mir: &MirModule, func: &MirFn) -> FnEscapeSummary
                 },
                 arg_origins: vec![worst.clone(); params.len()],
                 arg_borrow_origins: vec![worst.clone(); params.len()],
+                arg_slot_borrow_origins: vec![worst.clone(); params.len()],
                 mut_arg_targets: vec![BTreeSet::new(); params.len()],
                 invoke_span: func.span,
             });
@@ -511,7 +554,7 @@ impl SummaryCtx<'_> {
     fn mark_view_forbidden(&self, orig: &Origin, out: &mut FnEscapeSummary) {
         for &src in &orig.sources {
             match src {
-                OriginSource::Param(k) => {
+                OriginSource::Param(k) | OriginSource::ParamSlot(k) => {
                     if let Some(slot) = out.view_forbidden_params.get_mut(k) {
                         *slot = true;
                     }
@@ -570,7 +613,9 @@ impl SummaryCtx<'_> {
         let mut targets = Vec::new();
         for &src in &base_orig.sources {
             match src {
-                OriginSource::Param(k) => targets.push(WriteTarget::MutParam(k)),
+                OriginSource::Param(k) | OriginSource::ParamSlot(k) => {
+                    targets.push(WriteTarget::MutParam(k));
+                }
                 OriginSource::ClosureParam(a) => targets.push(WriteTarget::Capture(a)),
                 OriginSource::CtxAlloc => {}
             }
@@ -649,6 +694,7 @@ impl SummaryCtx<'_> {
         let subst = CallSubst::direct(
             &arg_origins.vals,
             &arg_origins.borrows,
+            &arg_origins.slot_borrows,
             &cf.param_modes,
             &ctx_alloc,
         );
@@ -724,6 +770,7 @@ impl SummaryCtx<'_> {
             alloc_origin: alloc_orig,
             arg_origins: arg_origins.vals,
             arg_borrow_origins: arg_origins.borrows,
+            arg_slot_borrow_origins: arg_origins.slot_borrows,
             mut_arg_targets: mut_targets,
             invoke_span: span,
         };
@@ -824,6 +871,7 @@ impl SummaryCtx<'_> {
         let subst = CallSubst {
             arg_vals: &inv.arg_origins,
             arg_borrows: &inv.arg_borrow_origins,
+            arg_slot_borrows: &inv.arg_slot_borrow_origins,
             param_modes: &cf.param_modes,
             cap_vals: &cap_vals,
             cap_borrows: &cap_borrows,
@@ -923,6 +971,11 @@ fn normalize_invoke(inv: &FnInvokeSummary, callee_id: FnId, span: Span) -> FnInv
             .iter()
             .map(|o| normalize_for_summary(o, callee_id, span))
             .collect(),
+        arg_slot_borrow_origins: inv
+            .arg_slot_borrow_origins
+            .iter()
+            .map(|o| normalize_for_summary(o, callee_id, span))
+            .collect(),
         mut_arg_targets: inv.mut_arg_targets.clone(),
         invoke_span: if inv.invoke_span.end > inv.invoke_span.start {
             inv.invoke_span
@@ -948,6 +1001,11 @@ pub(super) fn substitute_invoke(
         .iter()
         .map(|o| substitute_origin(o, subst))
         .collect();
+    let arg_slot_borrow_origins = inv
+        .arg_slot_borrow_origins
+        .iter()
+        .map(|o| substitute_origin(o, subst))
+        .collect();
     let mut_arg_targets = inv
         .mut_arg_targets
         .iter()
@@ -963,6 +1021,7 @@ pub(super) fn substitute_invoke(
         alloc_origin,
         arg_origins,
         arg_borrow_origins,
+        arg_slot_borrow_origins,
         mut_arg_targets,
         invoke_span: inv.invoke_span,
     }
@@ -1028,7 +1087,8 @@ fn summarize_fn(mir: &MirModule, fid: usize, summaries: &[FnEscapeSummary]) -> F
                 exported.sources.retain(|src| {
                     !matches!(
                         src,
-                        OriginSource::Param(p) if func.param_modes.get(*p) == Some(&ParamMode::Own)
+                        OriginSource::Param(p) | OriginSource::ParamSlot(p)
+                            if func.param_modes.get(*p) == Some(&ParamMode::Own)
                     )
                 });
             }
@@ -1146,6 +1206,12 @@ fn summarize_stmt(
                     for (j, (ab, &amode)) in arg_origins.borrows.iter().zip(arg_modes).enumerate() {
                         if j != i && amode != ParamMode::Own {
                             mw = mw.join(ab);
+                            if let Some(arg_ty) = arg_origins.tys.get(j)
+                                && needs_slot_borrow(ctx.mir, &ap.ty, arg_ty)
+                                && let Some(sb) = arg_origins.slot_borrows.get(j)
+                            {
+                                mw = mw.join(sb);
+                            }
                         }
                     }
                     ctx.record_place_write(ap, &mw, *span, out);

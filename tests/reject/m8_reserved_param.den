@@ -1,0 +1,11 @@
+// error-line: 5
+// error-contains: `print` is a reserved built-in name and cannot be declared as a parameter
+// error-contains: fix │ fn f(my_print: int) -> int {
+
+fn f(print: int) -> int {
+    return print
+}
+
+fn main() {
+    _ := f(1)
+}

@@ -1,7 +1,7 @@
 // expect: a=25 b=-1
-fn find(xs: []int, target: int) -> Option[int] {
+fn find(xs: []int, needle: int) -> Option[int] {
     for i in 0..xs.len {
-        if xs[i] == target {
+        if xs[i] == needle {
             return i
         }
     }

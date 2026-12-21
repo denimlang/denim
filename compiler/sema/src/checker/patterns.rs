@@ -16,6 +16,7 @@ impl<'a> Checker<'a> {
         pat: &Pattern,
         ty: &Type,
         allow_bare_binding: bool,
+        unwrap_scrutinee: Option<&str>,
         ctx: &mut FnContext,
     ) -> HirPattern {
         if ty.is_error() {
@@ -36,7 +37,7 @@ impl<'a> Checker<'a> {
                 if let Type::Option(inner) = self.peel_distinct(ty).clone()
                     && self.option_inner_matches_int(&inner)
                 {
-                    let sub = self.check_pattern(pat, &inner, false, ctx);
+                    let sub = self.check_pattern(pat, &inner, false, None, ctx);
                     return HirPattern::OptionSome(Box::new(sub));
                 }
                 self.check_range_pattern(start, end, *inclusive, pat.span, ty)
@@ -56,6 +57,7 @@ impl<'a> Checker<'a> {
                 *leading_dot,
                 ty,
                 allow_bare_binding,
+                unwrap_scrutinee,
                 ctx,
             ),
         }
@@ -71,7 +73,7 @@ impl<'a> Checker<'a> {
         if let Type::Option(inner) = self.peel_distinct(ty).clone()
             && self.option_inner_matches_bool(&inner)
         {
-            let sub = self.check_pattern(pat, &inner, false, ctx);
+            let sub = self.check_pattern(pat, &inner, false, None, ctx);
             return HirPattern::OptionSome(Box::new(sub));
         }
         if *self.peel_distinct(ty) == Type::Bool {
@@ -103,7 +105,7 @@ impl<'a> Checker<'a> {
         if let Type::Option(inner) = self.peel_distinct(ty).clone()
             && self.option_inner_matches_int(&inner)
         {
-            let sub = self.check_pattern(pat, &inner, false, ctx);
+            let sub = self.check_pattern(pat, &inner, false, None, ctx);
             return HirPattern::OptionSome(Box::new(sub));
         }
         if let Some(k) = self.underlying_int_kind(ty) {
@@ -135,7 +137,7 @@ impl<'a> Checker<'a> {
         if let Type::Option(inner) = self.peel_distinct(ty).clone()
             && self.option_inner_matches_string(&inner)
         {
-            let sub = self.check_pattern(pat, &inner, false, ctx);
+            let sub = self.check_pattern(pat, &inner, false, None, ctx);
             return HirPattern::OptionSome(Box::new(sub));
         }
         if *self.peel_distinct(ty) == Type::String {
@@ -210,6 +212,7 @@ impl<'a> Checker<'a> {
         leading_dot: bool,
         ty: &Type,
         allow_bare_binding: bool,
+        unwrap_scrutinee: Option<&str>,
         ctx: &mut FnContext,
     ) -> HirPattern {
         // Bare identifier in sub-pattern position (`Some(h)`, `Err(e)`, `Rect(w, h)`):
@@ -220,16 +223,28 @@ impl<'a> Checker<'a> {
             && qualifier.is_none()
             && args.is_none()
         {
-            return self.check_bare_sub_pattern(name, pat.span, ty, ctx);
+            return self.check_bare_sub_pattern(name, pat.span, ty, unwrap_scrutinee, ctx);
         }
+        let top_unwrap = if allow_bare_binding {
+            None
+        } else {
+            unwrap_scrutinee
+        };
 
         match self.peel_distinct(ty).clone() {
-            Type::Option(inner) => {
-                self.check_option_pattern(pat, pkg, qualifier, name, args, leading_dot, &inner, ctx)
-            }
-            Type::Result { ok, err } => {
-                self.check_result_pattern(qualifier, name, args, pat.span, &ok, &err, ctx)
-            }
+            Type::Option(inner) => self.check_option_pattern(
+                pat,
+                pkg,
+                qualifier,
+                name,
+                args,
+                leading_dot,
+                &inner,
+                top_unwrap,
+                ctx,
+            ),
+            Type::Result { ok, err } => self
+                .check_result_pattern(qualifier, name, args, pat.span, &ok, &err, top_unwrap, ctx),
             Type::Enum(eid) => {
                 if self.is_error_set_enum(eid) {
                     self.check_error_set_pattern(
@@ -295,6 +310,7 @@ impl<'a> Checker<'a> {
         name: &Ident,
         span: Span,
         ty: &Type,
+        unwrap_scrutinee: Option<&str>,
         ctx: &mut FnContext,
     ) -> HirPattern {
         match ty {
@@ -320,7 +336,10 @@ impl<'a> Checker<'a> {
                     ctx,
                 )
             }
-            _ => self.declare_pattern_binding(name, ty.clone(), ctx),
+            _ => {
+                let allow_unwrap = unwrap_scrutinee == Some(name.name.as_str());
+                self.declare_pattern_binding(name, ty.clone(), allow_unwrap, ctx)
+            }
         }
     }
 
@@ -357,6 +376,7 @@ impl<'a> Checker<'a> {
         args: Option<&[Pattern]>,
         leading_dot: bool,
         inner: &Type,
+        unwrap_scrutinee: Option<&str>,
         ctx: &mut FnContext,
     ) -> HirPattern {
         let span = pat.span;
@@ -369,7 +389,7 @@ impl<'a> Checker<'a> {
             && self.const_map.contains_key(&name.name)
             && (self.option_inner_matches_int(inner) || self.option_inner_matches_string(inner))
         {
-            let sub = self.check_pattern(pat, inner, false, ctx);
+            let sub = self.check_pattern(pat, inner, false, None, ctx);
             return HirPattern::OptionSome(Box::new(sub));
         }
         if (leading_dot
@@ -378,7 +398,7 @@ impl<'a> Checker<'a> {
                 && qualifier.is_some_and(|q| q.name != "Option")))
             && matches!(self.peel_distinct(inner), Type::Enum(eid) if !self.is_error_set_enum(*eid))
         {
-            let sub = self.check_pattern(pat, inner, false, ctx);
+            let sub = self.check_pattern(pat, inner, false, None, ctx);
             return HirPattern::OptionSome(Box::new(sub));
         }
         if let Some(q) = qualifier
@@ -392,7 +412,9 @@ impl<'a> Checker<'a> {
         match name.name.as_str() {
             "Some" => {
                 let sub = match args {
-                    Some(ps) if ps.len() == 1 => self.check_pattern(&ps[0], inner, true, ctx),
+                    Some(ps) if ps.len() == 1 => {
+                        self.check_pattern(&ps[0], inner, true, unwrap_scrutinee, ctx)
+                    }
                     Some(ps) => {
                         self.errors.push(
                             SemaError::new(
@@ -446,6 +468,7 @@ impl<'a> Checker<'a> {
         span: Span,
         ok: &Type,
         err: &Type,
+        unwrap_scrutinee: Option<&str>,
         ctx: &mut FnContext,
     ) -> HirPattern {
         if let Some(q) = qualifier
@@ -469,12 +492,21 @@ impl<'a> Checker<'a> {
                     }
                     HirPattern::ResultOk(None)
                 } else {
-                    let sub = self.check_single_wrapper_subpat("Ok", "Ok(v)", args, span, ok, ctx);
+                    let sub = self.check_single_wrapper_subpat(
+                        "Ok",
+                        "Ok(v)",
+                        args,
+                        span,
+                        ok,
+                        unwrap_scrutinee,
+                        ctx,
+                    );
                     HirPattern::ResultOk(Some(Box::new(sub)))
                 }
             }
             "Err" => {
-                let sub = self.check_single_wrapper_subpat("Err", "Err(e)", args, span, err, ctx);
+                let sub =
+                    self.check_single_wrapper_subpat("Err", "Err(e)", args, span, err, None, ctx);
                 HirPattern::ResultErr(Box::new(sub))
             }
             other => {
@@ -490,6 +522,7 @@ impl<'a> Checker<'a> {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn check_single_wrapper_subpat(
         &mut self,
         ctor_name: &str,
@@ -497,10 +530,13 @@ impl<'a> Checker<'a> {
         args: Option<&[Pattern]>,
         span: Span,
         inner_ty: &Type,
+        unwrap_scrutinee: Option<&str>,
         ctx: &mut FnContext,
     ) -> HirPattern {
         match args {
-            Some(ps) if ps.len() == 1 => self.check_pattern(&ps[0], inner_ty, true, ctx),
+            Some(ps) if ps.len() == 1 => {
+                self.check_pattern(&ps[0], inner_ty, true, unwrap_scrutinee, ctx)
+            }
             Some(ps) => {
                 self.errors.push(
                     SemaError::new(
@@ -654,7 +690,7 @@ impl<'a> Checker<'a> {
                 }
             } else {
                 for (sub_p, fdef) in ps.iter().zip(fields.iter()) {
-                    sub_pats.push(self.check_pattern(sub_p, &fdef.ty, true, ctx));
+                    sub_pats.push(self.check_pattern(sub_p, &fdef.ty, true, None, ctx));
                 }
             }
         }

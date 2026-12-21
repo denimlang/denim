@@ -112,10 +112,30 @@ impl Emitter<'_> {
                 place,
                 kind,
                 field_idx,
-            } => CExpr::AddrOf(Box::new(
-                self.emit_payload_field(f, place, kind, *field_idx),
-            )),
-            Rvalue::ViewAddrOf { place, .. } => CExpr::AddrOf(Box::new(self.emit_place(f, place))),
+            } => {
+                let addr = CExpr::AddrOf(Box::new(
+                    self.emit_payload_field(f, place, kind, *field_idx),
+                ));
+                if self.place_is_const_qualified(place) {
+                    CExpr::Cast {
+                        ty: self.lower_type(dest_ty),
+                        expr: Box::new(addr),
+                    }
+                } else {
+                    addr
+                }
+            }
+            Rvalue::ViewAddrOf { place, .. } => {
+                let addr = CExpr::AddrOf(Box::new(self.emit_place(f, place)));
+                if self.place_is_const_qualified(place) {
+                    CExpr::Cast {
+                        ty: self.lower_type(dest_ty),
+                        expr: Box::new(addr),
+                    }
+                } else {
+                    addr
+                }
+            }
             Rvalue::PtrSame { lhs, rhs } => {
                 let lhs_c = self.emit_operand(f, lhs);
                 let rhs_c = self.emit_operand(f, rhs);
@@ -361,7 +381,16 @@ impl Emitter<'_> {
                     CInit::Expr(CExpr::AddrOf(Box::new(CExpr::Ident(sentinel))))
                 } else {
                     let arr_expr = self.emit_place(f, place);
-                    CInit::Expr(field_access(arr_expr, "data"))
+                    let data = field_access(arr_expr, "data");
+                    let data = if self.place_is_const_qualified(place) {
+                        CExpr::Cast {
+                            ty: CType::Ptr(Box::new(self.lower_type(elem_ty))),
+                            expr: Box::new(data),
+                        }
+                    } else {
+                        data
+                    };
+                    CInit::Expr(data)
                 };
                 CExpr::CompoundLit {
                     ty: view_ty,
@@ -654,10 +683,19 @@ impl Emitter<'_> {
         self.needs_stddef_h = true;
         let data_ptr = match container {
             IndexContainer::FixedArray(0) => CExpr::Ident("NULL".to_string()),
-            IndexContainer::FixedArray(_)
-            | IndexContainer::View
-            | IndexContainer::List
-            | IndexContainer::String => {
+            IndexContainer::FixedArray(_) => {
+                let base_expr = self.emit_place(f, place);
+                let data = field_access(base_expr, "data");
+                if self.place_is_const_qualified(place) {
+                    CExpr::Cast {
+                        ty: CType::Ptr(Box::new(self.lower_type(elem_ty))),
+                        expr: Box::new(data),
+                    }
+                } else {
+                    data
+                }
+            }
+            IndexContainer::View | IndexContainer::List | IndexContainer::String => {
                 let base_expr = self.emit_place(f, place);
                 field_access(base_expr, "data")
             }

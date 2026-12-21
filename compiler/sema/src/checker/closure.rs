@@ -166,6 +166,7 @@ impl<'a> Checker<'a> {
                 }
                 p.mode
             };
+            let bad_name = self.check_local_decl_name(&p.name, "a parameter", false, inner_ctx);
             let lid = inner_ctx.declare_with_mode(
                 p.name.name.clone(),
                 mode.is_mut(),
@@ -174,6 +175,9 @@ impl<'a> Checker<'a> {
                 p.span,
                 LocalOrigin::Param,
             );
+            if bad_name {
+                inner_ctx.mark_used(lid);
+            }
             inner_ctx.set_name_span(lid, p.name.span);
             self.record_def(p.name.span, p.name.span);
             let elem_rule = self.collection_type_elem_rule(&pty);

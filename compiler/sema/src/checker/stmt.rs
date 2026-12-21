@@ -17,6 +17,10 @@ use super::context::{FnContext, LocalOrigin};
 use super::expr::{hir_error, is_untyped_int_expr, needs_expected_type_hint};
 use super::lift::is_result_void;
 
+pub(super) const RESERVED_BUILTIN_NAMES: &[&str] = &[
+    "print", "eprint", "panic", "assert", "list", "try_list", "Some", "None", "Ok", "Err", "target",
+];
+
 struct ResolvedCursor {
     start_fn: FnId,
     start_type_args: Vec<Type>,
@@ -118,6 +122,81 @@ impl<'a> Checker<'a> {
         }
     }
 
+    pub(super) fn reject_reserved_builtin_name(
+        &mut self,
+        name: &Ident,
+        kind: &str,
+        is_type: bool,
+    ) -> bool {
+        if !RESERVED_BUILTIN_NAMES.contains(&name.name.as_str()) {
+            return false;
+        }
+        let rename = if is_type
+            && name
+                .name
+                .bytes()
+                .next()
+                .is_some_and(|b| b.is_ascii_uppercase())
+        {
+            format!("My{}", name.name)
+        } else {
+            format!("my_{}", name.name)
+        };
+        self.errors.push(
+            SemaError::new(
+                format!(
+                    "`{}` is a reserved built-in name and cannot be declared as {kind}",
+                    name.name
+                ),
+                name.span,
+            )
+            .with_code_fix(name.span, rename),
+        );
+        true
+    }
+
+    pub(super) fn check_local_decl_name(
+        &mut self,
+        name: &Ident,
+        kind: &str,
+        allow_same_name_unwrap: bool,
+        ctx: &mut FnContext,
+    ) -> bool {
+        if name.name == "_" {
+            return false;
+        }
+        if self.reject_reserved_builtin_name(name, kind, false) {
+            return true;
+        }
+        if allow_same_name_unwrap {
+            return false;
+        }
+        let prev_span = if let Some(prev_id) = ctx.lookup(&name.name) {
+            ctx.mark_used(prev_id);
+            ctx.name_span(prev_id)
+        } else if let Some(info) = ctx.outer_locals.get(&name.name) {
+            info.name_span
+        } else {
+            return false;
+        };
+        let prev_line = denim_syntax::render::byte_pos_to_line_col(self.source, prev_span.start).0;
+        self.errors.push(
+            SemaError::new(
+                format!(
+                    "`{}` is already declared on line {prev_line}; assign with `{} = ...` or pick a new name",
+                    name.name, name.name
+                ),
+                name.span,
+            )
+            .with_secondary(prev_span, "first declared here"),
+        );
+        true
+    }
+
+    pub(super) fn expr_is_ident(expr: &Expr, name: &str) -> bool {
+        matches!(&super::first_use::strip_parens(expr).kind, ExprKind::Ident(id) if id.name == name)
+    }
+
     fn check_local_decl_stmt(
         &mut self,
         mutable: bool,
@@ -126,30 +205,16 @@ impl<'a> Checker<'a> {
         stmt_span: Span,
         ctx: &mut FnContext,
     ) -> HirStmtKind {
-        let mut dup_decl = false;
-        if name.name == "_" && mutable {
+        let dup_decl = if name.name == "_" && mutable {
             self.errors.push(
                 SemaError::new("cannot mark `_` as `mut`", name.span)
                     .with_fix("write `_ := ...` without `mut`"),
             );
-        } else if name.name != "_"
-            && let Some(prev_id) = ctx.lookup_current_scope(&name.name)
-        {
-            dup_decl = true;
-            ctx.mark_used(prev_id);
-            let prev_span = ctx.locals[prev_id.0].span;
-            self.errors.push(
-                SemaError::new(
-                    format!("`{}` is already declared in this scope", name.name),
-                    name.span,
-                )
-                .with_secondary(prev_span, "first declared here")
-                .with_fix(format!(
-                    "reassign it with `{} = ...` or choose a different name",
-                    name.name
-                )),
-            );
-        }
+            false
+        } else {
+            let allow_unwrap = is_same_name_unwrap_rhs(&name.name, value);
+            self.check_local_decl_name(name, "a local", allow_unwrap, ctx)
+        };
 
         let predecided = if name.name != "_" {
             ctx.predecided_locals.get(&name.span).cloned()
@@ -806,6 +871,7 @@ impl<'a> Checker<'a> {
             self.mark_capture_mutated(&hir_val, ctx);
         }
         ctx.push_scope();
+        let bad_name = self.check_local_decl_name(&w.name, "a local", false, ctx);
         let origin = if w.mutable {
             LocalOrigin::ForMut
         } else {
@@ -818,6 +884,9 @@ impl<'a> Checker<'a> {
             w.name.span,
             origin,
         );
+        if bad_name {
+            ctx.mark_used(local);
+        }
         let (with_erule, with_erule_inferred) =
             self.binding_elem_rule_from_init(&hir_val, &hir_val.ty, w.mutable, ctx);
         ctx.locals[local.0].elem_rule = with_erule;
@@ -1404,8 +1473,10 @@ impl<'a> Checker<'a> {
         for br in &if_stmt.branches {
             if let Some(bind) = &br.bind {
                 let (cond, inner_ty) = self.check_opt_bind_expr(&br.cond, "if", bind, ctx);
+                let allow_unwrap = Self::expr_is_ident(&br.cond, &bind.name.name);
                 ctx.push_scope();
-                let lid = self.declare_opt_bind_local(bind, &cond, inner_ty, br.span, ctx);
+                let lid =
+                    self.declare_opt_bind_local(bind, &cond, inner_ty, br.span, allow_unwrap, ctx);
                 let body = self.check_block(&br.body, ctx, false);
                 ctx.pop_scope();
                 branches.push(HirIfBranch {
@@ -1488,8 +1559,11 @@ impl<'a> Checker<'a> {
         hir_opt: &HirExpr,
         inner_ty: Type,
         stmt_span: Span,
+        allow_same_name_unwrap: bool,
         ctx: &mut FnContext,
     ) -> crate::types::LocalId {
+        let bad_name =
+            self.check_local_decl_name(&bind.name, "a local", allow_same_name_unwrap, ctx);
         if bind.mutable
             && self.type_is_or_opt_view(&inner_ty)
             && !self.expr_is_writable_view_source(hir_opt, ctx)
@@ -1517,6 +1591,9 @@ impl<'a> Checker<'a> {
         );
         if is_opt_place_read {
             ctx.read_locals.insert(lid);
+        }
+        if bad_name {
+            ctx.mark_used(lid);
         }
         ctx.locals[lid.0].elem_rule = elem_rule;
         self.record_def(bind.name.span, bind.name.span);
@@ -1588,8 +1665,14 @@ impl<'a> Checker<'a> {
                 };
                 let (hir_opt, inner_ty) = self.check_opt_bind_expr(expr, "for", &bind, ctx);
                 ctx.push_scope();
-                let lid =
-                    self.declare_opt_bind_local(&bind, &hir_opt, inner_ty, for_stmt.span, ctx);
+                let lid = self.declare_opt_bind_local(
+                    &bind,
+                    &hir_opt,
+                    inner_ty,
+                    for_stmt.span,
+                    false,
+                    ctx,
+                );
                 ctx.loop_depth += 1;
                 let body = self.check_block(&for_stmt.body, ctx, false);
                 ctx.loop_depth -= 1;
@@ -1677,7 +1760,11 @@ impl<'a> Checker<'a> {
                     .with_fix("write `for i in start..end` or `for i in start..=end`"),
             );
             ctx.push_scope();
+            let bad_name = self.check_local_decl_name(binding, "a local", false, ctx);
             let local = ctx.declare(binding.name.clone(), false, Type::Error, binding.span);
+            if bad_name {
+                ctx.mark_used(local);
+            }
             ctx.loop_depth += 1;
             let body = self.check_block(body_ast, ctx, false);
             ctx.loop_depth -= 1;
@@ -1753,6 +1840,7 @@ impl<'a> Checker<'a> {
             }
         }
         ctx.push_scope();
+        let bad_name = self.check_local_decl_name(binding, "a local", false, ctx);
         let local = ctx.declare(binding.name.clone(), false, elem_ty, binding.span);
         if let Some((decided_ty, decide_span)) = predecided {
             if decide_span != binding.span {
@@ -1770,7 +1858,7 @@ impl<'a> Checker<'a> {
                 },
             );
         }
-        if mutable {
+        if mutable || bad_name {
             ctx.mark_used(local);
         }
         ctx.loop_depth += 1;
@@ -1902,6 +1990,7 @@ impl<'a> Checker<'a> {
         }
 
         ctx.push_scope();
+        let bad_name = self.check_local_decl_name(binding, "a local", false, ctx);
         let local = ctx.declare_with_origin(
             binding.name.clone(),
             false,
@@ -1909,6 +1998,9 @@ impl<'a> Checker<'a> {
             binding.span,
             LocalOrigin::Other,
         );
+        if bad_name {
+            ctx.mark_used(local);
+        }
         ctx.loop_depth += 1;
         let body = self.check_block(body_ast, ctx, false);
         ctx.loop_depth -= 1;
@@ -1981,6 +2073,7 @@ impl<'a> Checker<'a> {
         }
 
         ctx.push_scope();
+        let bad_name = self.check_local_decl_name(binding, "a local", false, ctx);
         let origin = if mutable {
             LocalOrigin::ForMut
         } else {
@@ -2000,7 +2093,7 @@ impl<'a> Checker<'a> {
         if is_stored_view {
             ctx.readonly_view_locals.insert(local);
         }
-        if mut_err {
+        if mut_err || bad_name {
             ctx.mark_used(local);
         }
         ctx.loop_depth += 1;
@@ -2015,6 +2108,22 @@ impl<'a> Checker<'a> {
             },
             body,
         }
+    }
+}
+
+fn is_same_name_unwrap_rhs(name: &str, value: &Expr) -> bool {
+    match &super::first_use::strip_parens(value).kind {
+        ExprKind::Or { expr, .. } => Checker::expr_is_ident(expr, name),
+        ExprKind::BindElse { expr, .. } => match &super::first_use::strip_parens(expr).kind {
+            ExprKind::Call { args, .. } if args.len() == 1 => {
+                Checker::expr_is_ident(&args[0].value, name)
+            }
+            ExprKind::TypeConv(tc) if tc.args.len() == 1 => {
+                Checker::expr_is_ident(&tc.args[0].value, name)
+            }
+            _ => false,
+        },
+        _ => false,
     }
 }
 

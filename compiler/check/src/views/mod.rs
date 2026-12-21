@@ -20,7 +20,8 @@ use origin::{
 };
 pub(crate) use origin::{
     FlowInfo, Origin, OriginSource, collect_mut_loan_roots, owns_nothing, place_may_own,
-    place_traverses_view, root_local_of_place, type_always_owns_storage, type_holds_view_below_top,
+    place_traverses_view, root_local_of_place, type_always_owns_storage, type_contains_view_ptr,
+    type_holds_view_below_top,
 };
 pub(crate) use summary::{FnEscapeSummary, infer_escape_summaries};
 

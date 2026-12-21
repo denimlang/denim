@@ -1,0 +1,8 @@
+// error-line: 6
+// error-contains: `target` is a reserved built-in name and cannot be declared as a local
+// error-contains: fix │ my_target := 1
+
+fn main() {
+    target := 1
+    print("{target}")
+}

@@ -8,6 +8,7 @@ use denim_mir::{
 use crate::views::{
     FlowInfo, FnEscapeSummary, Origin, OriginSource, collect_mut_loan_roots, owns_nothing,
     place_may_own, place_traverses_view, root_local_of_place, type_always_owns_storage,
+    type_contains_view_ptr,
 };
 use crate::{CheckError, push_unique};
 
@@ -341,11 +342,21 @@ fn indirect_call_dest_borrows(
     borrows: &HashMap<MirLocalId, Vec<Place>>,
 ) -> Vec<Place> {
     let mut found = Vec::new();
-    let is_view_dest = mir.is_view_type(dest_ty);
+    let is_view_dest = mir.ty_may_borrow(dest_ty);
+    let has_view_ptr = type_contains_view_ptr(mir, dest_ty);
     for (idx, arg) in args.iter().enumerate() {
         let mode = arg_modes.get(idx).copied().unwrap_or(ParamMode::Read);
         if mode != ParamMode::Own && is_view_dest {
-            collect_arg_borrowed_places(mir, func, arg, mode, flow_info, borrows, &mut found);
+            collect_arg_borrowed_places(
+                mir,
+                func,
+                arg,
+                mode,
+                has_view_ptr,
+                flow_info,
+                borrows,
+                &mut found,
+            );
         } else {
             collect_operand_existing_borrows(mir, arg, borrows, &mut found);
         }
@@ -364,13 +375,17 @@ fn summary_origin_borrowed_places(
 ) -> Vec<Place> {
     let mut out = Vec::new();
     for &src in &orig.sources {
-        let OriginSource::Param(j) = src else {
-            continue;
+        let (j, force_slot) = match src {
+            OriginSource::Param(j) => (j, false),
+            OriginSource::ParamSlot(j) => (j, true),
+            OriginSource::ClosureParam(_) | OriginSource::CtxAlloc => continue,
         };
         let Some(arg) = args.get(j) else { continue };
         let mode = param_modes.get(j).copied().unwrap_or(ParamMode::Read);
         if mode != ParamMode::Own && orig.is_view {
-            collect_arg_borrowed_places(mir, func, arg, mode, flow_info, borrows, &mut out);
+            collect_arg_borrowed_places(
+                mir, func, arg, mode, force_slot, flow_info, borrows, &mut out,
+            );
         } else {
             collect_operand_existing_borrows(mir, arg, borrows, &mut out);
         }
@@ -705,23 +720,25 @@ pub(super) fn expand_place_borrows(
     push_unique_place(out, place.clone());
 }
 
+#[allow(clippy::too_many_arguments)]
 fn collect_arg_borrowed_places(
     mir: &MirModule,
     func: &MirFn,
     arg: &Operand,
     mode: ParamMode,
+    force_slot: bool,
     flow_info: Option<&FlowInfo>,
     borrows: &HashMap<MirLocalId, Vec<Place>>,
     out: &mut Vec<Place>,
 ) {
     if let Some(p) = operand_place(arg) {
         collect_place_existing_borrows(mir, p, borrows, out);
+        let base_ty = match &p.ty {
+            MirType::Ptr(inner) => inner.as_ref(),
+            other => other,
+        };
         let may_own = flow_info.map_or_else(
             || {
-                let base_ty = match &p.ty {
-                    MirType::Ptr(inner) => inner.as_ref(),
-                    other => other,
-                };
                 matches!(
                     base_ty,
                     MirType::Array { .. } | MirType::List { .. } | MirType::String
@@ -729,7 +746,7 @@ fn collect_arg_borrowed_places(
             },
             |info| place_may_own(mir, func, p, info),
         );
-        if may_own || mode == ParamMode::Mut {
+        if may_own || mode == ParamMode::Mut || force_slot {
             push_unique_place(out, p.clone());
         }
     }
