@@ -145,6 +145,9 @@ fn expr_has_break(expr: &HirExpr) -> bool {
                     block_has_break(&c.body) || c.value.as_ref().is_some_and(expr_has_break)
                 })
         }
+        HirExprKind::Unsafe { body, value } => {
+            block_has_break(body) || value.as_deref().is_some_and(expr_has_break)
+        }
         _ => false,
     }
 }

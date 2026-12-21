@@ -96,6 +96,8 @@ pub(super) fn approx_type_bytes(mir: &MirModule, ty: &MirType, depth: usize) -> 
         MirType::Float(denim_sema::FloatKind::F64) => 8,
         MirType::Ptr(_)
         | MirType::ViewPtr { .. }
+        | MirType::RawPtr(_)
+        | MirType::RawMutPtr(_)
         | MirType::Ref { .. }
         | MirType::Weak { .. }
         | MirType::Atomic { .. }
@@ -308,6 +310,10 @@ fn visit_stmt_for_disqualified(stmt: &MirStmt, bad: &mut HashSet<MirLocalId>) {
         }
         MirStmt::Check { fact, .. } => visit_check_for_addr(fact, bad),
         MirStmt::ContextPush { value, .. } => visit_operand_for_addr(value, bad),
+        MirStmt::RawWrite { ptr, value, .. } => {
+            visit_operand_for_addr(ptr, bad);
+            visit_operand_for_addr(value, bad);
+        }
         MirStmt::Print { parts, .. } => {
             for p in parts {
                 if let denim_mir::MirPrintPart::Value { operand, .. } = p {
@@ -399,7 +405,12 @@ fn visit_rvalue_for_disqualified(rv: &Rvalue, bad: &mut HashSet<MirLocalId>) {
         | Rvalue::LockNew { .. }
         | Rvalue::StdIntrinsic { .. }
         | Rvalue::MakeClosure { .. }
-        | Rvalue::Format { .. } => {}
+        | Rvalue::Format { .. }
+        | Rvalue::SizeOf(_)
+        | Rvalue::AlignOf(_)
+        | Rvalue::RawRead { .. }
+        | Rvalue::RawSlice { .. }
+        | Rvalue::PtrCast { .. } => {}
     }
 }
 

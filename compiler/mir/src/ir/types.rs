@@ -48,6 +48,25 @@ pub struct MirModule {
     pub test_harness: bool,
     /// True when the build contains any package with `targets = ["64-bit"]`.
     pub pin_64_bit: bool,
+    /// Every `unsafe fn` and `unsafe { ... }` block in the module.
+    pub unsafe_sites: Vec<MirUnsafeSite>,
+}
+
+/// Whether a recorded unsafe site is an `unsafe fn` or an `unsafe { ... }` block.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MirUnsafeSiteKind {
+    Fn,
+    Block,
+}
+
+/// One `unsafe fn` or `unsafe { ... }` block recorded for `denim report`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MirUnsafeSite {
+    pub kind: MirUnsafeSiteKind,
+    pub name: String,
+    pub pkg: Option<String>,
+    pub span: Span,
+    pub line: u32,
 }
 
 /// A lowered `test "name" { ... }` entry point.
@@ -212,7 +231,9 @@ impl MirModule {
         ve: &mut HashSet<EnumId>,
     ) -> bool {
         match ty {
-            MirType::ViewPtr { mutable: true, .. } => true,
+            MirType::ViewPtr { mutable: true, .. } | MirType::RawMutPtr(_) | MirType::RawPtr(_) => {
+                true
+            }
             MirType::Ptr(inner)
             | MirType::Array { elem: inner, .. }
             | MirType::Option(inner)
@@ -993,6 +1014,10 @@ pub enum MirType {
         inner: Box<MirType>,
         mutable: bool,
     },
+    /// Raw non-null const pointer (`RawPtr[T]`, `const T*`).
+    RawPtr(Box<MirType>),
+    /// Raw non-null mutable pointer (`RawMutPtr[T]`, `T*`).
+    RawMutPtr(Box<MirType>),
     /// Built-in capability handle (`Fs`, `Net`, `Proc`, `Vars`, `Clock`, `Random`, `Alloc`).
     Cap(CapKind),
     /// Generic type parameter (appears only inside `is_generic_template` functions).
@@ -1017,7 +1042,9 @@ impl MirType {
             | Self::Lock { inner }
             | Self::Option(inner)
             | Self::Ptr(inner)
-            | Self::ViewPtr { inner, .. } => inner.contains_type_param(),
+            | Self::ViewPtr { inner, .. }
+            | Self::RawPtr(inner)
+            | Self::RawMutPtr(inner) => inner.contains_type_param(),
             Self::Result { ok: a, err: b } => a.contains_type_param() || b.contains_type_param(),
             Self::Fn { params, ret, .. } => {
                 params.iter().any(|p| p.ty.contains_type_param()) || ret.contains_type_param()
@@ -1041,7 +1068,9 @@ impl MirType {
             | Self::Lock { inner }
             | Self::Option(inner)
             | Self::Ptr(inner)
-            | Self::ViewPtr { inner, .. } => inner.contains_fn_or_cap(),
+            | Self::ViewPtr { inner, .. }
+            | Self::RawPtr(inner)
+            | Self::RawMutPtr(inner) => inner.contains_fn_or_cap(),
             Self::Result { ok: a, err: b } => a.contains_fn_or_cap() || b.contains_fn_or_cap(),
             _ => false,
         }
@@ -1074,7 +1103,9 @@ impl MirType {
             | Self::Void
             | Self::View { .. }
             | Self::Ptr(_)
-            | Self::ViewPtr { mutable: false, .. } => true,
+            | Self::ViewPtr { mutable: false, .. }
+            | Self::RawPtr(_)
+            | Self::RawMutPtr(_) => true,
             Self::ViewPtr { mutable: true, .. } => false,
             Self::String
             | Self::List { .. }

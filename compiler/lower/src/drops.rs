@@ -466,6 +466,9 @@ fn clear_zero_on_other_stmt(stmt: &MirStmt, zero_set: &mut HashSet<MirLocalId>) 
                 zero_set.remove(&id);
             }
         }
+        MirStmt::RawWrite { .. } => {
+            zero_set.clear();
+        }
         _ => {}
     }
 }
@@ -781,10 +784,18 @@ fn rvalue_mentions_local_or_indirection(rv: &Rvalue, target: MirLocalId) -> bool
             });
             found
         }
+        Rvalue::RawRead { .. } => true,
+        Rvalue::PtrCast { operand, .. } => operand_mentions_local_or_indirection(operand, target),
+        Rvalue::RawSlice { ptr, len, .. } => {
+            operand_mentions_local_or_indirection(ptr, target)
+                || operand_mentions_local_or_indirection(len, target)
+        }
         Rvalue::ConstFloat { .. }
         | Rvalue::ArrayZero { .. }
         | Rvalue::ListZero { .. }
         | Rvalue::OptionNone
-        | Rvalue::ResultOk(None) => false,
+        | Rvalue::ResultOk(None)
+        | Rvalue::SizeOf(_)
+        | Rvalue::AlignOf(_) => false,
     }
 }

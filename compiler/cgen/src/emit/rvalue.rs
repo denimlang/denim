@@ -129,6 +129,81 @@ impl Emitter<'_> {
                     }
                 }
             }
+            Rvalue::SizeOf(ty) => {
+                let c_ty = self.lower_type(ty);
+                CExpr::Cast {
+                    ty: CType::Int(IntKind::Int),
+                    expr: Box::new(CExpr::SizeOf(c_ty)),
+                }
+            }
+            Rvalue::AlignOf(ty) => {
+                let c_ty = self.lower_type(ty);
+                CExpr::Cast {
+                    ty: CType::Int(IntKind::Int),
+                    expr: Box::new(CExpr::AlignOf(c_ty)),
+                }
+            }
+            Rvalue::RawRead { ptr, .. } => {
+                let p_c = self.emit_operand(f, ptr);
+                CExpr::Deref(Box::new(p_c))
+            }
+            Rvalue::RawSlice {
+                ptr, len, elem_ty, ..
+            } => {
+                let p_c = self.emit_operand(f, ptr);
+                let l_c = self.emit_operand(f, len);
+                let view_c_ty = self.lower_type(dest_ty);
+                let elem_c_ty = self.lower_type(elem_ty);
+                let data_expr = CExpr::Cast {
+                    ty: CType::Ptr(Box::new(elem_c_ty)),
+                    expr: Box::new(CExpr::Cast {
+                        ty: CType::UIntPtr,
+                        expr: Box::new(p_c),
+                    }),
+                };
+                let len_expr = CExpr::Cast {
+                    ty: CType::Int(IntKind::Int),
+                    expr: Box::new(l_c),
+                };
+                CExpr::CompoundLit {
+                    ty: view_c_ty,
+                    init: Box::new(crate::c_ast::CInit::StructFields(vec![
+                        ("data".to_string(), crate::c_ast::CInit::Expr(data_expr)),
+                        ("len".to_string(), crate::c_ast::CInit::Expr(len_expr)),
+                    ])),
+                }
+            }
+            Rvalue::PtrCast { operand, from, to } => {
+                let op_c = self.emit_operand(f, operand);
+                let to_c = self.lower_type(to);
+                match (from, to) {
+                    (MirType::View { .. } | MirType::List { .. } | MirType::String, _) => {
+                        let data = CExpr::Field {
+                            base: Box::new(op_c),
+                            name: "data".to_string(),
+                            via_ptr: false,
+                        };
+                        CExpr::Cast {
+                            ty: to_c,
+                            expr: Box::new(data),
+                        }
+                    }
+                    (_, MirType::Int(_)) | (MirType::Int(_), _) => CExpr::Cast {
+                        ty: to_c,
+                        expr: Box::new(CExpr::Cast {
+                            ty: CType::UIntPtr,
+                            expr: Box::new(op_c),
+                        }),
+                    },
+                    _ => CExpr::Cast {
+                        ty: to_c,
+                        expr: Box::new(CExpr::Cast {
+                            ty: CType::UIntPtr,
+                            expr: Box::new(op_c),
+                        }),
+                    },
+                }
+            }
         }
     }
 
@@ -278,6 +353,15 @@ impl Emitter<'_> {
             BinaryOp::Add | BinaryOp::Sub | BinaryOp::Mul => {
                 if operand_ty.as_float().is_some() {
                     return Self::emit_float_binary(op, lhs_c, rhs_c);
+                }
+                if matches!(operand_ty, MirType::RawPtr(_) | MirType::RawMutPtr(_))
+                    && matches!(op, BinaryOp::Add | BinaryOp::Sub)
+                {
+                    return CExpr::PtrArith {
+                        ptr: Box::new(lhs_c),
+                        offset: Box::new(rhs_c),
+                        sub: op == BinaryOp::Sub,
+                    };
                 }
                 let wop = match op {
                     BinaryOp::Add => CWrapOp::Add,

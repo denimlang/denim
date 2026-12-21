@@ -472,6 +472,7 @@ pub(crate) fn safety_net_enabled() -> bool {
 struct CompiledC {
     c_source: String,
     counts: ProofCounts,
+    unsafe_count: usize,
     hints: Option<String>,
     lower_dur: std::time::Duration,
 }
@@ -503,6 +504,7 @@ fn compile_target_to_c(
     Ok(CompiledC {
         c_source,
         counts: proved.counts,
+        unsafe_count: proved.mir.unsafe_sites.len(),
         hints,
         lower_dur,
     })
@@ -906,7 +908,7 @@ fn cmd_check(args: &[String]) -> ExitCode {
     let closing = format!(
         "checked {}: {}",
         target.display_name,
-        report::format_counts(proved.counts)
+        report::format_counts_with_unsafe(proved.counts, proved.mir.unsafe_sites.len())
     );
     verbose::print_closing_stdout(&closing, parsed.verbose);
     ExitCode::SUCCESS
@@ -1191,10 +1193,17 @@ fn emit_full_report(
                 .iter()
                 .map(|(e, _, _)| report::entry_to_check_diagnostic(source, &proved.mir, e)),
         );
+        diags.extend(
+            proved
+                .mir
+                .unsafe_sites
+                .iter()
+                .map(report::unsafe_site_to_diagnostic),
+        );
         let summary_line = format!(
             "{}: {}",
             target.display_name,
-            report::format_counts(proved.counts)
+            report::format_counts_with_unsafe(proved.counts, proved.mir.unsafe_sites.len())
         );
         if !diags.is_empty() {
             let rendered = render_report_diags(target, &diags);
@@ -1395,7 +1404,7 @@ fn cmd_build(args: &[String]) -> ExitCode {
     stages.print_before_closing();
     let closing = format!(
         "built {file_name}: {}",
-        report::format_counts(compiled.counts)
+        report::format_counts_with_unsafe(compiled.counts, compiled.unsafe_count)
     );
     verbose::print_closing_stdout(&closing, parsed.verbose);
     ExitCode::SUCCESS

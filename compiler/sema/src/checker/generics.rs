@@ -277,6 +277,8 @@ impl<'a> Checker<'a> {
             Type::Weak(inner) => format!("weak_{}", self.type_mangle_key(inner)),
             Type::Ptr(inner) => format!("Ptr_{}", self.type_mangle_key(inner)),
             Type::MutPtr(inner) => format!("MutPtr_{}", self.type_mangle_key(inner)),
+            Type::RawPtr(inner) => format!("RawPtr_{}", self.type_mangle_key(inner)),
+            Type::RawMutPtr(inner) => format!("RawMutPtr_{}", self.type_mangle_key(inner)),
             Type::Atomic(inner) => format!("Atomic_{}", self.type_mangle_key(inner)),
             Type::Lock(inner) => format!("Lock_{}", self.type_mangle_key(inner)),
             Type::Option(inner) => format!("Option_{}", self.type_mangle_key(inner)),
@@ -443,7 +445,7 @@ impl<'a> Checker<'a> {
         ve: &mut HashSet<EnumId>,
     ) -> Option<String> {
         match ty.peel_alias() {
-            Type::Int(_) | Type::Bool | Type::String => None,
+            Type::Int(_) | Type::Bool | Type::String | Type::RawPtr(_) | Type::RawMutPtr(_) => None,
             Type::Float(_) => Some("holds a float".to_string()),
             Type::Weak(_) => Some("holds `weak`".to_string()),
             Type::Lock(_) => Some("holds `Lock`".to_string()),
@@ -1031,6 +1033,10 @@ impl<'a> Checker<'a> {
             Type::Weak(inner) => Type::Weak(Box::new(self.substitute_type(inner, subst, span))),
             Type::Ptr(inner) => Type::Ptr(Box::new(self.substitute_type(inner, subst, span))),
             Type::MutPtr(inner) => Type::MutPtr(Box::new(self.substitute_type(inner, subst, span))),
+            Type::RawPtr(inner) => Type::RawPtr(Box::new(self.substitute_type(inner, subst, span))),
+            Type::RawMutPtr(inner) => {
+                Type::RawMutPtr(Box::new(self.substitute_type(inner, subst, span)))
+            }
             Type::Atomic(inner) => Type::Atomic(Box::new(self.substitute_type(inner, subst, span))),
             Type::Lock(inner) => Type::Lock(Box::new(self.substitute_type(inner, subst, span))),
             Type::Option(inner) => Type::Option(Box::new(self.substitute_type(inner, subst, span))),
@@ -1481,6 +1487,8 @@ impl<'a> Checker<'a> {
             | (Type::Ptr(p), Type::Ptr(a))
             | (Type::Ptr(p), Type::MutPtr(a))
             | (Type::MutPtr(p), Type::MutPtr(a))
+            | (Type::RawPtr(p), Type::RawPtr(a))
+            | (Type::RawMutPtr(p), Type::RawMutPtr(a))
             | (Type::Atomic(p), Type::Atomic(a))
             | (Type::Lock(p), Type::Lock(a))
             | (Type::Option(p), Type::Option(a))

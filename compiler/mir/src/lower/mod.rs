@@ -18,12 +18,15 @@ mod switch;
 
 use std::collections::HashMap;
 
-use denim_sema::hir::{HirBlock, HirDistinct, HirFn, HirGlobal, HirModule, HirStmt, HirStmtKind};
+use denim_sema::hir::{
+    HirBlock, HirDistinct, HirFn, HirGlobal, HirModule, HirStmt, HirStmtKind, HirUnsafeSiteKind,
+};
 use denim_sema::{FnId, LocalId, ParamMode, Span, Type};
 
 use crate::ir::{
     BlockId, MirConst, MirDistinct, MirEnum, MirEnumVariant, MirField, MirFn, MirFnParamType,
-    MirGlobal, MirLocalId, MirModule, MirStruct, MirTest, MirType,
+    MirGlobal, MirLocalId, MirModule, MirStruct, MirTest, MirType, MirUnsafeSite,
+    MirUnsafeSiteKind,
 };
 
 use self::builder::{DeferScope, FnBuilder, LoopTargets, ScopeCleanup};
@@ -132,6 +135,7 @@ pub fn lower_single_fn_with_probe(
         entry_fn,
         test_harness: false,
         pin_64_bit: hir.pin_64_bit,
+        unsafe_sites: Vec::new(),
     };
     SingleFnLower {
         module,
@@ -308,7 +312,24 @@ pub fn lower_with_options(
         entry_fn,
         test_harness: false,
         pin_64_bit: hir.pin_64_bit,
+        unsafe_sites: lower_unsafe_sites(hir, &line_index),
     }
+}
+
+fn lower_unsafe_sites(hir: &HirModule, line_index: &LineIndex) -> Vec<MirUnsafeSite> {
+    hir.unsafe_sites
+        .iter()
+        .map(|s| MirUnsafeSite {
+            kind: match s.kind {
+                HirUnsafeSiteKind::Fn => MirUnsafeSiteKind::Fn,
+                HirUnsafeSiteKind::Block => MirUnsafeSiteKind::Block,
+            },
+            name: s.name.clone(),
+            pkg: s.pkg.clone(),
+            span: s.span,
+            line: line_index.line_of(s.span.start),
+        })
+        .collect()
 }
 
 pub(super) fn pkg_int_width(hir: &HirModule, pkg: Option<&str>) -> denim_sema::IntWidth {
@@ -570,6 +591,7 @@ fn lower_global_init_fn(
         pkg: g.pkg.clone(),
         owner: None,
         name: format!("__global_init_{}", g.name),
+        is_unsafe: false,
         type_params: Vec::new(),
         is_generic_template: false,
         c_name: None,
@@ -665,6 +687,8 @@ pub(super) fn lower_type(ty: &Type, distincts: &[HirDistinct]) -> MirType {
             inner: Box::new(lower_type(inner, distincts)),
             mutable: true,
         },
+        Type::RawPtr(inner) => MirType::RawPtr(Box::new(lower_type(inner, distincts))),
+        Type::RawMutPtr(inner) => MirType::RawMutPtr(Box::new(lower_type(inner, distincts))),
         Type::Atomic(inner) => MirType::Atomic {
             inner: Box::new(lower_type(inner, distincts)),
         },

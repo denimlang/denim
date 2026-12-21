@@ -1,0 +1,435 @@
+//! End-to-end tests for `unsafe` blocks/functions, raw pointers (`RawPtr[T]` / `RawMutPtr[T]`),
+//! `size_of[T]()` / `align_of[T]()`, `write(own v)` / `read()`, unsafe slices, and `denim report`.
+
+use std::fs;
+use std::process::Output;
+
+use crate::common::{clang_available, compile_and_run_sanitized, denim_cmd, temp_dir};
+
+fn run_denim(name: &str, args: &[&str], source: &str) -> Output {
+    let dir = temp_dir(name);
+    let file = dir.path().join("main.den");
+    fs::write(&file, source).expect("write source");
+    let mut cmd = denim_cmd();
+    for a in args {
+        cmd.arg(a);
+    }
+    cmd.arg(&file);
+    cmd.output().expect("run denim")
+}
+
+fn assert_check_fails(name: &str, source: &str, expected_substr: &str) {
+    let out = run_denim(name, &["check"], source);
+    assert!(
+        !out.status.success(),
+        "expected `{name}` to fail check, but it succeeded.\nstdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr),
+    );
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains(expected_substr),
+        "expected `{expected_substr}` in stderr for `{name}`, got:\n{stderr}"
+    );
+}
+
+#[test]
+fn raw_ptr_sanitized_ops_casts_slices_and_owning_read_write() {
+    if !clang_available() {
+        return;
+    }
+    let src = r#"
+struct Pair {
+    a: i32
+    b: i64
+}
+
+impl Pair {
+    unsafe fn raw_a(self) -> i32 {
+        p := RawPtr(self.a)
+        return p.read()
+    }
+}
+
+unsafe fn write_twice(p: RawMutPtr[int], v: int) {
+    p.write(own v)
+    cur := p.read()
+    p.write(own (cur * 2))
+}
+
+fn elem_size[T]() -> int {
+    return size_of[T]()
+}
+
+fn elem_align[T]() -> int {
+    return align_of[T]()
+}
+
+fn main() {
+    // size_of / align_of work in safe code, concrete and generic
+    assert(size_of[u8]() == 1)
+    assert(align_of[u8]() == 1)
+    assert(size_of[i32]() == 4)
+    assert(align_of[i32]() == 4)
+    assert(size_of[u64]() == 8)
+    assert(size_of[Pair]() >= 16)
+    assert(align_of[Pair]() == 8)
+    assert(elem_size[i32]() == 4)
+    assert(elem_align[u64]() == 8)
+    // Option[RawPtr[T]] uses nullable pointer niche (same size as RawPtr[T])
+    assert(size_of[Option[RawPtr[int]]]() == size_of[RawPtr[int]]())
+    assert(size_of[Option[RawMutPtr[int]]]() == size_of[RawMutPtr[int]]())
+
+    // unsafe block as statement and expression, plus unsafe fn and method
+    mut x := 21
+    unsafe {
+        p := RawMutPtr(x)
+        write_twice(p, 21)
+    }
+    assert(x == 42)
+
+    pair := Pair{a: 7, b: 9}
+    got_a := unsafe { pair.raw_a() }
+    assert(got_a == 7)
+
+    // casts: void round-trip, addr/u64/int round-trip, as_const/as_mut, == / !=
+    unsafe {
+        p := RawMutPtr(x)
+        vp := p.cast[void]()
+        p2 := vp.cast[int]()
+        assert(p == p2)
+        c1 := p.as_const()
+        c2 := RawPtr[int](p)
+        assert(c1 == c2)
+        a1 := p.addr()
+        a2 := u64(p)
+        assert(a1 == a2)
+        p3 := RawMutPtr[int](a1)
+        assert(p3 == p)
+        m2 := c1.as_mut()
+        assert(m2 == p)
+        // Option[RawPtr[T]] None and Some
+        mut opt := Option[RawPtr[int]](None)
+        assert(opt == None)
+        opt = Some(c1)
+        v := switch opt {
+            case Some(rp): rp.read()
+            case None: 0
+        }
+        assert(v == 42)
+    }
+
+    // pointer arithmetic + as_ptr / as_mut_ptr + unsafe slice (read & mut)
+    mut arr := [10, 20, 30, 40]
+    unsafe {
+        base := arr.as_mut_ptr()
+        p2 := base.add(2)
+        v2 := p2.read()
+        assert(v2 == 30)
+        p1 := p2.sub(1)
+        v1 := p1.read()
+        assert(v1 == 20)
+        p3 := p1.offset(2)
+        v3 := p3.read()
+        assert(v3 == 40)
+        mut sl := base.add(1).slice(2)
+        assert(sl.len == 2)
+        assert(sl[0] == 20)
+        assert(sl[1] == 30)
+        sl[1] = 300
+        ro := arr.as_ptr().slice(4)
+        assert(ro[2] == 300)
+    }
+    assert(arr[2] == 300)
+
+    // string.as_ptr() -> RawPtr[u8]
+    s := "abc"
+    b1 := unsafe { s.as_ptr().add(1).read() }
+    assert(b1 == u8(98))
+
+    // Owning types (string and [..]int) with write(own v) and read() -> T under ASan/UBSan
+    // Move ownership into a raw slot, then move it back out via read(); no leak, no double-free.
+    mut slot_s := ""
+    mut slot_xs := [..]int{}
+    unsafe {
+        ps := RawMutPtr(slot_s)
+        owned_s := "hello {x}"
+        ps.write(own owned_s)
+        moved_out_s := ps.read()
+        // Restore a valid empty string so slot_s's scope drop doesn't double-free moved_out_s.
+        ps.write(own "")
+        assert(moved_out_s == "hello 42")
+
+        pxs := RawMutPtr(slot_xs)
+        mut xs := [..]int{}
+        xs.push(1)
+        xs.push(2)
+        xs.push(3)
+        xs.push(4)
+        pxs.write(own xs)
+        moved_out_xs := pxs.read()
+        pxs.write(own [..]int{})
+        assert(moved_out_xs.len == 4)
+        assert(moved_out_xs[3] == 4)
+    }
+
+    // unsafe block expression returning an owning value created inside the block
+    greeting := unsafe {
+        tmp := "hi {x}"
+        tmp
+    }
+    assert(greeting == "hi 42")
+
+    print("ok")
+}
+"#;
+    let dir = temp_dir("raw_ptr_sanitized");
+    let out = compile_and_run_sanitized(dir.path(), src, false);
+    assert_eq!(out.trim(), "ok");
+}
+
+#[test]
+fn raw_ptr_reject_rules() {
+    // 1. RawPtr constructor outside unsafe
+    assert_check_fails(
+        "raw_ptr_ctor_safe",
+        "fn main() {\n    x := 1\n    p := RawPtr(x)\n    _ := p\n}\n",
+        "unsafe",
+    );
+    // 2. Calling unsafe fn outside unsafe
+    assert_check_fails(
+        "raw_ptr_call_unsafe_fn_safe",
+        "unsafe fn boom() {}\nfn main() {\n    boom()\n}\n",
+        "unsafe",
+    );
+    // 3. unsafe fn main() rejected
+    assert_check_fails(
+        "raw_ptr_unsafe_main",
+        "unsafe fn main() {}\n",
+        "`main` cannot be declared `unsafe`",
+    );
+    // 4. RawPtr[T].write rejected (const)
+    assert_check_fails(
+        "raw_ptr_const_write",
+        "fn main() {\n    x := 1\n    unsafe {\n        p := RawPtr(x)\n        p.write(own 2)\n    }\n}\n",
+        "RawMutPtr",
+    );
+    // 5. RawPtr[void].read() rejected
+    assert_check_fails(
+        "raw_ptr_void_read",
+        "fn main() {\n    x := 1\n    unsafe {\n        p := RawPtr(x).cast[void]()\n        _ := p.read()\n    }\n}\n",
+        "void",
+    );
+    // 6. size_of[void]() rejected
+    assert_check_fails(
+        "raw_ptr_sizeof_void",
+        "fn main() {\n    _ := size_of[void]()\n}\n",
+        "void",
+    );
+    // 7. RawPtr[int] has no zero value (struct field and array zero-init rejected)
+    assert_check_fails(
+        "raw_ptr_zero_value_struct",
+        "struct Hold { p: RawPtr[int] }\nfn main() {\n    h := Hold{}\n    _ := h\n}\n",
+        "has no empty value",
+    );
+    assert_check_fails(
+        "raw_ptr_zero_value_array",
+        "fn main() {\n    a := [2]RawPtr[int]{}\n    _ := a\n}\n",
+        "has no empty value",
+    );
+    // 8. unsafe block inside assert (pure context) rejected
+    assert_check_fails(
+        "raw_ptr_unsafe_in_assert",
+        "fn main() {\n    x := 1\n    assert(unsafe { RawPtr(x).read() } == 1)\n}\n",
+        "unsafe",
+    );
+    // 9. write(v) without `own` for owning type rejected
+    assert_check_fails(
+        "raw_ptr_write_missing_own",
+        "fn main() {\n    mut slot := \"\"\n    s := \"hi\"\n    unsafe {\n        RawMutPtr(slot).write(s)\n    }\n}\n",
+        "own",
+    );
+    // 10. Use-after-move after p.write(own s) on owning types (string and [..]int)
+    assert_check_fails(
+        "raw_ptr_write_use_after_move_str",
+        "fn main() {\n    mut slot := \"\"\n    s := \"hi\"\n    unsafe {\n        RawMutPtr(slot).write(own s)\n    }\n    print(s)\n}\n",
+        "moved",
+    );
+    assert_check_fails(
+        "raw_ptr_write_use_after_move_list",
+        "fn main() {\n    mut slot := [..]int{}\n    xs := list(1, 2)\n    unsafe {\n        RawMutPtr(slot).write(own xs)\n    }\n    _ := xs.len\n}\n",
+        "moved",
+    );
+    // 11. Binding a read-only RawPtr[T].slice(len) to mut and mutating through it
+    assert_check_fails(
+        "raw_ptr_const_slice_mut",
+        "fn main() {\n    arr := [1, 2, 3]\n    unsafe {\n        mut sl := arr.as_ptr().slice(3)\n        sl[0] = 9\n    }\n}\n",
+        "read-only",
+    );
+    // 12. Using unsafe inside pure `eq` and `format` methods
+    assert_check_fails(
+        "raw_ptr_unsafe_in_eq",
+        "struct Boxed { x: int }\nimpl Boxed {\n    fn eq(self, other: Boxed) -> bool {\n        return unsafe { RawPtr(self.x).read() } == other.x\n    }\n}\nfn main() {\n    a := Boxed{x: 1}\n    b := Boxed{x: 1}\n    _ := a == b\n}\n",
+        "unsafe",
+    );
+    assert_check_fails(
+        "raw_ptr_unsafe_in_format",
+        "use std.fmt\nstruct Boxed { x: int }\nimpl Boxed {\n    fn format(self, mut w: fmt.Writer) {\n        v := unsafe { RawPtr(self.x).read() }\n        w.write(\"{v}\")\n    }\n}\nfn main() {\n    a := Boxed{x: 1}\n    print(a)\n}\n",
+        "unsafe",
+    );
+}
+
+#[test]
+fn raw_ptr_reject_unsafe_ops_outside_unsafe() {
+    let cases = [
+        (
+            "read",
+            "fn f(p: RawPtr[int]) -> int {\n    return p.read()\n}\nfn main() {}\n",
+        ),
+        (
+            "write",
+            "fn f(p: RawMutPtr[int]) {\n    p.write(own 1)\n}\nfn main() {}\n",
+        ),
+        (
+            "slice",
+            "fn f(p: RawPtr[int]) {\n    _ := p.slice(1)\n}\nfn main() {}\n",
+        ),
+        (
+            "cast",
+            "fn f(p: RawPtr[int]) {\n    _ := p.cast[u8]()\n}\nfn main() {}\n",
+        ),
+        (
+            "add",
+            "fn f(p: RawPtr[int]) {\n    _ := p.add(1)\n}\nfn main() {}\n",
+        ),
+        (
+            "sub",
+            "fn f(p: RawPtr[int]) {\n    _ := p.sub(1)\n}\nfn main() {}\n",
+        ),
+        (
+            "offset",
+            "fn f(p: RawPtr[int]) {\n    _ := p.offset(1)\n}\nfn main() {}\n",
+        ),
+        (
+            "addr",
+            "fn f(p: RawPtr[int]) {\n    _ := p.addr()\n}\nfn main() {}\n",
+        ),
+        (
+            "u64_cast",
+            "fn f(p: RawPtr[int]) {\n    _ := u64(p)\n}\nfn main() {}\n",
+        ),
+        ("ctor_addr", "fn main() {\n    _ := RawPtr[u8](u64(0))\n}\n"),
+        (
+            "as_ptr",
+            "fn main() {\n    a := [1, 2]\n    _ := a.as_ptr()\n}\n",
+        ),
+        (
+            "as_mut_ptr",
+            "fn main() {\n    mut a := [1, 2]\n    _ := a.as_mut_ptr()\n}\n",
+        ),
+        (
+            "unsafe_method",
+            "struct S { x: int }\nimpl S {\n    unsafe fn raw(self) -> int {\n        return self.x\n    }\n}\nfn main() {\n    s := S{x: 1}\n    _ := s.raw()\n}\n",
+        ),
+    ];
+    for (label, src) in cases {
+        assert_check_fails(&format!("raw_ptr_outside_unsafe_{label}"), src, "unsafe");
+    }
+}
+
+#[test]
+fn raw_ptr_zero_check_const_ptr_local_compiles_and_runs() {
+    if !clang_available() {
+        return;
+    }
+    let src = "\
+fn main() -> u8 {
+    unsafe {
+        p := RawPtr[u8](u64(0))
+        if p.addr() == u64(0) {
+            return 1
+        }
+        return 0
+    }
+}
+";
+    let out = run_denim("raw_ptr_zero_check_const_ptr", &["run"], src);
+    assert_eq!(
+        out.status.code(),
+        Some(1),
+        "expected exit code 1 for zero-check RawPtr[u8] local, got {:?}\nstdout: {}\nstderr: {}",
+        out.status.code(),
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr),
+    );
+}
+
+#[test]
+fn raw_ptr_report_counts_and_lists_unsafe_sites() {
+    let safe_src = "fn main() {\n    x := 1 + 2\n    print(x)\n}\n";
+    let safe_rep = run_denim("raw_ptr_report_safe", &["report", "--short"], safe_src);
+    assert!(safe_rep.status.success());
+    let safe_out = String::from_utf8_lossy(&safe_rep.stdout);
+    assert!(
+        !safe_out.contains("unsafe"),
+        "safe report should not mention unsafe:\n{safe_out}"
+    );
+
+    let unsafe_src = "\
+unsafe fn helper(p: RawPtr[int]) -> int {
+    return p.read()
+}
+
+fn main() {
+    x := 5
+    a := unsafe { helper(RawPtr(x)) }
+    unsafe {
+        _ := RawPtr(x).addr()
+    }
+    print(a)
+}
+";
+    let chk = run_denim("raw_ptr_check_unsafe", &["check"], unsafe_src);
+    assert!(
+        chk.status.success(),
+        "check failed: {}",
+        String::from_utf8_lossy(&chk.stderr)
+    );
+    let chk_out = String::from_utf8_lossy(&chk.stdout);
+    assert!(
+        chk_out.contains(", 3 unsafe"),
+        "expected `, 3 unsafe` in check output:\n{chk_out}"
+    );
+
+    let short_rep = run_denim("raw_ptr_report_short", &["report", "--short"], unsafe_src);
+    assert!(short_rep.status.success());
+    let short_out = String::from_utf8_lossy(&short_rep.stdout);
+    assert!(
+        short_out.contains(", 3 unsafe"),
+        "short report missing count:\n{short_out}"
+    );
+    assert!(
+        short_out.contains("unsafe fn helper"),
+        "short report missing unsafe fn:\n{short_out}"
+    );
+    assert!(
+        short_out.contains("unsafe block"),
+        "short report missing unsafe block:\n{short_out}"
+    );
+
+    let full_rep = run_denim("raw_ptr_report_full", &["report"], unsafe_src);
+    assert!(full_rep.status.success());
+    let full_out = String::from_utf8_lossy(&full_rep.stdout);
+    assert!(
+        full_out.contains(", 3 unsafe"),
+        "full report missing count:\n{full_out}"
+    );
+    assert!(
+        full_out.contains("unsafe fn `helper`"),
+        "full report missing unsafe fn:\n{full_out}"
+    );
+    assert!(
+        full_out.contains("unsafe block"),
+        "full report missing unsafe block:\n{full_out}"
+    );
+}

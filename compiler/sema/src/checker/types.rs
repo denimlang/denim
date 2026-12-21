@@ -216,13 +216,15 @@ impl<'a> Checker<'a> {
                     Type::Error
                 }
             }
-            "Option" | "Result" | "Atomic" | "Lock" | "Ptr" | "MutPtr" => {
+            "Option" | "Result" | "Atomic" | "Lock" | "Ptr" | "MutPtr" | "RawPtr" | "RawMutPtr" => {
                 let (msg, fix) = match ident.name.as_str() {
                     "Option" => ("`Option` needs a type argument", "write `Option[T]`"),
                     "Result" => ("`Result` needs two type arguments", "write `Result[T, E]`"),
                     "Atomic" => ("`Atomic` needs a type argument", "write `Atomic[int]`"),
                     "Ptr" => ("`Ptr` needs a type argument", "write `Ptr[T]`"),
                     "MutPtr" => ("`MutPtr` needs a type argument", "write `MutPtr[T]`"),
+                    "RawPtr" => ("`RawPtr` needs a type argument", "write `RawPtr[T]`"),
+                    "RawMutPtr" => ("`RawMutPtr` needs a type argument", "write `RawMutPtr[T]`"),
                     _ => ("`Lock` needs a type argument", "write `Lock[T]`"),
                 };
                 self.errors
@@ -427,6 +429,28 @@ impl<'a> Checker<'a> {
                     return Type::Error;
                 }
                 self.wrap_resolved_type(&gty.args[0], Type::MutPtr)
+            }
+            "RawPtr" => {
+                if !self.check_generic_arity("RawPtr", 1, gty.args.len(), "RawPtr[T]", span) {
+                    return Type::Error;
+                }
+                let resolved = self.resolve_type_inner(&gty.args[0], true);
+                if resolved.is_error() {
+                    Type::Error
+                } else {
+                    Type::RawPtr(Box::new(resolved))
+                }
+            }
+            "RawMutPtr" => {
+                if !self.check_generic_arity("RawMutPtr", 1, gty.args.len(), "RawMutPtr[T]", span) {
+                    return Type::Error;
+                }
+                let resolved = self.resolve_type_inner(&gty.args[0], true);
+                if resolved.is_error() {
+                    Type::Error
+                } else {
+                    Type::RawMutPtr(Box::new(resolved))
+                }
             }
             other => {
                 if let Some(&sid) = self.struct_map.get(other) {

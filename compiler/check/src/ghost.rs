@@ -400,6 +400,10 @@ fn classify_stmt_uses(
             }
         }
         MirStmt::ContextPush { value, .. } => collect_operand_locals(value, real_seeds),
+        MirStmt::RawWrite { ptr, value, .. } => {
+            collect_operand_locals(ptr, real_seeds);
+            collect_operand_locals(value, real_seeds);
+        }
         MirStmt::ContextPop { .. }
         | MirStmt::LoanStart { .. }
         | MirStmt::LoanEnd(_)

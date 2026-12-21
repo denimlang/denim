@@ -36,6 +36,7 @@ mod patterns;
 mod prelude_ops;
 mod ptr;
 mod purity;
+mod raw_ptr;
 mod std_pkgs;
 mod stmt;
 mod switch;
@@ -95,6 +96,7 @@ pub fn check(source: &str) -> CheckResult {
                 tests: Vec::new(),
                 entry_fn: None,
                 pin_64_bit: false,
+                unsafe_sites: Vec::new(),
             },
             errors,
             hints: Vec::new(),

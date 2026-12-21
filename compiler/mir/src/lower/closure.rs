@@ -135,6 +135,7 @@ impl FnBuilder<'_, '_> {
             pkg: None,
             owner: None,
             name: format!("__closure_{}", fn_id.0),
+            is_unsafe: false,
             type_params: Vec::new(),
             is_generic_template: false,
             c_name: None,

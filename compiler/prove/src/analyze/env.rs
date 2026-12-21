@@ -414,6 +414,10 @@ fn step_liveness_stmt(stmt: &MirStmt, live: &mut HashSet<MirLocalId>) {
             collect_place_locals(b, live);
         }
         MirStmt::ContextPush { value, .. } => collect_operand_locals(value, live),
+        MirStmt::RawWrite { ptr, value, .. } => {
+            collect_operand_locals(ptr, live);
+            collect_operand_locals(value, live);
+        }
         MirStmt::ContextPop { .. }
         | MirStmt::LoanStart { .. }
         | MirStmt::LoanEnd(_)

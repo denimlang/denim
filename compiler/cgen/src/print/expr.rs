@@ -81,6 +81,14 @@ pub(super) fn print_expr(out: &mut String, expr: &CExpr) {
             print_type(out, ty);
             out.push(')');
         }
+        CExpr::AlignOf(ty) => {
+            out.push_str("_Alignof(");
+            print_type(out, ty);
+            out.push(')');
+        }
+        CExpr::PtrArith { ptr, offset, sub } => {
+            print_paren_infix(out, ptr, if *sub { " - " } else { " + " }, offset);
+        }
         CExpr::SizeMul(lhs, rhs) => print_paren_infix(out, lhs, " * ", rhs),
         CExpr::SizeDiv(lhs, rhs) => print_paren_infix(out, lhs, " / ", rhs),
         CExpr::Index { arr, index } => {

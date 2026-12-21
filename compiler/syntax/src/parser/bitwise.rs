@@ -108,7 +108,8 @@ impl Parser<'_> {
                 | ExprKind::StringLit(_)
                 | ExprKind::GenericTypeRef(_)
                 | ExprKind::Ident(_)
-                | ExprKind::SelfExpr => {}
+                | ExprKind::SelfExpr
+                | ExprKind::Unsafe(_) => {}
             }
         }
     }

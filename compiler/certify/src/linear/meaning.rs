@@ -102,11 +102,8 @@ pub fn collect_addr_taken_locals(func: &MirFn) -> BTreeSet<usize> {
             match stmt {
                 MirStmt::Assign { rvalue, .. } => {
                     rvalue.visit_operands(|op| record_addr_of(op, &mut out));
-                    if let Rvalue::AddrOfPayload { place, .. }
-                    | Rvalue::ViewAddrOf {
-                        place,
-                        mutable: true,
-                    } = rvalue.as_ref()
+                    if let Rvalue::AddrOfPayload { place, .. } | Rvalue::ViewAddrOf { place, .. } =
+                        rvalue.as_ref()
                         && let PlaceBase::Local(id) = place.base
                     {
                         out.insert(id.0);
@@ -189,6 +186,9 @@ pub fn step_stmt(
         | MirStmt::ContextPush { .. }
         | MirStmt::ContextPop { .. }
         | MirStmt::Print { .. } => {}
+        MirStmt::RawWrite { .. } => {
+            forget_all_addr_taken(bank, func, addr_taken, mir);
+        }
     }
 }
 
@@ -562,21 +562,30 @@ fn forget_mut_ptr_call_args(
         }
     }
     if any_mut_ptr {
-        for &id in addr_taken {
-            let path = PlacePath::local(id);
-            bank.forget_path(&path);
-            if let Some(loc) = func.locals.get(id) {
-                bank.add_type_bounds(&path, &loc.ty, mir);
-            }
+        forget_all_addr_taken(bank, func, addr_taken, mir);
+    }
+}
+
+fn forget_all_addr_taken(
+    bank: &mut FactBank,
+    func: &MirFn,
+    addr_taken: &BTreeSet<usize>,
+    mir: &MirModule,
+) {
+    for &id in addr_taken {
+        let path = PlacePath::local(id);
+        bank.forget_path(&path);
+        if let Some(loc) = func.locals.get(id) {
+            bank.add_type_bounds(&path, &loc.ty, mir);
         }
-        for &param_id in &func.params {
-            if let Some(loc) = func.locals.get(param_id.0)
-                && let MirType::Ptr(inner) = &loc.ty
-            {
-                let path = PlacePath::deref(param_id.0);
-                bank.forget_path(&path);
-                bank.add_type_bounds(&path, inner, mir);
-            }
+    }
+    for &param_id in &func.params {
+        if let Some(loc) = func.locals.get(param_id.0)
+            && let MirType::Ptr(inner) = &loc.ty
+        {
+            let path = PlacePath::deref(param_id.0);
+            bank.forget_path(&path);
+            bank.add_type_bounds(&path, inner, mir);
         }
     }
 }

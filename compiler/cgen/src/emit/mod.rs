@@ -310,7 +310,7 @@ impl<'a> Emitter<'a> {
         }
         for g in &self.mir.globals {
             let ty = self.lower_type(&g.ty);
-            if matches!(ty, CType::ConstCharPtr | CType::VoidPtr | CType::Ptr(_)) {
+            if ty.uses_null_zero_init() {
                 self.needs_stddef_h = true;
             }
             mut_globals.push((self.global_c_names[g.id.0].clone(), ty));
@@ -821,7 +821,7 @@ impl<'a> Emitter<'a> {
                 && !const_aliases.contains_key(&loc.id)
             {
                 let c_ty = self.lower_type(&loc.ty);
-                if matches!(c_ty, CType::ConstCharPtr | CType::VoidPtr | CType::Ptr(_)) {
+                if c_ty.uses_null_zero_init() {
                     self.needs_stddef_h = true;
                 }
                 locals.push((local_c_name(loc), c_ty));
@@ -1055,7 +1055,7 @@ pub(super) fn zero_expr_for_type(ty: &CType) -> CExpr {
         CType::Bool => CExpr::BoolLit(false),
         CType::Int(k) => CExpr::IntLit(0, *k),
         CType::Float(k) => CExpr::FloatLit { bits: 0, kind: *k },
-        CType::CInt | CType::Void | CType::Size => CExpr::IntLit(0, IntKind::Int),
+        CType::CInt | CType::Void | CType::Size | CType::UIntPtr => CExpr::IntLit(0, IntKind::Int),
         CType::ConstCharPtr
         | CType::CharPtrPtr
         | CType::VoidPtr

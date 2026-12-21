@@ -64,7 +64,12 @@ impl<'a> Checker<'a> {
         }
     }
 
-    fn check_stmt(&mut self, stmt: &Stmt, ctx: &mut FnContext, is_last_fn_stmt: bool) -> HirStmt {
+    pub(super) fn check_stmt(
+        &mut self,
+        stmt: &Stmt,
+        ctx: &mut FnContext,
+        is_last_fn_stmt: bool,
+    ) -> HirStmt {
         let kind = match &stmt.kind {
             StmtKind::LocalDecl {
                 mutable,
@@ -1276,21 +1281,23 @@ impl<'a> Checker<'a> {
             );
             return;
         }
-        let allowed_stmt =
-            matches!(
-                hir_e.kind,
-                HirExprKind::Call { .. }
-                    | HirExprKind::CallIndirect { .. }
-                    | HirExprKind::GenericCall { .. }
-                    | HirExprKind::ConceptMethodCall { .. }
-                    | HirExprKind::MethodCall { .. }
-                    | HirExprKind::Print { .. }
-                    | HirExprKind::StdIntrinsic { .. }
-                    | HirExprKind::Panic { .. }
-                    | HirExprKind::Switch(_)
-                    | HirExprKind::Error
-            ) || (matches!(hir_e.kind, HirExprKind::Try { .. } | HirExprKind::Or { .. })
-                && matches!(hir_e.ty, Type::Void | Type::Never | Type::Error));
+        let allowed_stmt = matches!(
+            hir_e.kind,
+            HirExprKind::Call { .. }
+                | HirExprKind::CallIndirect { .. }
+                | HirExprKind::GenericCall { .. }
+                | HirExprKind::ConceptMethodCall { .. }
+                | HirExprKind::MethodCall { .. }
+                | HirExprKind::Print { .. }
+                | HirExprKind::StdIntrinsic { .. }
+                | HirExprKind::Panic { .. }
+                | HirExprKind::Switch(_)
+                | HirExprKind::RawWrite { .. }
+                | HirExprKind::Error
+        ) || (matches!(
+            hir_e.kind,
+            HirExprKind::Try { .. } | HirExprKind::Or { .. } | HirExprKind::Unsafe { .. }
+        ) && matches!(hir_e.ty, Type::Void | Type::Never | Type::Error));
         if allowed_stmt {
             return;
         }

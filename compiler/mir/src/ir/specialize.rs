@@ -198,7 +198,9 @@ fn subst_mir_type(ty: &mut MirType, mapping: &[(TypeParamId, IntKind)]) {
         | MirType::Lock { inner: elem }
         | MirType::Option(elem)
         | MirType::Ptr(elem)
-        | MirType::ViewPtr { inner: elem, .. } => subst_mir_type(elem, mapping),
+        | MirType::ViewPtr { inner: elem, .. }
+        | MirType::RawPtr(elem)
+        | MirType::RawMutPtr(elem) => subst_mir_type(elem, mapping),
         MirType::Result { ok: a, err: b } => {
             subst_mir_type(a, mapping);
             subst_mir_type(b, mapping);
@@ -357,6 +359,11 @@ fn specialize_stmt(stmt: &mut MirStmt, mapping: &[(TypeParamId, IntKind)]) {
                     subst_mir_type(ty, mapping);
                 }
             }
+        }
+        MirStmt::RawWrite { ptr, value, ty, .. } => {
+            subst_operand(ptr, mapping);
+            subst_operand(value, mapping);
+            subst_mir_type(ty, mapping);
         }
         MirStmt::LoanEnd(_) | MirStmt::LiveEnd { .. } | MirStmt::ContextPop { .. } => {}
     }
@@ -571,6 +578,23 @@ fn specialize_rvalue_tail(rv: &mut Rvalue, mapping: &[(TypeParamId, IntKind)]) {
                     subst_mir_type(ty, mapping);
                 }
             }
+        }
+        Rvalue::SizeOf(ty) | Rvalue::AlignOf(ty) => subst_mir_type(ty, mapping),
+        Rvalue::RawRead { ptr, ty } => {
+            subst_operand(ptr, mapping);
+            subst_mir_type(ty, mapping);
+        }
+        Rvalue::RawSlice {
+            ptr, len, elem_ty, ..
+        } => {
+            subst_operand(ptr, mapping);
+            subst_operand(len, mapping);
+            subst_mir_type(elem_ty, mapping);
+        }
+        Rvalue::PtrCast { operand, from, to } => {
+            subst_operand(operand, mapping);
+            subst_mir_type(from, mapping);
+            subst_mir_type(to, mapping);
         }
         _ => {}
     }

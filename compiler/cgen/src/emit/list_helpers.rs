@@ -444,7 +444,7 @@ impl Emitter<'_> {
             },
         ];
         if self.mir.needs_drop(elem_ty) {
-            if matches!(elem_c, CType::ConstCharPtr | CType::VoidPtr | CType::Ptr(_)) {
+            if elem_c.uses_null_zero_init() {
                 self.needs_stddef_h = true;
             }
             body.push(CStmt::Assign {

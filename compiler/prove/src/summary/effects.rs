@@ -46,7 +46,8 @@ pub fn find_mutated_value_params(func: &MirFn, env: &FnEnv<'_>) -> BTreeSet<MirL
                 | MirStmt::LiveEnd { .. }
                 | MirStmt::ContextPush { .. }
                 | MirStmt::ContextPop { .. }
-                | MirStmt::Drop { .. } => None,
+                | MirStmt::Drop { .. }
+                | MirStmt::RawWrite { .. } => None,
             };
             if let Some(p) = written
                 && let PlaceBase::Local(lid) = p.base
@@ -281,7 +282,8 @@ pub(super) fn compute_mut_writes(
                 | MirStmt::LiveEnd { .. }
                 | MirStmt::ContextPush { .. }
                 | MirStmt::ContextPop { .. }
-                | MirStmt::Drop { .. } => {}
+                | MirStmt::Drop { .. }
+                | MirStmt::RawWrite { .. } => {}
             }
         }
     }

@@ -405,6 +405,28 @@ pub enum Rvalue {
         kind: FormatKind,
         parts: Vec<MirPrintPart>,
     },
+    /// `size_of[T]() -> int`.
+    SizeOf(MirType),
+    /// `align_of[T]() -> int`.
+    AlignOf(MirType),
+    /// `p.read() -> T`.
+    RawRead {
+        ptr: Operand,
+        ty: MirType,
+    },
+    /// `p.slice(len) -> []T`.
+    RawSlice {
+        ptr: Operand,
+        len: Operand,
+        elem_ty: MirType,
+        mutable: bool,
+    },
+    /// Raw pointer cast, address extraction, or pointer/integer conversion.
+    PtrCast {
+        operand: Operand,
+        from: MirType,
+        to: MirType,
+    },
 }
 
 /// Destination for `Rvalue::Format`.
@@ -476,7 +498,9 @@ impl Rvalue {
             | Self::AtomicAdd { delta: op, .. }
             | Self::LockNew { value: op, .. }
             | Self::LockReplace { value: op, .. }
-            | Self::Replace { value: op, .. } => visit(op),
+            | Self::Replace { value: op, .. }
+            | Self::RawRead { ptr: op, .. }
+            | Self::PtrCast { operand: op, .. } => visit(op),
             Self::Binary { lhs, rhs, .. }
             | Self::RefSame { lhs, rhs, .. }
             | Self::PtrSame { lhs, rhs } => {
@@ -486,6 +510,10 @@ impl Rvalue {
             Self::Slice { start, end, .. } => {
                 visit(start);
                 visit(end);
+            }
+            Self::RawSlice { ptr, len, .. } => {
+                visit(ptr);
+                visit(len);
             }
             Self::ListTryInsert { index, value, .. } => {
                 visit(index);
@@ -530,7 +558,9 @@ impl Rvalue {
             | Self::ReadTag(_)
             | Self::ReadPayload { .. }
             | Self::AddrOfPayload { .. }
-            | Self::ViewAddrOf { .. } => {}
+            | Self::ViewAddrOf { .. }
+            | Self::SizeOf(_)
+            | Self::AlignOf(_) => {}
         }
     }
 
@@ -997,6 +1027,14 @@ pub enum MirStmt {
         span: Span,
         line: u32,
     },
+    /// `p.write(own v)`: moves `value` into `*ptr` without dropping previous target.
+    RawWrite {
+        ptr: Operand,
+        value: Operand,
+        ty: MirType,
+        span: Span,
+        line: u32,
+    },
 }
 
 impl MirStmt {
@@ -1018,7 +1056,8 @@ impl MirStmt {
             | Self::AtomicStore { span, line, .. }
             | Self::LockSet { span, line, .. }
             | Self::LoanStart { span, line, .. }
-            | Self::Print { span, line, .. } => (*span, *line),
+            | Self::Print { span, line, .. }
+            | Self::RawWrite { span, line, .. } => (*span, *line),
             Self::LoanEnd(_)
             | Self::LiveEnd { .. }
             | Self::Drop { .. }

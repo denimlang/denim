@@ -62,6 +62,7 @@ pub(super) fn print_type(out: &mut String, ty: &CType) {
         CType::Float(FloatKind::F32) => out.push_str("float"),
         CType::Float(FloatKind::F64) => out.push_str("double"),
         CType::Size => out.push_str("size_t"),
+        CType::UIntPtr => out.push_str("uintptr_t"),
         CType::ConstCharPtr => out.push_str("const char *"),
         CType::CharPtrPtr => out.push_str("char **"),
         CType::VoidPtr => out.push_str("void *"),
@@ -75,12 +76,14 @@ pub(super) fn print_type(out: &mut String, ty: &CType) {
             out.push('*');
         }
         CType::ConstPtr(inner) => {
-            out.push_str("const ");
-            print_type(out, inner);
-            if !ends_with_ptr(inner) {
-                out.push(' ');
+            if ends_with_ptr(inner) {
+                print_type(out, inner);
+                out.push_str(" const *");
+            } else {
+                out.push_str("const ");
+                print_type(out, inner);
+                out.push_str(" *");
             }
-            out.push('*');
         }
     }
 }
@@ -111,7 +114,7 @@ pub(super) fn print_decl(out: &mut String, name: &str, ty: &CType) {
 pub(super) fn print_zero_init(out: &mut String, ty: &CType) {
     match ty {
         CType::Bool => out.push_str("false"),
-        CType::Int(_) | CType::CInt | CType::Void | CType::Size => out.push('0'),
+        CType::Int(_) | CType::CInt | CType::Void | CType::Size | CType::UIntPtr => out.push('0'),
         CType::Float(FloatKind::F32) => out.push_str("0x0p+0f"),
         CType::Float(FloatKind::F64) => out.push_str("0x0p+0"),
         CType::ConstCharPtr

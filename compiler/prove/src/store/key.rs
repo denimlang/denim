@@ -474,6 +474,14 @@ impl<'a> KeyBuilder<'a> {
                 self.h.write_bool(*mutable);
                 self.hash_type(inner);
             }
+            MirType::RawPtr(inner) => {
+                self.h.write_u8(21);
+                self.hash_type(inner);
+            }
+            MirType::RawMutPtr(inner) => {
+                self.h.write_u8(22);
+                self.hash_type(inner);
+            }
         }
     }
 
@@ -1170,6 +1178,37 @@ impl<'a> KeyBuilder<'a> {
                 self.hash_operand(lhs);
                 self.hash_operand(rhs);
             }
+            Rvalue::SizeOf(ty) => {
+                self.h.write_u8(58);
+                self.hash_type(ty);
+            }
+            Rvalue::AlignOf(ty) => {
+                self.h.write_u8(59);
+                self.hash_type(ty);
+            }
+            Rvalue::RawRead { ptr, ty } => {
+                self.h.write_u8(60);
+                self.hash_operand(ptr);
+                self.hash_type(ty);
+            }
+            Rvalue::RawSlice {
+                ptr,
+                len,
+                elem_ty,
+                mutable,
+            } => {
+                self.h.write_u8(61);
+                self.hash_operand(ptr);
+                self.hash_operand(len);
+                self.hash_type(elem_ty);
+                self.h.write_bool(*mutable);
+            }
+            Rvalue::PtrCast { operand, from, to } => {
+                self.h.write_u8(62);
+                self.hash_operand(operand);
+                self.hash_type(from);
+                self.hash_type(to);
+            }
             _ => unreachable!("handled in hash_rvalue"),
         }
     }
@@ -1513,6 +1552,12 @@ impl<'a> KeyBuilder<'a> {
                 self.hash_type(elem_ty);
                 self.hash_operand(index);
                 self.hash_operand(value);
+            }
+            MirStmt::RawWrite { ptr, value, ty, .. } => {
+                self.h.write_u8(22);
+                self.hash_operand(ptr);
+                self.hash_operand(value);
+                self.hash_type(ty);
             }
             _ => unreachable!("handled in hash_stmt"),
         }

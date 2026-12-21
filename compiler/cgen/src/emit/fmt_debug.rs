@@ -1423,6 +1423,20 @@ impl Emitter<'_> {
                     ],
                 }));
             }
+            MirType::RawPtr(_) | MirType::RawMutPtr(_) => {
+                self.std_helpers.insert(StdRuntimeHelper::FmtCstr);
+                let label = if matches!(ty, MirType::RawPtr(_)) {
+                    "<RawPtr>"
+                } else {
+                    "<RawMutPtr>"
+                };
+                body.push(call_fmt_cstr(&w, label));
+                unused_params.extend([
+                    "v".to_string(),
+                    "indent".to_string(),
+                    "one_line".to_string(),
+                ]);
+            }
             MirType::TypeParam { .. } => {
                 unused_params.extend([
                     "w".to_string(),

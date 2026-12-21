@@ -73,6 +73,9 @@ impl Parser<'_> {
             TokenKind::Switch => self.parse_switch_stmt(),
             TokenKind::Defer => self.parse_defer_stmt(),
             TokenKind::With => self.parse_with_stmt(),
+            TokenKind::Unsafe if matches!(self.peek_kind_at(1), TokenKind::LBrace) => {
+                self.parse_unsafe_stmt()
+            }
             TokenKind::Ident(s)
                 if s == "assert" && matches!(self.peek_kind_at(1), TokenKind::LParen) =>
             {
@@ -456,6 +459,20 @@ impl Parser<'_> {
             .with_label("this declaration form does not exist")
             .with_fix(fix),
         );
+    }
+
+    #[inline(never)]
+    fn parse_unsafe_stmt(&mut self) -> Option<Stmt> {
+        let kw = self.advance_span();
+        let block = self.parse_block()?;
+        let span = Span::new(kw.start, block.span.end);
+        Some(Stmt {
+            kind: StmtKind::Expr(Expr {
+                kind: ExprKind::Unsafe(Box::new(block)),
+                span,
+            }),
+            span,
+        })
     }
 
     #[inline(never)]

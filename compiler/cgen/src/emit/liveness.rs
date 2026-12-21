@@ -139,10 +139,18 @@ pub(super) fn rvalue_indexes_zero_array(rv: &Rvalue) -> bool {
             });
             found
         }
+        Rvalue::RawRead { ptr: op, .. } | Rvalue::PtrCast { operand: op, .. } => {
+            operand_indexes_zero_array(op)
+        }
+        Rvalue::RawSlice { ptr, len, .. } => {
+            operand_indexes_zero_array(ptr) || operand_indexes_zero_array(len)
+        }
         Rvalue::ConstFloat { .. }
         | Rvalue::ArrayZero { .. }
         | Rvalue::ListZero { .. }
-        | Rvalue::OptionNone => false,
+        | Rvalue::OptionNone
+        | Rvalue::SizeOf(_)
+        | Rvalue::AlignOf(_) => false,
     }
 }
 
@@ -482,6 +490,10 @@ fn seed_stmt_liveness(
             visit_place(place, live);
         }
         MirStmt::ContextPush { value, .. } => visit_operand(value, live),
+        MirStmt::RawWrite { ptr, value, .. } => {
+            visit_operand(ptr, live);
+            visit_operand(value, live);
+        }
         MirStmt::ContextPop { .. }
         | MirStmt::LoanStart { .. }
         | MirStmt::LoanEnd(_)

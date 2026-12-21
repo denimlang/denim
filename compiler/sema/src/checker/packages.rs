@@ -160,6 +160,7 @@ impl<'a> Checker<'a> {
         let pkg_reports =
             self.check_authority_and_build_reports(packages, &all_functions, &allocating_fns);
 
+        let unsafe_sites = self.collect_unsafe_sites(&all_functions);
         (
             HirModule {
                 concepts: self.concept_defs.clone(),
@@ -176,9 +177,51 @@ impl<'a> Checker<'a> {
                 pin_64_bit: packages
                     .iter()
                     .any(|p| p.int_width == crate::types::IntWidth::Pin64),
+                unsafe_sites,
             },
             pkg_reports,
         )
+    }
+
+    fn collect_unsafe_sites(&self, functions: &[HirFn]) -> Vec<crate::hir::HirUnsafeSite> {
+        let mut sites = Vec::new();
+        for f in functions {
+            if f.instantiated_from.is_some() {
+                continue;
+            }
+            let fn_name = match f.owner {
+                Some(crate::types::TypeOwner::Struct(sid)) => {
+                    format!("{}.{}", self.struct_names[sid.0], f.name)
+                }
+                Some(crate::types::TypeOwner::Enum(eid)) => {
+                    format!("{}.{}", self.enum_names[eid.0], f.name)
+                }
+                Some(crate::types::TypeOwner::Distinct(did)) => {
+                    format!("{}.{}", self.distinct_names[did.0], f.name)
+                }
+                _ => f.name.clone(),
+            };
+            if f.is_unsafe {
+                sites.push(crate::hir::HirUnsafeSite {
+                    kind: crate::hir::HirUnsafeSiteKind::Fn,
+                    name: fn_name.clone(),
+                    pkg: f.pkg.clone(),
+                    span: f.span,
+                });
+            }
+            crate::hir_walk::walk_block_exprs(&f.body, &mut |e| {
+                if matches!(e.kind, HirExprKind::Unsafe { .. }) {
+                    sites.push(crate::hir::HirUnsafeSite {
+                        kind: crate::hir::HirUnsafeSiteKind::Block,
+                        name: fn_name.clone(),
+                        pkg: f.pkg.clone(),
+                        span: e.span,
+                    });
+                }
+            });
+        }
+        sites.sort_by_key(|s| (s.span.start, s.span.end));
+        sites
     }
 
     fn collect_type_alias_rules(&self) -> HashMap<String, crate::hir::HirRule> {
@@ -625,6 +668,7 @@ impl<'a> Checker<'a> {
             pkg: self.active_pkg_prefix(),
             owner: None,
             name: fn_name.clone(),
+            is_unsafe: false,
             type_params: Vec::new(),
             is_generic_template: false,
             receiver: None,
@@ -657,6 +701,7 @@ impl<'a> Checker<'a> {
         };
         let dummy_decl = denim_syntax::ast::FnDecl {
             vis: Visibility::Private,
+            is_unsafe: false,
             name: denim_syntax::ast::Ident {
                 name: fn_name.clone(),
                 span: t.name_span,
@@ -676,6 +721,7 @@ impl<'a> Checker<'a> {
             pkg: self.active_pkg_prefix(),
             owner: None,
             name: fn_name,
+            is_unsafe: false,
             type_params: Vec::new(),
             is_generic_template: false,
             c_name: None,

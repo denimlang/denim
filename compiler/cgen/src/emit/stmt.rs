@@ -217,6 +217,14 @@ impl Emitter<'_> {
             MirStmt::Print {
                 parts, to_stderr, ..
             } => self.emit_print_stmt(f, parts, *to_stderr, out),
+            MirStmt::RawWrite { ptr, value, .. } => {
+                let p_expr = self.emit_operand(f, ptr);
+                let v_expr = self.emit_operand(f, value);
+                out.push(CStmt::Assign {
+                    lhs: CExpr::Deref(Box::new(p_expr)),
+                    rhs: v_expr,
+                });
+            }
         }
     }
 

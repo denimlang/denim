@@ -356,8 +356,123 @@ impl FnBuilder<'_, '_> {
                 self.lower_fmt_expr(expr, dest, hir_fn);
             }
             HirExprKind::Panic { parts } => self.lower_panic_expr(parts, expr.span, hir_fn),
+            HirExprKind::Unsafe { body, value } => {
+                self.lower_unsafe_expr(body, value.as_deref(), dest, hir_fn);
+            }
+            HirExprKind::SizeOf(ty) => {
+                let mir_ty = self.lower_ty(ty);
+                self.emit_assign(dest, Rvalue::SizeOf(mir_ty));
+            }
+            HirExprKind::AlignOf(ty) => {
+                let mir_ty = self.lower_ty(ty);
+                self.emit_assign(dest, Rvalue::AlignOf(mir_ty));
+            }
+            HirExprKind::RawRead(ptr) => {
+                let ptr_op = self.lower_expr_operand(ptr, hir_fn);
+                if !self.terminated {
+                    let ty = dest.ty.clone();
+                    self.emit_assign(dest, Rvalue::RawRead { ptr: ptr_op, ty });
+                }
+            }
+            HirExprKind::RawWrite { ptr, value } => {
+                let ptr_op = self.lower_expr_operand(ptr, hir_fn);
+                if self.terminated {
+                    return;
+                }
+                let val_ty = self.lower_ty(&value.ty);
+                let val_op = if val_ty.is_copy(self.structs, self.enums) {
+                    self.lower_expr_operand(value, hir_fn)
+                } else {
+                    self.lower_expr_move_explicit(value, hir_fn)
+                };
+                if !self.terminated {
+                    let line = self.line_index.line_of(expr.span.start);
+                    self.emit(MirStmt::RawWrite {
+                        ptr: ptr_op,
+                        value: val_op,
+                        ty: val_ty,
+                        span: expr.span,
+                        line,
+                    });
+                }
+            }
+            HirExprKind::RawSlice { ptr, len, mutable } => {
+                let ptr_op = self.lower_expr_operand(ptr, hir_fn);
+                if self.terminated {
+                    return;
+                }
+                let len_op = self.lower_expr_operand(len, hir_fn);
+                if self.terminated {
+                    return;
+                }
+                let elem_ty = match &dest.ty {
+                    MirType::View { elem } => (**elem).clone(),
+                    _ => MirType::Void,
+                };
+                self.emit_assign(
+                    dest,
+                    Rvalue::RawSlice {
+                        ptr: ptr_op,
+                        len: len_op,
+                        elem_ty,
+                        mutable: *mutable,
+                    },
+                );
+            }
+            HirExprKind::PtrCast { expr: inner, to } => {
+                let from = self.lower_ty(&inner.ty);
+                let to_ty = self.lower_ty(to);
+                let op = self.lower_expr_operand(inner, hir_fn);
+                if !self.terminated {
+                    self.emit_assign(
+                        dest,
+                        Rvalue::PtrCast {
+                            operand: op,
+                            from,
+                            to: to_ty,
+                        },
+                    );
+                }
+            }
             HirExprKind::Error => {}
         }
+    }
+
+    fn lower_unsafe_expr(
+        &mut self,
+        body: &denim_sema::hir::HirBlock,
+        value: Option<&HirExpr>,
+        dest: Place,
+        hir_fn: &HirFn,
+    ) {
+        self.defer_scopes.push(super::DeferScope {
+            cleanups: Vec::new(),
+            depth: self.current_scope_depth().saturating_add(1),
+        });
+        for stmt in &body.stmts {
+            if self.terminated {
+                break;
+            }
+            self.lower_stmt(stmt, hir_fn);
+        }
+        if !self.terminated
+            && let Some(val) = value
+        {
+            self.current_span = val.span;
+            self.current_line = self.line_index.line_of(val.span.start);
+            if dest.ty != MirType::Void
+                && !dest.ty.is_copy(self.structs, self.enums)
+                && self.is_owned_return_place(val, hir_fn)
+            {
+                let op = self.lower_expr_move_explicit(val, hir_fn);
+                if !self.terminated {
+                    self.emit_assign(dest, Rvalue::Use(op));
+                }
+            } else {
+                self.lower_expr_into(val, dest, hir_fn);
+            }
+        }
+        self.pop_and_run_scope(hir_fn);
     }
 
     fn lower_switch_expr(&mut self, sw: &HirSwitch, dest: Place, hir_fn: &HirFn) {

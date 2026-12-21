@@ -2156,7 +2156,8 @@ fn step_needed_stmt(
         | MirStmt::ContextPop { .. }
         | MirStmt::LoanStart { .. }
         | MirStmt::LoanEnd(_)
-        | MirStmt::LiveEnd { .. } => {}
+        | MirStmt::LiveEnd { .. }
+        | MirStmt::RawWrite { .. } => {}
     }
 }
 

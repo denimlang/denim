@@ -49,6 +49,22 @@ pub struct HirInstantiation {
     pub call_span: Span,
 }
 
+/// Kind of `unsafe` site recorded for `denim report`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HirUnsafeSiteKind {
+    Fn,
+    Block,
+}
+
+/// One `unsafe fn` or `unsafe { ... }` block recorded in the module.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HirUnsafeSite {
+    pub kind: HirUnsafeSiteKind,
+    pub name: String,
+    pub pkg: Option<String>,
+    pub span: Span,
+}
+
 /// A fully resolved and type-checked module.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HirModule {
@@ -65,6 +81,8 @@ pub struct HirModule {
     pub entry_fn: Option<FnId>,
     /// True if any package in this workspace pins `targets = ["64-bit"]`.
     pub pin_64_bit: bool,
+    /// Every `unsafe fn` and `unsafe { ... }` block in the module.
+    pub unsafe_sites: Vec<HirUnsafeSite>,
 }
 
 /// A resolved `type Name = distinct T [rule]` declaration.
@@ -305,6 +323,8 @@ pub struct HirFn {
     pub pkg: Option<String>,
     pub owner: Option<TypeOwner>,
     pub name: String,
+    /// True if declared `unsafe fn`.
+    pub is_unsafe: bool,
     /// Generic type parameters declared on this function or method (not counting the owner struct/enum's params).
     pub type_params: Vec<TypeParamId>,
     /// True if this function is a generic template (checked and proved once; never emitted directly to C).
@@ -778,6 +798,33 @@ pub enum HirExprKind {
     Panic {
         parts: Vec<HirStringPart>,
     },
+    /// `unsafe { ... }` block expression or statement.
+    Unsafe {
+        body: HirBlock,
+        value: Option<Box<HirExpr>>,
+    },
+    /// `size_of[T]() -> int`.
+    SizeOf(Type),
+    /// `align_of[T]() -> int`.
+    AlignOf(Type),
+    /// `p.read() -> T` (moves value out of raw pointer).
+    RawRead(Box<HirExpr>),
+    /// `p.write(own v)` (moves value into raw mutable pointer without dropping old value).
+    RawWrite {
+        ptr: Box<HirExpr>,
+        value: Box<HirExpr>,
+    },
+    /// `p.slice(len) -> []T` (creates a slice from raw pointer plus length).
+    RawSlice {
+        ptr: Box<HirExpr>,
+        len: Box<HirExpr>,
+        mutable: bool,
+    },
+    /// Raw pointer cast, address extraction, or pointer/integer conversion.
+    PtrCast {
+        expr: Box<HirExpr>,
+        to: Type,
+    },
     /// Placeholder produced after a type error.
     Error,
 }
@@ -1072,6 +1119,8 @@ fn compute_type_is_copy(
         | Type::Never
         | Type::View(_)
         | Type::Ptr(_)
+        | Type::RawPtr(_)
+        | Type::RawMutPtr(_)
         | Type::Error => true,
         Type::String
         | Type::MutPtr(_)
@@ -1142,6 +1191,8 @@ pub fn is_copy_type(
         | Type::Never
         | Type::View(_)
         | Type::Ptr(_)
+        | Type::RawPtr(_)
+        | Type::RawMutPtr(_)
         | Type::Error => true,
         Type::String
         | Type::MutPtr(_)
@@ -1372,7 +1423,7 @@ fn requires_ptr_init_inner(
     visited_s: &mut std::collections::HashSet<StructId>,
 ) -> bool {
     match ty.peel_alias() {
-        Type::Ptr(_) | Type::MutPtr(_) => true,
+        Type::Ptr(_) | Type::MutPtr(_) | Type::RawPtr(_) | Type::RawMutPtr(_) => true,
         Type::Option(_) => false,
         Type::Array { len, elem } => {
             *len > 0 && requires_ptr_init_inner(elem, structs, distincts, visited_s)
