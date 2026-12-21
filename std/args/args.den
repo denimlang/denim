@@ -13,7 +13,7 @@ pub enum Arg: Key {
     Word(text: string)
 }
 
-pub enum Error: Key {
+pub enum Error: Key, fmt.Format {
     Missing(flag: string)
     Unexpected(text: string)
 

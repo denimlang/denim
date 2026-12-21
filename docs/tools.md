@@ -52,7 +52,7 @@ When debugging compiler behavior, `denim` includes several built-in inspection o
 - `denim report <path>` - prints checks that could not be proved statically, with source excerpts and fix hints
 - `denim fmt <path>` - formats `.den` source files
 - `denim fix <path>` - applies safe automatic rewrites
-- `denim check --json <path>` - structured diagnostics (and `--hover`, `--definition`, `--complete` for editor tooling)
+- `denim check --json <path>` - structured diagnostics (and `--hover`, `--definition`, `--complete`, `--actions` for editor tooling)
 
 ## Related docs
 

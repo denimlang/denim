@@ -2126,3 +2126,60 @@ fn unknown_capability_hint_lists_user() {
         "expected `user` capability error to note not built yet:\n{user_err}"
     );
 }
+
+#[test]
+fn dependency_concept_claimed_in_user_package_and_fmt_format_in_dep() {
+    if !clang_available() {
+        return;
+    }
+    let dir = temp_dir("pkg-concept-claims");
+    let dep = dir.join("wire_dep");
+    let app = dir.join("wire_app");
+    fs::create_dir_all(dep.join("src")).expect("mkdir dep");
+    fs::create_dir_all(app.join("src")).expect("mkdir app");
+    fs::write(
+        dep.join("package.toml"),
+        "[package]\nname = \"wire_dep\"\nversion = \"0.1.0\"\n",
+    )
+    .expect("dep manifest");
+    fs::write(
+        dep.join("src/lib.den"),
+        "use std.fmt\n\npub concept Serialize {\n    fn size(self) -> int\n}\n\npub fn total[T: Serialize](x: T) -> int {\n    return x.size() * 2\n}\n\npub fn shown[T: fmt.Format](x: T) {\n    print(\"[{x}]\")\n}\n",
+    )
+    .expect("dep source");
+    fs::write(
+        app.join("package.toml"),
+        format!(
+            "[package]\nname = \"wire_app\"\nversion = \"0.1.0\"\n\n[deps]\nwire_dep = {{ path = \"{}\" }}\n",
+            dep.display()
+        ),
+    )
+    .expect("app manifest");
+    let main = "use std.fmt\nuse wire_dep\n\nstruct Config: wire_dep.Serialize, fmt.Format {\n    port: int\n\n    fn size(self) -> int {\n        return self.port\n    }\n\n    fn format(self, mut w: fmt.Writer) {\n        w.write(\"config\")\n    }\n}\n\nfn main() {\n    c := Config{port: 8}\n    print(\"{wire_dep.total(c)} {c}\")\n    wire_dep.shown(c)\n    wire_dep.shown(7)\n}\n";
+    fs::write(app.join("src/main.den"), main).expect("app source");
+    let (c_text, run, san) = crate::common::build_emit_and_run_san(&app, &dir, "claims_bin");
+    assert!(!c_text.is_empty());
+    for out in [&run, &san] {
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert_eq!(
+            String::from_utf8_lossy(&out.stdout),
+            "16 config\n[config]\n[7]\n"
+        );
+    }
+
+    // The same claim without the method is one error at the claim, naming the dependency's concept.
+    let broken = main.replace("fn size", "fn sizeof");
+    assert_check_rejects(
+        &app,
+        &broken,
+        "`Config` does not satisfy `Serialize`: missing method `size`",
+    );
+
+    // `fmt.Format` claimed with the wrong shape fails the same way.
+    let wrong_shape = main.replace("fn format(self, mut w", "fn format(self, w");
+    assert_check_rejects(&app, &wrong_shape, "does not satisfy `Format`");
+}

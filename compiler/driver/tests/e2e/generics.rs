@@ -3344,6 +3344,100 @@ fn claims_across_packages_hover_and_fix() {
 }
 
 #[test]
+fn actions_offer_claim_here_on_types_and_methods() {
+    let dir = temp_dir("m8_actions");
+    let path = dir.join("a.den");
+    let src = "concept Show {\n    fn show(self) -> int\n}\n\nstruct Plain {\n    a: int\n\n    fn show(self) -> int {\n        return self.a\n    }\n}\n\nstruct Has: Key {\n    a: int\n\n    fn show(self) -> int {\n        return self.a\n    }\n}\n\nstruct Gen[T] {\n    x: int\n\n    fn show(self) -> int {\n        return self.x\n    }\n}\n\nenum Tok {\n    A\n    B\n\n    fn show(self) -> int {\n        return 1\n    }\n}\n\ntype Id = distinct u64\n\ntype Al = int\n\nfn main() {}\n";
+    fs::write(&path, src).expect("write");
+    let run = |pos: &str, file: &Path| {
+        let out = denim_cmd()
+            .args(["check", "--json", "--actions", pos])
+            .arg(file)
+            .output()
+            .expect("denim");
+        String::from_utf8_lossy(&out.stdout).into_owned()
+    };
+    let edit = |line: usize, col: usize, text: &str| {
+        format!(
+            "\"kind\": \"quickfix\", \"edit\": {{\"line\": {line}, \"col\": {col}, \"end_line\": {line}, \"end_col\": {col}, \"new_text\": \"{text}\"}}}}"
+        )
+    };
+
+    // No claims: the first line gets `: Show`; on a method only the concepts asking for it.
+    let on_name = run("5:8", &path);
+    assert!(
+        on_name.contains("\"title\": \"claim `Show` here\""),
+        "{on_name}"
+    );
+    assert!(on_name.contains(&edit(5, 13, ": Show")), "{on_name}");
+    assert!(on_name.contains("claim `Key` here"), "{on_name}");
+    let on_method = run("8:8", &path);
+    assert!(on_method.contains(&edit(5, 13, ": Show")), "{on_method}");
+    assert!(!on_method.contains("Key"), "{on_method}");
+
+    // Existing claims: appended after the last one; a claimed concept is not offered.
+    let has = run("13:8", &path);
+    assert!(has.contains(&edit(13, 16, ", Show")), "{has}");
+    assert!(!has.contains("claim `Key`"), "{has}");
+
+    // After the type parameters of a generic type, and on an enum and a distinct type.
+    assert!(run("21:8", &path).contains(&edit(21, 14, ": Show")));
+    assert!(run("29:7", &path).contains(&edit(29, 9, ": Show")));
+    let distinct = run("38:6", &path);
+    assert!(distinct.contains(&edit(38, 8, ": Key")), "{distinct}");
+    assert!(!distinct.contains("Show"), "{distinct}");
+
+    // Aliases, functions and blank places get nothing.
+    for pos in ["40:6", "42:4", "4:1"] {
+        assert_eq!(
+            run(pos, &path),
+            "{\"version\": 1, \"actions\": []}\n",
+            "{pos}"
+        );
+    }
+
+    // Applying each edit gives a file that checks and now reports the concept as claimed.
+    let apply = |text: &str, line: usize, col: usize, insert: &str| {
+        let mut offset = 0;
+        for (i, l) in text.split_inclusive('\n').enumerate() {
+            if i + 1 == line {
+                break;
+            }
+            offset += l.len();
+        }
+        let at = offset + col - 1;
+        format!("{}{insert}{}", &text[..at], &text[at..])
+    };
+    let mut fixed = src.to_string();
+    for (line, col, text) in [
+        (38, 8, ": Key"),
+        (29, 9, ": Show"),
+        (21, 14, ": Show"),
+        (13, 16, ", Show"),
+        (5, 13, ": Show"),
+    ] {
+        fixed = apply(&fixed, line, col, text);
+    }
+    fs::write(&path, &fixed).expect("write fixed");
+    let out = denim_cmd()
+        .args(["check", "--json", "--hover", "5:8"])
+        .arg(&path)
+        .output()
+        .expect("denim");
+    let hover = String::from_utf8_lossy(&out.stdout).into_owned();
+    assert!(
+        hover.contains("{\"name\": \"Show\", \"claimed\": true}"),
+        "{hover}"
+    );
+    let check = denim_cmd().arg("check").arg(&path).output().expect("denim");
+    assert!(
+        check.status.success(),
+        "{}",
+        String::from_utf8_lossy(&check.stderr)
+    );
+}
+
+#[test]
 fn unused_private_concept_gets_a_hint_and_a_pub_one_does_not() {
     let dir = temp_dir("m8_unused_concept");
     let path = dir.join("c.den");

@@ -1,5 +1,6 @@
 //! The `denim` command: checks, builds, runs, and reports proofs for Denim source files.
 
+mod actions;
 mod complete;
 mod definition;
 mod help;
@@ -621,6 +622,7 @@ struct CheckArgs<'a> {
     complete_pos: Option<(usize, usize)>,
     definition_pos: Option<(usize, usize)>,
     hover_pos: Option<(usize, usize)>,
+    actions_pos: Option<(usize, usize)>,
 }
 
 fn parse_line_col_pos(raw: &str) -> Option<(usize, usize)> {
@@ -639,6 +641,7 @@ fn parse_check_args<'a>(args: &'a [String]) -> Result<CheckArgs<'a>, ExitCode> {
     let mut complete_pos: Option<(usize, usize)> = None;
     let mut definition_pos: Option<(usize, usize)> = None;
     let mut hover_pos: Option<(usize, usize)> = None;
+    let mut actions_pos: Option<(usize, usize)> = None;
     let mut file_arg: Option<&'a str> = None;
     let mut i = 0;
     while i < args.len() {
@@ -684,6 +687,18 @@ fn parse_check_args<'a>(args: &'a [String]) -> Result<CheckArgs<'a>, ExitCode> {
                 };
                 hover_pos = Some(pos);
             }
+            "--actions" => {
+                i += 1;
+                let Some(pos_raw) = args.get(i) else {
+                    eprintln!("denim check: `--actions` requires `<line>:<col>`");
+                    return Err(ExitCode::from(2));
+                };
+                let Some(pos) = parse_line_col_pos(pos_raw) else {
+                    eprintln!("denim check: invalid `--actions` position `{pos_raw}`");
+                    return Err(ExitCode::from(2));
+                };
+                actions_pos = Some(pos);
+            }
             a if is_mode_flag(a) => {
                 return Err(reject_mode_flag("denim check", a));
             }
@@ -711,6 +726,7 @@ fn parse_check_args<'a>(args: &'a [String]) -> Result<CheckArgs<'a>, ExitCode> {
         complete_pos,
         definition_pos,
         hover_pos,
+        actions_pos,
     })
 }
 
@@ -810,6 +826,30 @@ fn run_check_hover(parsed: &CheckArgs<'_>, line: usize, col: usize) -> ExitCode 
     ExitCode::SUCCESS
 }
 
+fn run_check_actions(parsed: &CheckArgs<'_>, line: usize, col: usize) -> ExitCode {
+    let path = if parsed.from_stdin && parsed.raw_path.is_none() {
+        PathBuf::from("<stdin>")
+    } else {
+        match resolve_target_path("denim check", parsed.raw_path) {
+            Ok(p) => p,
+            Err(code) => return code,
+        }
+    };
+    let stdin_src = if parsed.from_stdin {
+        match read_stdin_string("denim check") {
+            Ok(s) => Some(s),
+            Err(code) => return code,
+        }
+    } else {
+        None
+    };
+    print!(
+        "{}",
+        actions::run_actions_json(&path, stdin_src, parsed.short_mode, line, col)
+    );
+    ExitCode::SUCCESS
+}
+
 /// `denim check [--short] [--json] [--stdin] [path]`: reads a file, package, or stdin,
 /// verifies any existing `package.lock`, creates `package.lock` when missing (not for stdin),
 /// prints proof counts or JSON diagnostics, and refuses stale lockfiles, invalid flags, or compile errors.
@@ -830,6 +870,9 @@ fn cmd_check(args: &[String]) -> ExitCode {
     }
     if let Some((line, col)) = parsed.hover_pos {
         return run_check_hover(&parsed, line, col);
+    }
+    if let Some((line, col)) = parsed.actions_pos {
+        return run_check_actions(&parsed, line, col);
     }
     let (loaded, read_dur) = if parsed.from_stdin {
         let mut stdin_src = String::new();

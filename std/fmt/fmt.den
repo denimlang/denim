@@ -1,3 +1,7 @@
+pub concept Format {
+    fn format(self, mut w: Writer)
+}
+
 pub struct Writer {
     ptr: int
 

@@ -1,6 +1,6 @@
 use std.fmt
 
-pub enum Error: Key {
+pub enum Error: Key, fmt.Format {
     Io
     Closed
     Invalid

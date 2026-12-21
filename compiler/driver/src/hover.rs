@@ -934,7 +934,7 @@ fn find_inst_call_in_block<'a>(
 }
 
 /// The concepts `owner` meets; with `method`, only those that ask for that method.
-fn concepts_met(
+pub(crate) fn concepts_met(
     hir: &HirModule,
     owner: Option<TypeOwner>,
     method: Option<&str>,

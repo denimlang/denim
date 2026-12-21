@@ -533,6 +533,13 @@ fn collect_std_pkg_exports(decls: &super::decls::CollectedDecls<'_>) -> PkgExpor
         ..PkgExports::default()
     };
 
+    for &(_, cid, decl) in &decls.concepts {
+        if decl.vis == Visibility::Pub {
+            exports.concepts.insert(decl.name.name.clone(), cid);
+        } else {
+            exports.private_names.insert(decl.name.name.clone());
+        }
+    }
     for &(_, sid, decl) in &decls.structs {
         if decl.vis == Visibility::Pub {
             exports.structs.insert(decl.name.name.clone(), sid);
