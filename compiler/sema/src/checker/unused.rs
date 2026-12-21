@@ -334,6 +334,7 @@ impl<'a> Checker<'a> {
         }
         for &(_, fid, _) in methods {
             if (self.is_eq_fn_sig(&self.fn_sigs[fid.0])
+                || self.is_hash_fn_sig(&self.fn_sigs[fid.0])
                 || self.is_drop_or_clone_fn_sig(&self.fn_sigs[fid.0]))
                 && let Some(owner) = self.fn_sigs[fid.0].owner
             {

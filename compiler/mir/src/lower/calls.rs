@@ -413,7 +413,7 @@ impl FnBuilder<'_, '_> {
         Some(loan_id)
     }
 
-    fn protect_read_operand_before_mut(&mut self, op: Operand, span: Span) -> Operand {
+    pub(super) fn protect_read_operand_before_mut(&mut self, op: Operand, span: Span) -> Operand {
         if let Operand::Copy(ref place) = op
             && !place.ty.is_copy(self.structs, self.enums)
         {

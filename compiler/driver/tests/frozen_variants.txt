@@ -34,6 +34,7 @@ AtomicLoad
 AtomicStore
 CloneIn
 ConceptDispatched
+KeyHash
 ListAppend
 ListClear
 ListClone

@@ -82,6 +82,7 @@ pub struct HirDistinct {
     pub rule: Option<HirRule>,
     pub elem_rule: Option<HirRule>,
     pub eq_fn: Option<FnId>,
+    pub hash_fn: Option<FnId>,
     pub is_copy: bool,
     pub needs_drop: bool,
     pub span: Span,
@@ -186,6 +187,8 @@ pub struct HirStruct {
     pub has_rules: bool,
     /// Custom `fn eq(self, other: Self) -> bool` method, if defined.
     pub eq_fn: Option<FnId>,
+    /// Custom `fn hash(self, mut h: Hasher)` method, if defined.
+    pub hash_fn: Option<FnId>,
     /// Custom `fn drop(mut self)` method, if defined.
     pub drop_fn: Option<FnId>,
     /// Custom `fn clone(self) -> Self` method, if defined.
@@ -239,6 +242,8 @@ pub struct HirEnum {
     pub is_error_set: bool,
     /// Custom `fn eq(self, other: Self) -> bool` method, if defined.
     pub eq_fn: Option<FnId>,
+    /// Custom `fn hash(self, mut h: Hasher)` method, if defined.
+    pub hash_fn: Option<FnId>,
     /// Custom `fn drop(mut self)` method, if defined.
     pub drop_fn: Option<FnId>,
     /// Custom `fn clone(self) -> Self` method, if defined.
@@ -847,6 +852,8 @@ pub enum HirMethod {
     },
     /// Concrete method resolved from a concept method call; runs entry requirements at call.
     ConceptDispatched(FnId),
+    /// Built-in or custom `Key` hash call (`k.hash(mut h)`).
+    KeyHash,
     ListPush,
     ListTryPush,
     ListInsert,

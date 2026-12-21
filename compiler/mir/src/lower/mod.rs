@@ -9,6 +9,7 @@ mod contracts;
 mod control;
 mod distinct_eq;
 mod expr;
+mod key_hash;
 mod loops;
 mod loops_term;
 mod methods;

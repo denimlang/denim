@@ -3169,6 +3169,9 @@ impl CaseKey {
     fn eq(self, other: CaseKey) -> bool {
         return self.id == other.id
     }
+    fn hash(self, mut h: Hasher) {
+        self.id.hash(mut h)
+    }
 }
 
 enum Shade {
@@ -3223,6 +3226,9 @@ impl Mod10 {
     fn eq(self, other: Mod10) -> bool {
         return int(self) % 10 == int(other) % 10
     }
+    fn hash(self, mut h: Hasher) {
+        (int(self) % 10).hash(mut h)
+    }
 }
 
 struct WrapMod {
@@ -3244,6 +3250,9 @@ impl Boxed[T] {
     fn eq(self, other: Boxed[T]) -> bool {
         return self.val == other.val
     }
+    fn hash(self, mut h: Hasher) {
+        self.val.hash(mut h)
+    }
 }
 
 struct FnBox {
@@ -3254,6 +3263,9 @@ struct FnBox {
 impl FnBox {
     fn eq(self, other: FnBox) -> bool {
         return self.id == other.id
+    }
+    fn hash(self, mut h: Hasher) {
+        self.id.hash(mut h)
     }
 }
 
@@ -4690,4 +4702,564 @@ fn std_math_bitcast_under_san_and_unproved_error() {
         String::from_utf8_lossy(&san_run.stderr)
     );
     assert_eq!(String::from_utf8_lossy(&san_run.stdout).trim(), "ok");
+}
+
+const KEY_HASH_E2E_SRC: &str = r#"
+use std.mem
+
+struct Point {
+    x: int
+    y: string
+}
+
+struct OuterPoint {
+    p: Point
+    count: int
+}
+
+enum Kind {
+    A
+    B
+    C
+}
+
+enum Payload {
+    First(v: int)
+    Second(v: int)
+    Empty
+}
+
+enum NestedEnum {
+    Wrap(p: Payload)
+    Plain(k: Kind)
+}
+
+struct IgnoreTag {
+    id: int
+    tag: string
+}
+
+impl IgnoreTag {
+    fn eq(self, other: IgnoreTag) -> bool {
+        return self.id == other.id
+    }
+    fn hash(self, mut h: Hasher) {
+        self.id.hash(mut h)
+    }
+}
+
+struct TagWrap {
+    item: IgnoreTag
+    extra: int
+}
+
+enum TagChoice {
+    Has(item: IgnoreTag)
+    NoneTag
+}
+
+type TagAlias = distinct IgnoreTag
+
+enum Parity {
+    Even(n: int)
+    Odd(n: int)
+}
+
+impl Parity {
+    fn eq(self, other: Parity) -> bool {
+        a := switch self {
+            case .Even(n): n % 2 == 0
+            case .Odd(n): n % 2 == 0
+        }
+        b := switch other {
+            case .Even(n): n % 2 == 0
+            case .Odd(n): n % 2 == 0
+        }
+        return a == b
+    }
+    fn hash(self, mut h: Hasher) {
+        even := switch self {
+            case .Even(n): n % 2 == 0
+            case .Odd(n): n % 2 == 0
+        }
+        even.hash(mut h)
+    }
+}
+
+type UserId = distinct u64
+type Mod7 = distinct int
+
+impl Mod7 {
+    fn eq(self, other: Mod7) -> bool {
+        return int(self) % 7 == int(other) % 7
+    }
+    fn hash(self, mut h: Hasher) {
+        (int(self) % 7).hash(mut h)
+    }
+}
+
+type DerivedMod7 = distinct Mod7
+
+struct Entry[K: Key, V] {
+    key: K
+    val: V
+}
+
+struct MiniTable[K: Key, V] {
+    seed: u64
+    entries: [..]Entry[K, V]
+}
+
+impl MiniTable[K, V] {
+    fn new(seed: u64) -> MiniTable[K, V] {
+        return MiniTable[K, V]{ seed: seed, entries: list() }
+    }
+
+    fn key_hash(self, k: K) -> u64 {
+        mut h := Hasher.new(self.seed)
+        k.hash(mut h)
+        return h.finish()
+    }
+
+    fn put(mut self, own k: K, own v: V) {
+        self.entries.push(Entry[K, V]{ key: own k, val: own v })
+    }
+
+    fn find_hash(self, k: K) -> Option[u64] {
+        kh := self.key_hash(k)
+        for e in self.entries {
+            if self.key_hash(e.key) == kh && e.key == k {
+                return kh
+            }
+        }
+        return None
+    }
+
+    fn reset(mut self, new_seed: u64) -> int {
+        old := mem.replace(mut self, MiniTable[K, V]{ seed: new_seed, entries: list() })
+        return old.entries.len
+    }
+}
+
+fn hash_of[K: Key](k: K, seed: u64) -> u64 {
+    mut h := Hasher.new(seed)
+    k.hash(mut h)
+    return h.finish()
+}
+
+fn same_hash[K: Key](a: K, b: K) -> bool {
+    return hash_of(a, u64(42)) == hash_of(b, u64(42))
+}
+
+fn ptr_hash(p: Ptr[int], seed: u64) -> u64 {
+    mut h := Hasher.new(seed)
+    p.hash(mut h)
+    return h.finish()
+}
+
+fn main() {
+    seed := u64(42)
+    // Primitives, signed/unsigned/wrapping ints, bool under mem.none
+    mut prim_ok := false
+    with Alloc = mem.none {
+        prim_ok = same_hash(0, 0) &&
+            same_hash(-1, -1) &&
+            hash_of(-1, seed) != hash_of(1, seed) &&
+            same_hash(i8(-128), i8(-128)) &&
+            same_hash(i16(-1000), i16(-1000)) &&
+            same_hash(i32(-50000), i32(-50000)) &&
+            same_hash(i64(-9000000000), i64(-9000000000)) &&
+            same_hash(u8(200), u8(200)) &&
+            same_hash(u16(50000), u16(50000)) &&
+            same_hash(u32(3000000000), u32(3000000000)) &&
+            same_hash(u64(9000000000), u64(9000000000)) &&
+            same_hash(w8(7), w8(7)) &&
+            same_hash(w16(8), w16(8)) &&
+            same_hash(w32(9), w32(9)) &&
+            same_hash(w64(10), w64(10)) &&
+            same_hash(true, true) &&
+            same_hash(false, false) &&
+            hash_of(true, seed) != hash_of(false, seed) &&
+            hash_of(42, u64(1)) != hash_of(42, u64(2))
+    }
+
+    // Strings: empty, short, exact 8 bytes, long, dynamic vs literal
+    n := 99
+    dyn_s := "hello-{n}-world"
+    lit_s := "hello-99-world"
+    str_ok := same_hash("", "") &&
+        same_hash("abc", "abc") &&
+        same_hash("12345678", "12345678") &&
+        same_hash(dyn_s, lit_s) &&
+        hash_of("abc", seed) != hash_of("abd", seed)
+
+    // Boundary delimiting: ["ab", "c"] != ["a", "bc"] for arrays and lists
+    arr_a := ["ab", "c"]
+    arr_b := ["a", "bc"]
+    list_a := list("ab", "c")
+    list_b := list("a", "bc")
+    delim_ok := hash_of(arr_a, seed) != hash_of(arr_b, seed) &&
+        hash_of(list_a, seed) != hash_of(list_b, seed) &&
+        same_hash(list_a, list("ab", "c")) &&
+        hash_of(list(u8(1), u8(2)), seed) != hash_of(list(u8(1), u8(2), u8(3)), seed) &&
+        same_hash([u8(1), u8(2), u8(3), u8(4), u8(5), u8(6), u8(7), u8(8), u8(9)], [u8(1), u8(2), u8(3), u8(4), u8(5), u8(6), u8(7), u8(8), u8(9)])
+
+    // Views
+    va := [1, 2, 3]
+    vb := [1, 2, 3]
+    mut vh1 := Hasher.new(seed)
+    va[..].hash(mut vh1)
+    mut vh2 := Hasher.new(seed)
+    vb[..].hash(mut vh2)
+    view_ok := vh1.finish() == vh2.finish()
+
+    // Option, Result, ref, Ptr, struct, enum, distinct, custom eq+hash
+    opt_ok := same_hash(Option[int](Some(5)), Option[int](Some(5))) &&
+        same_hash(Option[int](None), Option[int](None)) &&
+        hash_of(Option[int](Some(0)), seed) != hash_of(Option[int](None), seed)
+    res_ok := same_hash(Result[int, string](Ok(7)), Result[int, string](Ok(7))) &&
+        same_hash(Result[int, string](Err("e")), Result[int, string](Err("e"))) &&
+        hash_of(Result[int, int](Ok(0)), seed) != hash_of(Result[int, int](Err(0)), seed)
+    r1 := ref("same")
+    r2 := ref("same")
+    ref_ok := same_hash(r1, r2)
+    pv := 123
+    ptr_ok := ptr_hash(pv, seed) == hash_of(123, seed)
+    agg_ok := same_hash(Point{ x: 1, y: "hi" }, Point{ x: 1, y: "hi" }) &&
+        same_hash(Kind.B, Kind.B) &&
+        hash_of(Kind.A, seed) != hash_of(Kind.B, seed) &&
+        same_hash(Payload.First(5), Payload.First(5)) &&
+        hash_of(Payload.First(5), seed) != hash_of(Payload.Second(5), seed) &&
+        same_hash(UserId(99), UserId(99)) &&
+        same_hash(IgnoreTag{ id: 7, tag: "a" }, IgnoreTag{ id: 7, tag: "b" }) &&
+        same_hash(Parity.Even(2), Parity.Odd(4)) &&
+        same_hash(Mod7(10), Mod7(17))
+
+    // Nested structs/enums and composites holding custom-eq+hash types with differing ignored fields
+    op1 := OuterPoint{ p: Point{ x: 3, y: "ok" }, count: 1 }
+    op2 := OuterPoint{ p: Point{ x: 3, y: "ok" }, count: 1 }
+    op3 := OuterPoint{ p: Point{ x: 3, y: "no" }, count: 1 }
+    ne1 := NestedEnum.Wrap(Payload.First(9))
+    ne2 := NestedEnum.Wrap(Payload.First(9))
+    ne3 := NestedEnum.Wrap(Payload.Second(9))
+    comp_ok := same_hash(op1, op2) &&
+        hash_of(op1, seed) != hash_of(op3, seed) &&
+        same_hash(ne1, ne2) &&
+        hash_of(ne1, seed) != hash_of(ne3, seed) &&
+        same_hash(TagWrap{ item: IgnoreTag{ id: 7, tag: "a" }, extra: 1 }, TagWrap{ item: IgnoreTag{ id: 7, tag: "b" }, extra: 1 }) &&
+        same_hash(TagChoice.Has(IgnoreTag{ id: 7, tag: "a" }), TagChoice.Has(IgnoreTag{ id: 7, tag: "b" })) &&
+        same_hash(Option[IgnoreTag](Some(IgnoreTag{ id: 7, tag: "a" })), Option[IgnoreTag](Some(IgnoreTag{ id: 7, tag: "b" }))) &&
+        same_hash(Result[IgnoreTag, int](Ok(IgnoreTag{ id: 7, tag: "a" })), Result[IgnoreTag, int](Ok(IgnoreTag{ id: 7, tag: "b" }))) &&
+        same_hash(list(IgnoreTag{ id: 7, tag: "a" }), list(IgnoreTag{ id: 7, tag: "b" })) &&
+        same_hash([IgnoreTag{ id: 7, tag: "a" }, IgnoreTag{ id: 8, tag: "x" }], [IgnoreTag{ id: 7, tag: "b" }, IgnoreTag{ id: 8, tag: "y" }]) &&
+        same_hash(ref(IgnoreTag{ id: 7, tag: "a" }), ref(IgnoreTag{ id: 7, tag: "b" })) &&
+        same_hash(TagAlias(IgnoreTag{ id: 7, tag: "a" }), TagAlias(IgnoreTag{ id: 7, tag: "b" })) &&
+        same_hash(Option[Parity](Some(Parity.Even(2))), Option[Parity](Some(Parity.Odd(4)))) &&
+        same_hash(list(Mod7(10), Mod7(17)), list(Mod7(3), Mod7(24))) &&
+        same_hash(DerivedMod7(Mod7(10)), DerivedMod7(Mod7(17)))
+
+    // Custom generic container outside std/ using [K: Key], k.hash(mut h), and mem.replace(mut self, ...)
+    mut tbl := MiniTable[string, int].new(u64(777))
+    tbl.put("alpha", 1)
+    tbl.put("beta", 2)
+    found_a := tbl.find_hash("alpha")
+    found_z := tbl.find_hash("zeta")
+    old_len := tbl.reset(u64(888))
+    cont_ok := found_a != None && found_z == None && old_len == 2 && tbl.entries.len == 0
+
+    print("{prim_ok} {str_ok} {delim_ok} {view_ok} {opt_ok} {res_ok} {ref_ok} {ptr_ok} {agg_ok} {comp_ok} {cont_ok}")
+}
+"#;
+
+#[test]
+fn key_hash_all_types_delimiters_custom_container_and_mem_replace_under_san() {
+    let dir = temp_dir("key-hash-e2e");
+    let pkg = dir.join("key_hash_app");
+    fs::create_dir_all(pkg.join("src")).expect("mkdir src");
+    fs::write(
+        pkg.join("package.toml"),
+        "[package]\nname = \"key_hash_app\"\nversion = \"0.1.0\"\n\n[checks]\nunproved = \"error\"\n",
+    )
+    .expect("write package.toml");
+    let main_den = pkg.join("src/main.den");
+    fs::write(&main_den, KEY_HASH_E2E_SRC).expect("write src/main.den");
+
+    let chk = crate::common::denim_cmd()
+        .args(["check", pkg.to_str().unwrap()])
+        .output()
+        .expect("denim check key_hash_app");
+    assert!(
+        chk.status.success(),
+        "denim check under unproved = error failed:\n{}",
+        String::from_utf8_lossy(&chk.stderr)
+    );
+
+    let (_, run, san_run) = build_emit_and_run_san(&main_den, &dir, "key_hash_e2e");
+    let want = "true true true true true true true true true true true";
+    assert!(
+        run.status.success(),
+        "run failed: {}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&run.stdout).trim(), want);
+    assert!(
+        san_run.status.success(),
+        "san failed: {}",
+        String::from_utf8_lossy(&san_run.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&san_run.stdout).trim(), want);
+
+    // `Hasher` and `k.hash(mut h)` pass under `[checks] oom = "error"` and `unproved = "error"`.
+    let oom_pkg = dir.join("key_hash_oom_ok");
+    fs::create_dir_all(oom_pkg.join("src")).expect("mkdir oom src");
+    fs::write(
+        oom_pkg.join("package.toml"),
+        "[package]\nname = \"key_hash_oom_ok\"\nversion = \"0.1.0\"\n\n[checks]\noom = \"error\"\nunproved = \"error\"\n",
+    )
+    .expect("write oom package.toml");
+    fs::write(
+        oom_pkg.join("src/main.den"),
+        r#"
+struct CustomKey {
+    id: int
+    tag: string
+}
+
+impl CustomKey {
+    fn eq(self, other: CustomKey) -> bool {
+        return self.id == other.id
+    }
+    fn hash(self, mut h: Hasher) {
+        self.id.hash(mut h)
+    }
+}
+
+fn hash_it[K: Key](k: K, seed: u64) -> u64 {
+    mut h := Hasher.new(seed)
+    k.hash(mut h)
+    return h.finish()
+}
+
+fn main() {
+    a := hash_it(42, u64(1))
+    b := hash_it("hello", u64(1))
+    c := hash_it(CustomKey{ id: 7, tag: "x" }, u64(1))
+    d := hash_it(Option[CustomKey](Some(CustomKey{ id: 7, tag: "y" })), u64(1))
+    _ := a ^ b ^ c ^ d
+}
+"#,
+    )
+    .expect("write oom main.den");
+    let oom_chk = crate::common::denim_cmd()
+        .args(["check", oom_pkg.to_str().unwrap()])
+        .output()
+        .expect("denim check key_hash_oom_ok");
+    assert!(
+        oom_chk.status.success(),
+        "expected Hasher and k.hash(mut h) to pass under oom = error:\n{}",
+        String::from_utf8_lossy(&oom_chk.stderr)
+    );
+}
+
+#[test]
+fn key_hash_reject_missing_hash_impure_alloc_and_bad_signatures() {
+    let dir = temp_dir("key-hash-reject");
+
+    // 1. Custom eq without hash still allows `==`, but is refused as `Key` with a message naming `hash`.
+    let eq_only_ok = dir.join("eq_only_ok.den");
+    fs::write(
+        &eq_only_ok,
+        "struct S { x: int }\nimpl S { fn eq(self, other: S) -> bool { return self.x == other.x } }\nfn main() { _ := S{ x: 1 } == S{ x: 1 } }\n",
+    )
+    .expect("write eq_only_ok.den");
+    let ok_out = crate::common::denim_cmd()
+        .args(["check", eq_only_ok.to_str().unwrap()])
+        .output()
+        .expect("check eq_only_ok");
+    assert!(
+        ok_out.status.success(),
+        "custom eq without hash should still allow ==:\n{}",
+        String::from_utf8_lossy(&ok_out.stderr)
+    );
+
+    let cases: &[(&str, &str, &str)] = &[
+        (
+            "struct_eq_no_hash_key.den",
+            "struct S { x: int }\nimpl S { fn eq(self, other: S) -> bool { return self.x == other.x } }\nfn same[K: Key](a: K, b: K) -> bool { return a == b }\nfn main() { _ := same(S{ x: 1 }, S{ x: 1 }) }\n",
+            "hash",
+        ),
+        (
+            "enum_eq_no_hash_key.den",
+            "enum E { A, B }\nimpl E { fn eq(self, other: E) -> bool { return true } }\nfn same[K: Key](a: K, b: K) -> bool { return a == b }\nfn main() { _ := same(E.A, E.B) }\n",
+            "hash",
+        ),
+        (
+            "distinct_eq_no_hash_key.den",
+            "type D = distinct int\nimpl D { fn eq(self, other: D) -> bool { return int(self) == int(other) } }\nfn same[K: Key](a: K, b: K) -> bool { return a == b }\nfn main() { _ := same(D(1), D(1)) }\n",
+            "hash",
+        ),
+        (
+            "impure_print_hash.den",
+            "struct S { x: int }\nimpl S {\n    fn hash(self, mut h: Hasher) {\n        print(\"hi\")\n        self.x.hash(mut h)\n    }\n}\nfn main() {}\n",
+            "must be pure",
+        ),
+        (
+            "impure_global_hash.den",
+            "mut g := 0\nstruct S { x: int }\nimpl S {\n    fn hash(self, mut h: Hasher) {\n        (self.x + g).hash(mut h)\n    }\n}\nfn main() {}\n",
+            "must be pure",
+        ),
+        (
+            "impure_fn_call_hash.den",
+            "struct S { x: int, f: fn(int) -> int }\nimpl S {\n    fn hash(self, mut h: Hasher) {\n        self.f(self.x).hash(mut h)\n    }\n}\nfn main() {}\n",
+            "must be pure",
+        ),
+        (
+            "alloc_list_hash.den",
+            "struct S { x: int }\nimpl S {\n    fn hash(self, mut h: Hasher) {\n        xs := list(self.x)\n        xs.len.hash(mut h)\n    }\n}\nfn main() {}\n",
+            "cannot allocate",
+        ),
+        (
+            "alloc_interp_hash.den",
+            "struct S { x: int }\nimpl S {\n    fn hash(self, mut h: Hasher) {\n        s := \"{self.x}\"\n        s.hash(mut h)\n    }\n}\nfn main() {}\n",
+            "cannot allocate",
+        ),
+        (
+            "bad_sig_mut_self.den",
+            "struct S { x: int }\nimpl S { fn hash(mut self, mut h: Hasher) { self.x.hash(mut h) } }\nfn main() {}\n",
+            "fn hash(self, mut h: Hasher)",
+        ),
+        (
+            "bad_sig_non_mut_h.den",
+            "struct S { x: int }\nimpl S { fn hash(self, h: Hasher) { _ := h } }\nfn main() {}\n",
+            "fn hash(self, mut h: Hasher)",
+        ),
+        (
+            "bad_sig_ret.den",
+            "struct S { x: int }\nimpl S { fn hash(self, mut h: Hasher) -> u64 { self.x.hash(mut h)\n return h.finish() } }\nfn main() {}\n",
+            "fn hash(self, mut h: Hasher)",
+        ),
+        (
+            "bad_sig_param_ty.den",
+            "struct S { x: int }\nimpl S { fn hash(self, mut h: int) { _ := h } }\nfn main() {}\n",
+            "fn hash(self, mut h: Hasher)",
+        ),
+        (
+            "bad_sig_tparams.den",
+            "struct S { x: int }\nimpl S { fn hash[T](self, mut h: Hasher) { self.x.hash(mut h) } }\nfn main() {}\n",
+            "fn hash(self, mut h: Hasher)",
+        ),
+        (
+            "non_key_float_hash.den",
+            "fn main() {\n    mut h := Hasher.new(u64(1))\n    x := 1.5\n    x.hash(mut h)\n}\n",
+            "Key",
+        ),
+    ];
+
+    for (name, code, want) in cases {
+        let p = dir.join(name);
+        fs::write(&p, code).expect("write reject case");
+        let out = crate::common::denim_cmd()
+            .args(["check", p.to_str().unwrap()])
+            .output()
+            .expect("denim check");
+        assert!(!out.status.success(), "{name} should fail");
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            err.to_lowercase().contains(&want.to_lowercase()),
+            "{name}: expected `{want}` in:\n{err}"
+        );
+    }
+}
+
+#[test]
+fn key_hash_reject_nested_wrappers_and_generic_hash() {
+    let dir = temp_dir("key-hash-reject-nested-generic");
+
+    let cases: &[(&str, &str, &str)] = &[
+        (
+            "wrap_struct_eq_no_hash.den",
+            "struct S { x: int }\nimpl S { fn eq(self, other: S) -> bool { return self.x == other.x } }\nstruct Wrap { s: S }\nfn same[K: Key](a: K, b: K) -> bool { return a == b }\nfn main() { _ := same(Wrap{ s: S{ x: 1 } }, Wrap{ s: S{ x: 1 } }) }\n",
+            "hash",
+        ),
+        (
+            "wrap_enum_eq_no_hash.den",
+            "struct S { x: int }\nimpl S { fn eq(self, other: S) -> bool { return self.x == other.x } }\nenum WrapE { One(s: S), Empty }\nfn same[K: Key](a: K, b: K) -> bool { return a == b }\nfn main() { _ := same(WrapE.One(S{ x: 1 }), WrapE.Empty) }\n",
+            "hash",
+        ),
+        (
+            "wrap_option_eq_no_hash.den",
+            "struct S { x: int }\nimpl S { fn eq(self, other: S) -> bool { return self.x == other.x } }\nfn same[K: Key](a: K, b: K) -> bool { return a == b }\nfn main() { _ := same(Option[S](Some(S{ x: 1 })), Option[S](None)) }\n",
+            "hash",
+        ),
+        (
+            "wrap_result_eq_no_hash.den",
+            "struct S { x: int }\nimpl S { fn eq(self, other: S) -> bool { return self.x == other.x } }\nfn same[K: Key](a: K, b: K) -> bool { return a == b }\nfn main() { _ := same(Result[S, int](Ok(S{ x: 1 })), Result[S, int](Err(0))) }\n",
+            "hash",
+        ),
+        (
+            "wrap_list_eq_no_hash.den",
+            "struct S { x: int }\nimpl S { fn eq(self, other: S) -> bool { return self.x == other.x } }\nfn same[K: Key](a: K, b: K) -> bool { return a == b }\nfn main() { _ := same(list(S{ x: 1 }), list(S{ x: 1 })) }\n",
+            "hash",
+        ),
+        (
+            "wrap_distinct_over_struct_eq_no_hash.den",
+            "struct S { x: int }\nimpl S { fn eq(self, other: S) -> bool { return self.x == other.x } }\ntype DS = distinct S\nfn same[K: Key](a: K, b: K) -> bool { return a == b }\nfn main() { _ := same(DS(S{ x: 1 }), DS(S{ x: 1 })) }\n",
+            "hash",
+        ),
+        (
+            "outer_distinct_over_inner_eq_no_hash.den",
+            "type Inner = distinct int\nimpl Inner { fn eq(self, other: Inner) -> bool { return int(self) == int(other) } }\ntype Outer = distinct Inner\nfn same[K: Key](a: K, b: K) -> bool { return a == b }\nfn main() { _ := same(Outer(Inner(1)), Outer(Inner(1))) }\n",
+            "hash",
+        ),
+        (
+            "derived_distinct_eq_no_hash_over_hash_struct.den",
+            "struct Base { x: int }\nimpl Base {\n    fn eq(self, other: Base) -> bool { return self.x == other.x }\n    fn hash(self, mut h: Hasher) { self.x.hash(mut h) }\n}\ntype Derived = distinct Base\nimpl Derived { fn eq(self, other: Derived) -> bool { return Base(self).x == Base(other).x } }\nfn same[K: Key](a: K, b: K) -> bool { return a == b }\nfn main() { _ := same(Derived(Base{ x: 1 }), Derived(Base{ x: 1 })) }\n",
+            "hash",
+        ),
+        (
+            "derived_distinct_eq_no_hash_over_hash_distinct.den",
+            "type Base = distinct int\nimpl Base {\n    fn eq(self, other: Base) -> bool { return int(self) == int(other) }\n    fn hash(self, mut h: Hasher) { int(self).hash(mut h) }\n}\ntype Derived = distinct Base\nimpl Derived { fn eq(self, other: Derived) -> bool { return int(Base(self)) == int(Base(other)) } }\nfn same[K: Key](a: K, b: K) -> bool { return a == b }\nfn main() { _ := same(Derived(Base(1)), Derived(Base(1))) }\n",
+            "hash",
+        ),
+        (
+            "generic_hash_alloc_helper.den",
+            "fn alloc_helper[T](x: T) -> int {\n    _ := x\n    xs := list(1)\n    return xs.len\n}\nstruct Boxed[T: Key] { v: T }\nimpl Boxed[T] {\n    fn eq(self, other: Boxed[T]) -> bool { return self.v == other.v }\n    fn hash(self, mut h: Hasher) {\n        alloc_helper(self.v).hash(mut h)\n    }\n}\nfn main() {\n    mut h := Hasher.new(u64(1))\n    b := Boxed[int]{ v: 5 }\n    b.hash(mut h)\n}\n",
+            "cannot allocate",
+        ),
+        (
+            "generic_hash_alloc_concept_method.den",
+            "concept Tag {\n    fn tag_id(self) -> int\n}\nstruct Bad { x: int }\nimpl Bad {\n    fn tag_id(self) -> int {\n        xs := list(self.x)\n        return xs.len\n    }\n}\nstruct Boxed[T: Tag] { v: T }\nimpl Boxed[T] {\n    fn hash(self, mut h: Hasher) {\n        self.v.tag_id().hash(mut h)\n    }\n}\nfn main() {\n    mut h := Hasher.new(u64(1))\n    b := Boxed[Bad]{ v: Bad{ x: 1 } }\n    b.hash(mut h)\n}\n",
+            "cannot allocate",
+        ),
+        (
+            "generic_hash_impure_concept_method.den",
+            "concept Tag {\n    fn tag_id(self) -> int\n}\nstruct Bad { x: int }\nimpl Bad {\n    fn tag_id(self) -> int {\n        print(\"side effect\")\n        return self.x\n    }\n}\nstruct Boxed[T: Tag] { v: T }\nimpl Boxed[T] {\n    fn hash(self, mut h: Hasher) {\n        self.v.tag_id().hash(mut h)\n    }\n}\nfn main() {\n    mut h := Hasher.new(u64(1))\n    b := Boxed[Bad]{ v: Bad{ x: 1 } }\n    b.hash(mut h)\n}\n",
+            "must be pure",
+        ),
+        (
+            "generic_hash_alloc_t_drop.den",
+            "struct AllocDrop { x: int }\nimpl AllocDrop {\n    fn drop(mut self) {\n        xs := list(self.x)\n        _ := xs.len\n    }\n    fn clone(self) -> AllocDrop { return AllocDrop{ x: self.x } }\n}\nstruct Boxed[T] { v: T }\nimpl Boxed[T] {\n    fn hash(self, mut h: Hasher) {\n        tmp := self.v.clone()\n        _ := tmp\n        h.write_u64(u64(1))\n    }\n}\nfn main() {\n    mut h := Hasher.new(u64(1))\n    b := Boxed[AllocDrop]{ v: AllocDrop{ x: 1 } }\n    b.hash(mut h)\n}\n",
+            "cannot allocate",
+        ),
+        (
+            "generic_hash_impure_t_drop.den",
+            "struct ImpureDrop { x: int }\nimpl ImpureDrop {\n    fn drop(mut self) {\n        print(\"drop\")\n    }\n    fn clone(self) -> ImpureDrop { return ImpureDrop{ x: self.x } }\n}\nstruct Boxed[T] { v: T }\nimpl Boxed[T] {\n    fn hash(self, mut h: Hasher) {\n        tmp := self.v.clone()\n        _ := tmp\n        h.write_u64(u64(1))\n    }\n}\nfn main() {\n    mut h := Hasher.new(u64(1))\n    b := Boxed[ImpureDrop]{ v: ImpureDrop{ x: 1 } }\n    b.hash(mut h)\n}\n",
+            "must be pure",
+        ),
+    ];
+
+    for (name, code, want) in cases {
+        let p = dir.join(name);
+        fs::write(&p, code).expect("write reject case");
+        let out = crate::common::denim_cmd()
+            .args(["check", p.to_str().unwrap()])
+            .output()
+            .expect("denim check");
+        assert!(!out.status.success(), "{name} should fail");
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            err.to_lowercase().contains(&want.to_lowercase()),
+            "{name}: expected `{want}` in:\n{err}"
+        );
+    }
 }

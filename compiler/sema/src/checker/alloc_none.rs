@@ -321,6 +321,19 @@ impl<'a> Checker<'a> {
                             self.fn_sigs[callee.0].name
                         ))
                     }
+                    HirMethod::KeyHash => {
+                        let mut fids = Vec::new();
+                        self.collect_hash_fns_in_type(&receiver.ty, &mut fids);
+                        for fid in fids {
+                            if fn_allocs.contains_key(&fid) {
+                                return Some(format!(
+                                    "call to allocating `hash` method `{}`",
+                                    self.fn_sigs[fid.0].name
+                                ));
+                            }
+                        }
+                        None
+                    }
                     _ => None,
                 }
             }

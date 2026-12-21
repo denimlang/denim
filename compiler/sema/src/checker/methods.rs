@@ -67,6 +67,11 @@ impl<'a> Checker<'a> {
                 span,
                 ctx,
             ),
+            ty if method.name == "hash"
+                && !matches!(ty, Type::Struct(_) | Type::Enum(_) | Type::Distinct(_)) =>
+            {
+                self.check_key_hash_method_call(hir_recv, method, args, span, ctx)
+            }
             ty if is_bytes_view_method(&ty, &method.name) => {
                 self.check_bytes_method_call(hir_recv, method, args, span, ctx)
             }
@@ -180,6 +185,18 @@ impl<'a> Checker<'a> {
         if !self.struct_defs[sid.0].is_cursor && is_clone_method(&method.name) {
             return self.check_generic_clone_method(hir_recv, method, args, span, ctx);
         }
+        if method.name == "hash" {
+            let lookup_owner = self
+                .owner_type_bindings(owner)
+                .map(|(o, _)| o)
+                .unwrap_or(owner);
+            if !self
+                .method_map
+                .contains_key(&(lookup_owner, "hash".to_string()))
+            {
+                return self.check_key_hash_method_call(hir_recv, method, args, span, ctx);
+            }
+        }
         let sname = self.struct_names[sid.0].clone();
         self.check_owner_method_call_generic(
             owner, &sname, hir_recv, recv_span, method, type_args, args, span, ctx,
@@ -200,6 +217,18 @@ impl<'a> Checker<'a> {
     ) -> HirExpr {
         if is_clone_method(&method.name) {
             return self.check_generic_clone_method(hir_recv, method, args, span, ctx);
+        }
+        if method.name == "hash"
+            && matches!(
+                self.type_param_bound(tp_id),
+                Some(
+                    crate::types::ConceptBound::Key
+                        | crate::types::ConceptBound::Ordered
+                        | crate::types::ConceptBound::Int
+                )
+            )
+        {
+            return self.check_key_hash_method_call(hir_recv, method, args, span, ctx);
         }
         if let Some(crate::types::ConceptBound::User(cid)) = self.type_param_bound(tp_id)
             && let Some(m_idx) = self.concept_defs[cid.0]
@@ -278,6 +307,9 @@ impl<'a> Checker<'a> {
             return self.check_owner_method_call(
                 owner, &dname, hir_recv, recv_span, method, args, span, ctx,
             );
+        }
+        if method.name == "hash" {
+            return self.check_key_hash_method_call(hir_recv, method, args, span, ctx);
         }
         let repr = self.distinct_defs[did.0].repr_ty.clone();
         match repr {
@@ -667,6 +699,18 @@ impl<'a> Checker<'a> {
         let owner = TypeOwner::Enum(eid);
         if is_clone_method(&method.name) {
             return self.check_generic_clone_method(hir_recv, method, args, span, ctx);
+        }
+        if method.name == "hash" {
+            let lookup_owner = self
+                .owner_type_bindings(owner)
+                .map(|(o, _)| o)
+                .unwrap_or(owner);
+            if !self
+                .method_map
+                .contains_key(&(lookup_owner, "hash".to_string()))
+            {
+                return self.check_key_hash_method_call(hir_recv, method, args, span, ctx);
+            }
         }
         let ename = self.enum_names[eid.0].clone();
         self.check_owner_method_call_generic(
