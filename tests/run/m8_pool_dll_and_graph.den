@@ -107,18 +107,18 @@ struct GNode {
     edges: [..]Handle[GNode]
 }
 
-fn contains_id(xs: []Id[Vertex], target: Id[Vertex]) -> bool {
+fn contains_id(xs: []Id[Vertex], needle: Id[Vertex]) -> bool {
     for x in xs {
-        if x == target {
+        if x == needle {
             return true
         }
     }
     return false
 }
 
-fn contains_handle(xs: []Handle[GNode], target: Handle[GNode]) -> bool {
+fn contains_handle(xs: []Handle[GNode], needle: Handle[GNode]) -> bool {
     for x in xs {
-        if x == target {
+        if x == needle {
             return true
         }
     }

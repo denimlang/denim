@@ -1065,131 +1065,120 @@ const R8_HIDDEN_BUILTIN_CASES: &[(&str, &str, &[&str])] = &[
         "enum_err.den",
         "enum Err { Bad }\nfn f() -> Result[int, Err] {\n    return Err(Err.Bad)\n}\nfn main() {}\n",
         &[
-            "expected `Result[int, Err]`, got `Err`",
-            "`Err` here is the enum from line 1, which hides `Err(...)`",
-            "hint: rename the enum",
+            "`Err` is a reserved built-in name and cannot be declared as an enum",
+            "fix │ enum MyErr { Bad }",
         ],
     ),
     (
         "enum_ok.den",
         "enum Ok { Yes }\nfn f() -> Result[Ok, int] {\n    return Ok(Ok.Yes)\n}\nfn main() {}\n",
         &[
-            "expected `Result[Ok, int]`, got `Ok`",
-            "`Ok` here is the enum from line 1, which hides `Ok(...)`",
-            "hint: rename the enum",
+            "`Ok` is a reserved built-in name and cannot be declared as an enum",
+            "fix │ enum MyOk { Yes }",
         ],
     ),
     (
         "struct_some.den",
         "struct Some { v: int }\nfn f() -> Option[Some] {\n    return Some(Some{ v: 1 })\n}\nfn main() {}\n",
         &[
-            "expected `Option[Some]`, got `Some`",
-            "`Some` here is the struct from line 1, which hides `Some(...)`",
-            "hint: rename the struct",
+            "`Some` is a reserved built-in name and cannot be declared as a struct",
+            "fix │ struct MySome { v: int }",
         ],
     ),
     (
         "enum_none.den",
         "enum None { Empty }\nfn f() -> Option[None] {\n    return None\n}\nfn main() {}\n",
         &[
-            "`None` is an enum type, not a value",
-            "`None` here is the enum from line 1, which hides `None`",
-            "hint: rename the enum",
+            "`None` is a reserved built-in name and cannot be declared as an enum",
+            "fix │ enum MyNone { Empty }",
         ],
     ),
     (
         "struct_none.den",
         "struct None { v: int }\nfn f() -> Option[int] {\n    return None\n}\nfn main() {}\n",
         &[
-            "`None` is a type, not a value",
-            "`None` here is the struct from line 1, which hides `None`",
-            "hint: rename the struct",
+            "`None` is a reserved built-in name and cannot be declared as a struct",
+            "fix │ struct MyNone { v: int }",
         ],
     ),
     (
         "struct_list.den",
         "struct list { v: int }\nfn main() {\n    _ := list(1, 2)\n}\n",
         &[
-            "`list` here is the struct from line 1, which hides `list(...)`",
-            "hint: rename the struct",
+            "`list` is a reserved built-in name and cannot be declared as a struct",
+            "fix │ struct my_list { v: int }",
         ],
     ),
     (
         "struct_list_generic.den",
         "struct list { v: int }\nfn main() {\n    _ := list[int](1, 2)\n}\n",
         &[
-            "`list` here is the struct from line 1, which hides `list(...)`",
-            "hint: rename the struct",
+            "`list` is a reserved built-in name and cannot be declared as a struct",
+            "fix │ struct my_list { v: int }",
         ],
     ),
     (
         "enum_print.den",
         "enum print { Msg }\nfn main() {\n    print(\"hi\")\n}\n",
         &[
-            "`print` here is the enum from line 1, which hides `print(...)`",
-            "hint: rename the enum",
+            "`print` is a reserved built-in name and cannot be declared as an enum",
+            "fix │ enum my_print { Msg }",
         ],
     ),
     (
         "type_try_list.den",
         "type try_list = distinct int\nfn main() {\n    _ := try_list(1, 2)\n}\n",
         &[
-            "`try_list` here is the type from line 1, which hides `try_list(...)`",
-            "hint: rename the type",
+            "`try_list` is a reserved built-in name and cannot be declared as a type",
+            "fix │ type my_try_list = distinct int",
         ],
     ),
     (
         "type_alias_err.den",
         "type Err = int\nfn f() -> Result[int, int] { return Err(1) }\nfn main() {}\n",
         &[
-            "expected `Result[int, int]`, got `Err`",
-            "────── expected `Result[int, int]` here; `Err` here is the type from line 1, which hides `Err(...)`",
-            "hint: rename the type",
+            "`Err` is a reserved built-in name and cannot be declared as a type",
+            "fix │ type MyErr = int",
         ],
     ),
     (
         "type_distinct_err_lit.den",
         "type Err = distinct int\nfn f() -> Result[int, Err] { return Err(1) }\nfn main() {}\n",
         &[
-            "expected `Result[int, Err]`, got `Err`",
-            "────── expected `Result[int, Err]` here; `Err` here is the type from line 1, which hides `Err(...)`",
-            "hint: rename the type",
+            "`Err` is a reserved built-in name and cannot be declared as a type",
+            "fix │ type MyErr = distinct int",
         ],
     ),
     (
         "type_distinct_err_var.den",
         "type Err = distinct int\nfn f(x: int) -> Result[int, Err] { return Err(x) }\nfn main() {}\n",
         &[
-            "expected `Result[int, Err]`, got `Err`",
-            "────── expected `Result[int, Err]` here; `Err` here is the type from line 1, which hides `Err(...)`",
-            "hint: rename the type",
+            "`Err` is a reserved built-in name and cannot be declared as a type",
+            "fix │ type MyErr = distinct int",
         ],
     ),
     (
         "type_ruled_err.den",
         "type Err = int in 0..=10\nfn f() -> Result[int, int] { return Err(1) }\nfn main() {}\n",
         &[
-            "expected `Result[int, int]`, got `Err`",
-            "────── expected `Result[int, int]` here; `Err` here is the type from line 1, which hides `Err(...)`",
-            "hint: rename the type",
+            "`Err` is a reserved built-in name and cannot be declared as a type",
+            "fix │ type MyErr = int in 0..=10",
         ],
     ),
     (
         "type_alias_some.den",
         "type Some = int\nfn f() -> Option[int] { return Some(1) }\nfn main() {}\n",
         &[
-            "expected `Option[int]`, got `Some`",
-            "─────── expected `Option[int]` here; `Some` here is the type from line 1, which hides `Some(...)`",
-            "hint: rename the type",
+            "`Some` is a reserved built-in name and cannot be declared as a type",
+            "fix │ type MySome = int",
         ],
     ),
     (
         "type_alias_ok.den",
         "type Ok = int\nfn f() -> Result[int, int] { return Ok(1) }\nfn main() {}\n",
         &[
-            "expected `Result[int, int]`, got `Ok`",
-            "───── expected `Result[int, int]` here; `Ok` here is the type from line 1, which hides `Ok(...)`",
-            "hint: rename the type",
+            "`Ok` is a reserved built-in name and cannot be declared as a type",
+            "fix │ type MyOk = int",
         ],
     ),
 ];
@@ -5262,4 +5251,26 @@ fn key_hash_reject_nested_wrappers_and_generic_hash() {
             "{name}: expected `{want}` in:\n{err}"
         );
     }
+}
+
+#[test]
+fn m8_no_shadowing_allowed_under_san() {
+    let dir = temp_dir("m8_no_shadowing_san");
+    let src = include_str!("../../../../tests/run/m8_no_shadowing_allowed.den");
+    let main_den = dir.join("main.den");
+    fs::write(&main_den, src).expect("write main.den");
+
+    let (_, run, san_run) = build_emit_and_run_san(&main_den, &dir, "m8_no_shadowing_allowed");
+    assert!(
+        run.status.success(),
+        "run failed: {}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&run.stdout).trim(), "ok");
+    assert!(
+        san_run.status.success(),
+        "san failed: {}",
+        String::from_utf8_lossy(&san_run.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&san_run.stdout).trim(), "ok");
 }

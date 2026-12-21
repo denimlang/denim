@@ -620,12 +620,12 @@ fn m5d_20_termination_rejects_bad_continue_unbounded_cond_bump_and_missing() {
 }
 
 const BINARY_SEARCH_OK_SRC: &str = "\
-fn search_100(target: int) -> int {
+fn search_100(needle: int) -> int {
     mut lo := 0
     mut hi := 100
     for lo < hi {
         mid := lo + (hi - lo) / 2
-        if mid < target {
+        if mid < needle {
             lo = mid + 1
         } else {
             hi = mid
@@ -634,14 +634,14 @@ fn search_100(target: int) -> int {
     return lo
 }
 
-fn search_list(xs: [..]int, target: int) -> int {
+fn search_list(xs: [..]int, needle: int) -> int {
     mut lo := 0
     mut hi := xs.len
     for lo < hi {
         mid := lo + (hi - lo) / 2
-        if xs[mid] == target {
+        if xs[mid] == needle {
             return mid
-        } else if xs[mid] < target {
+        } else if xs[mid] < needle {
             lo = mid + 1
         } else {
             hi = mid
@@ -667,12 +667,12 @@ fn main() {
 ";
 
 const BINARY_SEARCH_BAD_SRC: &str = "\
-fn bad_search_100(target: int) -> int {
+fn bad_search_100(needle: int) -> int {
     mut lo := 0
     mut hi := 100
     for lo < hi {
         mid := lo + (hi - lo) / 2
-        if mid < target {
+        if mid < needle {
             lo = mid + 1
         } else {
             hi = mid + 1

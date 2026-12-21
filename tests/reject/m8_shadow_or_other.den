@@ -1,0 +1,9 @@
+// error-line: 7
+// error-contains: `v` is already declared on line 5; assign with `v = ...` or pick a new name
+
+fn main() {
+    v := 1
+    other := Option[int](Some(2))
+    v := other or { return }
+    print("{v}")
+}

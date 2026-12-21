@@ -31,6 +31,9 @@ impl<'a> Checker<'a> {
         c: &'src ConceptDecl,
         out: &mut Vec<(usize, ConceptId, &'src ConceptDecl)>,
     ) {
+        if self.reject_reserved_builtin_name(&c.name, "a concept", true) {
+            return;
+        }
         let name = c.name.name.as_str();
         if is_builtin_concept_name(name) || is_builtin_type_name(name) {
             self.errors.push(

@@ -1,0 +1,8 @@
+// error-line: 6
+// error-contains: `x` is already declared on line 5; assign with `x = ...` or pick a new name
+
+fn main() {
+    x := 1
+    x := 2
+    print("{x}")
+}

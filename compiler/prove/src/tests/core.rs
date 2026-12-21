@@ -301,15 +301,15 @@ fn int_conv_post_check_does_not_assume_i32(x: i64) -> i32 {
 #[test]
 fn proves_binary_search_countdown_slice_modulo_and_mask_patterns() {
     let src = "\
-fn bsearch(a: []int, target: int) -> int {
+fn bsearch(a: []int, needle: int) -> int {
     mut lo := 0
     mut hi := a.len
     for lo < hi {
         mid := lo + (hi - lo) / 2
         v := a[mid]
-        if v == target {
+        if v == needle {
             return mid
-        } else if v < target {
+        } else if v < needle {
             lo = mid + 1
         } else {
             hi = mid

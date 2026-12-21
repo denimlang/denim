@@ -85,6 +85,9 @@ impl<'a> Checker<'a> {
         s: &'src StructDecl,
         out: &mut Vec<(usize, StructId, &'src StructDecl)>,
     ) {
+        if self.reject_reserved_builtin_name(&s.name, "a struct", true) {
+            return;
+        }
         if let Some(&prev_id) = self.struct_map.get(&s.name.name) {
             let prev_span = self.struct_defs[prev_id.0].span;
             self.errors.push(
@@ -164,6 +167,9 @@ impl<'a> Checker<'a> {
         e: &'src EnumDecl,
         out: &mut Vec<(usize, EnumId, &'src EnumDecl)>,
     ) {
+        if self.reject_reserved_builtin_name(&e.name, "an enum", true) {
+            return;
+        }
         if let Some(&prev_id) = self.enum_map.get(&e.name.name) {
             let prev_span = self.enum_defs[prev_id.0].span;
             self.errors.push(
@@ -281,6 +287,11 @@ impl<'a> Checker<'a> {
         f: &'src FnDecl,
         out: &mut Vec<(usize, FnId, &'src FnDecl)>,
     ) {
+        if !(self.checking_std_pkg.is_some() && f.vis == denim_syntax::ast::Visibility::Pub)
+            && self.reject_reserved_builtin_name(&f.name, "a function", false)
+        {
+            return;
+        }
         if let Some(&prev_id) = self.fn_map.get(&f.name.name) {
             let prev_span = self.fn_sigs[prev_id.0].span;
             self.errors.push(

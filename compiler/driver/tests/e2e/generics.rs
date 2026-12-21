@@ -1901,11 +1901,11 @@ fn binary_search_lower_bound_proved_and_rejects() {
         r#"
 const FIXED = [10, 20, 20, 30, 40]
 
-fn search_view(xs: []int, target: int) -> int {
-    if i := binary_search(xs, target) {
+fn search_view(xs: []int, needle: int) -> int {
+    if i := binary_search(xs, needle) {
         return xs[i]
     }
-    k := lower_bound(xs, target)
+    k := lower_bound(xs, needle)
     if k < xs.len {
         return xs[k]
     }

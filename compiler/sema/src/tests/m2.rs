@@ -26,17 +26,17 @@ enum ParseErr {
     Bad(code: int)
 }
 
-fn find(xs: []int, target: int) -> Option[int] {
+fn find(xs: []int, needle: int) -> Option[int] {
     for i in 0..xs.len {
-        if xs[i] == target {
+        if xs[i] == needle {
             return Some(i)
         }
     }
     return None
 }
 
-fn find_doubled(xs: []int, target: int) -> Option[int] {
-    idx := find(xs, target)?
+fn find_doubled(xs: []int, needle: int) -> Option[int] {
+    idx := find(xs, needle)?
     return Some(idx * 2)
 }
 

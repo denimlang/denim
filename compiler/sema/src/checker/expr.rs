@@ -1212,8 +1212,10 @@ impl<'a> Checker<'a> {
             };
             if let Some(bind) = &br.bind {
                 let (cond, inner_ty) = self.check_opt_bind_expr(&br.cond, "if", bind, ctx);
+                let allow_unwrap = Self::expr_is_ident(&br.cond, &bind.name.name);
                 ctx.push_scope();
-                let lid = self.declare_opt_bind_local(bind, &cond, inner_ty, br.span, ctx);
+                let lid =
+                    self.declare_opt_bind_local(bind, &cond, inner_ty, br.span, allow_unwrap, ctx);
                 let arm = self.check_joinable_arm(&br.value, &mut arm_hint, ctx);
                 ctx.pop_scope();
                 heads.push((Some(lid), cond, br.span));
@@ -1279,8 +1281,10 @@ impl<'a> Checker<'a> {
         for br in &ie.branches {
             let (binding, cond, raw_val) = if let Some(bind) = &br.bind {
                 let (cond, inner_ty) = self.check_opt_bind_expr(&br.cond, "if", bind, ctx);
+                let allow_unwrap = Self::expr_is_ident(&br.cond, &bind.name.name);
                 ctx.push_scope();
-                let lid = self.declare_opt_bind_local(bind, &cond, inner_ty, br.span, ctx);
+                let lid =
+                    self.declare_opt_bind_local(bind, &cond, inner_ty, br.span, allow_unwrap, ctx);
                 let val = self.check_expr(&br.value, Some(target), ctx);
                 ctx.pop_scope();
                 (Some(lid), cond, val)

@@ -1,0 +1,9 @@
+// error-line: 5
+// error-contains: `panic` is a reserved built-in name and cannot be declared as a function
+// error-contains: fix │ fn my_panic() {
+
+fn panic() {
+}
+
+fn main() {
+}

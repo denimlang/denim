@@ -1,0 +1,10 @@
+// error-line: 5
+// error-contains: `Some` is a reserved built-in name and cannot be declared as a struct
+// error-contains: fix │ struct MySome {
+
+struct Some {
+    v: int
+}
+
+fn main() {
+}

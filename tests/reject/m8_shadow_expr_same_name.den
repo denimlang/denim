@@ -1,0 +1,8 @@
+// error-line: 6
+// error-contains: `v` is already declared on line 5; assign with `v = ...` or pick a new name
+
+fn main() {
+    v := 1
+    v := v + 1
+    print("{v}")
+}

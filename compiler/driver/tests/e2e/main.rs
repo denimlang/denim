@@ -17,6 +17,7 @@ mod language;
 mod lockfile_checks;
 mod packages;
 mod ptr;
+mod ptr_views;
 mod reports;
 mod requirements;
 mod run_and_traps;

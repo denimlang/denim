@@ -148,9 +148,9 @@ pub fn parse_prefix(xs: []int, want: int) -> Result[int in 0..=xs.len, ParseErr]
     return Ok(want)
 }
 
-fn find_first(xs: []int, target: int) -> Option[int in 0..xs.len] {
+fn find_first(xs: []int, needle: int) -> Option[int in 0..xs.len] {
     for i in 0..xs.len {
-        if xs[i] == target {
+        if xs[i] == needle {
             return Some(i)
         }
     }
@@ -403,13 +403,13 @@ fn m5b_cnt09_loop_top_assert_inductive_invariant_and_test_assert_soundness() {
     fs::write(
         &src,
         "\
-fn find_ge(xs: []int, target: int) -> int {
+fn find_ge(xs: []int, needle: int) -> int {
     mut lo := 0
     mut hi := xs.len
     for lo < hi {
         assert(lo >= 0 && hi <= xs.len)
         mid := lo + (hi - lo) / 2
-        if xs[mid] < target {
+        if xs[mid] < needle {
             lo = mid + 1
         } else {
             hi = mid

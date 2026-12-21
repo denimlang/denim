@@ -858,6 +858,7 @@ impl<'a> Checker<'a> {
         if let Some(bind_ident) = binding {
             if let Some(err_ty) = opt_err_ty {
                 if bind_ident.name != "_" {
+                    let bad_name = self.check_local_decl_name(bind_ident, "a local", false, ctx);
                     let origin = if Self::is_place_expr_kind(&hir_inner) {
                         super::context::LocalOrigin::Other
                     } else {
@@ -870,6 +871,9 @@ impl<'a> Checker<'a> {
                         bind_ident.span,
                         origin,
                     );
+                    if bad_name {
+                        ctx.mark_used(lid);
+                    }
                     err_local = Some(lid);
                 }
             } else {

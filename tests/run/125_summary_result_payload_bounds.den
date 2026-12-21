@@ -3,17 +3,17 @@ enum FindErr {
     NotFound
 }
 
-fn find_bounded(xs: []int, target: int) -> Result[int, FindErr] {
+fn find_bounded(xs: []int, needle: int) -> Result[int, FindErr] {
     for i in 0..xs.len {
-        if xs[i] == target {
+        if xs[i] == needle {
             return i
         }
     }
     return Err(.NotFound)
 }
 
-fn fetch_or_neg(xs: []int, target: int) -> Result[int, FindErr] {
-    idx := find_bounded(xs, target)?
+fn fetch_or_neg(xs: []int, needle: int) -> Result[int, FindErr] {
+    idx := find_bounded(xs, needle)?
     return xs[idx]
 }
 

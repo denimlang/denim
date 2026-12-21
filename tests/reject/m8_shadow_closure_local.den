@@ -1,0 +1,15 @@
+// error-line: 11
+// error-contains: `x` is already declared on line 9; assign with `x = ...` or pick a new name
+
+fn apply(f: fn(int) -> int, n: int) -> int {
+    return f(n)
+}
+
+fn main() {
+    x := 1
+    r := apply(y => {
+        x := y + 1
+        return x
+    }, 2)
+    print("{x} {r}")
+}

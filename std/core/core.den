@@ -780,14 +780,14 @@ impl AddPool[T] {
     }
 }
 
-pub fn binary_search[T: Ordered](xs: []T, target: T) -> Option[int in 0..xs.len] {
+pub fn binary_search[T: Ordered](xs: []T, needle: T) -> Option[int in 0..xs.len] {
     mut lo := 0
     mut hi := xs.len
     for lo < hi {
         mid := lo + (hi - lo) / 2
-        if xs[mid] < target {
+        if xs[mid] < needle {
             lo = mid + 1
-        } else if target < xs[mid] {
+        } else if needle < xs[mid] {
             hi = mid
         } else {
             return mid
@@ -796,12 +796,12 @@ pub fn binary_search[T: Ordered](xs: []T, target: T) -> Option[int in 0..xs.len]
     return None
 }
 
-pub fn lower_bound[T: Ordered](xs: []T, target: T) -> int in 0..=xs.len {
+pub fn lower_bound[T: Ordered](xs: []T, needle: T) -> int in 0..=xs.len {
     mut lo := 0
     mut hi := xs.len
     for lo < hi {
         mid := lo + (hi - lo) / 2
-        if xs[mid] < target {
+        if xs[mid] < needle {
             lo = mid + 1
         } else {
             hi = mid

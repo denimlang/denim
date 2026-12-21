@@ -1,0 +1,161 @@
+// expect: ok
+
+struct Config {
+    target: int
+    list: int
+    print: string
+}
+
+struct Runner {
+    base: int
+    label: string
+}
+
+impl Runner {
+    fn target(self) -> int {
+        return self.base + 1
+    }
+
+    fn list(self) -> int {
+        return self.base + 2
+    }
+
+    fn try_list(self) -> int {
+        return self.base + 3
+    }
+
+    fn print(self) -> string {
+        return self.label
+    }
+}
+
+enum BuiltinTag {
+    Some
+    None
+    Ok
+    Err
+    target
+    list
+    print
+}
+
+fn tag_code(t: BuiltinTag) -> int {
+    return switch t {
+        case .Some: 1
+        case .None: 2
+        case .Ok: 3
+        case .Err: 4
+        case .target: 5
+        case .list: 6
+        case .print: 7
+    }
+}
+
+fn test_sibling_blocks(flag: bool) -> int {
+    mut total := 0
+    for i in 0..3 {
+        total += i
+    }
+    for i in 0..4 {
+        total += i
+    }
+    if flag {
+        x := 10
+        total += x
+    } else {
+        x := 20
+        total += x
+    }
+    return total
+}
+
+fn test_if_bind_unwrap(v: Option[int]) -> int {
+    if v := v {
+        return v + 1
+    }
+    return 0
+}
+
+fn test_if_then_unwrap(v: Option[int]) -> int {
+    return if v := v then v * 2 else -1
+}
+
+fn test_or_unwrap(v: Option[int]) -> int {
+    v := v or { return -1 }
+    return v + 10
+}
+
+fn test_or_default_unwrap(v: Option[int]) -> int {
+    v := v or 99
+    return v
+}
+
+fn test_narrow_unwrap(v: int) -> int {
+    v := u8(v) else { return -1 }
+    return int(v)
+}
+
+fn test_switch_some_unwrap(v: Option[int]) -> int {
+    switch v {
+        case Some(v):
+            return v + 5
+        case None:
+            return 0
+    }
+}
+
+fn test_switch_ok_unwrap(v: Result[int, string]) -> int {
+    switch v {
+        case Ok(v):
+            return v + 7
+        case Err(_):
+            return -1
+    }
+}
+
+fn main() {
+    assert(test_sibling_blocks(true) == 19)
+    assert(test_sibling_blocks(false) == 29)
+
+    assert(test_if_bind_unwrap(Some(4)) == 5)
+    assert(test_if_bind_unwrap(None) == 0)
+
+    assert(test_if_then_unwrap(Some(6)) == 12)
+    assert(test_if_then_unwrap(None) == -1)
+
+    assert(test_or_unwrap(Some(3)) == 13)
+    assert(test_or_unwrap(None) == -1)
+
+    assert(test_or_default_unwrap(Some(8)) == 8)
+    assert(test_or_default_unwrap(None) == 99)
+
+    assert(test_narrow_unwrap(42) == 42)
+    assert(test_narrow_unwrap(300) == -1)
+
+    assert(test_switch_some_unwrap(Some(10)) == 15)
+    assert(test_switch_some_unwrap(None) == 0)
+
+    assert(test_switch_ok_unwrap(Ok(20)) == 27)
+    assert(test_switch_ok_unwrap(Err("no")) == -1)
+
+    cfg := Config{target: 10, list: 20, print: "hi"}
+    assert(cfg.target == 10)
+    assert(cfg.list == 20)
+    assert(cfg.print == "hi")
+
+    runner := Runner{base: 10, label: "hi"}
+    assert(runner.target() == 11)
+    assert(runner.list() == 12)
+    assert(runner.try_list() == 13)
+    assert(runner.print() == "hi")
+
+    assert(tag_code(BuiltinTag.Some) == 1)
+    assert(tag_code(BuiltinTag.None) == 2)
+    assert(tag_code(BuiltinTag.Ok) == 3)
+    assert(tag_code(BuiltinTag.Err) == 4)
+    assert(tag_code(BuiltinTag.target) == 5)
+    assert(tag_code(BuiltinTag.list) == 6)
+    assert(tag_code(BuiltinTag.print) == 7)
+
+    print("ok")
+}

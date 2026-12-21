@@ -7,9 +7,9 @@ fn main() {
     x := 10
     mut acc := 0
     if x > 0 {
-        x := 200
+        y := 200
         acc += 10
-        print("inner={x} outer={acc} acc={acc + 5}")
+        print("inner={y} outer={acc} acc={acc + 5}")
     }
     _ := compute(x + acc)
 }

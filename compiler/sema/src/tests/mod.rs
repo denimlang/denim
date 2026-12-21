@@ -6,6 +6,7 @@ mod m1_errors;
 mod m1_mut_and_ints;
 mod m2;
 mod m3_and_diagnostics;
+mod no_shadowing;
 mod switch_and_patterns;
 
 use crate::hir::HirModule;
