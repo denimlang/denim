@@ -386,9 +386,7 @@ fn test_assert_reads_do_not_make_local_a_ghost() {
 
 struct Vm {
     steps: int
-}
 
-impl Vm {
     fn exec(mut self, code: int) -> Result[int, VmErr] {
         self.steps += 1
         if code < 0 {
@@ -435,15 +433,15 @@ test "impure call result read only by test assert" {
     fs::write(
         &fn_ta_path,
         r#"enum VmErr { BadOp }
-struct Vm { steps: int }
-impl Vm {
+struct Vm {
+    steps: int
+
     fn exec(mut self, code: int) -> Result[int, VmErr] {
         self.steps += 1
         if code < 0 { return Err(VmErr.BadOp) }
         return code + self.steps
     }
 }
-
 fn run_step(mut vm: Vm) -> int {
     r := vm.exec(-1)
     test assert(r.is_err())
@@ -473,15 +471,15 @@ fn main() {
     fs::write(
         &bad_plain_assert,
         r#"enum VmErr { BadOp }
-struct Vm { steps: int }
-impl Vm {
+struct Vm {
+    steps: int
+
     fn exec(mut self, code: int) -> Result[int, VmErr] {
         self.steps += 1
         if code < 0 { return Err(VmErr.BadOp) }
         return code + self.steps
     }
 }
-
 fn run_bad(mut vm: Vm) -> int {
     r := vm.exec(-1)
     assert(r.is_err())

@@ -2,8 +2,8 @@
 source: compiler/check/src/tests.rs
 expression: rendered
 ---
-test.den:15:10: cannot both read and mutate `s` in the same call
-   15 │ _ := s.grow(s.xs)
+test.den:13:10: cannot both read and mutate `s` in the same call
+   13 │ _ := s.grow(s.xs)
       │      ─ mutated here
       │             ──── also read here
 

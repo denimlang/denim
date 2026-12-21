@@ -1,0 +1,63 @@
+// expect: 3 10 true false 8 21
+// expect: 6
+struct Pair[T: Int] {
+    a: T
+    b: T
+    assert(a <= b)
+
+    pub fn new(a: T, b: T) -> Pair[T] {
+        if a <= b {
+            return Pair[T]{a: a, b: b}
+        }
+        return Pair[T]{a: b, b: a}
+    }
+
+    fn low(self) -> T {
+        return self.a
+    }
+
+    fn with_high[U](self, f: fn(T) -> U) -> U {
+        return f(self.b)
+    }
+}
+
+enum Token {
+    Plus
+    Number(value: int)
+
+    fn is_op(self) -> bool {
+        switch self {
+            case .Plus:
+                return true
+            case .Number(_):
+                return false
+        }
+    }
+}
+
+type UserId = distinct u64 {
+    fn next(self) -> UserId {
+        return self + 1
+    }
+}
+
+type Small = distinct int in 0..=9 {
+    fn tripled(self) -> int {
+        return int(self) * 3
+    }
+}
+
+struct Marker {
+    fn id() -> int {
+        return 8
+    }
+}
+
+fn main() {
+    p := Pair[int].new(5, 3)
+    plus := Token.Plus
+    seven := Token.Number(7)
+    id := UserId(9).next()
+    print("{p.low()} {id} {plus.is_op()} {seven.is_op()} {Marker.id()} {Small(7).tripled()}")
+    print("{p.with_high(n => n + 1)}")
+}

@@ -134,8 +134,7 @@ struct S {
 }
 struct R {
     base: int
-}
-impl R {
+
     fn target(self) -> int { return self.base }
     fn list(self) -> int { return self.base + 1 }
 }

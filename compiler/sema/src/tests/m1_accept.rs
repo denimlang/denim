@@ -90,9 +90,7 @@ fn destination_widening_before_shift_and_wrapping_mix() {
 struct Reader {
     hold: u32
     pos: int
-}
 
-impl Reader {
     fn feed(mut self, input: []u8, count: int) {
         self.hold |= input[self.pos] << count
     }
@@ -184,9 +182,7 @@ const TABLE: [3]u8 = [1, 2, 3]
 pub struct Counter {
     pub value: int
     buf: [SIZE]u16
-}
 
-impl Counter {
     fn zero() -> Counter {
         return Counter{}
     }
@@ -198,9 +194,7 @@ impl Counter {
     pub fn inc(mut self, by: int) {
         self.value += by
     }
-}
 
-impl Counter {
     fn reset(mut self) {
         self.value = 0
     }

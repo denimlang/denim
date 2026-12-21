@@ -1,8 +1,6 @@
 pub struct Disk {
     handle: int
-}
 
-impl Disk {
     pub fn new() -> Disk {
         return Disk{handle: __rt_sim_disk_new()}
     }

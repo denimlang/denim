@@ -42,9 +42,7 @@ fn raw_ptr_sanitized_ops_casts_slices_and_owning_read_write() {
 struct Pair {
     a: i32
     b: i64
-}
 
-impl Pair {
     unsafe fn raw_a(self) -> i32 {
         p := RawPtr(self.a)
         return p.read()
@@ -269,12 +267,12 @@ fn raw_ptr_reject_rules() {
     // 12. Using unsafe inside pure `eq` and `format` methods
     assert_check_fails(
         "raw_ptr_unsafe_in_eq",
-        "struct Boxed { x: int }\nimpl Boxed {\n    fn eq(self, other: Boxed) -> bool {\n        return unsafe { RawPtr(self.x).read() } == other.x\n    }\n}\nfn main() {\n    a := Boxed{x: 1}\n    b := Boxed{x: 1}\n    _ := a == b\n}\n",
+        "struct Boxed {\n    x: int\n\n    fn eq(self, other: Boxed) -> bool {\n        return unsafe { RawPtr(self.x).read() } == other.x\n    }\n}\nfn main() {\n    a := Boxed{x: 1}\n    b := Boxed{x: 1}\n    _ := a == b\n}\n",
         "unsafe",
     );
     assert_check_fails(
         "raw_ptr_unsafe_in_format",
-        "use std.fmt\nstruct Boxed { x: int }\nimpl Boxed {\n    fn format(self, mut w: fmt.Writer) {\n        v := unsafe { RawPtr(self.x).read() }\n        w.write(\"{v}\")\n    }\n}\nfn main() {\n    a := Boxed{x: 1}\n    print(a)\n}\n",
+        "use std.fmt\nstruct Boxed {\n    x: int\n\n    fn format(self, mut w: fmt.Writer) {\n        v := unsafe { RawPtr(self.x).read() }\n        w.write(\"{v}\")\n    }\n}\nfn main() {\n    a := Boxed{x: 1}\n    print(a)\n}\n",
         "unsafe",
     );
 }
@@ -329,7 +327,7 @@ fn raw_ptr_reject_unsafe_ops_outside_unsafe() {
         ),
         (
             "unsafe_method",
-            "struct S { x: int }\nimpl S {\n    unsafe fn raw(self) -> int {\n        return self.x\n    }\n}\nfn main() {\n    s := S{x: 1}\n    _ := s.raw()\n}\n",
+            "struct S {\n    x: int\n\n    unsafe fn raw(self) -> int {\n        return self.x\n    }\n}\nfn main() {\n    s := S{x: 1}\n    _ := s.raw()\n}\n",
         ),
     ];
     for (label, src) in cases {

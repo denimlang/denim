@@ -57,46 +57,7 @@ pub struct Pcg64 {
     inc_hi: w64
     inc_lo: w64
     seeded: u8 > 0
-}
 
-// Add an unsigned offset to `base` in 30-bit chunks so every intermediate
-// addition stays within `int` on both 32-bit and 64-bit targets.
-fn add_u64_to_int(base: int, delta: u64) -> int {
-    mask30 := 1073741823
-    c0_u := delta & mask30
-    c1_u := (delta >> u64(30)) & mask30
-    c2_u := (delta >> u64(60)) & u64(15)
-    c0 := if c0_u <= mask30 then int(c0_u) else 0
-    c1 := if c1_u <= mask30 then int(c1_u) else 0
-    c2 := if c2_u <= u64(15) then int(c2_u) else 0
-    mut res := math.sat_add(base, c0)
-    step30 := 1073741824
-    if c1 > 0 {
-        switch math.checked_mul(c1, step30) {
-            case Some(v):
-                res = math.sat_add(res, v)
-            case None:
-                // Only reachable on 32-bit targets where delta < 2^32, so c1 <= 3.
-                for k in 0..4 {
-                    if k < c1 {
-                        res = math.sat_add(res, step30)
-                    }
-                }
-        }
-    }
-    if c2 > 0 {
-        if step60 := math.checked_mul(step30, step30) {
-            for k in 0..16 {
-                if k < c2 {
-                    res = math.sat_add(res, step60)
-                }
-            }
-        }
-    }
-    return res
-}
-
-impl Pcg64 {
     pub fn with_stream(seed: u64, stream: u64) -> Pcg64 {
         inc := U128{
             hi: w64(stream >> u64(63)),
@@ -157,4 +118,41 @@ impl Pcg64 {
         }
         return out
     }
+}
+
+// Add an unsigned offset to `base` in 30-bit chunks so every intermediate
+// addition stays within `int` on both 32-bit and 64-bit targets.
+fn add_u64_to_int(base: int, delta: u64) -> int {
+    mask30 := 1073741823
+    c0_u := delta & mask30
+    c1_u := (delta >> u64(30)) & mask30
+    c2_u := (delta >> u64(60)) & u64(15)
+    c0 := if c0_u <= mask30 then int(c0_u) else 0
+    c1 := if c1_u <= mask30 then int(c1_u) else 0
+    c2 := if c2_u <= u64(15) then int(c2_u) else 0
+    mut res := math.sat_add(base, c0)
+    step30 := 1073741824
+    if c1 > 0 {
+        switch math.checked_mul(c1, step30) {
+            case Some(v):
+                res = math.sat_add(res, v)
+            case None:
+                // Only reachable on 32-bit targets where delta < 2^32, so c1 <= 3.
+                for k in 0..4 {
+                    if k < c1 {
+                        res = math.sat_add(res, step30)
+                    }
+                }
+        }
+    }
+    if c2 > 0 {
+        if step60 := math.checked_mul(step30, step30) {
+            for k in 0..16 {
+                if k < c2 {
+                    res = math.sat_add(res, step60)
+                }
+            }
+        }
+    }
+    return res
 }

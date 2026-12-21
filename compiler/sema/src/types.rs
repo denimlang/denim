@@ -31,7 +31,7 @@ pub enum ConceptBound {
     User(ConceptId),
 }
 
-/// Owner of an `impl` method (`struct`, `enum`, `distinct` type, or core-defined built-in).
+/// Owner of a method (`struct`, `enum`, `distinct` type, or core-defined built-in).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum TypeOwner {
     Struct(StructId),

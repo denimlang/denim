@@ -36,8 +36,7 @@ fn view_returned_from_struct_or_array_param_proved_repro_debug_and_release() {
 struct Buf {
     bytes: [4]u8
     len: int in 0..=4
-}
-impl Buf {
+
     fn as_bytes(self) -> []u8 {
         return self.bytes[0..self.len]
     }
@@ -105,8 +104,7 @@ const VIEW_PARAM_MATRIX_SRC: &str = "\
 struct Buf {
     bytes: [4]u8
     len: int in 0..=4
-}
-impl Buf {
+
     fn as_bytes(self) -> []u8 {
         return self.bytes[0..self.len]
     }
@@ -123,7 +121,6 @@ impl Buf {
         return Span{data: self.bytes[0..self.len]}
     }
 }
-
 struct Span {
     data: []u8
 }
@@ -134,19 +131,16 @@ struct BigBuf {
     pad0: int
     pad1: int
     pad2: int
-}
-impl BigBuf {
+
     fn as_bytes(self) -> []u8 {
         return self.bytes[0..self.len]
     }
 }
-
 struct OwnBuf {
     bytes: [4]u8
     len: int in 0..=4
     tag: string
-}
-impl OwnBuf {
+
     fn as_bytes(self) -> []u8 {
         return self.bytes[0..self.len]
     }
@@ -154,7 +148,6 @@ impl OwnBuf {
         return self.tag[0..2]
     }
 }
-
 struct Outer {
     inner: Buf
 }
@@ -162,8 +155,7 @@ struct Outer {
 struct Pair {
     a: int
     b: int
-}
-impl Pair {
+
     fn ptr_a(self) -> Ptr[int] {
         return Ptr(self.a)
     }
@@ -171,7 +163,6 @@ impl Pair {
         return Ptr(self.a)
     }
 }
-
 struct SliceWrap {
     s: []u8
     n: int
@@ -183,13 +174,11 @@ fn wrap_n(w: SliceWrap) -> Ptr[int] {
 struct GenBuf[T] {
     items: [4]T
     len: int in 0..=4
-}
-impl GenBuf[T] {
+
     fn as_slice(self) -> []T {
         return self.items[0..self.len]
     }
 }
-
 fn buf_slice_fn(b: Buf) -> []u8 {
     return b.bytes[0..b.len]
 }
@@ -372,8 +361,9 @@ fn view_returned_from_struct_or_array_param_rejects_escapes_temps_and_aliasing()
         (
             "escape_method_local_buf",
             "\
-struct Buf { bytes: [4]u8, len: int in 0..=4 }
-impl Buf {
+struct Buf {
+    bytes: [4]u8, len: int in 0..=4
+
     fn as_bytes(self) -> []u8 { return self.bytes[0..self.len] }
 }
 fn bad() -> []u8 {
@@ -397,8 +387,9 @@ fn main() { print(int(bad()[0])) }
         (
             "escape_generic_buf",
             "\
-struct GenBuf[T] { items: [4]T, len: int in 0..=4 }
-impl GenBuf[T] {
+struct GenBuf[T] {
+    items: [4]T, len: int in 0..=4
+
     fn as_slice(self) -> []T { return self.items[0..self.len] }
 }
 fn bad() -> []int {
@@ -450,8 +441,9 @@ fn main() {
         (
             "temp_arg_held_method",
             "\
-struct Buf { bytes: [4]u8, len: int in 0..=4 }
-impl Buf {
+struct Buf {
+    bytes: [4]u8, len: int in 0..=4
+
     fn as_bytes(self) -> []u8 { return self.bytes[0..self.len] }
 }
 fn main() {
@@ -463,8 +455,9 @@ fn main() {
         (
             "temp_arg_returned_method",
             "\
-struct Buf { bytes: [4]u8, len: int in 0..=4 }
-impl Buf {
+struct Buf {
+    bytes: [4]u8, len: int in 0..=4
+
     fn as_bytes(self) -> []u8 { return self.bytes[0..self.len] }
 }
 fn bad() -> []u8 {
@@ -497,8 +490,9 @@ fn main() {
         (
             "mutate_copy_struct_while_ptr_live",
             "\
-struct Pair { a: int, b: int }
-impl Pair {
+struct Pair {
+    a: int, b: int
+
     fn ptr_a(self) -> Ptr[int] { return Ptr(self.a) }
 }
 fn main() {
@@ -512,8 +506,9 @@ fn main() {
         (
             "mutate_copy_struct_while_slice_live",
             "\
-struct Buf { bytes: [4]u8, len: int in 0..=4 }
-impl Buf {
+struct Buf {
+    bytes: [4]u8, len: int in 0..=4
+
     fn as_bytes(self) -> []u8 { return self.bytes[0..self.len] }
 }
 fn main() {
@@ -559,13 +554,11 @@ fn view_param_round2_concept_and_borrowing_stash_debug_and_release() {
 struct SmallBuf {
     bytes: [4]u8
     len: int in 0..=4
-}
-impl SmallBuf {
+
     fn as_bytes(self) -> []u8 {
         return self.bytes[0..self.len]
     }
 }
-
 struct Outer {
     inner: SmallBuf
 }
@@ -578,13 +571,11 @@ struct Span {
     data: []u8
 }
 
-type Tag4 = distinct [4]u8
-impl Tag4 {
+type Tag4 = distinct [4]u8 {
     fn as_bytes(self) -> []u8 {
         return self[0..2]
     }
 }
-
 concept AsBytes {
     fn as_bytes(self) -> []u8
 }
@@ -851,8 +842,7 @@ struct Pair { a: int, b: int }
 concept Stasher {
     fn stash(self, p: Pair, mut out: Option[Ptr[int]]) -> Ptr[int]
 }
-struct S {}
-impl S {
+struct S {
     fn stash(self, p: Pair, mut out: Option[Ptr[int]]) -> Ptr[int] {
         r := Ptr(p.a)
         out = Some(r)
@@ -945,8 +935,9 @@ fn main() {
 concept AsBytes {
     fn as_bytes(self) -> []u8
 }
-struct SmallBuf { bytes: [4]u8, len: int in 0..=4 }
-impl SmallBuf {
+struct SmallBuf {
+    bytes: [4]u8, len: int in 0..=4
+
     fn as_bytes(self) -> []u8 { return self.bytes[0..self.len] }
 }
 fn bad[T: AsBytes](own x: T) -> []u8 {
@@ -1068,8 +1059,9 @@ fn main() {
 concept BytesView {
     fn as_bytes(self) -> []u8
 }
-struct SmallBuf { bytes: [4]u8, len: int in 0..=4 }
-impl SmallBuf {
+struct SmallBuf {
+    bytes: [4]u8, len: int in 0..=4
+
     fn as_bytes(self) -> []u8 { return self.bytes[0..self.len] }
 }
 struct SliceBox { s: []u8 }
@@ -1151,9 +1143,7 @@ concept BytesView {
 struct SmallBuf {
     bytes: [4]u8
     len: int in 0..=4
-}
 
-impl SmallBuf {
     fn as_bytes(self) -> []u8 {
         return self.bytes[0..self.len]
     }

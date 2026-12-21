@@ -1,10 +1,5 @@
 // expect: true 7 12 79 3 10 20 2 30
-type UserId = distinct u64
-type Flags = distinct u32
-type Port = distinct u16 in 1..=65535
-type MyBytes = distinct [..]u8
-
-impl UserId {
+type UserId = distinct u64 {
     fn is_admin(self) -> bool {
         return self == 1
     }
@@ -13,6 +8,9 @@ impl UserId {
         return 0
     }
 }
+type Flags = distinct u32
+type Port = distinct u16 in 1..=65535
+type MyBytes = distinct [..]u8
 
 fn lookup(id: UserId) -> UserId {
     return id + 4

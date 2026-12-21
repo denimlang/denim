@@ -1,6 +1,6 @@
 // error-line: 3
-// error-contains: cannot add `impl` methods to built-in type `string`
-impl string {
+// error-contains: only std.core can give methods to built-in type `string`
+builtin string {
     fn extra(self) -> int {
         return self.len
     }

@@ -333,6 +333,15 @@ pub fn collect_ast_item_ref_idents(
     let mut visit_tp = |node: AstNode<'_>| record_ast_ref_node(node, false, out);
     for file in files {
         for item in &file.items {
+            for m in item.type_methods().map_or(&[][..], |(_, ms)| ms) {
+                for p in &m.params {
+                    walk_ast_type(&p.ty, &mut visit_tp);
+                }
+                if let Some(ret) = &m.return_type {
+                    walk_ast_type(ret, &mut visit_tp);
+                }
+                walk_ast_block_nodes(&m.body, &mut visit_tp);
+            }
             match item {
                 Item::Struct(s) => {
                     for f in &s.fields {
@@ -381,18 +390,7 @@ pub fn collect_ast_item_ref_idents(
                     }
                     walk_ast_block_nodes(&f.body, &mut visit_tp);
                 }
-                Item::Impl(im) => {
-                    for m in &im.methods {
-                        for p in &m.params {
-                            walk_ast_type(&p.ty, &mut visit_tp);
-                        }
-                        if let Some(ret) = &m.return_type {
-                            walk_ast_type(ret, &mut visit_tp);
-                        }
-                        walk_ast_block_nodes(&m.body, &mut visit_tp);
-                    }
-                }
-                Item::Test(_) | Item::Use(_) => {}
+                Item::Test(_) | Item::Use(_) | Item::Builtin(_) => {}
             }
         }
     }

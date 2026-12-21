@@ -1,9 +1,7 @@
 // expect: 10:20:30:60
 struct Bag {
     xs: [..]int
-}
 
-impl Bag {
     fn take(own self) -> Bag {
         return self
     }

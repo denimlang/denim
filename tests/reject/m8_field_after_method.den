@@ -1,0 +1,12 @@
+// error-line: 9
+// error-contains: fields go before methods
+struct Counter {
+    n: int
+
+    fn get(self) -> int {
+        return self.n
+    }
+    step: int
+}
+
+fn main() {}

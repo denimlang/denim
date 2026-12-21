@@ -15,9 +15,7 @@ struct DList {
     pool: Pool[DNode]
     head: Option[Handle[DNode]]
     tail: Option[Handle[DNode]]
-}
 
-impl DList {
     fn new() -> DList {
         return DList{pool: Pool[DNode].new(), head: None, tail: None}
     }

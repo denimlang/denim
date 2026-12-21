@@ -1,12 +1,14 @@
 // expect: 1 99 3 4
 // expect: 10 20 7
-struct A { x: int }
-impl A {
+struct A {
+    x: int
+
     fn b(self) -> int { return self.x }
     fn B_c(self) -> int { return self.x + 2 }
 }
-struct A_B { y: int }
-impl A_B {
+struct A_B {
+    y: int
+
     fn c(self) -> int { return self.y }
 }
 fn A_b() -> int { return 99 }

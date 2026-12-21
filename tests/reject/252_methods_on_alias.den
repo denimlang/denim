@@ -1,12 +1,11 @@
-// error-line: 9
-// error-contains: cannot add `impl` methods to type alias `Pt`
+// error-line: 8
+// error-contains: `Pt` is an alias, so it cannot have methods
 struct Point {
     x: int
     y: int
 }
 
-type Pt = Point
-impl Pt {
+type Pt = Point {
     fn sum(self) -> int {
         return self.x + self.y
     }

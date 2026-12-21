@@ -1,0 +1,11 @@
+// error-line: 4
+// error-contains: only std.core can give methods to built-in type `Pool`
+
+builtin Pool {
+    fn extra(self) -> int {
+        return 0
+    }
+}
+
+fn main() {
+}

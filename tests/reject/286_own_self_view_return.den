@@ -1,11 +1,9 @@
-// error-line: 10
+// error-line: 8
 // error-contains: the parameter is dropped when the function returns
 // error-contains: return the list itself or a copy
 struct Bag {
     xs: [..]int
-}
 
-impl Bag {
     fn bad(own self) -> []int {
         return self.xs[..]
     }

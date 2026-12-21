@@ -1123,9 +1123,7 @@ impl<'a> Checker<'a> {
         } else if !self.struct_defs[sid.0].type_params.is_empty() {
             let tps = self.struct_defs[sid.0].type_params.clone();
             let mapped = self.map_type_params(&tps, subst);
-            if mapped.iter().any(|t| !matches!(t, Type::TypeParam { .. })) {
-                return Type::Struct(self.instantiate_struct(sid, &mapped, span));
-            }
+            return Type::Struct(self.instantiate_struct(sid, &mapped, span));
         }
         Type::Struct(sid)
     }
@@ -1147,9 +1145,7 @@ impl<'a> Checker<'a> {
         } else if !self.enum_defs[eid.0].type_params.is_empty() {
             let tps = self.enum_defs[eid.0].type_params.clone();
             let mapped = self.map_type_params(&tps, subst);
-            if mapped.iter().any(|t| !matches!(t, Type::TypeParam { .. })) {
-                return Type::Enum(self.instantiate_enum(eid, &mapped, span));
-            }
+            return Type::Enum(self.instantiate_enum(eid, &mapped, span));
         }
         Type::Enum(eid)
     }

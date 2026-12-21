@@ -6,9 +6,7 @@ pub enum Error {
     Invalid
     UnexpectedEof
     LineTooLong
-}
 
-impl Error {
     pub fn format(self, mut w: fmt.Writer) {
         switch self {
             case .Io:
@@ -29,9 +27,7 @@ pub struct Stream {
     fd: int
     owned: bool
     sim: int
-}
 
-impl Stream {
     pub fn write(self, data: []u8) -> Result[int in 0..=data.len, Error] {
         n := __rt_stream_write(self.fd, self.sim, data)?
         if n < 0 || n > data.len {
@@ -83,9 +79,7 @@ pub struct Reader {
     filled: int in 0..=buf.len
     pos: int in 0..=filled
     eof: bool
-}
 
-impl Reader {
     pub fn read_line(mut self) -> Result[Option[[]u8], Error] {
         mut scan := self.pos
         for scan < self.filled {

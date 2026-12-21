@@ -15,9 +15,7 @@ enum Shape {
     Point
     Circle(r: int)
     Rect(w: int, h: int)
-}
 
-impl Shape {
     fn area(self) -> int {
         return switch self {
         case Shape.Point: 0

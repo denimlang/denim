@@ -6,9 +6,7 @@ pub enum Error {
     PermissionDenied(path: string)
     Io(path: string)
     Exists(path: string)
-}
 
-impl Error {
     pub fn format(self, mut w: fmt.Writer) {
         switch self {
             case .NotFound(path):
@@ -47,9 +45,7 @@ pub struct DirEntry {
 
 pub struct Dir {
     handle: int
-}
 
-impl Dir {
     fn start(own self) -> Dir {
         return self
     }

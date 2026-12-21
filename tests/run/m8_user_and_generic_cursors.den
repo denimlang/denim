@@ -6,9 +6,7 @@
 struct CountUp {
     cur: int
     end: int
-}
 
-impl CountUp {
     fn start(self) -> CountUp {
         return self
     }
@@ -25,20 +23,16 @@ impl CountUp {
 
 struct Bag[T] {
     items: [..]T
-}
 
-struct BagIter[T] {
-    items: []T
-    idx: int
-}
-
-impl Bag[T] {
     fn start(self) -> BagIter[T] {
         return BagIter[T]{items: self.items[..], idx: 0}
     }
 }
 
-impl BagIter[T] {
+struct BagIter[T] {
+    items: []T
+    idx: int
+
     fn next(mut self) -> Option[Ptr[T]] {
         if self.idx >= self.items.len || self.idx < 0 {
             return None
@@ -60,9 +54,7 @@ fn count_bag[T](b: Bag[T]) -> int {
 enum Countdown {
     Going(n: int)
     Done
-}
 
-impl Countdown {
     fn start(self) -> Countdown {
         return self
     }

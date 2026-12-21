@@ -313,7 +313,7 @@ impl<'a> Checker<'a> {
         // Pass 2c: Resolve declared constant types.
         let declared_const_tys = self.resolve_const_declared_types(&decls.consts, &file_imports);
 
-        // Pass 2d: Resolve function signatures and `impl` methods.
+        // Pass 2d: Resolve function signatures and methods.
         for &(f_idx, fid, decl) in &decls.free_fns {
             self.activate_file(&file_imports, f_idx);
             self.resolve_fn_signature(fid, decl);
@@ -322,8 +322,7 @@ impl<'a> Checker<'a> {
                 *entry_fn = Some(fid);
             }
         }
-        let method_ast =
-            self.collect_and_resolve_impl_methods_with_imports(&pkg.files, &file_imports);
+        let method_ast = self.collect_and_resolve_methods_with_imports(&pkg.files, &file_imports);
 
         // Pass 2e: Check constants.
         let pkg_consts = self.check_all_consts(&decls.consts, &declared_const_tys, &file_imports);

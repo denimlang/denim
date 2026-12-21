@@ -7,14 +7,7 @@ struct Token {
 struct Parser {
     pos: int
     toknext: int
-}
 
-enum ParseErr {
-    NoMem
-    BadPos
-}
-
-impl Parser {
     fn alloc_token(mut self, mut tokens: []Token) -> Option[int] {
         if self.toknext < 0 || self.toknext >= tokens.len {
             return None
@@ -36,6 +29,11 @@ impl Parser {
         tokens[idx].end = self.pos
         return idx
     }
+}
+
+enum ParseErr {
+    NoMem
+    BadPos
 }
 
 fn run_emit(mut p: Parser, js: []u8, mut tokens: []Token) -> Result[int, ParseErr] {

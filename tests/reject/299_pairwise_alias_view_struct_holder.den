@@ -1,10 +1,8 @@
-// error-line: 23
+// error-line: 21
 // error-contains: cannot both read and mutate `src` in the same call
 struct Holder {
     v: []int,
-}
 
-impl Holder {
     fn put(mut self, own v: []int) {
         self = Holder{ v: v }
     }

@@ -1,0 +1,12 @@
+// error-line: 9
+// error-contains: variants go before methods
+enum Light {
+    Red
+
+    fn is_red(self) -> bool {
+        return true
+    }
+    Green
+}
+
+fn main() {}

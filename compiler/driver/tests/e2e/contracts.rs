@@ -285,9 +285,7 @@ pub struct SortedList {
     items: [..]int
     tag: int
     assert(is_sorted(items))
-}
 
-impl SortedList {
     pub fn set_tag(mut self, t: int) {
         // Mutates only `tag` (not `items`) -> incremental: 0 walk-list checks at exit!
         self.tag = t
@@ -3108,9 +3106,7 @@ struct Lexer {
     src: []u8
     pos: int in 0..=src.len
     out: [..]u8
-}
 
-impl Lexer {
     fn skip_spaces(mut self) {
         for self.pos < self.src.len {
             if self.src[self.pos] == ' ' {
@@ -3184,9 +3180,7 @@ fn mut_self_cursor_stalling_loop_is_rejected() {
 struct Lexer {
     src: []u8
     pos: int in 0..=src.len
-}
 
-impl Lexer {
     fn stall(mut self) {
         for self.pos < self.src.len {
             if self.src[self.pos] == ' ' {
@@ -3316,9 +3310,7 @@ struct Ring64[T: Int] {
     slots: [64]Option[T]
     head: int in 0..64
     len: int in 0..=64
-}
 
-impl Ring64[T] {
     fn new(h: int) -> Ring64[T] {
         return Ring64[T]{slots: [64]Option[T]{}, head: h, len: 0}
     }
@@ -3779,9 +3771,7 @@ struct Ring {
     label: string
     inner: Inner
     assert(label.len == 0 || count >= 0)
-}
 
-impl Ring {
     fn new() -> Ring {
         return Ring{}
     }

@@ -1,10 +1,8 @@
-// error-line: 13
+// error-line: 11
 // error-contains: cannot
 struct Bag[T] {
     items: [..]T
-}
 
-impl Bag[T] {
     fn clear_all(mut self) {
         self.items.clear()
     }

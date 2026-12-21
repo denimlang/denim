@@ -80,91 +80,7 @@ fn choose_sep(a: string) -> u8 {
 
 pub struct Path {
     raw: string
-}
 
-pub fn of(s: string) -> Path {
-    return Path{raw: s[..]}
-}
-
-pub struct PathParts {
-    rest: string
-}
-
-impl PathParts {
-    fn start(self) -> PathParts {
-        return PathParts{rest: self.rest[..]}
-    }
-
-    fn next(mut self) -> Option[string] {
-        n := self.rest.len
-        b := []u8(self.rest[..])
-        mut i := 0
-        for i < b.len && i < n && is_sep(b[i]) {
-            i += 1
-        }
-        if i >= b.len || i >= n {
-            self.rest = self.rest[n..n]
-            return None
-        }
-        mut j := i
-        for j < b.len && j < n && !is_sep(b[j]) {
-            j += 1
-        }
-        piece := self.rest[i..j]
-        mut k := j
-        for k < b.len && k < n && is_sep(b[k]) {
-            k += 1
-        }
-        self.rest = self.rest[k..n]
-        return piece
-    }
-
-    pub fn list(self) -> [..]string {
-        mut out := list()
-        s := self.rest[..]
-        b := []u8(s)
-        mut pos := 0
-        for pos < b.len {
-            for pos < b.len && is_sep(b[pos]) {
-                pos += 1
-            }
-            if pos >= b.len {
-                break
-            }
-            start := pos
-            pos += 1
-            for pos < b.len && !is_sep(b[pos]) {
-                pos += 1
-            }
-            out.push(s[start..pos])
-        }
-        return out
-    }
-
-    pub fn try_list(self) -> Result[[..]string, AllocError] {
-        mut out := list()
-        s := self.rest[..]
-        b := []u8(s)
-        mut pos := 0
-        for pos < b.len {
-            for pos < b.len && is_sep(b[pos]) {
-                pos += 1
-            }
-            if pos >= b.len {
-                break
-            }
-            start := pos
-            pos += 1
-            for pos < b.len && !is_sep(b[pos]) {
-                pos += 1
-            }
-            out.try_push(s[start..pos])?
-        }
-        return out
-    }
-}
-
-impl Path {
     pub fn str(self) -> string {
         return self.raw[..]
     }
@@ -242,6 +158,86 @@ impl Path {
 
     pub fn clean(self) -> string {
         return clean(self.raw[..])
+    }
+}
+
+pub fn of(s: string) -> Path {
+    return Path{raw: s[..]}
+}
+
+pub struct PathParts {
+    rest: string
+
+    fn start(self) -> PathParts {
+        return PathParts{rest: self.rest[..]}
+    }
+
+    fn next(mut self) -> Option[string] {
+        n := self.rest.len
+        b := []u8(self.rest[..])
+        mut i := 0
+        for i < b.len && i < n && is_sep(b[i]) {
+            i += 1
+        }
+        if i >= b.len || i >= n {
+            self.rest = self.rest[n..n]
+            return None
+        }
+        mut j := i
+        for j < b.len && j < n && !is_sep(b[j]) {
+            j += 1
+        }
+        piece := self.rest[i..j]
+        mut k := j
+        for k < b.len && k < n && is_sep(b[k]) {
+            k += 1
+        }
+        self.rest = self.rest[k..n]
+        return piece
+    }
+
+    pub fn list(self) -> [..]string {
+        mut out := list()
+        s := self.rest[..]
+        b := []u8(s)
+        mut pos := 0
+        for pos < b.len {
+            for pos < b.len && is_sep(b[pos]) {
+                pos += 1
+            }
+            if pos >= b.len {
+                break
+            }
+            start := pos
+            pos += 1
+            for pos < b.len && !is_sep(b[pos]) {
+                pos += 1
+            }
+            out.push(s[start..pos])
+        }
+        return out
+    }
+
+    pub fn try_list(self) -> Result[[..]string, AllocError] {
+        mut out := list()
+        s := self.rest[..]
+        b := []u8(s)
+        mut pos := 0
+        for pos < b.len {
+            for pos < b.len && is_sep(b[pos]) {
+                pos += 1
+            }
+            if pos >= b.len {
+                break
+            }
+            start := pos
+            pos += 1
+            for pos < b.len && !is_sep(b[pos]) {
+                pos += 1
+            }
+            out.try_push(s[start..pos])?
+        }
+        return out
     }
 }
 

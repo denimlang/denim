@@ -77,9 +77,7 @@ const BASE: int = 10
 struct Pair {
     a: int
     b: int
-}
 
-impl Pair {
     fn sum(self) -> int {
         return self.a + self.b
     }
@@ -217,8 +215,7 @@ const MAX: int = 7
 mut COUNTER := Atomic.new(0)
 struct Box {
     v: int
-}
-impl Box {
+
     fn get(self) -> int {
         return self.v
     }
@@ -556,9 +553,7 @@ pub const OFFSET: int = 10
 pub struct Point {
     pub x: int
     pub y: int
-}
 
-impl Point {
     pub fn sum(self) -> int {
         return self.x + self.y
     }
@@ -758,9 +753,7 @@ pub struct Bounded {
     pub count: int
     pub tag: int
     assert(count >= 0)
-}
 
-impl Bounded {
     pub fn new(c: int, t: int) -> Bounded {
         return Bounded{count: c, tag: t}
     }
@@ -830,7 +823,7 @@ fn main() {
     assert_check_rejects(
         &app_dir,
         "use helper\nimpl helper.Box { fn extra(self) -> int { return self.val } }\nfn main() {}\n",
-        "cannot add `impl` methods to external type `helper.Box`",
+        "`impl` is gone: methods are written inside their type",
     );
 }
 

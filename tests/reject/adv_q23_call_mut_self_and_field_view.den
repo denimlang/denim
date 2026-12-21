@@ -1,7 +1,8 @@
-// error-line: 13
+// error-line: 14
 // error-contains: cannot both read and mutate `s` in the same call
-struct S { xs: [..]int }
-impl S {
+struct S {
+    xs: [..]int
+
     fn grow(mut self, b: []int) -> int {
         for i in 0..1000 { self.xs.push(i) }
         return b[0]

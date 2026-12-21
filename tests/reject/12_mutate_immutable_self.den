@@ -1,8 +1,8 @@
 // error-line: 7
 // error-contains: `self` is fixed and cannot be changed
-struct Counter { n: int }
+struct Counter {
+    n: int
 
-impl Counter {
     fn bad(self) {
         self.n += 1
     }

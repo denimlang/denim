@@ -1,5 +1,5 @@
 // error-line: 4
-// error-contains: cannot add `impl` methods to external type `io.Stream`
+// error-contains: `impl` is gone: methods are written inside their type
 use std.io
 impl io.Stream {
     fn hack(self) -> int {

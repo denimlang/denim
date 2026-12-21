@@ -24,7 +24,6 @@ pub enum TokenKind {
     Fn,
     Struct,
     Enum,
-    Impl,
     Const,
     Pub,
     Mut,
@@ -168,7 +167,6 @@ impl TokenKind {
         match s {
             "fn" => Some(Self::Fn),
             "struct" => Some(Self::Struct),
-            "impl" => Some(Self::Impl),
             "const" => Some(Self::Const),
             "pub" => Some(Self::Pub),
             "mut" => Some(Self::Mut),

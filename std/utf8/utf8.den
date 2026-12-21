@@ -1,8 +1,6 @@
 pub enum Error {
     Invalid(offset: int)
-}
 
-impl Error {
     pub fn offset(self) -> int {
         switch self {
             case .Invalid(off):
@@ -19,6 +17,29 @@ pub struct Decoded {
 pub struct Runes {
     bytes: []u8
     pos: int in 0..=bytes.len
+
+    fn start(self) -> Runes {
+        return Runes{bytes: self.bytes[..], pos: self.pos}
+    }
+
+    fn next(mut self) -> Option[u32] {
+        if self.pos >= self.bytes.len {
+            return None
+        }
+        switch decode_at(self.bytes, self.pos) {
+            case Some(d):
+                if d.len <= self.bytes.len - self.pos {
+                    next_pos := self.pos + d.len
+                    self.pos = next_pos
+                } else {
+                    self.pos = self.bytes.len
+                }
+                return d.code
+            case None:
+                self.pos += 1
+                return 0xFFFD
+        }
+    }
 }
 
 fn is_cont(b: u8) -> bool {
@@ -113,31 +134,6 @@ pub fn decode(b: []u8) -> Result[Option[Decoded], Error] {
 
 pub fn runes(b: []u8) -> Runes {
     return Runes{bytes: b, pos: 0}
-}
-
-impl Runes {
-    fn start(self) -> Runes {
-        return Runes{bytes: self.bytes[..], pos: self.pos}
-    }
-
-    fn next(mut self) -> Option[u32] {
-        if self.pos >= self.bytes.len {
-            return None
-        }
-        switch decode_at(self.bytes, self.pos) {
-            case Some(d):
-                if d.len <= self.bytes.len - self.pos {
-                    next_pos := self.pos + d.len
-                    self.pos = next_pos
-                } else {
-                    self.pos = self.bytes.len
-                }
-                return d.code
-            case None:
-                self.pos += 1
-                return 0xFFFD
-        }
-    }
 }
 
 pub fn validate(b: []u8) -> Result[void, Error] {

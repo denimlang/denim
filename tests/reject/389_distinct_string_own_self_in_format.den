@@ -1,11 +1,9 @@
-// error-line: 10
+// error-line: 8
 // error-contains: cannot move out of borrowed parameter `self`
 // error-contains: read-only view
 use std.fmt
 
-type Secret = distinct string
-
-impl Secret {
+type Secret = distinct string {
     fn format(self, mut w: fmt.Writer) {
         w.write(string(own self))
     }

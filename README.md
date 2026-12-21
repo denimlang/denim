@@ -26,9 +26,7 @@ This is **a contracts language with systems programming**: the compiler **proves
 ```rust
 struct Counter {
     value: int
-}
 
-impl Counter {
     fn increment(mut self) { self.value += 1 }
     fn current(self) -> int { return self.value }
 }
@@ -38,7 +36,7 @@ counter.increment()
 print("count: {counter.current()}")     // count: 1
 ```
 
-Structs hold only data; methods live beside them in `impl`. `mut` marks anything that can change (`mut self`, `mut counter`); names without `mut` are fixed.
+A type's fields come first, then its methods. `mut` marks anything that can change (`mut self`, `mut counter`); names without `mut` are fixed.
 
 ```rust
 fn heal(mut p: Player, amount: int) {

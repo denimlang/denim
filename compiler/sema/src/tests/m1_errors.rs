@@ -158,13 +158,9 @@ fn rejects_struct_array_const_and_interpolation_errors() {
         )
     );
 
-    // Unknown impl target & field/method collision
+    // Field/method collision
     assert!(
-        check_single_error("impl Missing {}\n")
-            .contains("cannot add methods to unknown type `Missing`")
-    );
-    assert!(
-        check_single_error("struct S { x: int }\nimpl S {\n    fn x(self) {}\n}\n")
+        check_single_error("struct S {\n    x: int\n\n    fn x(self) {}\n}\n")
             .contains("method `x` has the same name as field `x` on `S`")
     );
 

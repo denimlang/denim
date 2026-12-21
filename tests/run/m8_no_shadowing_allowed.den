@@ -9,9 +9,7 @@ struct Config {
 struct Runner {
     base: int
     label: string
-}
 
-impl Runner {
     fn target(self) -> int {
         return self.base + 1
     }

@@ -734,28 +734,29 @@ fn complete_std_type_static(
             Item::Struct(d) if d.vis == Visibility::Pub && d.name.name == type_name => {
                 found = true;
             }
-            Item::Impl(imp) if imp.target.name == type_name => {
-                for m in &imp.methods {
-                    if m.vis == Visibility::Pub
-                        && m.receiver.is_none()
-                        && matches_prefix(&m.name.name, prefix)
-                    {
-                        found = true;
-                        let sig =
-                            format_ast_fn_sig(&m.name.name, &m.params, m.return_type.as_ref());
-                        items.push(CompletionItem {
-                            label: m.name.name.clone(),
-                            kind: "method",
-                            detail: format_detail_with_origin(sig, Some(&origin)),
-                            doc: doc_comment_above(src, m.span.start),
-                            sort_text: format!("0_{}", m.name.name),
-                            snippet: None,
-                            replace_start: None,
-                        });
-                    }
+            _ => {}
+        }
+        if let Some((target, methods)) = item.type_methods()
+            && target.name == type_name
+        {
+            for m in methods {
+                if m.vis == Visibility::Pub
+                    && m.receiver.is_none()
+                    && matches_prefix(&m.name.name, prefix)
+                {
+                    found = true;
+                    let sig = format_ast_fn_sig(&m.name.name, &m.params, m.return_type.as_ref());
+                    items.push(CompletionItem {
+                        label: m.name.name.clone(),
+                        kind: "method",
+                        detail: format_detail_with_origin(sig, Some(&origin)),
+                        doc: doc_comment_above(src, m.span.start),
+                        sort_text: format!("0_{}", m.name.name),
+                        snippet: None,
+                        replace_start: None,
+                    });
                 }
             }
-            _ => {}
         }
     }
     found.then_some(items)
@@ -1450,10 +1451,10 @@ fn add_string_members(prefix: &str, items: &mut Vec<CompletionItem>) {
     let core_src = StdPkg::Core.source();
     let parsed = denim_syntax::parse(core_src);
     for item in &parsed.file.items {
-        if let Item::Impl(imp) = item
-            && imp.target.name == "string"
+        if let Some((target, methods)) = item.type_methods()
+            && target.name == "string"
         {
-            for m in &imp.methods {
+            for m in methods {
                 if m.vis == Visibility::Pub && matches_prefix(&m.name.name, prefix) {
                     items.push(CompletionItem {
                         label: m.name.name.clone(),
@@ -1624,10 +1625,10 @@ fn add_int_members(kind: denim_sema::IntKind, prefix: &str, items: &mut Vec<Comp
     let core_src = StdPkg::Core.source();
     let parsed = denim_syntax::parse(core_src);
     for item in &parsed.file.items {
-        if let Item::Impl(imp) = item
-            && imp.target.name == type_name
+        if let Some((target, methods)) = item.type_methods()
+            && target.name == type_name
         {
-            for m in &imp.methods {
+            for m in methods {
                 if m.vis == Visibility::Pub && matches_prefix(&m.name.name, prefix) {
                     items.push(CompletionItem::plain(
                         m.name.name.clone(),
@@ -2052,9 +2053,9 @@ fn add_builtins_and_keywords(prefix: &str, items: &mut Vec<CompletionItem>) {
         }
     }
     const KEYWORDS: &[&str] = &[
-        "fn", "struct", "enum", "impl", "const", "type", "use", "pub", "mut", "own", "if", "then",
-        "else", "for", "in", "switch", "case", "default", "or", "return", "break", "continue",
-        "with", "defer", "test", "true", "false", "self", "unsafe",
+        "fn", "struct", "enum", "const", "type", "use", "pub", "mut", "own", "if", "then", "else",
+        "for", "in", "switch", "case", "default", "or", "return", "break", "continue", "with",
+        "defer", "test", "true", "false", "self", "unsafe",
     ];
     for kw in KEYWORDS {
         if matches_prefix(kw, prefix) {

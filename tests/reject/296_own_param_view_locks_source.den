@@ -1,10 +1,8 @@
-// error-line: 18
+// error-line: 16
 // error-contains: cannot mutate `src` while it is borrowed by `h`
 struct Holder {
     v: []int,
-}
 
-impl Holder {
     fn put(mut self, own v: []int) {
         self = Holder{ v: v }
     }

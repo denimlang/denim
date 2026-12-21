@@ -4,9 +4,7 @@
 struct S {
     xs: [..]int
     ys: [..]int
-}
 
-impl S {
     fn grow_with_val(mut self, first: int) -> int {
         for i in 0..1000 {
             self.xs.push(i)

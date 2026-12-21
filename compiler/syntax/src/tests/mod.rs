@@ -3,6 +3,7 @@
 mod errors;
 mod expr;
 mod fmt;
+mod impl_fix;
 mod lexer;
 mod parser;
 

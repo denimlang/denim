@@ -21,9 +21,7 @@ pub struct Token {
     pub end: int >= -1
     pub size: int >= 0
     pub parent: int >= -1
-}
 
-impl Token {
     pub fn is_open(self) -> bool {
         return self.start != -1 && self.end == -1
     }
@@ -63,9 +61,7 @@ pub struct Parser {
     pub toksuper: int >= -1
     pub strict: bool
     assert(toksuper < toknext)
-}
 
-impl Parser {
     pub fn new(strict: bool) -> Parser {
         return Parser{
             pos: 0,

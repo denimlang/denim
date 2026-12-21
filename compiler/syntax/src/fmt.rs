@@ -56,14 +56,12 @@ fn format_parsed(source: &str, file: &SourceFile) -> String {
 }
 
 fn collect_item_edits(source: &str, item: &Item, edits: &mut Vec<Edit>) {
+    for m in item.type_methods().map_or(&[][..], |(_, ms)| ms) {
+        collect_fn_edits(source, m, edits);
+    }
     match item {
-        Item::Use(_) => {}
+        Item::Use(_) | Item::Builtin(_) => {}
         Item::Fn(f) => collect_fn_edits(source, f, edits),
-        Item::Impl(imp) => {
-            for m in &imp.methods {
-                collect_fn_edits(source, m, edits);
-            }
-        }
         Item::Struct(s) => {
             for field in &s.fields {
                 collect_type_edits(source, &field.ty, edits);
@@ -71,8 +69,13 @@ fn collect_item_edits(source: &str, item: &Item, edits: &mut Vec<Edit>) {
                     edits.push(edit);
                 }
             }
+            let fields_end = s.fields.iter().map(|f| f.span.end);
+            let members_end = fields_end.chain(s.rules.iter().map(|r| r.span.end)).max();
+            edits.extend(blank_line_before_methods(source, members_end, &s.methods));
         }
         Item::Enum(e) => {
+            let members_end = e.variants.last().map(|v| v.span.end);
+            edits.extend(blank_line_before_methods(source, members_end, &e.methods));
             for variant in &e.variants {
                 for field in &variant.fields {
                     collect_type_edits(source, &field.ty, edits);
@@ -112,6 +115,28 @@ fn collect_item_edits(source: &str, item: &Item, edits: &mut Vec<Edit>) {
             }
         }
     }
+}
+
+/// Separates a type's fields or variants from its first method with one blank line.
+fn blank_line_before_methods(
+    source: &str,
+    members_end: Option<usize>,
+    methods: &[FnDecl],
+) -> Option<Edit> {
+    let start = members_end?;
+    let gap = source.get(start..methods.first()?.span.start)?;
+    let line_end = start + gap.find('\n')?;
+    // The first and last pieces are the rest of the member's line and the method's indentation.
+    let lines: Vec<&str> = gap.split('\n').collect();
+    let between = &lines[1..lines.len() - 1];
+    if between.iter().any(|line| line.trim().is_empty()) {
+        return None;
+    }
+    Some(Edit {
+        start: line_end,
+        end: line_end,
+        replacement: "\n",
+    })
 }
 
 fn collect_fn_edits(source: &str, f: &FnDecl, edits: &mut Vec<Edit>) {

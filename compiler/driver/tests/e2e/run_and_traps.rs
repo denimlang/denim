@@ -1768,7 +1768,7 @@ fn mut_slice_args_overlap_proved_disjoint_or_trapped() {
     let method_pk = dir.0.join("method_dyn.den");
     fs::write(
         &method_pk,
-        "use std.os\nstruct W { xs: []int }\nimpl W {\n    fn mix(mut self, mut other: []int) {\n        if self.xs.len > 0 && other.len > 0 { other[0] = self.xs[0] + 1 }\n    }\n}\nfn main() {\n    mut arr := [10, 20, 30, 40]\n    i := os.args().len\n    j := if os.args().len > 2 then 2 else 1\n    mut w := W{xs: arr[0..i]}\n    w.mix(mut arr[j..4])\n    print(\"{arr[0]},{arr[1]},{arr[2]},{arr[3]}\")\n}\n",
+        "use std.os\nstruct W {\n    xs: []int\n\n    fn mix(mut self, mut other: []int) {\n        if self.xs.len > 0 && other.len > 0 { other[0] = self.xs[0] + 1 }\n    }\n}\nfn main() {\n    mut arr := [10, 20, 30, 40]\n    i := os.args().len\n    j := if os.args().len > 2 then 2 else 1\n    mut w := W{xs: arr[0..i]}\n    w.mix(mut arr[j..4])\n    print(\"{arr[0]},{arr[1]},{arr[2]},{arr[3]}\")\n}\n",
     )
     .unwrap();
     let method_bin = build_r14_san_binary(&method_pk, &dir.0, "method_dyn");
@@ -4978,9 +4978,7 @@ struct Ring[T] {
     slots: [64]Option[T]
     head: int in 0..64
     len: int in 0..=64
-}
 
-impl Ring[T] {
     fn new() -> Ring[T] {
         return Ring[T]{ slots: [64]Option[T]{}, head: 0, len: 0 }
     }
@@ -5070,16 +5068,14 @@ fn main() {
         r#"struct Ring[T] {
     slots: [64]Option[T]
     head: int in 0..64
+
+    fn bad_pop(mut self) -> Option[T] {
+        return consume(own self.slots[self.head])
+    }
 }
 
 fn consume[T](own x: Option[T]) -> Option[T] {
     return x
-}
-
-impl Ring[T] {
-    fn bad_pop(mut self) -> Option[T] {
-        return consume(own self.slots[self.head])
-    }
 }
 
 fn main() {

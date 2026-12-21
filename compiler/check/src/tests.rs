@@ -133,9 +133,7 @@ fn allows_view_struct_in_with_and_returned_param_view() {
 struct Parser {
     text: []u8
     pos: int
-}
 
-impl Parser {
     fn next_slice(mut self) -> []u8 {
         return self.text[0..self.pos]
     }
@@ -578,9 +576,7 @@ fn snapshot_check_call_alias_mut_self_and_field() {
     let src = "\
 struct S {
     xs: [..]int
-}
 
-impl S {
     fn grow(mut self, b: []int) -> int {
         self.xs.push(1)
         return b[0]
@@ -1553,7 +1549,7 @@ fn own_param_depth_and_view_escapes() {
         ),
         (
             "own_self",
-            "struct B { xs: [..]int }\nimpl B {\n    fn bad(own self) -> []int {\n        return self.xs[..]\n    }\n}\n",
+            "struct B {\n    xs: [..]int\n\n    fn bad(own self) -> []int {\n        return self.xs[..]\n    }\n}\n",
             CheckFix::OwnParamViewReturn,
         ),
         (

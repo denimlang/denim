@@ -440,7 +440,7 @@ fn r10_ref_readonly_and_make_mut_weak_clone_in_rejects() {
         ),
         (
             "mut_method_on_ref.den",
-            "struct S { x: int }\nimpl S { fn bump(mut self) { self.x += 1 } }\nfn main() {\n    mut r := ref S{ x: 1 }\n    r.bump()\n}\n",
+            "struct S {\n    x: int\n\n    fn bump(mut self) { self.x += 1 }\n}\nfn main() {\n    mut r := ref S{ x: 1 }\n    r.bump()\n}\n",
             &["read-only", "r.make_mut()"],
         ),
         (
@@ -1464,7 +1464,7 @@ fn own_param_view_return_rejected_and_return_own_runs_under_san() {
         ),
         (
             "own_self.den",
-            "struct B { xs: [..]int }\nimpl B {\n    fn bad(own self) -> []int {\n        return self.xs[..]\n    }\n}\n",
+            "struct B {\n    xs: [..]int\n\n    fn bad(own self) -> []int {\n        return self.xs[..]\n    }\n}\n",
             &[
                 "the parameter is dropped when the function returns",
                 "hint: return the list itself or a copy",
@@ -1505,8 +1505,9 @@ fn own_param_view_return_rejected_and_return_own_runs_under_san() {
     }
 
     let ok_src = "\
-struct Bag { xs: [..]int }
-impl Bag {
+struct Bag {
+    xs: [..]int
+
     fn take(own self) -> Bag { return self }
 }
 fn id(own xs: [..]int) -> [..]int { return xs }
@@ -1647,8 +1648,7 @@ fn own_param_view_summary_locks_source_and_runs_under_san() {
     let ok_src = "\
 struct Holder {
     v: []int,
-}
-impl Holder {
+
     fn put(mut self, own v: []int) {
         self = Holder{ v: v }
     }
@@ -2142,9 +2142,7 @@ fn view_struct_mut_binding_lends_origin_readonly() {
         r#"struct Lexer {
     src: []u8
     pos: int in 0..=src.len
-}
 
-impl Lexer {
     fn new(src: []u8) -> Lexer {
         return Lexer{src: src, pos: 0}
     }
@@ -2198,9 +2196,7 @@ fn main() {
         r#"struct Lexer {
     src: []u8
     pos: int in 0..=src.len
-}
 
-impl Lexer {
     fn new(src: []u8) -> Lexer {
         return Lexer{src: src, pos: 0}
     }
@@ -2292,8 +2288,9 @@ fn main() {
         ),
         (
             "bad_method_write_field.den",
-            r#"struct Lexer { src: []u8 }
-impl Lexer {
+            r#"struct Lexer {
+    src: []u8
+
     fn clobber(mut self) {
         if self.src.len > 0 { self.src[0] = 99 }
     }
@@ -2325,9 +2322,7 @@ fn main() {
         r#"struct Lexer {
     src: []u8
     pos: int in 0..=src.len
-}
 
-impl Lexer {
     fn maybe(src: []u8) -> Option[Lexer] {
         if src.len == 0 {
             return None

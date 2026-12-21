@@ -25,9 +25,9 @@ fix 2 │ mut x := 1
 #[test]
 fn rejects_mutating_through_immutable_self() {
     let src = "\
-struct Counter { n: int }
+struct Counter {
+    n: int
 
-impl Counter {
     fn bad(self) {
         self.n += 1
     }
@@ -49,8 +49,9 @@ test.den:5:9: `self` is fixed and cannot be changed
 #[test]
 fn rejects_calling_mut_self_method_on_immutable_value() {
     let src = "\
-struct Counter { n: int }
-impl Counter {
+struct Counter {
+    n: int
+
     fn inc(mut self) {
         self.n += 1
     }
@@ -63,7 +64,7 @@ fn main() {
     let rendered = check_single_error(src);
     assert!(rendered.contains("`c` is fixed and cannot be changed"));
     assert!(rendered.contains("method `inc` changes `self` and needs `mut self`"));
-    assert!(rendered.contains("fix 8 │ mut c := Counter{}"));
+    assert!(rendered.contains("fix 9 │ mut c := Counter{}"));
 }
 
 #[test]

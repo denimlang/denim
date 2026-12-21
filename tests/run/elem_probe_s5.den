@@ -1,4 +1,4 @@
-// trap: elem_probe_s5.den:18
+// trap: elem_probe_s5.den:15
 // trap-contains: rule failed: lo <= hi
 use std.os
 fn big() -> int {
@@ -9,16 +9,15 @@ struct R {
     lo: int
     hi: int
     assert(lo <= hi)
-}
-fn show(r: R) { print("{r.lo} {r.hi}") }
 
-impl R {
     fn bad(mut self) {
         self.lo = big()
         show(self)
         self.lo = self.hi
     }
 }
+fn show(r: R) { print("{r.lo} {r.hi}") }
+
 fn main() {
     mut r := R{lo: 1, hi: 5}
     r.bad()

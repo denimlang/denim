@@ -2,9 +2,7 @@ use std.math
 
 pub struct Builder {
     pub buf: [..]u8
-}
 
-impl Builder {
     pub fn with_cap(cap: int) -> Builder {
         mut b := list()
         if cap > 0 {

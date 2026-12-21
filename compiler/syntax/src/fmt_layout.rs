@@ -453,13 +453,11 @@ fn find_last_rbrace(source: &str, start: usize, end: usize) -> Option<usize> {
 }
 
 fn collect_item_braces(source: &str, item: &Item, info: &mut BraceInfo) {
+    for m in item.type_methods().map_or(&[][..], |(_, ms)| ms) {
+        collect_fn_braces(source, m, info);
+    }
     match item {
         Item::Fn(f) => collect_fn_braces(source, f, info),
-        Item::Impl(imp) => {
-            for m in &imp.methods {
-                collect_fn_braces(source, m, info);
-            }
-        }
         Item::Struct(s) => {
             for r in &s.rules {
                 collect_expr_braces(source, &r.cond, info);
@@ -473,6 +471,10 @@ fn collect_item_braces(source: &str, item: &Item, info: &mut BraceInfo) {
         Item::Const(c) => collect_expr_braces(source, &c.value, info),
         Item::Global(g) => collect_expr_braces(source, &g.value, info),
         Item::Test(t) => collect_block_braces(source, &t.body, info),
+        Item::Builtin(b) => {
+            // `builtin []u8`
+            info.spaced_lbrackets.insert(b.name.span.start);
+        }
         Item::Use(_) | Item::Enum(_) | Item::Concept(_) => {}
     }
 }

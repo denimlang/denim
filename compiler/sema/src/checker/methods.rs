@@ -310,8 +310,8 @@ impl<'a> Checker<'a> {
         hir_error(span)
     }
 
-    /// Dispatches methods on a `distinct` type: own `impl` methods first, then
-    /// built-in methods of the underlying representation (never `impl` methods of a user base).
+    /// Dispatches methods on a `distinct` type: own methods first, then
+    /// built-in methods of the underlying representation (never the methods of a user base).
     #[allow(clippy::too_many_arguments)]
     fn check_distinct_method_call(
         &mut self,

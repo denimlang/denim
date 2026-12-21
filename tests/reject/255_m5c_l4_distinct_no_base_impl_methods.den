@@ -1,10 +1,8 @@
-// error-line: 16
+// error-line: 14
 // error-contains: `Pt2` has no method `get`
 struct Point {
     x: int
-}
 
-impl Point {
     fn get(self) -> int {
         return self.x
     }

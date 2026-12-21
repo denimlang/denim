@@ -1,7 +1,7 @@
 // error-line: 4
-// error-contains: cannot add `impl` methods to built-in type `[]u8`
+// error-contains: only std.core can give methods to built-in type `[]u8`
 
-impl []u8 {
+builtin []u8 {
     pub fn shout(self) -> int {
         return self.len
     }

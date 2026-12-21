@@ -254,16 +254,14 @@ fn l4_alias_and_distinct_under_san() {
         &src,
         "\
 type RawId = u64
-type UserId = distinct u64
-type Flags = distinct u32
-type Port = distinct u16 in 1..=65535
-type MyBytes = distinct [..]u8
-
-impl UserId {
+type UserId = distinct u64 {
     fn bump(self) -> UserId {
         return self + 1
     }
 }
+type Flags = distinct u32
+type Port = distinct u16 in 1..=65535
+type MyBytes = distinct [..]u8
 
 fn accept_u64(x: u64) -> u64 {
     return x + 2
@@ -390,7 +388,7 @@ fn main() {
         "unexpected error:\n{mix_err}"
     );
 
-    // 3. Reject `impl` on an alias with `fix │ impl Point {`.
+    // 3. An alias cannot have methods.
     let impl_src = dir.join("impl_alias.den");
     fs::write(
         &impl_src,
@@ -398,8 +396,7 @@ fn main() {
 struct Point {
     x: int
 }
-type Pt = Point
-impl Pt {
+type Pt = Point {
     fn get(self) -> int {
         return self.x
     }
@@ -418,9 +415,9 @@ fn main() {
     assert!(!impl_out.status.success());
     let impl_err = String::from_utf8_lossy(&impl_out.stderr);
     assert!(
-        impl_err.contains("cannot add `impl` methods to type alias `Pt`")
-            && impl_err.contains("fix │ impl Point {"),
-        "expected alias impl error with `impl Point` fix, got:\n{impl_err}"
+        impl_err.contains("`Pt` is an alias, so it cannot have methods")
+            && impl_err.contains("write `type Pt = distinct ...`"),
+        "expected the alias methods error, got:\n{impl_err}"
     );
 
     // 4. Errors print the alias name the source used (`Bytes`, not `[..]u8`).
@@ -2188,9 +2185,7 @@ fn if_bind_and_for_bind_option_e2e_under_san() {
         "\
 struct Counter {
     n: int
-}
 
-impl Counter {
     fn next(mut self) -> Option[int] {
         if self.n <= 0 {
             return None
@@ -3152,9 +3147,7 @@ fn custom_eq_struct_enum_distinct_generic_and_key_under_san() {
 struct CaseKey {
     id: int
     tag: string
-}
 
-impl CaseKey {
     fn eq(self, other: CaseKey) -> bool {
         return self.id == other.id
     }
@@ -3167,9 +3160,7 @@ enum Shade {
     Light
     Pale
     Dark
-}
 
-impl Shade {
     fn eq(self, other: Shade) -> bool {
         a := switch self {
             case .Dark: 1
@@ -3186,9 +3177,7 @@ impl Shade {
 enum TaggedVal {
     Num(v: int, label: string)
     Empty
-}
 
-impl TaggedVal {
     fn eq(self, other: TaggedVal) -> bool {
         switch self {
             case .Num(v1, _):
@@ -3209,9 +3198,7 @@ impl TaggedVal {
     }
 }
 
-type Mod10 = distinct int
-
-impl Mod10 {
+type Mod10 = distinct int {
     fn eq(self, other: Mod10) -> bool {
         return int(self) % 10 == int(other) % 10
     }
@@ -3233,9 +3220,7 @@ enum ModOr {
 struct Boxed[T: Key] {
     val: T
     meta: int
-}
 
-impl Boxed[T] {
     fn eq(self, other: Boxed[T]) -> bool {
         return self.val == other.val
     }
@@ -3247,9 +3232,7 @@ impl Boxed[T] {
 struct FnBox {
     id: int
     f: fn(int) -> int
-}
 
-impl FnBox {
     fn eq(self, other: FnBox) -> bool {
         return self.id == other.id
     }
@@ -3369,62 +3352,62 @@ fn custom_eq_reject_impure_and_invalid_signatures() {
     let cases: &[(&str, &str, &str)] = &[
         (
             "impure_print.den",
-            "struct S { x: int }\nimpl S {\n    fn eq(self, other: S) -> bool {\n        print(\"hi\")\n        return self.x == other.x\n    }\n}\nfn main() { _ := S{x: 1} == S{x: 1} }\n",
+            "struct S {\n    x: int\n\n    fn eq(self, other: S) -> bool {\n        print(\"hi\")\n        return self.x == other.x\n    }\n}\nfn main() { _ := S{x: 1} == S{x: 1} }\n",
             "must be pure",
         ),
         (
             "impure_global.den",
-            "mut g := 0\nstruct S { x: int }\nimpl S {\n    fn eq(self, other: S) -> bool {\n        return self.x == other.x && g == 0\n    }\n}\nfn main() { _ := S{x: 1} == S{x: 1} }\n",
+            "mut g := 0\nstruct S {\n    x: int\n\n    fn eq(self, other: S) -> bool {\n        return self.x == other.x && g == 0\n    }\n}\nfn main() { _ := S{x: 1} == S{x: 1} }\n",
             "must be pure",
         ),
         (
             "impure_transitive.den",
-            "use std.os\nfn helper() -> int { return os.args().len }\nstruct S { x: int }\nimpl S {\n    fn eq(self, other: S) -> bool {\n        return self.x == other.x && helper() >= 0\n    }\n}\nfn main() { _ := S{x: 1} == S{x: 1} }\n",
+            "use std.os\nfn helper() -> int { return os.args().len }\nstruct S {\n    x: int\n\n    fn eq(self, other: S) -> bool {\n        return self.x == other.x && helper() >= 0\n    }\n}\nfn main() { _ := S{x: 1} == S{x: 1} }\n",
             "must be pure",
         ),
         (
             "impure_mut_fn.den",
-            "struct S {\n    x: int\n    f: mut fn() -> int\n}\nimpl S {\n    fn eq(self, other: S) -> bool {\n        return self.f() == other.x\n    }\n}\nfn main() {}\n",
+            "struct S {\n    x: int\n    f: mut fn() -> int\n\n    fn eq(self, other: S) -> bool {\n        return self.f() == other.x\n    }\n}\nfn main() {}\n",
             "must be pure",
         ),
         (
             "impure_fn_value.den",
-            "struct S {\n    x: int\n    f: fn(int) -> int\n}\nimpl S {\n    fn eq(self, other: S) -> bool {\n        return self.f(self.x) == other.f(other.x)\n    }\n}\nfn main() {}\n",
+            "struct S {\n    x: int\n    f: fn(int) -> int\n\n    fn eq(self, other: S) -> bool {\n        return self.f(self.x) == other.f(other.x)\n    }\n}\nfn main() {}\n",
             "must be pure",
         ),
         (
             "bad_mut_self.den",
-            "struct S { x: int }\nimpl S {\n    fn eq(mut self, other: S) -> bool {\n        return self.x == other.x\n    }\n}\nfn main() {}\n",
+            "struct S {\n    x: int\n\n    fn eq(mut self, other: S) -> bool {\n        return self.x == other.x\n    }\n}\nfn main() {}\n",
             "must have signature `fn eq(self, other: S) -> bool`",
         ),
         (
             "bad_own_self.den",
-            "struct S { x: int }\nimpl S {\n    fn eq(own self, other: S) -> bool {\n        return self.x == other.x\n    }\n}\nfn main() {}\n",
+            "struct S {\n    x: int\n\n    fn eq(own self, other: S) -> bool {\n        return self.x == other.x\n    }\n}\nfn main() {}\n",
             "must have signature `fn eq(self, other: S) -> bool`",
         ),
         (
             "bad_ret_type.den",
-            "struct S { x: int }\nimpl S {\n    fn eq(self, other: S) -> int {\n        return self.x - other.x\n    }\n}\nfn main() {}\n",
+            "struct S {\n    x: int\n\n    fn eq(self, other: S) -> int {\n        return self.x - other.x\n    }\n}\nfn main() {}\n",
             "must have signature `fn eq(self, other: S) -> bool`",
         ),
         (
             "bad_param_type.den",
-            "struct S { x: int }\nimpl S {\n    fn eq(self, other: int) -> bool {\n        return self.x == other\n    }\n}\nfn main() {}\n",
+            "struct S {\n    x: int\n\n    fn eq(self, other: int) -> bool {\n        return self.x == other\n    }\n}\nfn main() {}\n",
             "must have signature `fn eq(self, other: S) -> bool`",
         ),
         (
             "bad_param_mode.den",
-            "struct S { x: int }\nimpl S {\n    fn eq(self, mut other: S) -> bool {\n        return self.x == other.x\n    }\n}\nfn main() {}\n",
+            "struct S {\n    x: int\n\n    fn eq(self, mut other: S) -> bool {\n        return self.x == other.x\n    }\n}\nfn main() {}\n",
             "must have signature `fn eq(self, other: S) -> bool`",
         ),
         (
             "bad_type_params.den",
-            "struct S { x: int }\nimpl S {\n    fn eq[T](self, other: S) -> bool {\n        return self.x == other.x\n    }\n}\nfn main() {}\n",
+            "struct S {\n    x: int\n\n    fn eq[T](self, other: S) -> bool {\n        return self.x == other.x\n    }\n}\nfn main() {}\n",
             "must have signature `fn eq(self, other: S) -> bool`",
         ),
         (
             "const_custom_eq.den",
-            "struct S { x: int }\nimpl S {\n    fn eq(self, other: S) -> bool {\n        return self.x == other.x\n    }\n}\nconst SAME: bool = S{ x: 1 } == S{ x: 1 }\nfn main() {}\n",
+            "struct S {\n    x: int\n\n    fn eq(self, other: S) -> bool {\n        return self.x == other.x\n    }\n}\nconst SAME: bool = S{ x: 1 } == S{ x: 1 }\nfn main() {}\n",
             "const",
         ),
         (
@@ -3470,9 +3453,7 @@ fn custom_eq_prover_never_concludes_field_equality() {
 struct Pair {
     x: int
     y: int
-}
 
-impl Pair {
     fn eq(self, other: Pair) -> bool {
         return self.x == other.x && self.y == other.y
     }
@@ -3516,9 +3497,7 @@ fn main() {
     fs::write(
         dist_pkg.join("src/main.den"),
         r#"
-type Tag = distinct int
-
-impl Tag {
+type Tag = distinct int {
     fn eq(self, other: Tag) -> bool {
         return int(self) == int(other)
     }
@@ -3566,9 +3545,7 @@ fn custom_eq_oom_error_rejects_allocating_eq() {
         r#"
 struct Boxed[T: Key] {
     v: T
-}
 
-impl Boxed[T] {
     fn eq(self, other: Boxed[T]) -> bool {
         tmp := list(1)
         return self.v == other.v && tmp.len == 1
@@ -3610,9 +3587,7 @@ struct Res {
     id: int
     label: string
     nums: [..]int
-}
 
-impl Res {
     fn drop(mut self) {
         print("drop:Res:{self.id}:{self.label}:{self.nums.len}")
     }
@@ -3621,9 +3596,7 @@ impl Res {
 enum TaggedRes {
     Held(id: int, text: string)
     Bare(id: int)
-}
 
-impl TaggedRes {
     fn drop(mut self) {
         switch self {
             case .Held(id, text):
@@ -3647,9 +3620,7 @@ enum Wrap {
 struct Holder[T] {
     tag: int
     val: T
-}
 
-impl Holder[T] {
     fn drop(mut self) {
         print("drop:Holder:{self.tag}")
     }
@@ -3815,9 +3786,7 @@ use std.mem
 
 struct Bump {
     v: int
-}
 
-impl Bump {
     fn clone(self) -> Bump {
         return Bump{ v: self.v + 1 }
     }
@@ -3827,9 +3796,7 @@ struct Buf {
     gen: int
     name: string
     items: [..]int
-}
 
-impl Buf {
     fn drop(mut self) {
         _ := self.gen
     }
@@ -3852,9 +3819,7 @@ impl Buf {
 enum CloneEnum {
     Val(n: int, s: string)
     NoneVal
-}
 
-impl CloneEnum {
     fn clone(self) -> CloneEnum {
         switch self {
             case .Val(n, s):
@@ -3878,9 +3843,7 @@ enum BoxOr {
 struct GenBox[T] {
     ver: int
     inner: T
-}
 
-impl GenBox[T] {
     fn drop(mut self) {
         _ := self.ver
     }
@@ -4007,27 +3970,27 @@ fn custom_drop_and_clone_rejects_mem_none_and_oom_error() {
     let cases: &[(&str, &str, &str)] = &[
         (
             "clone_drop_struct.den",
-            "struct R { x: int }\nimpl R { fn drop(mut self) {} }\nfn main() {\n    r := R{ x: 1 }\n    _ := r.clone()\n}\n",
+            "struct R {\n    x: int\n\n    fn drop(mut self) {}\n}\nfn main() {\n    r := R{ x: 1 }\n    _ := r.clone()\n}\n",
             "cannot clone",
         ),
         (
             "try_clone_drop_struct.den",
-            "struct R { x: int }\nimpl R { fn drop(mut self) {} }\nfn main() {\n    r := R{ x: 1 }\n    _ := r.try_clone()\n}\n",
+            "struct R {\n    x: int\n\n    fn drop(mut self) {}\n}\nfn main() {\n    r := R{ x: 1 }\n    _ := r.try_clone()\n}\n",
             "cannot clone",
         ),
         (
             "clone_in_drop_struct.den",
-            "use std.mem\nstruct R { x: int }\nimpl R { fn drop(mut self) {} }\nfn main() {\n    r := R{ x: 1 }\n    _ := r.clone_in(mem.heap)\n}\n",
+            "use std.mem\nstruct R {\n    x: int\n\n    fn drop(mut self) {}\n}\nfn main() {\n    r := R{ x: 1 }\n    _ := r.clone_in(mem.heap)\n}\n",
             "cannot clone",
         ),
         (
             "clone_outer_holding_drop.den",
-            "struct R { x: int }\nimpl R { fn drop(mut self) {} }\nstruct Wrap { r: R }\nfn main() {\n    w := Wrap{ r: R{ x: 1 } }\n    _ := w.clone()\n}\n",
+            "struct R {\n    x: int\n\n    fn drop(mut self) {}\n}\nstruct Wrap { r: R }\nfn main() {\n    w := Wrap{ r: R{ x: 1 } }\n    _ := w.clone()\n}\n",
             "cannot clone",
         ),
         (
             "clone_list_holding_drop.den",
-            "struct R { x: int }\nimpl R { fn drop(mut self) {} }\nfn main() {\n    xs := list(R{ x: 1 })\n    _ := xs.clone()\n}\n",
+            "struct R {\n    x: int\n\n    fn drop(mut self) {}\n}\nfn main() {\n    xs := list(R{ x: 1 })\n    _ := xs.clone()\n}\n",
             "cannot clone",
         ),
         (
@@ -4062,62 +4025,62 @@ fn custom_drop_and_clone_rejects_mem_none_and_oom_error() {
         ),
         (
             "partial_move_drop_struct.den",
-            "struct R { s: string, x: int }\nimpl R { fn drop(mut self) {} }\nfn take(own s: string) -> int { return s.len }\nfn main() {\n    r := R{ s: \"hi\", x: 1 }\n    _ := take(own r.s)\n}\n",
+            "struct R {\n    s: string, x: int\n\n    fn drop(mut self) {}\n}\nfn take(own s: string) -> int { return s.len }\nfn main() {\n    r := R{ s: \"hi\", x: 1 }\n    _ := take(own r.s)\n}\n",
             "cannot move",
         ),
         (
             "direct_drop_call.den",
-            "struct R { x: int }\nimpl R { fn drop(mut self) {} }\nfn main() {\n    mut r := R{ x: 1 }\n    r.drop()\n}\n",
+            "struct R {\n    x: int\n\n    fn drop(mut self) {}\n}\nfn main() {\n    mut r := R{ x: 1 }\n    r.drop()\n}\n",
             "drop",
         ),
         (
             "bad_drop_sig_self.den",
-            "struct R { x: int }\nimpl R { fn drop(self) {} }\nfn main() {}\n",
+            "struct R {\n    x: int\n\n    fn drop(self) {}\n}\nfn main() {}\n",
             "fn drop(mut self)",
         ),
         (
             "bad_drop_sig_ret.den",
-            "struct R { x: int }\nimpl R { fn drop(mut self) -> int { return 0 } }\nfn main() {}\n",
+            "struct R {\n    x: int\n\n    fn drop(mut self) -> int { return 0 }\n}\nfn main() {}\n",
             "fn drop(mut self)",
         ),
         (
             "bad_drop_sig_param.den",
-            "struct R { x: int }\nimpl R { fn drop(mut self, x: int) { _ := x } }\nfn main() {}\n",
+            "struct R {\n    x: int\n\n    fn drop(mut self, x: int) { _ := x }\n}\nfn main() {}\n",
             "fn drop(mut self)",
         ),
         (
             "bad_drop_sig_tparam.den",
-            "struct R { x: int }\nimpl R { fn drop[T](mut self) {} }\nfn main() {}\n",
+            "struct R {\n    x: int\n\n    fn drop[T](mut self) {}\n}\nfn main() {}\n",
             "fn drop(mut self)",
         ),
         (
             "bad_clone_sig_mut.den",
-            "struct S { x: int }\nimpl S { fn clone(mut self) -> S { return S{ x: self.x } } }\nfn main() {}\n",
+            "struct S {\n    x: int\n\n    fn clone(mut self) -> S { return S{ x: self.x } }\n}\nfn main() {}\n",
             "fn clone(self) -> S",
         ),
         (
             "bad_clone_sig_ret.den",
-            "struct S { x: int }\nimpl S { fn clone(self) -> int { return self.x } }\nfn main() {}\n",
+            "struct S {\n    x: int\n\n    fn clone(self) -> int { return self.x }\n}\nfn main() {}\n",
             "fn clone(self) -> S",
         ),
         (
             "bad_try_clone_sig_ret.den",
-            "struct S { x: int }\nimpl S { fn try_clone(self) -> S { return S{ x: self.x } } }\nfn main() {}\n",
+            "struct S {\n    x: int\n\n    fn try_clone(self) -> S { return S{ x: self.x } }\n}\nfn main() {}\n",
             "fn try_clone(self) -> Result[S, AllocError]",
         ),
         (
             "const_drop_struct.den",
-            "struct R { x: int }\nimpl R { fn drop(mut self) {} }\nconst C: R = R{ x: 1 }\nfn main() {}\n",
+            "struct R {\n    x: int\n\n    fn drop(mut self) {}\n}\nconst C: R = R{ x: 1 }\nfn main() {}\n",
             "const",
         ),
         (
             "zero_init_drop_struct.den",
-            "struct R { x: int }\nimpl R { fn drop(mut self) {} }\nstruct Outer { r: R }\nfn main() {\n    _ := Outer{}\n}\n",
+            "struct R {\n    x: int\n\n    fn drop(mut self) {}\n}\nstruct Outer { r: R }\nfn main() {\n    _ := Outer{}\n}\n",
             "no empty value",
         ),
         (
             "alloc_none_custom_clone.den",
-            "use std.mem\nstruct S { x: int }\nimpl S {\n    fn clone(self) -> S {\n        xs := list(self.x)\n        return S{ x: xs.len }\n    }\n}\nfn main() {\n    s := S{ x: 1 }\n    with Alloc = mem.none {\n        _ := s.clone()\n    }\n}\n",
+            "use std.mem\nstruct S {\n    x: int\n\n    fn clone(self) -> S {\n        xs := list(self.x)\n        return S{ x: xs.len }\n    }\n}\nfn main() {\n    s := S{ x: 1 }\n    with Alloc = mem.none {\n        _ := s.clone()\n    }\n}\n",
             "mem.none",
         ),
     ];
@@ -4151,9 +4114,7 @@ fn custom_drop_and_clone_rejects_mem_none_and_oom_error() {
         r#"
 struct S {
     x: int
-}
 
-impl S {
     fn clone(self) -> S {
         xs := list(self.x)
         return S{ x: xs.len }
@@ -4197,9 +4158,7 @@ fn custom_clone_prover_does_not_assume_field_equality() {
         r#"
 struct Idx {
     i: int
-}
 
-impl Idx {
     fn clone(self) -> Idx {
         return Idx{ i: self.i + 1 }
     }
@@ -4242,9 +4201,7 @@ use std.mem
 
 struct CopyBump {
     v: int
-}
 
-impl CopyBump {
     fn clone(self) -> CopyBump {
         return CopyBump{ v: self.v + 1 }
     }
@@ -4252,9 +4209,7 @@ impl CopyBump {
 
 struct CopyDual {
     v: int
-}
 
-impl CopyDual {
     fn clone(self) -> CopyDual {
         return CopyDual{ v: self.v + 1 }
     }
@@ -4267,9 +4222,7 @@ impl CopyDual {
 struct Tracked {
     gen: int
     xs: [..]int
-}
 
-impl Tracked {
     fn drop(mut self) {
         _ := self.gen
     }
@@ -4394,9 +4347,7 @@ use std.mem
 
 struct Dual {
     x: int
-}
 
-impl Dual {
     fn clone(self) -> Dual {
         return Dual{ x: self.x + 1 }
     }
@@ -4526,25 +4477,25 @@ fn custom_clone_assert_purity_and_custom_drop_checks() {
         // Finding 4: impure custom clone / try_clone inside assert(...)
         (
             "impure_clone_in_assert.den",
-            "struct S { x: int }\nimpl S {\n    fn clone(self) -> S {\n        print(\"side effect\")\n        return S{ x: self.x }\n    }\n}\nfn main() {\n    s := S{ x: 1 }\n    assert(s.clone().x == 1)\n}\n",
+            "struct S {\n    x: int\n\n    fn clone(self) -> S {\n        print(\"side effect\")\n        return S{ x: self.x }\n    }\n}\nfn main() {\n    s := S{ x: 1 }\n    assert(s.clone().x == 1)\n}\n",
             "impure",
         ),
         // Finding 5a: allocating custom drop inside with Alloc = mem.none
         (
             "alloc_drop_in_mem_none.den",
-            "use std.mem\nstruct R { x: int }\nimpl R {\n    fn drop(mut self) {\n        tmp := list(self.x)\n        _ := tmp.len\n    }\n}\nfn main() {\n    with Alloc = mem.none {\n        r := R{ x: 1 }\n        _ := r.x\n    }\n}\n",
+            "use std.mem\nstruct R {\n    x: int\n\n    fn drop(mut self) {\n        tmp := list(self.x)\n        _ := tmp.len\n    }\n}\nfn main() {\n    with Alloc = mem.none {\n        r := R{ x: 1 }\n        _ := r.x\n    }\n}\n",
             "mem.none",
         ),
         // Finding 5b: impure custom drop inside assert(...)
         (
             "impure_drop_in_assert.den",
-            "struct R { x: int }\nimpl R {\n    fn drop(mut self) {\n        print(\"dropping\")\n    }\n}\nfn make_r(x: int) -> R { return R{ x: x } }\nfn main() {\n    assert(make_r(1).x == 1)\n}\n",
+            "struct R {\n    x: int\n\n    fn drop(mut self) {\n        print(\"dropping\")\n    }\n}\nfn make_r(x: int) -> R { return R{ x: x } }\nfn main() {\n    assert(make_r(1).x == 1)\n}\n",
             "impure",
         ),
         // Finding 5c: impure custom drop inside pure fn eq
         (
             "impure_drop_in_eq.den",
-            "struct R { x: int }\nimpl R {\n    fn drop(mut self) {\n        print(\"dropping\")\n    }\n}\nstruct K { x: int }\nimpl K {\n    fn eq(self, other: K) -> bool {\n        r := R{ x: self.x }\n        return r.x == other.x\n    }\n}\nfn main() {\n    _ := K{ x: 1 } == K{ x: 1 }\n}\n",
+            "struct R {\n    x: int\n\n    fn drop(mut self) {\n        print(\"dropping\")\n    }\n}\nstruct K {\n    x: int\n\n    fn eq(self, other: K) -> bool {\n        r := R{ x: self.x }\n        return r.x == other.x\n    }\n}\nfn main() {\n    _ := K{ x: 1 } == K{ x: 1 }\n}\n",
             "must be pure",
         ),
     ];
@@ -4577,9 +4528,7 @@ fn custom_clone_assert_purity_and_custom_drop_checks() {
         r#"
 struct DropBox[T] {
     v: T
-}
 
-impl DropBox[T] {
     fn drop(mut self) {
         xs := list(1, 2)
         _ := xs.len
@@ -4622,9 +4571,7 @@ use std.mem
 
 struct PureDrop {
     x: int
-}
 
-impl PureDrop {
     fn drop(mut self) {
         self.x = 0
     }
@@ -4726,9 +4673,7 @@ enum NestedEnum {
 struct IgnoreTag {
     id: int
     tag: string
-}
 
-impl IgnoreTag {
     fn eq(self, other: IgnoreTag) -> bool {
         return self.id == other.id
     }
@@ -4752,9 +4697,7 @@ type TagAlias = distinct IgnoreTag
 enum Parity {
     Even(n: int)
     Odd(n: int)
-}
 
-impl Parity {
     fn eq(self, other: Parity) -> bool {
         a := switch self {
             case .Even(n): n % 2 == 0
@@ -4776,9 +4719,7 @@ impl Parity {
 }
 
 type UserId = distinct u64
-type Mod7 = distinct int
-
-impl Mod7 {
+type Mod7 = distinct int {
     fn eq(self, other: Mod7) -> bool {
         return int(self) % 7 == int(other) % 7
     }
@@ -4797,9 +4738,7 @@ struct Entry[K: Key, V] {
 struct MiniTable[K: Key, V] {
     seed: u64
     entries: [..]Entry[K, V]
-}
 
-impl MiniTable[K, V] {
     fn new(seed: u64) -> MiniTable[K, V] {
         return MiniTable[K, V]{ seed: seed, entries: list() }
     }
@@ -5012,9 +4951,7 @@ fn key_hash_all_types_delimiters_custom_container_and_mem_replace_under_san() {
 struct CustomKey {
     id: int
     tag: string
-}
 
-impl CustomKey {
     fn eq(self, other: CustomKey) -> bool {
         return self.id == other.id
     }
@@ -5058,7 +4995,7 @@ fn key_hash_reject_missing_hash_impure_alloc_and_bad_signatures() {
     let eq_only_ok = dir.join("eq_only_ok.den");
     fs::write(
         &eq_only_ok,
-        "struct S { x: int }\nimpl S { fn eq(self, other: S) -> bool { return self.x == other.x } }\nfn main() { _ := S{ x: 1 } == S{ x: 1 } }\n",
+        "struct S {\n    x: int\n\n    fn eq(self, other: S) -> bool { return self.x == other.x }\n}\nfn main() { _ := S{ x: 1 } == S{ x: 1 } }\n",
     )
     .expect("write eq_only_ok.den");
     let ok_out = crate::common::denim_cmd()
@@ -5074,67 +5011,67 @@ fn key_hash_reject_missing_hash_impure_alloc_and_bad_signatures() {
     let cases: &[(&str, &str, &str)] = &[
         (
             "struct_eq_no_hash_key.den",
-            "struct S { x: int }\nimpl S { fn eq(self, other: S) -> bool { return self.x == other.x } }\nfn same[K: Key](a: K, b: K) -> bool { return a == b }\nfn main() { _ := same(S{ x: 1 }, S{ x: 1 }) }\n",
+            "struct S {\n    x: int\n\n    fn eq(self, other: S) -> bool { return self.x == other.x }\n}\nfn same[K: Key](a: K, b: K) -> bool { return a == b }\nfn main() { _ := same(S{ x: 1 }, S{ x: 1 }) }\n",
             "hash",
         ),
         (
             "enum_eq_no_hash_key.den",
-            "enum E { A, B }\nimpl E { fn eq(self, other: E) -> bool { return true } }\nfn same[K: Key](a: K, b: K) -> bool { return a == b }\nfn main() { _ := same(E.A, E.B) }\n",
+            "enum E {\n    A, B\n\n    fn eq(self, other: E) -> bool { return true }\n}\nfn same[K: Key](a: K, b: K) -> bool { return a == b }\nfn main() { _ := same(E.A, E.B) }\n",
             "hash",
         ),
         (
             "distinct_eq_no_hash_key.den",
-            "type D = distinct int\nimpl D { fn eq(self, other: D) -> bool { return int(self) == int(other) } }\nfn same[K: Key](a: K, b: K) -> bool { return a == b }\nfn main() { _ := same(D(1), D(1)) }\n",
+            "type D = distinct int {\n    fn eq(self, other: D) -> bool { return int(self) == int(other) }\n}\nfn same[K: Key](a: K, b: K) -> bool { return a == b }\nfn main() { _ := same(D(1), D(1)) }\n",
             "hash",
         ),
         (
             "impure_print_hash.den",
-            "struct S { x: int }\nimpl S {\n    fn hash(self, mut h: Hasher) {\n        print(\"hi\")\n        self.x.hash(mut h)\n    }\n}\nfn main() {}\n",
+            "struct S {\n    x: int\n\n    fn hash(self, mut h: Hasher) {\n        print(\"hi\")\n        self.x.hash(mut h)\n    }\n}\nfn main() {}\n",
             "must be pure",
         ),
         (
             "impure_global_hash.den",
-            "mut g := 0\nstruct S { x: int }\nimpl S {\n    fn hash(self, mut h: Hasher) {\n        (self.x + g).hash(mut h)\n    }\n}\nfn main() {}\n",
+            "mut g := 0\nstruct S {\n    x: int\n\n    fn hash(self, mut h: Hasher) {\n        (self.x + g).hash(mut h)\n    }\n}\nfn main() {}\n",
             "must be pure",
         ),
         (
             "impure_fn_call_hash.den",
-            "struct S { x: int, f: fn(int) -> int }\nimpl S {\n    fn hash(self, mut h: Hasher) {\n        self.f(self.x).hash(mut h)\n    }\n}\nfn main() {}\n",
+            "struct S {\n    x: int, f: fn(int) -> int\n\n    fn hash(self, mut h: Hasher) {\n        self.f(self.x).hash(mut h)\n    }\n}\nfn main() {}\n",
             "must be pure",
         ),
         (
             "alloc_list_hash.den",
-            "struct S { x: int }\nimpl S {\n    fn hash(self, mut h: Hasher) {\n        xs := list(self.x)\n        xs.len.hash(mut h)\n    }\n}\nfn main() {}\n",
+            "struct S {\n    x: int\n\n    fn hash(self, mut h: Hasher) {\n        xs := list(self.x)\n        xs.len.hash(mut h)\n    }\n}\nfn main() {}\n",
             "cannot allocate",
         ),
         (
             "alloc_interp_hash.den",
-            "struct S { x: int }\nimpl S {\n    fn hash(self, mut h: Hasher) {\n        s := \"{self.x}\"\n        s.hash(mut h)\n    }\n}\nfn main() {}\n",
+            "struct S {\n    x: int\n\n    fn hash(self, mut h: Hasher) {\n        s := \"{self.x}\"\n        s.hash(mut h)\n    }\n}\nfn main() {}\n",
             "cannot allocate",
         ),
         (
             "bad_sig_mut_self.den",
-            "struct S { x: int }\nimpl S { fn hash(mut self, mut h: Hasher) { self.x.hash(mut h) } }\nfn main() {}\n",
+            "struct S {\n    x: int\n\n    fn hash(mut self, mut h: Hasher) { self.x.hash(mut h) }\n}\nfn main() {}\n",
             "fn hash(self, mut h: Hasher)",
         ),
         (
             "bad_sig_non_mut_h.den",
-            "struct S { x: int }\nimpl S { fn hash(self, h: Hasher) { _ := h } }\nfn main() {}\n",
+            "struct S {\n    x: int\n\n    fn hash(self, h: Hasher) { _ := h }\n}\nfn main() {}\n",
             "fn hash(self, mut h: Hasher)",
         ),
         (
             "bad_sig_ret.den",
-            "struct S { x: int }\nimpl S { fn hash(self, mut h: Hasher) -> u64 { self.x.hash(mut h)\n return h.finish() } }\nfn main() {}\n",
+            "struct S {\n    x: int\n\nfn hash(self, mut h: Hasher) -> u64 { self.x.hash(mut h)\n return h.finish() }\n}\nfn main() {}\n",
             "fn hash(self, mut h: Hasher)",
         ),
         (
             "bad_sig_param_ty.den",
-            "struct S { x: int }\nimpl S { fn hash(self, mut h: int) { _ := h } }\nfn main() {}\n",
+            "struct S {\n    x: int\n\n    fn hash(self, mut h: int) { _ := h }\n}\nfn main() {}\n",
             "fn hash(self, mut h: Hasher)",
         ),
         (
             "bad_sig_tparams.den",
-            "struct S { x: int }\nimpl S { fn hash[T](self, mut h: Hasher) { self.x.hash(mut h) } }\nfn main() {}\n",
+            "struct S {\n    x: int\n\n    fn hash[T](self, mut h: Hasher) { self.x.hash(mut h) }\n}\nfn main() {}\n",
             "fn hash(self, mut h: Hasher)",
         ),
         (
@@ -5167,72 +5104,72 @@ fn key_hash_reject_nested_wrappers_and_generic_hash() {
     let cases: &[(&str, &str, &str)] = &[
         (
             "wrap_struct_eq_no_hash.den",
-            "struct S { x: int }\nimpl S { fn eq(self, other: S) -> bool { return self.x == other.x } }\nstruct Wrap { s: S }\nfn same[K: Key](a: K, b: K) -> bool { return a == b }\nfn main() { _ := same(Wrap{ s: S{ x: 1 } }, Wrap{ s: S{ x: 1 } }) }\n",
+            "struct S {\n    x: int\n\n    fn eq(self, other: S) -> bool { return self.x == other.x }\n}\nstruct Wrap { s: S }\nfn same[K: Key](a: K, b: K) -> bool { return a == b }\nfn main() { _ := same(Wrap{ s: S{ x: 1 } }, Wrap{ s: S{ x: 1 } }) }\n",
             "hash",
         ),
         (
             "wrap_enum_eq_no_hash.den",
-            "struct S { x: int }\nimpl S { fn eq(self, other: S) -> bool { return self.x == other.x } }\nenum WrapE { One(s: S), Empty }\nfn same[K: Key](a: K, b: K) -> bool { return a == b }\nfn main() { _ := same(WrapE.One(S{ x: 1 }), WrapE.Empty) }\n",
+            "struct S {\n    x: int\n\n    fn eq(self, other: S) -> bool { return self.x == other.x }\n}\nenum WrapE { One(s: S), Empty }\nfn same[K: Key](a: K, b: K) -> bool { return a == b }\nfn main() { _ := same(WrapE.One(S{ x: 1 }), WrapE.Empty) }\n",
             "hash",
         ),
         (
             "wrap_option_eq_no_hash.den",
-            "struct S { x: int }\nimpl S { fn eq(self, other: S) -> bool { return self.x == other.x } }\nfn same[K: Key](a: K, b: K) -> bool { return a == b }\nfn main() { _ := same(Option[S](Some(S{ x: 1 })), Option[S](None)) }\n",
+            "struct S {\n    x: int\n\n    fn eq(self, other: S) -> bool { return self.x == other.x }\n}\nfn same[K: Key](a: K, b: K) -> bool { return a == b }\nfn main() { _ := same(Option[S](Some(S{ x: 1 })), Option[S](None)) }\n",
             "hash",
         ),
         (
             "wrap_result_eq_no_hash.den",
-            "struct S { x: int }\nimpl S { fn eq(self, other: S) -> bool { return self.x == other.x } }\nfn same[K: Key](a: K, b: K) -> bool { return a == b }\nfn main() { _ := same(Result[S, int](Ok(S{ x: 1 })), Result[S, int](Err(0))) }\n",
+            "struct S {\n    x: int\n\n    fn eq(self, other: S) -> bool { return self.x == other.x }\n}\nfn same[K: Key](a: K, b: K) -> bool { return a == b }\nfn main() { _ := same(Result[S, int](Ok(S{ x: 1 })), Result[S, int](Err(0))) }\n",
             "hash",
         ),
         (
             "wrap_list_eq_no_hash.den",
-            "struct S { x: int }\nimpl S { fn eq(self, other: S) -> bool { return self.x == other.x } }\nfn same[K: Key](a: K, b: K) -> bool { return a == b }\nfn main() { _ := same(list(S{ x: 1 }), list(S{ x: 1 })) }\n",
+            "struct S {\n    x: int\n\n    fn eq(self, other: S) -> bool { return self.x == other.x }\n}\nfn same[K: Key](a: K, b: K) -> bool { return a == b }\nfn main() { _ := same(list(S{ x: 1 }), list(S{ x: 1 })) }\n",
             "hash",
         ),
         (
             "wrap_distinct_over_struct_eq_no_hash.den",
-            "struct S { x: int }\nimpl S { fn eq(self, other: S) -> bool { return self.x == other.x } }\ntype DS = distinct S\nfn same[K: Key](a: K, b: K) -> bool { return a == b }\nfn main() { _ := same(DS(S{ x: 1 }), DS(S{ x: 1 })) }\n",
+            "struct S {\n    x: int\n\n    fn eq(self, other: S) -> bool { return self.x == other.x }\n}\ntype DS = distinct S\nfn same[K: Key](a: K, b: K) -> bool { return a == b }\nfn main() { _ := same(DS(S{ x: 1 }), DS(S{ x: 1 })) }\n",
             "hash",
         ),
         (
             "outer_distinct_over_inner_eq_no_hash.den",
-            "type Inner = distinct int\nimpl Inner { fn eq(self, other: Inner) -> bool { return int(self) == int(other) } }\ntype Outer = distinct Inner\nfn same[K: Key](a: K, b: K) -> bool { return a == b }\nfn main() { _ := same(Outer(Inner(1)), Outer(Inner(1))) }\n",
+            "type Inner = distinct int {\n    fn eq(self, other: Inner) -> bool { return int(self) == int(other) }\n}\ntype Outer = distinct Inner\nfn same[K: Key](a: K, b: K) -> bool { return a == b }\nfn main() { _ := same(Outer(Inner(1)), Outer(Inner(1))) }\n",
             "hash",
         ),
         (
             "derived_distinct_eq_no_hash_over_hash_struct.den",
-            "struct Base { x: int }\nimpl Base {\n    fn eq(self, other: Base) -> bool { return self.x == other.x }\n    fn hash(self, mut h: Hasher) { self.x.hash(mut h) }\n}\ntype Derived = distinct Base\nimpl Derived { fn eq(self, other: Derived) -> bool { return Base(self).x == Base(other).x } }\nfn same[K: Key](a: K, b: K) -> bool { return a == b }\nfn main() { _ := same(Derived(Base{ x: 1 }), Derived(Base{ x: 1 })) }\n",
+            "struct Base {\n    x: int\n\n    fn eq(self, other: Base) -> bool { return self.x == other.x }\n    fn hash(self, mut h: Hasher) { self.x.hash(mut h) }\n}\ntype Derived = distinct Base {\n    fn eq(self, other: Derived) -> bool { return Base(self).x == Base(other).x }\n}\nfn same[K: Key](a: K, b: K) -> bool { return a == b }\nfn main() { _ := same(Derived(Base{ x: 1 }), Derived(Base{ x: 1 })) }\n",
             "hash",
         ),
         (
             "derived_distinct_eq_no_hash_over_hash_distinct.den",
-            "type Base = distinct int\nimpl Base {\n    fn eq(self, other: Base) -> bool { return int(self) == int(other) }\n    fn hash(self, mut h: Hasher) { int(self).hash(mut h) }\n}\ntype Derived = distinct Base\nimpl Derived { fn eq(self, other: Derived) -> bool { return int(Base(self)) == int(Base(other)) } }\nfn same[K: Key](a: K, b: K) -> bool { return a == b }\nfn main() { _ := same(Derived(Base(1)), Derived(Base(1))) }\n",
+            "type Base = distinct int {\n    fn eq(self, other: Base) -> bool { return int(self) == int(other) }\n    fn hash(self, mut h: Hasher) { int(self).hash(mut h) }\n}\ntype Derived = distinct Base {\n    fn eq(self, other: Derived) -> bool { return int(Base(self)) == int(Base(other)) }\n}\nfn same[K: Key](a: K, b: K) -> bool { return a == b }\nfn main() { _ := same(Derived(Base(1)), Derived(Base(1))) }\n",
             "hash",
         ),
         (
             "generic_hash_alloc_helper.den",
-            "fn alloc_helper[T](x: T) -> int {\n    _ := x\n    xs := list(1)\n    return xs.len\n}\nstruct Boxed[T: Key] { v: T }\nimpl Boxed[T] {\n    fn eq(self, other: Boxed[T]) -> bool { return self.v == other.v }\n    fn hash(self, mut h: Hasher) {\n        alloc_helper(self.v).hash(mut h)\n    }\n}\nfn main() {\n    mut h := Hasher.new(u64(1))\n    b := Boxed[int]{ v: 5 }\n    b.hash(mut h)\n}\n",
+            "fn alloc_helper[T](x: T) -> int {\n    _ := x\n    xs := list(1)\n    return xs.len\n}\nstruct Boxed[T: Key] {\n    v: T\n\n    fn eq(self, other: Boxed[T]) -> bool { return self.v == other.v }\n    fn hash(self, mut h: Hasher) {\n        alloc_helper(self.v).hash(mut h)\n    }\n}\nfn main() {\n    mut h := Hasher.new(u64(1))\n    b := Boxed[int]{ v: 5 }\n    b.hash(mut h)\n}\n",
             "cannot allocate",
         ),
         (
             "generic_hash_alloc_concept_method.den",
-            "concept Tag {\n    fn tag_id(self) -> int\n}\nstruct Bad { x: int }\nimpl Bad {\n    fn tag_id(self) -> int {\n        xs := list(self.x)\n        return xs.len\n    }\n}\nstruct Boxed[T: Tag] { v: T }\nimpl Boxed[T] {\n    fn hash(self, mut h: Hasher) {\n        self.v.tag_id().hash(mut h)\n    }\n}\nfn main() {\n    mut h := Hasher.new(u64(1))\n    b := Boxed[Bad]{ v: Bad{ x: 1 } }\n    b.hash(mut h)\n}\n",
+            "concept Tag {\n    fn tag_id(self) -> int\n}\nstruct Bad {\n    x: int\n\n    fn tag_id(self) -> int {\n        xs := list(self.x)\n        return xs.len\n    }\n}\nstruct Boxed[T: Tag] {\n    v: T\n\n    fn hash(self, mut h: Hasher) {\n        self.v.tag_id().hash(mut h)\n    }\n}\nfn main() {\n    mut h := Hasher.new(u64(1))\n    b := Boxed[Bad]{ v: Bad{ x: 1 } }\n    b.hash(mut h)\n}\n",
             "cannot allocate",
         ),
         (
             "generic_hash_impure_concept_method.den",
-            "concept Tag {\n    fn tag_id(self) -> int\n}\nstruct Bad { x: int }\nimpl Bad {\n    fn tag_id(self) -> int {\n        print(\"side effect\")\n        return self.x\n    }\n}\nstruct Boxed[T: Tag] { v: T }\nimpl Boxed[T] {\n    fn hash(self, mut h: Hasher) {\n        self.v.tag_id().hash(mut h)\n    }\n}\nfn main() {\n    mut h := Hasher.new(u64(1))\n    b := Boxed[Bad]{ v: Bad{ x: 1 } }\n    b.hash(mut h)\n}\n",
+            "concept Tag {\n    fn tag_id(self) -> int\n}\nstruct Bad {\n    x: int\n\n    fn tag_id(self) -> int {\n        print(\"side effect\")\n        return self.x\n    }\n}\nstruct Boxed[T: Tag] {\n    v: T\n\n    fn hash(self, mut h: Hasher) {\n        self.v.tag_id().hash(mut h)\n    }\n}\nfn main() {\n    mut h := Hasher.new(u64(1))\n    b := Boxed[Bad]{ v: Bad{ x: 1 } }\n    b.hash(mut h)\n}\n",
             "must be pure",
         ),
         (
             "generic_hash_alloc_t_drop.den",
-            "struct AllocDrop { x: int }\nimpl AllocDrop {\n    fn drop(mut self) {\n        xs := list(self.x)\n        _ := xs.len\n    }\n    fn clone(self) -> AllocDrop { return AllocDrop{ x: self.x } }\n}\nstruct Boxed[T] { v: T }\nimpl Boxed[T] {\n    fn hash(self, mut h: Hasher) {\n        tmp := self.v.clone()\n        _ := tmp\n        h.write_u64(u64(1))\n    }\n}\nfn main() {\n    mut h := Hasher.new(u64(1))\n    b := Boxed[AllocDrop]{ v: AllocDrop{ x: 1 } }\n    b.hash(mut h)\n}\n",
+            "struct AllocDrop {\n    x: int\n\n    fn drop(mut self) {\n        xs := list(self.x)\n        _ := xs.len\n    }\n    fn clone(self) -> AllocDrop { return AllocDrop{ x: self.x } }\n}\nstruct Boxed[T] {\n    v: T\n\n    fn hash(self, mut h: Hasher) {\n        tmp := self.v.clone()\n        _ := tmp\n        h.write_u64(u64(1))\n    }\n}\nfn main() {\n    mut h := Hasher.new(u64(1))\n    b := Boxed[AllocDrop]{ v: AllocDrop{ x: 1 } }\n    b.hash(mut h)\n}\n",
             "cannot allocate",
         ),
         (
             "generic_hash_impure_t_drop.den",
-            "struct ImpureDrop { x: int }\nimpl ImpureDrop {\n    fn drop(mut self) {\n        print(\"drop\")\n    }\n    fn clone(self) -> ImpureDrop { return ImpureDrop{ x: self.x } }\n}\nstruct Boxed[T] { v: T }\nimpl Boxed[T] {\n    fn hash(self, mut h: Hasher) {\n        tmp := self.v.clone()\n        _ := tmp\n        h.write_u64(u64(1))\n    }\n}\nfn main() {\n    mut h := Hasher.new(u64(1))\n    b := Boxed[ImpureDrop]{ v: ImpureDrop{ x: 1 } }\n    b.hash(mut h)\n}\n",
+            "struct ImpureDrop {\n    x: int\n\n    fn drop(mut self) {\n        print(\"drop\")\n    }\n    fn clone(self) -> ImpureDrop { return ImpureDrop{ x: self.x } }\n}\nstruct Boxed[T] {\n    v: T\n\n    fn hash(self, mut h: Hasher) {\n        tmp := self.v.clone()\n        _ := tmp\n        h.write_u64(u64(1))\n    }\n}\nfn main() {\n    mut h := Hasher.new(u64(1))\n    b := Boxed[ImpureDrop]{ v: ImpureDrop{ x: 1 } }\n    b.hash(mut h)\n}\n",
             "must be pure",
         ),
     ];

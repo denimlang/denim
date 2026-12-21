@@ -1,9 +1,7 @@
 // expect: 10:40:50
 struct Holder {
     v: []int
-}
 
-impl Holder {
     fn put(mut self, own v: []int) {
         self = Holder{v: v}
     }

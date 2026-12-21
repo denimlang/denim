@@ -112,7 +112,7 @@ impl<'a> Checker<'a> {
         self.is_drop_fn_sig(sig) || self.is_clone_fn_sig(sig) || self.is_try_clone_fn_sig(sig)
     }
 
-    /// Populates `drop_fn`, `clone_fn`, `try_clone_fn`, and `is_resource` from resolved `impl` methods.
+    /// Populates `drop_fn`, `clone_fn`, `try_clone_fn`, and `is_resource` from resolved methods.
     pub(super) fn populate_drop_and_clone_fns(&mut self) {
         for idx in 0..self.struct_defs.len() {
             if self.struct_defs[idx].template.is_some() {

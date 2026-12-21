@@ -529,7 +529,14 @@ fn collect_file_outline(target: &LoadedTarget, file: &SourceFile, out: &mut Vec<
             Item::Concept(d) => {
                 push_outline(target, d.name.name.clone(), "concept", d.span, None, out);
             }
-            Item::Type(d) => push_outline(target, d.name.name.clone(), "type", d.span, None, out),
+            Item::Type(d) => push_outline(
+                target,
+                d.name.name.clone(),
+                "type",
+                d.span,
+                Some(d.ty.span.end),
+                out,
+            ),
             Item::Const(d) => push_outline(target, d.name.name.clone(), "const", d.span, None, out),
             Item::Global(d) => {
                 push_outline(target, d.name.name.clone(), "global", d.span, None, out);
@@ -542,11 +549,12 @@ fn collect_file_outline(target: &LoadedTarget, file: &SourceFile, out: &mut Vec<
                 Some(d.body.span.start),
                 out,
             ),
-            Item::Impl(imp) => {
-                for m in &imp.methods {
-                    let name = format!("{}.{}", imp.target.name, m.name.name);
-                    push_outline(target, name, "method", m.span, Some(m.body.span.start), out);
-                }
+            Item::Builtin(_) => {}
+        }
+        if let Some((owner, methods)) = item.type_methods() {
+            for m in methods {
+                let name = format!("{}.{}", owner.name, m.name.name);
+                push_outline(target, name, "method", m.span, Some(m.body.span.start), out);
             }
         }
     }

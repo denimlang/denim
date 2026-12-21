@@ -12,7 +12,7 @@ fn lexes_all_keywords_including_reserved() {
         vec![
             TokenKind::Fn,
             TokenKind::Struct,
-            TokenKind::Impl,
+            TokenKind::Ident("impl".to_string()),
             TokenKind::Const,
             TokenKind::Pub,
             TokenKind::Mut,

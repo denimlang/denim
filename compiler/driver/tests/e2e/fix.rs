@@ -930,3 +930,53 @@ fn main() {
     );
     assert_eq!(String::from_utf8_lossy(&run_out.stdout).trim(), "1:7:10");
 }
+
+#[test]
+fn denim_fix_moves_impl_blocks_across_a_package_and_the_result_runs() {
+    let dir = temp_dir("fix-impl");
+    fs::create_dir_all(dir.join("src")).expect("mkdir");
+    fs::write(
+        dir.join("package.toml"),
+        "[package]\nname = \"app\"\nversion = \"0.1.0\"\n",
+    )
+    .expect("write manifest");
+    fs::write(dir.join("src/shapes.den"), "struct Box {\n    w: int\n}\n").expect("write shapes");
+    fs::write(
+        dir.join("src/main.den"),
+        "impl Box {\n    fn width(self) -> int {\n        return self.w\n    }\n}\n\nfn main() {\n    print(\"{Box{w: 4}.width()}\")\n}\n",
+    )
+    .expect("write main");
+    let before = common::denim_cmd()
+        .arg("check")
+        .arg(dir.path())
+        .output()
+        .expect("check");
+    assert!(!before.status.success());
+    let err = String::from_utf8_lossy(&before.stderr);
+    assert!(
+        err.contains("`impl` is gone") && err.contains("denim fix"),
+        "got:\n{err}"
+    );
+
+    let fix = common::denim_cmd()
+        .arg("fix")
+        .arg(dir.path())
+        .output()
+        .expect("fix");
+    assert!(fix.status.success());
+    assert!(String::from_utf8_lossy(&fix.stdout).contains("moved `impl Box` into the type"));
+    assert_eq!(
+        fs::read_to_string(dir.join("src/shapes.den")).expect("read"),
+        "struct Box {\n    w: int\n\n    fn width(self) -> int {\n        return self.w\n    }\n}\n"
+    );
+    let after = common::denim_cmd()
+        .arg("check")
+        .arg(dir.path())
+        .output()
+        .expect("check");
+    assert!(
+        after.status.success(),
+        "{}",
+        String::from_utf8_lossy(&after.stderr)
+    );
+}

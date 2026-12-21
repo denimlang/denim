@@ -70,14 +70,7 @@ struct Token {
 struct Parser {
     pos: int
     toknext: int
-}
 
-enum ParseErr {
-    NoMem
-    BadInput
-}
-
-impl Parser {
     fn alloc_token(mut self, mut tokens: []Token) -> Option[int] {
         if self.toknext < 0 || self.toknext >= tokens.len {
             return None
@@ -99,6 +92,11 @@ impl Parser {
         tokens[idx].end = self.pos
         return Ok(idx)
     }
+}
+
+enum ParseErr {
+    NoMem
+    BadInput
 }
 
 fn use_parse_one(mut p: Parser, js: []u8, mut tokens: []Token) -> Result[int, ParseErr] {
@@ -622,8 +620,7 @@ struct BitReader {
     hold: w32
     count: int in 0..=7
     assert(pos <= input.len)
-}
-impl BitReader {
+
     fn bits(mut self, need: int in 0..=16) -> Result[int in 0..=65535, E] {
         mut val := self.hold
         mut count := self.count

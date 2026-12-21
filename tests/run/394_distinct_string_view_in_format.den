@@ -3,9 +3,7 @@
 use std.fmt
 use std.mem
 
-type Secret = distinct string
-
-impl Secret {
+type Secret = distinct string {
     fn format(self, mut w: fmt.Writer) {
         w.write("[")
         w.write(string(self))

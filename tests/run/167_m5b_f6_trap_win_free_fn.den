@@ -1,20 +1,18 @@
-// trap: 167_m5b_f6_trap_win_free_fn.den:14
+// trap: 167_m5b_f6_trap_win_free_fn.den:8
 // trap-contains: rule failed: n in 0..=3
 pub struct Win {
     pub n: int in 0..=3
-}
 
-fn get(w: Win, xs: [4]int) -> int {
-    return xs[w.n]
-}
-
-impl Win {
     pub fn bad(mut self, xs: [4]int) -> int {
         self.n = 1000
         v := get(self, xs)
         self.n = 0
         return v
     }
+}
+
+fn get(w: Win, xs: [4]int) -> int {
+    return xs[w.n]
 }
 
 fn main() {

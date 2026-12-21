@@ -1,10 +1,8 @@
-// error-line: 19
+// error-line: 17
 // error-contains: must take `mut self`
 struct BadIter {
     n: int
-}
 
-impl BadIter {
     fn start(self) -> BadIter {
         return self
     }

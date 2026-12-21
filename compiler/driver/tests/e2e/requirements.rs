@@ -280,8 +280,9 @@ fn f6_broken_struct_never_reads_oob_and_checks_at_every_boundary() {
         "win_direct",
         "\
 use std.os
-pub struct Win { pub n: int in 0..=3 }
-impl Win {
+pub struct Win {
+    pub n: int in 0..=3
+
     pub fn bad(mut self, xs: [4]int, bad_n: int) -> int {
         self.n = bad_n
         v := xs[self.n]
@@ -304,8 +305,9 @@ fn main() {
         "win_method",
         "\
 use std.os
-pub struct Win { pub n: int in 0..=3 }
-impl Win {
+pub struct Win {
+    pub n: int in 0..=3
+
     fn peek(self, xs: [4]int) -> int { return xs[self.n] }
     pub fn bad(mut self, xs: [4]int, bad_n: int) -> int {
         self.n = bad_n
@@ -328,9 +330,9 @@ fn main() {
         "win_free",
         "\
 use std.os
-pub struct Win { pub n: int in 0..=3 }
-fn get(w: Win, xs: [4]int) -> int { return xs[w.n] }
-impl Win {
+pub struct Win {
+    pub n: int in 0..=3
+
     pub fn bad(mut self, xs: [4]int, bad_n: int) -> int {
         self.n = bad_n
         v := get(self, xs)
@@ -338,6 +340,7 @@ impl Win {
         return v
     }
 }
+fn get(w: Win, xs: [4]int) -> int { return xs[w.n] }
 fn main() {
     mut w := Win{ n: 0 }
     print(\"{w.bad([10, 20, 30, 40], 1000 + os.args().len)}\")
@@ -392,15 +395,7 @@ use std.os
 pub struct Range {
     pub lo: int
     pub hi: int >= lo
-}
-fn fix_pair(mut a: int, mut b: int) {
-    if a > b {
-        t := a
-        a = b
-        b = t
-    }
-}
-impl Range {
+
     pub fn shift(mut self, d: int) {
         self.lo += d
         self.hi += d
@@ -411,12 +406,18 @@ impl Range {
         fix_pair(mut self.lo, mut self.hi)
     }
 }
+fn fix_pair(mut a: int, mut b: int) {
+    if a > b {
+        t := a
+        a = b
+        b = t
+    }
+}
 pub struct Bag {
     items: [..]int
     count: int
     assert(count == items.len)
-}
-impl Bag {
+
     pub fn push_one(mut self, x: int) {
         self.items.push(x)
         self.count += 1

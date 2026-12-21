@@ -319,7 +319,7 @@ pub struct HirConst {
     pub span: Span,
 }
 
-/// A resolved function or `impl` method.
+/// A resolved function or method.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HirFn {
     pub id: FnId,

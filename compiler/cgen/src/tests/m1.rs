@@ -25,9 +25,7 @@ const BASE = 10
 struct Reader {
     hold: u32
     pos: int
-}
 
-impl Reader {
     fn new() -> Reader {
         return Reader{}
     }
@@ -196,9 +194,7 @@ const USED_CONST = 40
 
 struct Boxed {
     v: int
-}
 
-impl Boxed {
     fn unused_method(self) -> int {
         return self.v + UNUSED_CONST
     }
@@ -251,13 +247,7 @@ fn end_to_end_length_prefixed_method_names_coexist_without_collision() {
     let src = "\
 struct A {
     v: int
-}
 
-struct A_B {
-    v: int
-}
-
-impl A {
     fn b(self) -> int {
         return self.v + 1
     }
@@ -267,7 +257,9 @@ impl A {
     }
 }
 
-impl A_B {
+struct A_B {
+    v: int
+
     fn c(self) -> int {
         return self.v + 2
     }

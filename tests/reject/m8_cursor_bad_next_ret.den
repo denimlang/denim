@@ -1,10 +1,8 @@
-// error-line: 19
+// error-line: 17
 // error-contains: must return `Option[T]`
 struct BadRet {
     n: int
-}
 
-impl BadRet {
     fn start(self) -> BadRet {
         return self
     }

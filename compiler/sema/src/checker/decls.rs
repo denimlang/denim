@@ -4,8 +4,8 @@ use std::collections::{HashMap, HashSet};
 
 use denim_syntax::Span;
 use denim_syntax::ast::{
-    ConceptDecl, ConstDecl, EnumDecl, Expr, ExprKind, FnDecl, GlobalDecl, ImplBlock, Item,
-    SourceFile, StructDecl, TypeDecl,
+    ConceptDecl, ConstDecl, EnumDecl, Expr, ExprKind, FnDecl, GlobalDecl, Ident, Item, SourceFile,
+    StructDecl, TypeDecl,
 };
 
 use crate::diagnostic::SemaError;
@@ -59,7 +59,7 @@ impl<'a> Checker<'a> {
                     Item::Const(c) => self.register_const_decl(file_idx, c, &mut decls.consts),
                     Item::Fn(f) => self.register_fn_decl(file_idx, f, &mut decls.free_fns),
                     Item::Global(g) => self.register_global_decl(file_idx, g, &mut decls.globals),
-                    Item::Impl(_) | Item::Test(_) => {}
+                    Item::Builtin(_) | Item::Test(_) => {}
                 }
             }
         }
@@ -401,14 +401,14 @@ impl<'a> Checker<'a> {
         declared
     }
 
-    pub(super) fn collect_and_resolve_impl_methods<'src>(
+    pub(super) fn collect_and_resolve_methods<'src>(
         &mut self,
         files: &'src [SourceFile],
     ) -> Vec<(usize, FnId, &'src FnDecl)> {
-        self.collect_and_resolve_impl_methods_with_imports(files, &[])
+        self.collect_and_resolve_methods_with_imports(files, &[])
     }
 
-    pub(super) fn collect_and_resolve_impl_methods_with_imports<'src>(
+    pub(super) fn collect_and_resolve_methods_with_imports<'src>(
         &mut self,
         files: &'src [SourceFile],
         file_imports: &[HashMap<String, PkgExports>],
@@ -419,13 +419,12 @@ impl<'a> Checker<'a> {
                 self.activate_file(file_imports, file_idx);
             }
             for item in &file.items {
-                if let Item::Impl(imp) = item {
-                    if self.checking_std_pkg.is_some()
-                        && CapKind::from_name(&imp.target.name).is_some()
-                    {
+                let is_builtin = matches!(item, Item::Builtin(_));
+                if let Some((name, methods)) = item.type_methods() {
+                    if self.checking_std_pkg.is_some() && CapKind::from_name(&name.name).is_some() {
                         continue;
                     }
-                    self.collect_impl_block_methods(file_idx, imp, &mut method_ast);
+                    self.collect_type_methods(file_idx, name, is_builtin, methods, &mut method_ast);
                 }
             }
         }
@@ -478,100 +477,61 @@ impl<'a> Checker<'a> {
         }
     }
 
-    fn resolve_impl_owner(&mut self, imp: &ImplBlock) -> Option<TypeOwner> {
-        if let Some(ref pkg) = imp.target_pkg {
-            self.mark_pkg_used_at(&pkg.name, pkg.span);
-            let full = format!("{}.{}", pkg.name, imp.target.name);
-            let span = Span::new(pkg.span.start, imp.target.span.end);
-            self.errors.push(
-                SemaError::new(
-                    format!("cannot add `impl` methods to external type `{full}`"),
-                    span,
-                )
-                .with_fix(format!(
-                    "write a helper function or wrap `{full}` in a local struct"
-                )),
-            );
-            return None;
-        }
-        if let Some(&sid) = self.struct_map.get(&imp.target.name) {
-            self.record_def(imp.target.span, self.struct_defs[sid.0].span);
-            return Some(TypeOwner::Struct(sid));
-        }
-        if let Some(&eid) = self.enum_map.get(&imp.target.name) {
-            self.record_def(imp.target.span, self.enum_defs[eid.0].span);
-            return Some(TypeOwner::Enum(eid));
-        }
-        if let Some(td) = self.type_map.get(&imp.target.name).cloned() {
-            if let Some(did) = td.distinct_id {
-                self.record_def(imp.target.span, td.span);
-                return Some(TypeOwner::Distinct(did));
+    fn method_owner(&mut self, name: &Ident, is_builtin: bool) -> Option<TypeOwner> {
+        if !is_builtin {
+            // A missing entry means the declaration itself was already rejected.
+            if let Some(&sid) = self.struct_map.get(&name.name) {
+                return Some(TypeOwner::Struct(sid));
             }
-            self.report_impl_on_alias(&imp.target, &td);
-            return None;
+            if let Some(&eid) = self.enum_map.get(&name.name) {
+                return Some(TypeOwner::Enum(eid));
+            }
+            let distinct_id = self.type_map.get(&name.name)?.distinct_id?;
+            return Some(TypeOwner::Distinct(distinct_id));
         }
-        if self.checking_std_pkg == Some(crate::std_lib::StdPkg::Core) {
-            if imp.target.name == "string" {
-                return Some(TypeOwner::BuiltinString);
-            }
-            if imp.target.name == "[]u8" {
-                return Some(TypeOwner::BuiltinBytes);
-            }
-            if let Some(kind) = IntKind::from_name(&imp.target.name) {
-                return Some(TypeOwner::BuiltinInt(kind));
-            }
-        }
-        let is_core_type = self.core_exports().is_some_and(|core| {
-            core.structs.contains_key(&imp.target.name)
-                || core.enums.contains_key(&imp.target.name)
-                || core.types.contains_key(&imp.target.name)
-        });
-        if is_builtin_type_name(&imp.target.name)
-            || imp.target.name.starts_with("[]")
-            || is_core_type
-        {
+        if self.checking_std_pkg != Some(crate::std_lib::StdPkg::Core) {
             self.errors.push(
                 SemaError::new(
                     format!(
-                        "cannot add `impl` methods to built-in type `{}`",
-                        imp.target.name
+                        "only std.core can give methods to built-in type `{}`",
+                        name.name
                     ),
-                    imp.target.span,
+                    name.span,
                 )
                 .with_fix("write a plain function or wrap the type in a local struct"),
             );
             return None;
         }
-        self.errors.push(
-            SemaError::new(
-                format!("cannot add methods to unknown type `{}`", imp.target.name),
-                imp.target.span,
-            )
-            .with_fix(format!(
-                "define `struct {} {{ ... }}` or `enum {} {{ ... }}` first",
-                imp.target.name, imp.target.name
-            )),
-        );
-        None
+        match name.name.as_str() {
+            "string" => Some(TypeOwner::BuiltinString),
+            "[]u8" => Some(TypeOwner::BuiltinBytes),
+            other => IntKind::from_name(other).map(TypeOwner::BuiltinInt),
+        }
     }
 
-    fn collect_impl_block_methods<'src>(
+    fn collect_type_methods<'src>(
         &mut self,
         file_idx: usize,
-        imp: &'src ImplBlock,
+        name: &Ident,
+        is_builtin: bool,
+        methods: &'src [FnDecl],
         out: &mut Vec<(usize, FnId, &'src FnDecl)>,
     ) {
-        let Some(owner) = self.resolve_impl_owner(imp) else {
+        let Some(owner) = self.method_owner(name, is_builtin) else {
             return;
         };
-        let owner_tps = self.validate_impl_type_params(owner, imp);
+        let owner_tps = match owner {
+            TypeOwner::Struct(sid) => self.struct_defs[sid.0].type_params.clone(),
+            TypeOwner::Enum(eid) => self.enum_defs[eid.0].type_params.clone(),
+            _ => Vec::new(),
+        };
         let owner_is_gen = !owner_tps.is_empty();
         if owner_is_gen {
             self.push_type_params(&owner_tps);
         }
 
-        for method in &imp.methods {
-            if self.method_collides_with_member(owner, &imp.target.name, method) {
+        for method in methods {
+            if self.method_collides_with_member(owner, &name.name, method) {
                 continue;
             }
             if let Some(&prev_fid) = self.method_map.get(&(owner, method.name.name.clone())) {
@@ -580,7 +540,7 @@ impl<'a> Checker<'a> {
                     SemaError::new(
                         format!(
                             "method `{}` is already defined on `{}`",
-                            method.name.name, imp.target.name
+                            method.name.name, name.name
                         ),
                         method.name.span,
                     )
@@ -615,73 +575,6 @@ impl<'a> Checker<'a> {
         if owner_is_gen {
             self.pop_type_params();
         }
-    }
-
-    fn validate_impl_type_params(
-        &mut self,
-        owner: TypeOwner,
-        imp: &ImplBlock,
-    ) -> Vec<crate::types::TypeParamId> {
-        let decl_tps = match owner {
-            TypeOwner::Struct(sid) => self.struct_defs[sid.0].type_params.clone(),
-            TypeOwner::Enum(eid) => self.enum_defs[eid.0].type_params.clone(),
-            _ => Vec::new(),
-        };
-        if decl_tps.is_empty() {
-            if !imp.type_params.is_empty() {
-                self.errors.push(
-                    SemaError::new(
-                        format!("`{}` is not a generic type", imp.target.name),
-                        imp.type_params[0].span,
-                    )
-                    .with_fix(format!("write `impl {}` without `[...]`", imp.target.name)),
-                );
-            }
-            return Vec::new();
-        }
-        let expected_names: Vec<String> = decl_tps
-            .iter()
-            .map(|id| self.type_params[id.0].name.clone())
-            .collect();
-        let expected_list = expected_names.join(", ");
-        if imp.type_params.len() != decl_tps.len() {
-            self.errors.push(
-                SemaError::new(
-                    format!(
-                        "`impl {}` must repeat its {} type parameter(s)",
-                        imp.target.name,
-                        decl_tps.len()
-                    ),
-                    imp.target.span,
-                )
-                .with_fix(format!("write `impl {}[{expected_list}]`", imp.target.name)),
-            );
-            return decl_tps;
-        }
-        for (got, want) in imp.type_params.iter().zip(expected_names.iter()) {
-            if got.name.name != *want {
-                let is_concrete = is_builtin_type_name(&got.name.name)
-                    || self.struct_map.contains_key(&got.name.name)
-                    || self.enum_map.contains_key(&got.name.name)
-                    || self.type_map.contains_key(&got.name.name);
-                let msg = if is_concrete {
-                    format!(
-                        "cannot write `impl` for concrete type `{}` on generic `{}`",
-                        got.name.name, imp.target.name
-                    )
-                } else {
-                    format!(
-                        "`impl {}` must repeat the declaration's type parameter `{want}`, got `{}`",
-                        imp.target.name, got.name.name
-                    )
-                };
-                self.errors.push(
-                    SemaError::new(msg, got.name.span)
-                        .with_fix(format!("write `impl {}[{expected_list}]`", imp.target.name)),
-                );
-            }
-        }
-        decl_tps
     }
 
     fn method_collides_with_member(
@@ -737,40 +630,6 @@ impl<'a> Checker<'a> {
             | TypeOwner::BuiltinInt(_) => {}
         }
         false
-    }
-
-    fn report_impl_on_alias(
-        &mut self,
-        target: &denim_syntax::ast::Ident,
-        td: &super::context::TypeDefInfo,
-    ) {
-        let local_target = match td.base_ty.peel_alias() {
-            Type::Struct(sid) if self.struct_defs[sid.0].pkg == self.active_pkg_prefix() => {
-                Some(self.struct_defs[sid.0].name.clone())
-            }
-            Type::Enum(eid) if self.enum_defs[eid.0].pkg == self.active_pkg_prefix() => {
-                Some(self.enum_defs[eid.0].name.clone())
-            }
-            Type::Distinct(did) if self.distinct_defs[did.0].pkg == self.active_pkg_prefix() => {
-                Some(self.distinct_defs[did.0].name.clone())
-            }
-            _ => None,
-        };
-        let mut err = SemaError::new(
-            format!("cannot add `impl` methods to type alias `{}`", target.name),
-            target.span,
-        )
-        .with_secondary(td.span, "alias defined here");
-        if let Some(base_name) = local_target {
-            err = err.with_code_fix(target.span, base_name);
-        } else {
-            let base = self.type_name(&td.base_ty);
-            err = err.with_hint(format!(
-                "make `{}` a distinct type with `type {} = distinct {base}`, or write a plain function",
-                target.name, target.name
-            ));
-        }
-        self.errors.push(err);
     }
 
     pub(super) fn check_all_consts(

@@ -3,9 +3,7 @@ enum Shape {
     Point
     Circle(r: int)
     Rect(w: int, h: int)
-}
 
-impl Shape {
     fn rect(w: int, h: int) -> Shape {
         return .Rect(w, h)
     }

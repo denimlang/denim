@@ -1,4 +1,4 @@
-// trap: 248_trap_mut_lend_rule_field.den:34
+// trap: 248_trap_mut_lend_rule_field.den:32
 // trap-contains: rule failed: is_sorted(items)
 fn is_sorted(xs: []int) -> bool {
     for i in 1..xs.len {
@@ -12,9 +12,7 @@ fn is_sorted(xs: []int) -> bool {
 pub struct Sorted {
     items: [..]int
     assert(is_sorted(items))
-}
 
-impl Sorted {
     pub fn first(self) -> int {
         assert(is_sorted(self.items))
         return self.items[0]

@@ -21,9 +21,7 @@ struct Outer {
 
 struct Source {
     data: [..]u8
-}
 
-impl Source {
     fn read(self, mut buf: []u8) -> int {
         mut n := 0
         for i in 0..buf.len {
@@ -39,9 +37,7 @@ impl Source {
 struct Reader {
     s: Source
     reads: int
-}
 
-impl Reader {
     fn pull(mut self, mut buf: []u8) -> int {
         self.reads += 1
         return self.s.read(mut buf)
@@ -50,9 +46,7 @@ impl Reader {
 
 struct StreamReader {
     s: io.Stream
-}
 
-impl StreamReader {
     fn pull(mut self) -> Result[int, io.Error] {
         mut tmp := [4]u8{}
         return self.s.read(mut tmp)
@@ -61,9 +55,7 @@ impl StreamReader {
 
 struct Writer {
     out: io.Stream
-}
 
-impl Writer {
     fn emit(mut self, msg: string) -> Result[int, io.Error] {
         return self.out.write(msg)
     }

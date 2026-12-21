@@ -6,9 +6,7 @@
 // expect: empty=false:true
 struct Bag[T: Key] {
     items: [..]T
-}
 
-impl Bag[T] {
     fn find(self, k: T) -> Option[int] {
         for i in 0..self.items.len {
             if self.items[i] == k {
@@ -55,9 +53,7 @@ impl Bag[T] {
 enum Choice[T] {
     One(v: T)
     Empty
-}
 
-impl Choice[T] {
     fn is_one(self) -> bool {
         switch self {
             case .One(_):

@@ -56,9 +56,7 @@ struct BitReader {
     hold: w32
     count: int in 0..=7
     assert(pos <= input.len)
-}
 
-impl BitReader {
     fn new(input: []u8) -> BitReader {
         return BitReader{input: input, pos: 0, hold: 0, count: 0}
     }

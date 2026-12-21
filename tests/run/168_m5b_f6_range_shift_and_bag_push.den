@@ -5,17 +5,7 @@
 pub struct Range {
     pub lo: int
     pub hi: int >= lo
-}
 
-fn fix_pair(mut a: int, mut b: int) {
-    if a > b {
-        t := a
-        a = b
-        b = t
-    }
-}
-
-impl Range {
     pub fn shift(mut self, d: int) {
         self.lo += d
         self.hi += d
@@ -28,13 +18,19 @@ impl Range {
     }
 }
 
+fn fix_pair(mut a: int, mut b: int) {
+    if a > b {
+        t := a
+        a = b
+        b = t
+    }
+}
+
 pub struct Bag {
     items: [..]int
     count: int
     assert(count == items.len)
-}
 
-impl Bag {
     pub fn push_one(mut self, x: int) {
         self.items.push(x)
         self.count += 1

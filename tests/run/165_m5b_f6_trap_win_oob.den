@@ -1,10 +1,8 @@
-// trap: 165_m5b_f6_trap_win_oob.den:10
+// trap: 165_m5b_f6_trap_win_oob.den:8
 // trap-contains: is out of bounds for length
 pub struct Win {
     pub n: int in 0..=3
-}
 
-impl Win {
     pub fn bad(mut self, xs: [4]int) -> int {
         self.n = 1000
         v := xs[self.n]

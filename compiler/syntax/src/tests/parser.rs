@@ -195,9 +195,11 @@ struct Nested {
 }
 
 #[test]
-fn parses_impl_block_and_receivers() {
+fn parses_methods_in_a_struct_and_receivers() {
     let src = "\
-impl Counter {
+struct Counter {
+    n: int
+
     pub fn value(self) -> int {
         return self.n
     }
@@ -213,26 +215,26 @@ impl Counter {
 ";
     let file = parse_ok(src);
     assert_eq!(file.items.len(), 1);
-    let Item::Impl(imp) = &file.items[0] else {
-        panic!("expected impl");
+    let Item::Struct(decl) = &file.items[0] else {
+        panic!("expected struct");
     };
-    assert_eq!(imp.target.name, "Counter");
-    assert_eq!(imp.methods.len(), 3);
+    assert_eq!(decl.name.name, "Counter");
+    assert_eq!(decl.methods.len(), 3);
 
-    assert_eq!(imp.methods[0].vis, Visibility::Pub);
-    assert_eq!(imp.methods[0].name.name, "value");
-    assert!(!imp.methods[0].receiver.expect("receiver").mutable);
-    assert!(imp.methods[0].params.is_empty());
-    assert!(imp.methods[0].return_type.is_some());
+    assert_eq!(decl.methods[0].vis, Visibility::Pub);
+    assert_eq!(decl.methods[0].name.name, "value");
+    assert!(!decl.methods[0].receiver.expect("receiver").mutable);
+    assert!(decl.methods[0].params.is_empty());
+    assert!(decl.methods[0].return_type.is_some());
 
-    assert_eq!(imp.methods[1].vis, Visibility::Private);
-    assert_eq!(imp.methods[1].name.name, "add");
-    assert!(imp.methods[1].receiver.expect("receiver").mutable);
-    assert_eq!(imp.methods[1].params.len(), 1);
-    assert_eq!(imp.methods[1].params[0].name.name, "delta");
+    assert_eq!(decl.methods[1].vis, Visibility::Private);
+    assert_eq!(decl.methods[1].name.name, "add");
+    assert!(decl.methods[1].receiver.expect("receiver").mutable);
+    assert_eq!(decl.methods[1].params.len(), 1);
+    assert_eq!(decl.methods[1].params[0].name.name, "delta");
 
-    assert!(imp.methods[2].receiver.is_none());
-    assert_eq!(imp.methods[2].name.name, "zero");
+    assert!(decl.methods[2].receiver.is_none());
+    assert_eq!(decl.methods[2].name.name, "zero");
 }
 
 #[test]
@@ -647,9 +649,7 @@ struct Node {
     val: int
     next: Option[ref Node]
     back: Option[weak Node]
-}
 
-impl Node {
     fn consume(own self) -> int {
         return self.val
     }

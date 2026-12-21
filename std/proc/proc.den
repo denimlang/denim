@@ -8,6 +8,11 @@ pub struct Cmd {
     pub dir: Option[string]
     pub env: Option[[..]os.Var]
     pub input: string
+
+    pub fn format(self, mut w: fmt.Writer) {
+        mut sink := FmtSink{w: w}
+        emit_cmd_for(target.os, self.bin, self.args[..], mut sink) or { return }
+    }
 }
 
 pub enum Exit {
@@ -27,9 +32,7 @@ pub enum Error {
     NotPermitted
     FailedToStart
     OutOfMemory
-}
 
-impl Error {
     pub fn format(self, mut w: fmt.Writer) {
         switch self {
             case .NotFound(bin):
@@ -64,9 +67,7 @@ concept QuoteSink {
 
 struct FmtSink {
     w: fmt.Writer
-}
 
-impl FmtSink {
     fn try_write_byte(mut self, b: u8) -> Result[void, AllocError] {
         self.w.write_byte(b)
         return
@@ -192,19 +193,10 @@ struct QuotedCmd {
     system: os.Kind
     bin: string
     args: []string
-}
 
-impl QuotedCmd {
     fn format(self, mut w: fmt.Writer) {
         mut sink := FmtSink{w: w}
         emit_cmd_for(self.system, self.bin, self.args, mut sink) or { return }
-    }
-}
-
-impl Cmd {
-    pub fn format(self, mut w: fmt.Writer) {
-        mut sink := FmtSink{w: w}
-        emit_cmd_for(target.os, self.bin, self.args[..], mut sink) or { return }
     }
 }
 

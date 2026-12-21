@@ -1,8 +1,6 @@
 pub struct Writer {
     ptr: int
-}
 
-impl Writer {
     pub fn write(mut self, s: string) {
         __rt_fmt_writer_write_str(self.ptr, s)
     }

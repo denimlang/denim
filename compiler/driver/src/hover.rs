@@ -408,7 +408,6 @@ fn is_null_hover_token(kind: &TokenKind) -> bool {
         TokenKind::Fn
             | TokenKind::Struct
             | TokenKind::Enum
-            | TokenKind::Impl
             | TokenKind::Const
             | TokenKind::Pub
             | TokenKind::Mut
@@ -1536,12 +1535,12 @@ fn find_fn_decl<'a>(
         for item in &file.items {
             match item {
                 Item::Fn(d) if d.name.span == name_span => return Some((file, d)),
-                Item::Impl(imp) => {
-                    if let Some(m) = imp.methods.iter().find(|m| m.name.span == name_span) {
-                        return Some((file, m));
-                    }
-                }
                 _ => {}
+            }
+            if let Some((_, methods)) = item.type_methods()
+                && let Some(m) = methods.iter().find(|m| m.name.span == name_span)
+            {
+                return Some((file, m));
             }
         }
     }
@@ -1556,12 +1555,12 @@ fn find_fn_decl_by_span<'a>(
         for item in &file.items {
             match item {
                 Item::Fn(d) if d.span == decl_span => return Some((file, d)),
-                Item::Impl(imp) => {
-                    if let Some(m) = imp.methods.iter().find(|m| m.span == decl_span) {
-                        return Some((file, m));
-                    }
-                }
                 _ => {}
+            }
+            if let Some((_, methods)) = item.type_methods()
+                && let Some(m) = methods.iter().find(|m| m.span == decl_span)
+            {
+                return Some((file, m));
             }
         }
     }

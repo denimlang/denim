@@ -190,3 +190,54 @@ fn fmt_preserves_format_specs_verbatim() {
     let formatted = crate::format_source(src).expect("format specs format cleanly");
     assert_eq!(formatted, src);
 }
+
+#[test]
+fn fmt_puts_a_blank_line_before_the_first_method() {
+    let src = "\
+struct A {
+    n: int, // count
+    // Reads it.
+    fn get(self) -> int {
+        return self.n
+    }
+}
+
+enum B {
+    X
+    fn f(self) {}
+}
+
+struct C {
+    fn only() {}
+}
+";
+    let want = "\
+struct A {
+    n: int // count
+
+    // Reads it.
+    fn get(self) -> int {
+        return self.n
+    }
+}
+
+enum B {
+    X
+
+    fn f(self) {}
+}
+
+struct C {
+    fn only() {}
+}
+";
+    let once = crate::format_source(src).expect("formats");
+    assert_eq!(once, want);
+    assert_eq!(crate::format_source(&once).expect("formats again"), want);
+}
+
+#[test]
+fn fmt_keeps_the_space_in_a_builtin_view_declaration() {
+    let src = "builtin []u8 {\n    fn f(self) {}\n}\n";
+    assert_eq!(crate::format_source(src).expect("formats"), src);
+}

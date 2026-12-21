@@ -880,8 +880,9 @@ const S1_RICH_SRC: &str = "\
 const LIMIT = 10
 type Small = int in 0..=10
 enum Mode { Fast, Slow }
-struct Counter { pub n: int }
-impl Counter {
+struct Counter {
+    pub n: int
+
     pub fn inc(mut self) { self.n += 1 }
 }
 pub fn check_later(x: int) -> int {
@@ -957,9 +958,9 @@ const S1_RICH_EXPECTED_JSON: &str = r#"{
     {
       "severity": "hint",
       "file": "rich.den",
-      "line": 10,
+      "line": 11,
       "col": 5,
-      "end_line": 10,
+      "end_line": 11,
       "end_col": 19,
       "message": "this `assert` is below the top of the `pub fn`, so callers will not check it",
       "context": null,
@@ -973,16 +974,16 @@ const S1_RICH_EXPECTED_JSON: &str = r#"{
   "checks": [
     {
       "file": "rich.den",
-      "line": 10,
+      "line": 11,
       "col": 5,
       "kind": "assert",
       "proved": false,
-      "known": ["x == y (line 9)"],
+      "known": ["x == y (line 10)"],
       "missing": null
     },
     {
       "file": "rich.den",
-      "line": 14,
+      "line": 15,
       "col": 12,
       "kind": "bounds",
       "proved": true,
@@ -991,16 +992,7 @@ const S1_RICH_EXPECTED_JSON: &str = r#"{
     },
     {
       "file": "rich.den",
-      "line": 18,
-      "col": 10,
-      "kind": "assert",
-      "proved": true,
-      "known": [],
-      "missing": null
-    },
-    {
-      "file": "rich.den",
-      "line": 18,
+      "line": 19,
       "col": 10,
       "kind": "assert",
       "proved": true,
@@ -1010,6 +1002,15 @@ const S1_RICH_EXPECTED_JSON: &str = r#"{
     {
       "file": "rich.den",
       "line": 19,
+      "col": 10,
+      "kind": "assert",
+      "proved": true,
+      "known": [],
+      "missing": null
+    },
+    {
+      "file": "rich.den",
+      "line": 20,
       "col": 5,
       "kind": "overflow",
       "proved": true,
@@ -1018,7 +1019,7 @@ const S1_RICH_EXPECTED_JSON: &str = r#"{
     },
     {
       "file": "rich.den",
-      "line": 20,
+      "line": 21,
       "col": 14,
       "kind": "bounds",
       "proved": true,
@@ -1030,12 +1031,12 @@ const S1_RICH_EXPECTED_JSON: &str = r#"{
     {"file": "rich.den", "name": "LIMIT", "kind": "const", "line": 1, "col": 1, "end_line": 1, "signature": "const LIMIT = 10"},
     {"file": "rich.den", "name": "Small", "kind": "type", "line": 2, "col": 1, "end_line": 2, "signature": "type Small = int in 0..=10"},
     {"file": "rich.den", "name": "Mode", "kind": "enum", "line": 3, "col": 1, "end_line": 3, "signature": "enum Mode"},
-    {"file": "rich.den", "name": "Counter", "kind": "struct", "line": 4, "col": 1, "end_line": 4, "signature": "struct Counter"},
-    {"file": "rich.den", "name": "Counter.inc", "kind": "method", "line": 6, "col": 5, "end_line": 6, "signature": "pub fn inc(mut self)"},
-    {"file": "rich.den", "name": "check_later", "kind": "fn", "line": 8, "col": 1, "end_line": 12, "signature": "pub fn check_later(x: int) -> int"},
-    {"file": "rich.den", "name": "get_unchecked", "kind": "fn", "line": 13, "col": 1, "end_line": 15, "signature": "fn get_unchecked(a: []int, idx: int) -> int"},
-    {"file": "rich.den", "name": "main", "kind": "fn", "line": 16, "col": 1, "end_line": 23, "signature": "fn main()"},
-    {"file": "rich.den", "name": "smoke", "kind": "test", "line": 24, "col": 1, "end_line": 26, "signature": "test \"smoke\""}
+    {"file": "rich.den", "name": "Counter", "kind": "struct", "line": 4, "col": 1, "end_line": 8, "signature": "struct Counter"},
+    {"file": "rich.den", "name": "Counter.inc", "kind": "method", "line": 7, "col": 5, "end_line": 7, "signature": "pub fn inc(mut self)"},
+    {"file": "rich.den", "name": "check_later", "kind": "fn", "line": 9, "col": 1, "end_line": 13, "signature": "pub fn check_later(x: int) -> int"},
+    {"file": "rich.den", "name": "get_unchecked", "kind": "fn", "line": 14, "col": 1, "end_line": 16, "signature": "fn get_unchecked(a: []int, idx: int) -> int"},
+    {"file": "rich.den", "name": "main", "kind": "fn", "line": 17, "col": 1, "end_line": 24, "signature": "fn main()"},
+    {"file": "rich.den", "name": "smoke", "kind": "test", "line": 25, "col": 1, "end_line": 27, "signature": "test \"smoke\""}
   ]
 }"#;
 
@@ -2021,8 +2022,7 @@ fn check_json_complete_all_receivers_and_option_result_snippets() {
 enum Color {
     Red
     Blue
-}
-impl Color {
+
     fn tag(self) -> int { return 1 }
 }
 fn main() {
@@ -2035,7 +2035,7 @@ fn main() {
     PLACEHOLDER
 }
 ";
-    let list_json = query(&base.replace("PLACEHOLDER", "xs."), 15, 8);
+    let list_json = query(&base.replace("PLACEHOLDER", "xs."), 14, 8);
     for want in [
         "\"label\":\"len\"",
         "\"label\":\"cap\"",
@@ -2049,12 +2049,12 @@ fn main() {
             "missing {want} in list:\n{list_json}"
         );
     }
-    let arr_json = query(&base.replace("PLACEHOLDER", "arr."), 15, 9);
+    let arr_json = query(&base.replace("PLACEHOLDER", "arr."), 14, 9);
     assert!(
         arr_json.contains("\"label\":\"len\"") && arr_json.contains("\"label\":\"clone\""),
         "array:\n{arr_json}"
     );
-    let view_json = query(&base.replace("PLACEHOLDER", "bs."), 15, 8);
+    let view_json = query(&base.replace("PLACEHOLDER", "bs."), 14, 8);
     for want in [
         "\"label\":\"len\"",
         "\"label\":\"clone\"",
@@ -2066,13 +2066,13 @@ fn main() {
             "missing {want} in view:\n{view_json}"
         );
     }
-    let int_json = query(&base.replace("PLACEHOLDER", "n."), 15, 7);
+    let int_json = query(&base.replace("PLACEHOLDER", "n."), 14, 7);
     assert!(
         !int_json.contains("\"label\":\"sat_add\"")
             && !int_json.contains("\"label\":\"checked_add\""),
         "int must not offer per-type math helpers:\n{int_json}"
     );
-    let flt_json = query(&base.replace("PLACEHOLDER", "f."), 15, 7);
+    let flt_json = query(&base.replace("PLACEHOLDER", "f."), 14, 7);
     for want in [
         "\"label\":\"sqrt\"",
         "\"label\":\"checked_int\"",
@@ -2084,7 +2084,7 @@ fn main() {
             "missing {want} in f64:\n{flt_json}"
         );
     }
-    let enum_json = query(&base.replace("PLACEHOLDER", "c."), 15, 7);
+    let enum_json = query(&base.replace("PLACEHOLDER", "c."), 14, 7);
     assert!(
         enum_json.contains("\"label\":\"tag\"") && enum_json.contains("\"label\":\"clone\""),
         "enum:\n{enum_json}"
@@ -2149,9 +2149,7 @@ fn check_json_complete_through_pointers() {
     let dir = temp_dir("complete_through_pointers");
     let base = "struct Counter {
     pub val: int
-}
 
-impl Counter {
     pub fn peek(self) -> int { return self.val }
     pub fn bump(mut self) { self.val += 1 }
     pub fn reset(mut self) { self.val = 0 }
@@ -2167,7 +2165,7 @@ fn main() {
     let query = |pointer: &str| -> String {
         let out = run_denim_with_stdin(
             &dir,
-            &["check", "--json", "--complete", "15:7", "--stdin", "a.den"],
+            &["check", "--json", "--complete", "13:7", "--stdin", "a.den"],
             &base.replace("PLACEHOLDER", pointer),
         );
         assert!(
@@ -2315,9 +2313,7 @@ fn f(r: Result[int, E]) -> Result[int, E] {
 const DEF_HELPER_SRC: &str = "\
 pub struct Token {
     pub pos: int
-}
 
-impl Token {
     pub fn advance(self) -> int {
         return self.pos + 1
     }
@@ -2342,9 +2338,7 @@ use std.proc
 
 struct Doc {
     title: string
-}
 
-impl Doc {
     fn title_len(self) -> int {
         return self.title.len
     }
@@ -2482,23 +2476,23 @@ fn assert_def_cases(app_dir: &Path, main_abs: &Path, dep_lib_abs: &Path) {
         exp_ident,
     };
     let cases = [
-        c(24, "local", main_abs, DEF_MAIN_SRC, 23, "local"),
-        c(23, "arg", main_abs, DEF_MAIN_SRC, 22, "arg"),
-        c(23, "LIMIT", main_abs, DEF_MAIN_SRC, 20, "LIMIT"),
-        c(28, "Doc", main_abs, DEF_MAIN_SRC, 5, "Doc"),
-        c(28, "title", main_abs, DEF_MAIN_SRC, 6, "title"),
-        c(29, "Mode", main_abs, DEF_MAIN_SRC, 15, "Mode"),
-        c(29, "Fast", main_abs, DEF_MAIN_SRC, 16, "Fast"),
-        c(32, "title", main_abs, DEF_MAIN_SRC, 6, "title"),
-        c(32, "compute", main_abs, DEF_MAIN_SRC, 22, "compute"),
-        c(32, "title_len", main_abs, DEF_MAIN_SRC, 10, "title_len"),
-        c(30, "Token", dep_lib_abs, DEF_HELPER_SRC, 1, "Token"),
-        c(30, "pos", dep_lib_abs, DEF_HELPER_SRC, 2, "pos"),
-        c(31, "Kind", dep_lib_abs, DEF_HELPER_SRC, 11, "Kind"),
-        c(31, "Ident", dep_lib_abs, DEF_HELPER_SRC, 12, "Ident"),
-        c(32, "scan", dep_lib_abs, DEF_HELPER_SRC, 18, "scan"),
-        c(32, "VERSION", dep_lib_abs, DEF_HELPER_SRC, 16, "VERSION"),
-        c(32, "advance", dep_lib_abs, DEF_HELPER_SRC, 6, "advance"),
+        c(22, "local", main_abs, DEF_MAIN_SRC, 21, "local"),
+        c(21, "arg", main_abs, DEF_MAIN_SRC, 20, "arg"),
+        c(21, "LIMIT", main_abs, DEF_MAIN_SRC, 18, "LIMIT"),
+        c(26, "Doc", main_abs, DEF_MAIN_SRC, 5, "Doc"),
+        c(26, "title", main_abs, DEF_MAIN_SRC, 6, "title"),
+        c(27, "Mode", main_abs, DEF_MAIN_SRC, 13, "Mode"),
+        c(27, "Fast", main_abs, DEF_MAIN_SRC, 14, "Fast"),
+        c(30, "title", main_abs, DEF_MAIN_SRC, 6, "title"),
+        c(30, "compute", main_abs, DEF_MAIN_SRC, 20, "compute"),
+        c(30, "title_len", main_abs, DEF_MAIN_SRC, 8, "title_len"),
+        c(28, "Token", dep_lib_abs, DEF_HELPER_SRC, 1, "Token"),
+        c(28, "pos", dep_lib_abs, DEF_HELPER_SRC, 2, "pos"),
+        c(29, "Kind", dep_lib_abs, DEF_HELPER_SRC, 9, "Kind"),
+        c(29, "Ident", dep_lib_abs, DEF_HELPER_SRC, 10, "Ident"),
+        c(30, "scan", dep_lib_abs, DEF_HELPER_SRC, 16, "scan"),
+        c(30, "VERSION", dep_lib_abs, DEF_HELPER_SRC, 14, "VERSION"),
+        c(30, "advance", dep_lib_abs, DEF_HELPER_SRC, 4, "advance"),
     ];
     for tc in &cases {
         let json = query_def(app_dir, DEF_MAIN_SRC, tc.query.0, tc.query.1);
@@ -2522,14 +2516,14 @@ fn check_json_definition_resolves_all_kinds_stdin_std_and_errors() {
 
     // 2. Std members resolve to the real absolute std source file on disk.
     for ((ql, qc), suffix, ident) in [
-        (find_pos(DEF_MAIN_SRC, 33, "read"), "std/fs/fs.den", "read"),
+        (find_pos(DEF_MAIN_SRC, 31, "read"), "std/fs/fs.den", "read"),
         (
-            find_pos(DEF_MAIN_SRC, 34, "Exit"),
+            find_pos(DEF_MAIN_SRC, 32, "Exit"),
             "std/proc/proc.den",
             "Exit",
         ),
         (
-            find_pos(DEF_MAIN_SRC, 34, "Code"),
+            find_pos(DEF_MAIN_SRC, 32, "Code"),
             "std/proc/proc.den",
             "Code",
         ),
@@ -2549,19 +2543,19 @@ fn check_json_definition_resolves_all_kinds_stdin_std_and_errors() {
         "    return local",
         "    unsaved_val := local + 1\n    return unsaved_val",
     );
-    let (ul, uc) = find_pos(&edited, 25, "unsaved_val");
+    let (ul, uc) = find_pos(&edited, 23, "unsaved_val");
     let (file, l, col, el, ec) =
         parse_def_json(&query_def(&app_dir, &edited, ul, uc)).expect("unsaved def");
     assert_eq!(Path::new(&file), main_abs.as_path());
-    assert!(!file.contains("stdin") && l == 24);
+    assert!(!file.contains("stdin") && l == 22);
     assert_eq!(slice_line_col_range(&edited, l, col, el, ec), "unsaved_val");
 
     // 4. Null cases: keyword, literal, whitespace, built-in type.
     for (ql, qc) in [
-        find_pos(DEF_MAIN_SRC, 24, "return"),
-        find_pos(DEF_MAIN_SRC, 20, "10"),
-        (23, 1),
-        find_pos(DEF_MAIN_SRC, 22, "int"),
+        find_pos(DEF_MAIN_SRC, 22, "return"),
+        find_pos(DEF_MAIN_SRC, 18, "10"),
+        (21, 1),
+        find_pos(DEF_MAIN_SRC, 20, "int"),
     ] {
         assert_eq!(
             query_def(&app_dir, DEF_MAIN_SRC, ql, qc).trim(),
@@ -2571,11 +2565,11 @@ fn check_json_definition_resolves_all_kinds_stdin_std_and_errors() {
 
     // 5. File with a type error elsewhere still resolves a local.
     let broken = format!("{DEF_MAIN_SRC}\nfn broken() -> int {{\n    return \"not an int\"\n}}\n");
-    let (bl, bc) = find_pos(&broken, 24, "local");
+    let (bl, bc) = find_pos(&broken, 22, "local");
     let (file, l, col, el, ec) =
         parse_def_json(&query_def(&app_dir, &broken, bl, bc)).expect("broken file def");
     assert_eq!(Path::new(&file), main_abs.as_path());
-    assert_eq!(l, 23);
+    assert_eq!(l, 21);
     assert_eq!(slice_line_col_range(&broken, l, col, el, ec), "local");
 }
 
@@ -2584,9 +2578,7 @@ const HOVER_HELPER_SRC: &str = "\
 pub struct Counter {
     pub cur: int in 0..=limit
     limit: int >= 0
-}
 
-impl Counter {
     pub fn new(limit: int >= 0) -> Counter {
         return Counter{ cur: 0, limit: limit }
     }
@@ -2619,9 +2611,7 @@ use std.utf8
 struct LocalBuf {
     pub filled: int >= 0
     pos: int in 0..=filled
-}
 
-impl LocalBuf {
     // Return remaining unread bytes.
     fn left(mut self, extra: int >= 0) -> int >= 0 {
         return (self.filled - self.pos) + extra
@@ -2720,7 +2710,7 @@ fn assert_hover_types_and_exprs(app_dir: &Path) {
         query_hover(app_dir, "src/main.den", HOVER_MAIN_SRC, l, c)
     };
     assert_hover_contains(
-        &hover(39, "LocalBuf"),
+        &hover(37, "LocalBuf"),
         "own struct",
         &[
             "\"code\": \"struct LocalBuf {\\n    pub filled: int >= 0\\n    pos: int in 0..=filled\\n}\"",
@@ -2729,7 +2719,7 @@ fn assert_hover_types_and_exprs(app_dir: &Path) {
         &["\"package\":", "Separated by a blank line"],
     );
     assert_hover_contains(
-        &hover(41, "Counter"),
+        &hover(39, "Counter"),
         "external struct hides private fields",
         &[
             "\"code\": \"struct Counter {\\n    pub cur: int in 0..=limit\\n}\"",
@@ -2739,19 +2729,19 @@ fn assert_hover_types_and_exprs(app_dir: &Path) {
         &["limit: int"],
     );
     assert_hover_contains(
-        &hover(44, "Mode"),
+        &hover(42, "Mode"),
         "own enum",
         &["\"code\": \"enum Mode {\\n    Fast\\n    Slow(ms: int >= 0)\\n}\""],
         &["\"package\":"],
     );
     assert_hover_contains(
-        &hover(44, "Fast"),
+        &hover(42, "Fast"),
         "own unit variant",
         &["\"code\": \"Mode.Fast\""],
         &["\"package\":"],
     );
     assert_hover_contains(
-        &hover(43, "Busy"),
+        &hover(41, "Busy"),
         "dep payload variant",
         &[
             "\"code\": \"State.Busy(code: int in 0..=255)\"",
@@ -2760,33 +2750,33 @@ fn assert_hover_types_and_exprs(app_dir: &Path) {
         &[],
     );
     assert_hover_contains(
-        &hover(46, "io.reader"),
+        &hover(44, "io.reader"),
         "std package name",
         &["\"code\": \"use std.io\""],
         &["\"package\":"],
     );
     assert_hover_contains(
-        &hover(41, "helper.Counter"),
+        &hover(39, "helper.Counter"),
         "dep package name",
         &["\"code\": \"use helper\""],
         &["\"package\":"],
     );
     assert_hover_contains(
-        &hover(48, "+ rem"),
+        &hover(46, "+ rem"),
         "operator expression type",
         &["\"code\": \"int\""],
         &["\"package\":", "\"doc\":"],
     );
     assert_hover_contains(
-        &hover(45, "\"a\""),
+        &hover(43, "\"a\""),
         "string literal expression type",
         &["\"code\": \"string\""],
         &["\"package\":"],
     );
     for (ql, qc) in [
-        find_pos(HOVER_MAIN_SRC, 30, "return"),
-        find_pos(HOVER_MAIN_SRC, 34, "Plain"),
-        (35, 1),
+        find_pos(HOVER_MAIN_SRC, 28, "return"),
+        find_pos(HOVER_MAIN_SRC, 32, "Plain"),
+        (33, 1),
     ] {
         assert_eq!(
             query_hover(app_dir, "src/main.den", HOVER_MAIN_SRC, ql, qc).trim(),
@@ -2804,7 +2794,7 @@ fn check_json_hover_covers_all_kinds_packages_docs_and_nulls() {
     };
 
     assert_hover_contains(
-        &hover(38, "range"),
+        &hover(36, "range"),
         "std method with rules",
         &[
             "\"code\": \"fn Pcg64.range(mut self, lo: int, hi: int > lo) -> int in lo..hi\"",
@@ -2814,7 +2804,7 @@ fn check_json_hover_covers_all_kinds_packages_docs_and_nulls() {
         &[],
     );
     assert_hover_contains(
-        &hover(40, "left"),
+        &hover(38, "left"),
         "own method with doc",
         &[
             "\"code\": \"fn LocalBuf.left(mut self, extra: int >= 0) -> int >= 0\"",
@@ -2823,37 +2813,37 @@ fn check_json_hover_covers_all_kinds_packages_docs_and_nulls() {
         &["\"package\":"],
     );
     assert_hover_contains(
-        &hover(18, "self.filled"),
+        &hover(16, "self.filled"),
         "mut self receiver",
         &["\"code\": \"mut self: LocalBuf\""],
         &["\"package\":"],
     );
     assert_hover_contains(
-        &hover(36, "i +="),
+        &hover(34, "i +="),
         "mut local",
         &["\"code\": \"mut i: int\""],
         &["\"package\":", "\"doc\":"],
     );
     assert_hover_contains(
-        &hover(29, "s.close"),
+        &hover(27, "s.close"),
         "own param with std.io alias",
         &["\"code\": \"own s: io.Stream\""],
         &["\"package\":"],
     );
     assert_hover_contains(
-        &hover(28, "count += 1"),
+        &hover(26, "count += 1"),
         "mut param",
         &["\"code\": \"mut count: int\""],
         &["\"package\":"],
     );
     assert_hover_contains(
-        &hover(48, "pos"),
+        &hover(46, "pos"),
         "own field with rule",
         &["\"code\": \"LocalBuf.pos: int in 0..=filled\""],
         &["\"package\":"],
     );
     assert_hover_contains(
-        &hover(42, "cur +"),
+        &hover(40, "cur +"),
         "dep field with rule",
         &[
             "\"code\": \"Counter.cur: int in 0..=limit\"",

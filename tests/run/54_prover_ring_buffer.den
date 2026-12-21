@@ -3,9 +3,7 @@ struct Ring {
     data: [4]int
     head: int
     count: int
-}
 
-impl Ring {
     fn new() -> Ring {
         return Ring{}
     }

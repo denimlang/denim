@@ -16,9 +16,7 @@ pub enum Arg {
 pub enum Error {
     Missing(flag: string)
     Unexpected(text: string)
-}
 
-impl Error {
     pub fn format(self, mut w: fmt.Writer) {
         switch self {
             case .Missing(flag):
@@ -43,30 +41,7 @@ pub struct Args {
     last_flag: string
     literal: bool
     assert(i <= items.len)
-}
 
-pub fn of(argv: []string) -> Args {
-    if argv.len > 0 {
-        return Args{
-            items: argv,
-            i: 1,
-            pending: None,
-            pending_item: "",
-            last_flag: "",
-            literal: false,
-        }
-    }
-    return Args{
-        items: argv,
-        i: 0,
-        pending: None,
-        pending_item: "",
-        last_flag: "",
-        literal: false,
-    }
-}
-
-impl Args {
     pub fn next(mut self) -> Result[Option[Arg], Error] {
         if self.pending != None {
             self.pending = None
@@ -138,5 +113,26 @@ impl Args {
         start := self.i
         self.i = self.items.len
         return self.items[start..self.items.len]
+    }
+}
+
+pub fn of(argv: []string) -> Args {
+    if argv.len > 0 {
+        return Args{
+            items: argv,
+            i: 1,
+            pending: None,
+            pending_item: "",
+            last_flag: "",
+            literal: false,
+        }
+    }
+    return Args{
+        items: argv,
+        i: 0,
+        pending: None,
+        pending_item: "",
+        last_flag: "",
+        literal: false,
     }
 }

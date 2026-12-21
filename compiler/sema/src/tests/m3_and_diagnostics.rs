@@ -903,8 +903,9 @@ use std.fs
 const DEAD_C = 1
 const USED_LEN = 2
 mut DEAD_G: Atomic[int] = Atomic.new(0)
-struct DeadS { x: int }
-impl DeadS {
+struct DeadS {
+    x: int
+
     fn dead_m(self) -> int { return self.x }
 }
 enum DeadE { A, B }

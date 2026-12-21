@@ -4,9 +4,7 @@ use std.mem
 
 struct Wrap {
     raw: string
-}
 
-impl Wrap {
     fn narrow(self) -> Wrap {
         return Wrap{raw: self.raw[1..3]}
     }

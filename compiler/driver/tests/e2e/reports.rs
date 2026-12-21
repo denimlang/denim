@@ -334,9 +334,7 @@ fn k1_report_self_field_rule_does_not_duplicate_field_name() {
         "\
 struct Parser {
     depth: int >= 0
-}
 
-impl Parser {
     pub fn set_depth(mut self, next: int) {
         self.depth = next
     }
@@ -368,9 +366,9 @@ fn main() {
 parser.den: 2 checks, 1 proved, 1 runs at runtime
 
   fn Parser.set_depth
-    6:5  assert(self.depth >= 0)   rule could fail
+    4:5  assert(self.depth >= 0)   rule could fail
 
-details: denim report parser.den:6:5
+details: denim report parser.den:4:5
 "
     );
 }
@@ -1244,9 +1242,9 @@ fn main() {
         "expected per-file headlines in multi-file report:\n{full_out}"
     );
 
-    // Verify `puff.den:433:13` omits interval-implied Floyd-Warshall diffs (`ndist <= r.hold + 30`).
+    // Verify `puff.den:431:13` omits interval-implied Floyd-Warshall diffs (`ndist <= r.hold + 30`).
     let puff_path = format!(
-        "{}:433:13",
+        "{}:431:13",
         std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../../tests/ports/puff/puff.den")
             .display()
@@ -1254,7 +1252,7 @@ fn main() {
     let puff_rep = crate::common::denim_cmd()
         .args(["report", &puff_path])
         .output()
-        .expect("denim report puff.den:433:13");
+        .expect("denim report puff.den:431:13");
     assert!(
         puff_rep.status.success(),
         "{}",
@@ -1265,7 +1263,7 @@ fn main() {
         puff_out.contains("ndist in 1..=30")
             && !puff_out.contains("r.hold")
             && !puff_out.contains("r.input.len"),
-        "expected concise known facts without interval-implied noise on puff.den:436:\n{puff_out}"
+        "expected concise known facts without interval-implied noise on puff.den:434:\n{puff_out}"
     );
 }
 
@@ -1530,9 +1528,7 @@ fn report_and_hover_combine_lower_and_upper_bounds_into_one_range() {
     let src = "\
 struct Reader {
     buf: []u8
-}
 
-impl Reader {
     fn check_excl(self, nl: int) -> int {
         if nl >= 0 && nl < self.buf.len {
             assert(nl > 0)
@@ -1572,13 +1568,13 @@ fn main() {
     );
     let rep_out = String::from_utf8_lossy(&rep.stdout);
     assert!(
-        rep_out.contains("known    nl in 0..self.buf.len (line 7)")
+        rep_out.contains("known    nl in 0..self.buf.len (line 5)")
             && !rep_out.contains("nl >= 0")
             && !rep_out.contains("nl < self.buf.len"),
         "expected exclusive single range in denim report:\n{rep_out}"
     );
     assert!(
-        rep_out.contains("known    nl in 0..=self.buf.len (line 15)")
+        rep_out.contains("known    nl in 0..=self.buf.len (line 13)")
             && !rep_out.contains("nl <= self.buf.len"),
         "expected inclusive single range in denim report:\n{rep_out}"
     );
@@ -1616,7 +1612,7 @@ fn main() {
     };
 
     // Line 8: `            assert(nl > 0)` -> `nl` starts at col 20 (before assert narrows to >= 1).
-    let excl_hover = run_hover(8, 20);
+    let excl_hover = run_hover(6, 20);
     assert!(
         excl_hover.contains("\"facts\": [\"nl in 0..self.buf.len\"]")
             && !excl_hover.contains("nl >= 0")
@@ -1625,7 +1621,7 @@ fn main() {
     );
 
     // Line 16: `            assert(nl > 0)` -> `nl` starts at col 20.
-    let incl_hover = run_hover(16, 20);
+    let incl_hover = run_hover(14, 20);
     assert!(
         incl_hover.contains("\"facts\": [\"nl in 0..=self.buf.len\"]")
             && !incl_hover.contains("nl >= 0")

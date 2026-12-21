@@ -79,7 +79,7 @@ impl<'a> Checker<'a> {
             && *sig.return_type.peel_alias() == Type::Bool
     }
 
-    /// Populates `eq_fn` on `struct_defs`, `enum_defs`, and `distinct_defs` from resolved `impl` methods.
+    /// Populates `eq_fn` on `struct_defs`, `enum_defs`, and `distinct_defs` from resolved methods.
     pub(super) fn populate_eq_fns(&mut self) {
         for idx in 0..self.struct_defs.len() {
             if self.struct_defs[idx].template.is_some() {

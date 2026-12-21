@@ -1,4 +1,4 @@
-// error-line: 13
+// error-line: 11
 // error-contains: cannot return `Edit`, because it holds a `MutPtr`
 
 struct Edit {
@@ -7,9 +7,7 @@ struct Edit {
 
 struct Counter {
     pub n: int
-}
 
-impl Counter {
     fn edit(mut self) -> Edit {
         return Edit{n: mut self.n}
     }

@@ -1,4 +1,4 @@
-// error-line: 14
+// error-line: 12
 // error-contains: mut
 
 struct Database {
@@ -7,9 +7,7 @@ struct Database {
 
 struct Tx {
     db: MutPtr[Database]
-}
 
-impl Tx {
     fn clear_tables(self) {
         self.db.count = 0
     }

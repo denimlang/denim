@@ -1,8 +1,6 @@
 pub struct Arena {
     handle: int
-}
 
-impl Arena {
     pub fn new(cap: int) -> Arena {
         return Arena{handle: __rt_mem_arena_new(cap)}
     }
@@ -21,9 +19,7 @@ impl Arena {
 
 pub struct FixedBuf {
     handle: int
-}
 
-impl FixedBuf {
     pub fn new(cap: int) -> FixedBuf {
         return FixedBuf{handle: __rt_mem_fixed_new(cap)}
     }
@@ -42,9 +38,7 @@ impl FixedBuf {
 
 pub struct Limit {
     handle: int
-}
 
-impl Limit {
     pub fn new(max_bytes: int) -> Limit {
         return Limit{handle: __rt_mem_limit_new(max_bytes)}
     }

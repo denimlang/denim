@@ -1,9 +1,7 @@
 // expect: 1 65 7
 struct Token {
     count: int
-}
 
-impl Token {
     fn add_child(mut self) {
         if self.count < 1000 {
             self.count += 1
@@ -13,9 +11,7 @@ impl Token {
 
 struct Parser {
     pos: int
-}
 
-impl Parser {
     fn step(mut self, js: []u8, mut tokens: []Token, idx: int) -> u8 {
         if self.pos < 0 || self.pos >= js.len {
             return 0

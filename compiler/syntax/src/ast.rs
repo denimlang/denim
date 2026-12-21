@@ -61,11 +61,26 @@ pub enum Item {
     Struct(StructDecl),
     Enum(EnumDecl),
     Concept(ConceptDecl),
-    Impl(ImplBlock),
+    Builtin(BuiltinDecl),
     Const(ConstDecl),
     Global(GlobalDecl),
     Type(TypeDecl),
     Test(TestDecl),
+}
+
+impl Item {
+    /// The type this item declares and the methods written in its body, when it has any.
+    #[must_use]
+    pub fn type_methods(&self) -> Option<(&Ident, &[FnDecl])> {
+        let (name, methods) = match self {
+            Self::Struct(d) => (&d.name, &d.methods),
+            Self::Enum(d) => (&d.name, &d.methods),
+            Self::Type(d) => (&d.name, &d.methods),
+            Self::Builtin(d) => (&d.name, &d.methods),
+            _ => return None,
+        };
+        (!methods.is_empty()).then_some((name, methods.as_slice()))
+    }
 }
 
 /// A generic type parameter (`T`, `T: Bound`, or `T: pkg.Bound`).
@@ -97,12 +112,14 @@ pub struct ConceptMethod {
 }
 
 /// A top-level type alias / distinct / ruled type definition (`[pub] type Name = [distinct] T [rule]`).
+/// Only a `distinct` type may have methods (`type Id = distinct u64 { fn ... }`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TypeDecl {
     pub vis: Visibility,
     pub name: Ident,
     pub is_distinct: bool,
     pub ty: TypeExpr,
+    pub methods: Vec<FnDecl>,
     pub span: Span,
 }
 
@@ -181,6 +198,7 @@ pub struct StructDecl {
     pub fields: Vec<StructField>,
     /// Struct-level `assert(cond)` / `test assert(cond)` invariant rules.
     pub rules: Vec<StructRule>,
+    pub methods: Vec<FnDecl>,
     pub span: Span,
 }
 
@@ -200,6 +218,7 @@ pub struct EnumDecl {
     pub name: Ident,
     pub type_params: Vec<TypeParam>,
     pub variants: Vec<EnumVariant>,
+    pub methods: Vec<FnDecl>,
     pub span: Span,
 }
 
@@ -219,13 +238,11 @@ pub struct EnumVariantField {
     pub span: Span,
 }
 
-/// An `impl TypeName { ... }` block holding methods.
+/// `builtin string { ... }`: the methods std.core gives a built-in type.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ImplBlock {
-    /// Optional package qualifier (e.g. `helper` in `impl helper.Box`) so sema can reject external `impl`s.
-    pub target_pkg: Option<Ident>,
-    pub target: Ident,
-    pub type_params: Vec<TypeParam>,
+pub struct BuiltinDecl {
+    /// `string`, `u8` or `[]u8`.
+    pub name: Ident,
     pub methods: Vec<FnDecl>,
     pub span: Span,
 }

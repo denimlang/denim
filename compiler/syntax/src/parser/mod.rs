@@ -156,7 +156,6 @@ impl<'a> Parser<'a> {
                     | TokenKind::Fn
                     | TokenKind::Struct
                     | TokenKind::Enum
-                    | TokenKind::Impl
                     | TokenKind::Const
                     | TokenKind::Type
             ) && !matches!(self.peek_kind_at(1), TokenKind::ColonEq | TokenKind::Eq))
@@ -283,7 +282,6 @@ impl<'a> Parser<'a> {
                 | TokenKind::Fn
                 | TokenKind::Struct
                 | TokenKind::Enum
-                | TokenKind::Impl
                 | TokenKind::Const
                 | TokenKind::Type
                     if brace_depth == 0 =>
@@ -402,7 +400,6 @@ fn describe_token(kind: &TokenKind) -> Cow<'static, str> {
     match kind {
         TokenKind::Fn => Cow::Borrowed("`fn`"),
         TokenKind::Struct => Cow::Borrowed("`struct`"),
-        TokenKind::Impl => Cow::Borrowed("`impl`"),
         TokenKind::Const => Cow::Borrowed("`const`"),
         TokenKind::Pub => Cow::Borrowed("`pub`"),
         TokenKind::Mut => Cow::Borrowed("`mut`"),

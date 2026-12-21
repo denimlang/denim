@@ -2,9 +2,7 @@
 struct Reader {
     buf: []u8
     pos: int
-}
 
-impl Reader {
     fn next_two(self) -> Reader {
         return Reader{buf: self.buf[self.pos..self.pos + 2], pos: 0}
     }

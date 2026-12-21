@@ -205,9 +205,7 @@ fn generics_definitions_and_mono() {
     let ok_src = r#"
 struct Stack[T] {
     items: [..]T,
-}
 
-impl Stack[T] {
     fn new() -> Stack[T] {
         return Stack[T]{ items: [..]T{} }
     }
@@ -265,26 +263,7 @@ fn main() {
         "expected readable C name `id_i8` in C output:\n{c_src}"
     );
 
-    // 2. Specialized impl `impl Stack[int]` rejected.
-    assert_check_fails(
-        &dir,
-        "impl_concrete_rejected",
-        r#"
-struct Stack[T] {
-    items: [..]T,
-}
-
-impl Stack[int] {
-    fn len(self) -> int {
-        return self.items.len
-    }
-}
-"#,
-        "impl",
-        false,
-    );
-
-    // 3. No zero `T`: `T{}`, `[4]T{}`, omitted `T` field rejected.
+    // 2. No zero `T`: `T{}`, `[4]T{}`, omitted `T` field rejected.
     assert_check_fails(
         &dir,
         "zero_t_struct_lit",
@@ -323,7 +302,7 @@ fn make[T]() -> Box[T] {
         false,
     );
 
-    // 4. Definition-time move check: `T` may own memory, so moving `x: T` twice fails at definition.
+    // 3. Definition-time move check: `T` may own memory, so moving `x: T` twice fails at definition.
     assert_check_fails(
         &dir,
         "double_move_t_at_def",
@@ -336,7 +315,7 @@ fn pair[T](own x: T) -> [2]T {
         false,
     );
 
-    // 5. Endless instantiation stops at fixed depth with one error at the starting call.
+    // 4. Endless instantiation stops at fixed depth with one error at the starting call.
     let endless_path = dir.join("endless_inst.den");
     fs::write(
         &endless_path,
@@ -362,11 +341,11 @@ fn main() {
         "expected single error at starting call `grow(1)`, got:\n{endless_err}"
     );
 
-    // 6. `--complete` and `--hover` show substituted signatures on `Stack[int]`.
+    // 5. `--complete` and `--hover` show substituted signatures on `Stack[int]`.
     let ide_path = dir.join("stack_ide.den");
     fs::write(
         &ide_path,
-        "struct Stack[T] {\n    items: [..]T,\n}\n\nimpl Stack[T] {\n    fn push(mut self, own x: T) {\n        self.items.push(own x)\n    }\n}\n\nfn main() {\n    mut s := Stack[int]{ items: [..]int{} }\n    s.push(5)\n}\n",
+        "struct Stack[T] {\n    items: [..]T,\n\n    fn push(mut self, own x: T) {\n        self.items.push(own x)\n    }\n}\n\nfn main() {\n    mut s := Stack[int]{ items: [..]int{} }\n    s.push(5)\n}\n",
     )
     .expect("write ide");
     let hover_out = denim_cmd()
@@ -374,7 +353,7 @@ fn main() {
             "check",
             "--json",
             "--hover",
-            "13:8",
+            "11:8",
             ide_path.to_str().unwrap(),
         ])
         .output()
@@ -385,7 +364,7 @@ fn main() {
         "expected substituted hover signature on Stack[int], got:\n{hover_stdout}"
     );
 
-    let comp_src = "struct Stack[T] {\n    items: [..]T,\n}\n\nimpl Stack[T] {\n    fn push(mut self, own x: T) {\n        self.items.push(own x)\n    }\n}\n\nfn main() {\n    mut s := Stack[int]{ items: [..]int{} }\n    s.\n}\n";
+    let comp_src = "struct Stack[T] {\n    items: [..]T,\n\n    fn push(mut self, own x: T) {\n        self.items.push(own x)\n    }\n}\n\nfn main() {\n    mut s := Stack[int]{ items: [..]int{} }\n    s.\n}\n";
     let comp_path = dir.join("stack_comp.den");
     fs::write(&comp_path, comp_src).expect("write comp");
     let comp_out = denim_cmd()
@@ -393,7 +372,7 @@ fn main() {
             "check",
             "--json",
             "--complete",
-            "13:7",
+            "11:7",
             comp_path.to_str().unwrap(),
         ])
         .output()
@@ -419,9 +398,7 @@ concept Stepper {
 
 struct Counter {
     n: int,
-}
 
-impl Counter {
     fn step(mut self, n: int) {
         self.n += n
     }
@@ -549,9 +526,7 @@ concept Stepper {
     fn step(mut self, n: int)
 }
 
-struct Bad {}
-
-impl Bad {
+struct Bad {
     fn step(self, n: int) {
         _ := n
     }
@@ -717,9 +692,7 @@ concept Stepper {
 
 struct Pos {
     v: int,
-}
 
-impl Pos {
     fn step(mut self, n: int > 0) {
         self.v += n
     }
@@ -746,8 +719,8 @@ fn main() {
         String::from_utf8_lossy(&rep_out.stderr)
     );
     assert!(
-        rep_text.contains("req_pkg:22") && rep_text.contains("drive(mut p, 1)"),
-        "expected concept entry requirement reported at call line 22 in denim report:\n{rep_text}"
+        rep_text.contains("req_pkg:20") && rep_text.contains("drive(mut p, 1)"),
+        "expected concept entry requirement reported at call line 20 in denim report:\n{rep_text}"
     );
     let chk_out = denim_cmd()
         .args(["check", req_dir.to_str().unwrap()])
@@ -759,8 +732,8 @@ fn main() {
     );
     let chk_err = String::from_utf8_lossy(&chk_out.stderr);
     assert!(
-        chk_err.contains("main.den:22") && chk_err.contains("drive(mut p, 1)"),
-        "expected unproved=error at call site line 22, got:\n{chk_err}"
+        chk_err.contains("main.den:20") && chk_err.contains("drive(mut p, 1)"),
+        "expected unproved=error at call site line 20, got:\n{chk_err}"
     );
 
     // 5. Concept method entry requirement traps at runtime when violated.
@@ -771,9 +744,7 @@ concept Stepper {
 
 struct Pos {
     v: int,
-}
 
-impl Pos {
     fn step(mut self, n: int > 0) {
         self.v += n
     }
@@ -810,9 +781,7 @@ concept Maker {
     fn make(self) -> string
 }
 
-struct HeapMaker {}
-
-impl HeapMaker {
+struct HeapMaker {
     fn make(self) -> string {
         return "hi".clone()
     }
@@ -886,9 +855,7 @@ concept Reader {
     fn read_var(self) -> bool
 }
 
-struct FsReader {}
-
-impl FsReader {
+struct FsReader {
     fn read_var(self) -> bool {
         return fs.read("foo.txt").is_ok()
     }
@@ -945,9 +912,7 @@ concept Sinker {
     fn sink(self)
 }
 
-struct LockSinker {}
-
-impl LockSinker {
+struct LockSinker {
     fn sink(self) {
         GLOBAL.set("stored".clone())
     }
@@ -978,9 +943,7 @@ fn generics_type_inference() {
     let ok_src = r#"
 struct Stack[T] {
     items: [..]T,
-}
 
-impl Stack[T] {
     fn push(mut self, own x: T) {
         self.items.push(own x)
     }
@@ -1251,17 +1214,13 @@ use std.mem
 struct Point {
     x: int,
     y: int,
-}
 
-impl Point {
     fn format(self, mut w: fmt.Writer) {
         w.write("({self.x},{self.y})")
     }
 }
 
-type Secret = distinct string
-
-impl Secret {
+type Secret = distinct string {
     fn format(self, mut w: fmt.Writer) {
         _ := self
         w.write_bytes("**")
@@ -1312,9 +1271,7 @@ fn main() {
 use std.fmt
 use std.fs
 
-struct Multi {}
-
-impl Multi {
+struct Multi {
     fn format(self, mut w: fmt.Writer) {
         _ := self
         w.write("first")
@@ -1344,9 +1301,7 @@ use std.mem
 
 struct AllocFmt {
     v: int,
-}
 
-impl AllocFmt {
     fn format(self, mut w: fmt.Writer) {
         tmp := "v={self.v}"
         w.write(tmp)
@@ -1379,9 +1334,7 @@ use std.fmt
 
 struct AllocFmt {
     v: int,
-}
 
-impl AllocFmt {
     fn format(self, mut w: fmt.Writer) {
         tmp := "v={self.v}"
         w.write(tmp)
@@ -1415,8 +1368,7 @@ fn main() {
         r#"
 use std.fmt
 
-struct Bad {}
-impl Bad {
+struct Bad {
     fn format(self, mut w: fmt.Writer) {
         _ := self
         print("side effect")
@@ -1439,8 +1391,7 @@ fn main() {
 use std.fmt
 
 mut G := Atomic.new(0)
-struct Bad {}
-impl Bad {
+struct Bad {
     fn format(self, mut w: fmt.Writer) {
         _ := self
         v := G.load()
@@ -1464,8 +1415,7 @@ use std.fmt
 
 struct Bad {
     lk: Lock[int],
-}
-impl Bad {
+
     fn format(self, mut w: fmt.Writer) {
         v := self.lk.get()
         w.write("{v}")
@@ -1492,8 +1442,7 @@ fn helper(a: Atomic[int]) -> int {
 
 struct Bad {
     a: Atomic[int],
-}
-impl Bad {
+
     fn format(self, mut w: fmt.Writer) {
         v := helper(self.a)
         w.write("{v}")
@@ -2058,9 +2007,7 @@ fn generic_struct_field_rules_prove_for_every_type() {
     slots: [64]Option[T]
     head: int in 0..64
     len: int in 0..=64
-}
 
-impl Ring64[T] {
     fn new() -> Ring64[T] {
         return Ring64[T]{slots: [64]Option[T]{}, head: 0, len: 0}
     }
@@ -2172,9 +2119,7 @@ fn main() {
     slots: [64]Option[T]
     head: int in 0..64
     len: int in 0..=64
-}
 
-impl Ring64[T] {
     fn from_head(h: int) -> Ring64[T] {
         return Ring64[T]{slots: [64]Option[T]{}, head: h, len: 0}
     }
@@ -2235,9 +2180,7 @@ fn generic_struct_rule_check_template_proves_once_and_traps_on_violation() {
         r#"struct Cursor[T] {
     items: [..]T
     pos: int in 0..=items.len
-}
 
-impl Cursor[T] {
     fn new() -> Cursor[T] {
         return Cursor[T]{items: list(), pos: 0}
     }
@@ -2302,9 +2245,7 @@ fn main() {
     a: int
     b: int
     assert(a == 0 || b == 0)
-}
 
-impl Pair[T] {
     fn new(v: T) -> Pair[T] {
         return Pair[T]{x: v, a: 0, b: 1}
     }
@@ -2462,9 +2403,7 @@ fn generic_method_calls_sibling_method() {
         "bag",
         r#"struct Bag[T: Key] {
     items: [..]T
-}
 
-impl Bag[T] {
     fn find(self, k: T) -> Option[int] {
         for i in 0..self.items.len {
             if self.items[i] == k {
@@ -2509,20 +2448,16 @@ fn for_in_user_and_generic_cursors() {
 
 struct Bag[T] {
     items: [..]T
-}
 
-struct BagIter[T] {
-    items: []T
-    idx: int
-}
-
-impl Bag[T] {
     fn start(self) -> BagIter[T] {
         return BagIter[T]{items: self.items[..], idx: 0}
     }
 }
 
-impl BagIter[T] {
+struct BagIter[T] {
+    items: []T
+    idx: int
+
     fn next(mut self) -> Option[Ptr[T]] {
         if self.idx >= self.items.len || self.idx < 0 {
             return None
@@ -2876,9 +2811,7 @@ struct PositiveTag {
 
 struct Graph {
     pool: AddPool[Node]
-}
 
-impl Graph {
     fn add_and_read(mut self, x: int in 0..=100) -> int {
         id := self.pool.add(Node{val: x})
         _ := self.pool.add(Node{val: x})
@@ -2888,9 +2821,7 @@ impl Graph {
 
 struct BoxedCounter {
     n: int in 0..=100
-}
 
-impl BoxedCounter {
     fn check_positive(self, k: int in 1..=10) -> int {
         assert(self.n >= PositiveTag{v: k}.v)
         return self.n
@@ -2899,9 +2830,7 @@ impl BoxedCounter {
 
 struct OuterCounter {
     inner: BoxedCounter
-}
 
-impl OuterCounter {
     fn read(self, k: int in 1..=10) -> int {
         if self.inner.n >= k {
             return self.inner.check_positive(k)
@@ -3226,9 +3155,7 @@ enum SinkErr {
 struct Counter {
     bytes: int
     calls: int
-}
 
-impl Counter {
     fn write(mut self, s: []u8) {
         self.bytes += s.len
         self.calls += 1
@@ -3239,9 +3166,7 @@ struct ByteSink {
     cap: int
     count: int
     checksum: int
-}
 
-impl ByteSink {
     fn write(mut self, bytes: []u8) -> Result[int, SinkErr] {
         if self.count >= self.cap {
             return Err(.Full)
@@ -3267,9 +3192,7 @@ impl ByteSink {
 struct FallibleStr {
     limit: int
     seen: int
-}
 
-impl FallibleStr {
     fn try_write(mut self, s: string) -> Result[void, SinkErr] {
         if self.seen + s.len > self.limit {
             return Err(.Full)
@@ -3289,9 +3212,7 @@ fn write_pair[W: BytesWriter](mut w: W, k: string, v: int) {
 
 struct Tagged {
     id: int
-}
 
-impl Tagged {
     fn format(self, mut w: fmt.Writer) {
         w.write("T#{self.id}")
     }

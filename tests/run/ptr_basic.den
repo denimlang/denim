@@ -29,9 +29,7 @@ struct Range {
 
 struct Pool[T] {
     slots: [..]T
-}
 
-impl Pool[T] {
     fn get(self, idx: int) -> Option[Ptr[T]] {
         if idx >= 0 && idx < self.slots.len {
             return Some(self.slots[idx])

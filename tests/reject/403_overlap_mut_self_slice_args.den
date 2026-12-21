@@ -1,7 +1,8 @@
-// error-line: 12
+// error-line: 13
 // error-contains: overlapping
-struct W { xs: []int }
-impl W {
+struct W {
+    xs: []int
+
     fn mix(mut self, mut other: []int) {
         other[0] = self.xs[1]
     }

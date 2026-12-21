@@ -3,6 +3,7 @@
 pub mod ast;
 pub mod fmt;
 mod fmt_layout;
+pub mod impl_fix;
 pub mod lexer;
 pub mod parser;
 pub mod render;

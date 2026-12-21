@@ -1,10 +1,8 @@
-// error-line: 9
+// error-line: 7
 // error-contains: `string(self)`
 use std.fmt
 
-type Secret = distinct string
-
-impl Secret {
+type Secret = distinct string {
     fn format(self, mut w: fmt.Writer) {
         w.write(self)
     }

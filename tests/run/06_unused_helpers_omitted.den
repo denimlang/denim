@@ -14,9 +14,7 @@ enum UnusedEnum {
 
 struct Boxed {
     v: int
-}
 
-impl Boxed {
     fn unused_method(self) -> int {
         return self.v + UNUSED_CONST
     }

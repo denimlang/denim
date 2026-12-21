@@ -1,9 +1,9 @@
-//! Top-level item parsing (`fn`, `struct`, `enum`, `impl`, `const`, `mut` globals).
+//! Top-level item parsing (`fn`, `struct`, `enum`, `const`, `mut` globals) and the methods inside types.
 
 use crate::ast::{
-    ConceptDecl, ConceptMethod, ConstDecl, EnumDecl, EnumVariant, EnumVariantField, FnDecl,
-    GlobalDecl, ImplBlock, Item, Param, ParamMode, Receiver, SourceFile, StructDecl, StructField,
-    StructRule, TestDecl, TypeDecl, TypeParam, UseDecl, Visibility,
+    BuiltinDecl, ConceptDecl, ConceptMethod, ConstDecl, EnumDecl, EnumVariant, EnumVariantField,
+    FnDecl, GlobalDecl, Ident, Item, Param, ParamMode, Receiver, SourceFile, StructDecl,
+    StructField, StructRule, TestDecl, TypeDecl, TypeParam, UseDecl, Visibility,
 };
 use crate::span::{Span, SyntaxError};
 use crate::token::TokenKind;
@@ -105,14 +105,12 @@ impl Parser<'_> {
             TokenKind::Ident(s) if s == "concept" => {
                 self.parse_concept_decl(vis, vis_span).map(Item::Concept)
             }
-            TokenKind::Impl => {
-                if let Some(ps) = vis_span {
-                    self.push_error(
-                        SyntaxError::new("`impl` blocks cannot be marked `pub`", ps)
-                            .with_fix("remove `pub` from `impl` and mark individual methods `pub`"),
-                    );
-                }
-                self.parse_impl_block().map(Item::Impl)
+            TokenKind::Ident(_) if self.at_item_word("builtin") => {
+                self.parse_builtin_decl().map(Item::Builtin)
+            }
+            TokenKind::Ident(_) if self.at_item_word("impl") => {
+                self.reject_impl_block();
+                None
             }
             TokenKind::Const => self.parse_const_decl(vis, vis_span).map(Item::Const),
             TokenKind::Mut => self.parse_global_decl(vis, vis_span).map(Item::Global),
@@ -128,7 +126,7 @@ impl Parser<'_> {
             }
             _ => {
                 self.err_expected(
-                    "a top-level declaration (`fn`, `struct`, `enum`, `impl`, `const`, or `mut`)",
+                    "a top-level declaration (`fn`, `struct`, `enum`, `type`, `const`, or `mut`)",
                 );
                 None
             }
@@ -147,12 +145,34 @@ impl Parser<'_> {
             self.advance();
         }
         let ty = self.parse_type()?;
-        let span = Span::new(start, ty.span.end);
+        let mut end = ty.span.end;
+        let mut methods = Vec::new();
+        if self.at(&TokenKind::LBrace) {
+            let body_start = self.current().span;
+            let (parsed, rbrace) = self.parse_methods_body("type body opened here")?;
+            if is_distinct {
+                methods = parsed;
+            } else {
+                self.push_error(
+                    SyntaxError::new(
+                        format!("`{}` is an alias, so it cannot have methods", name.name),
+                        body_start,
+                    )
+                    .with_fix(format!(
+                        "write `type {} = distinct ...`, or put them in the type it names",
+                        name.name
+                    )),
+                );
+            }
+            end = rbrace.end;
+        }
+        let span = Span::new(start, end);
         Some(TypeDecl {
             vis,
             name,
             is_distinct,
             ty,
+            methods,
             span,
         })
     }
@@ -226,7 +246,7 @@ impl Parser<'_> {
         let fn_span = self.expect(&TokenKind::Fn, "`fn`")?;
         let start = vis_span.or(unsafe_span).map_or(fn_span.start, |s| s.start);
         let name = self.expect_ident("a function name")?;
-        let type_params = self.parse_type_params(true);
+        let type_params = self.parse_type_params();
 
         let lparen = self.expect(&TokenKind::LParen, "`(` after function name")?;
         let (receiver, params, param_err) = self.parse_param_list(allow_receiver);
@@ -346,11 +366,10 @@ impl Parser<'_> {
         let recv_span = Span::new(start, self_span.end);
         let receiver = if !allow_receiver {
             self.push_error(
-                SyntaxError::new(
-                    "`self` is only allowed in methods inside an `impl` block",
-                    recv_span,
-                )
-                .with_fix("move this function into an `impl` block or give the parameter a name"),
+                SyntaxError::new("`self` is only allowed in methods inside a type", recv_span)
+                    .with_fix(
+                        "move this function into the type's body or give the parameter a name",
+                    ),
             );
             None
         } else if !first {
@@ -399,7 +418,7 @@ impl Parser<'_> {
         let kw = self.expect(&TokenKind::Struct, "`struct`")?;
         let start = vis_span.map_or(kw.start, |s| s.start);
         let name = self.expect_ident("a struct name")?;
-        let type_params = self.parse_type_params(true);
+        let type_params = self.parse_type_params();
         let lbrace = self.expect(&TokenKind::LBrace, "`{` to start struct body")?;
         self.skip_newlines();
 
@@ -408,12 +427,9 @@ impl Parser<'_> {
         while !self.at(&TokenKind::RBrace) && !self.at_eof() && !self.depth_exceeded {
             if matches!(
                 self.peek_kind(),
-                TokenKind::Fn
-                    | TokenKind::Struct
-                    | TokenKind::Enum
-                    | TokenKind::Impl
-                    | TokenKind::Const
-            ) {
+                TokenKind::Struct | TokenKind::Enum | TokenKind::Const
+            ) || self.at_method_start()
+            {
                 break;
             }
             if let Some(rule) = self.try_parse_struct_rule() {
@@ -471,6 +487,10 @@ impl Parser<'_> {
             }
         }
 
+        let methods = self.parse_type_methods("fields");
+        if self.aborted_by_unclosed && !self.at(&TokenKind::RBrace) {
+            return None;
+        }
         let rbrace = self.expect_closing(
             &TokenKind::RBrace,
             "`{`",
@@ -484,6 +504,7 @@ impl Parser<'_> {
             type_params,
             fields,
             rules,
+            methods,
             span: Span::new(start, rbrace.end),
         })
     }
@@ -524,7 +545,7 @@ impl Parser<'_> {
         let kw = self.expect(&TokenKind::Enum, "`enum`")?;
         let start = vis_span.map_or(kw.start, |s| s.start);
         let name = self.expect_ident("an enum name")?;
-        let type_params = self.parse_type_params(true);
+        let type_params = self.parse_type_params();
         let lbrace = self.expect(&TokenKind::LBrace, "`{` to start enum body")?;
         self.skip_newlines();
 
@@ -532,12 +553,9 @@ impl Parser<'_> {
         while !self.at(&TokenKind::RBrace) && !self.at_eof() && !self.depth_exceeded {
             if matches!(
                 self.peek_kind(),
-                TokenKind::Fn
-                    | TokenKind::Struct
-                    | TokenKind::Enum
-                    | TokenKind::Impl
-                    | TokenKind::Const
-            ) {
+                TokenKind::Struct | TokenKind::Enum | TokenKind::Const
+            ) || self.at_method_start()
+            {
                 break;
             }
             let Some(vname) = self.expect_ident("a variant name") else {
@@ -567,6 +585,11 @@ impl Parser<'_> {
             self.expect_enum_variant_separator();
         }
 
+        let methods = if self.aborted_by_unclosed {
+            Vec::new()
+        } else {
+            self.parse_type_methods("variants")
+        };
         if self.aborted_by_unclosed && !self.at(&TokenKind::RBrace) {
             return None;
         }
@@ -577,6 +600,7 @@ impl Parser<'_> {
             name,
             type_params,
             variants,
+            methods,
             span: Span::new(start, rbrace.end),
         })
     }
@@ -664,39 +688,38 @@ impl Parser<'_> {
         }
     }
 
-    fn parse_impl_block(&mut self) -> Option<ImplBlock> {
-        let kw = self.expect(&TokenKind::Impl, "`impl`")?;
-        let (target_pkg, target) = if let Some(lb) = self.eat_span(&TokenKind::LBracket) {
-            self.expect(&TokenKind::RBracket, "`]` in `impl []u8`")?;
-            let elem = self.expect_ident("an element type after `[]`")?;
-            let span = Span::new(lb.start, elem.span.end);
-            (
-                None,
-                crate::ast::Ident {
-                    name: format!("[]{}", elem.name),
-                    span,
-                },
-            )
-        } else {
-            let first = self.expect_ident("a type name after `impl`")?;
-            if self.eat_span(&TokenKind::Dot).is_some() {
-                let ty_name = self.expect_ident("a type name after `.`")?;
-                (Some(first), ty_name)
-            } else {
-                (None, first)
-            }
-        };
-        let type_params = self.parse_type_params(false);
-        let lbrace = self.expect(&TokenKind::LBrace, "`{` to start `impl` block")?;
-        self.skip_newlines();
+    fn at_method_start(&self) -> bool {
+        let mut ahead = 0;
+        if self.at(&TokenKind::Pub) {
+            ahead += 1;
+        }
+        if matches!(self.peek_kind_at(ahead), TokenKind::Unsafe) {
+            ahead += 1;
+        }
+        matches!(self.peek_kind_at(ahead), TokenKind::Fn)
+    }
 
+    /// Parses the methods that end a type's body, stopping at its `}`.
+    /// `members` names what must come before them: "fields" or "variants".
+    #[inline(never)]
+    fn parse_type_methods(&mut self, members: &str) -> Vec<FnDecl> {
         let mut methods = Vec::new();
         while !self.at(&TokenKind::RBrace) && !self.at_eof() && !self.depth_exceeded {
             if matches!(
                 self.peek_kind(),
-                TokenKind::Struct | TokenKind::Enum | TokenKind::Impl | TokenKind::Const
+                TokenKind::Struct | TokenKind::Enum | TokenKind::Const | TokenKind::Type
             ) {
                 break;
+            }
+            if !self.at_method_start() {
+                let span = self.advance_span();
+                self.push_error(
+                    SyntaxError::new(format!("{members} go before methods"), span)
+                        .with_fix("move this line above the first method"),
+                );
+                self.sync_to_statement_end();
+                self.skip_newlines();
+                continue;
             }
             let vis_span = self.eat_span(&TokenKind::Pub);
             let vis = if vis_span.is_some() {
@@ -706,26 +729,9 @@ impl Parser<'_> {
             };
             let unsafe_span = self.eat_span(&TokenKind::Unsafe);
             let is_unsafe = unsafe_span.is_some();
-
             if let Some(method) = self.parse_fn_decl(vis, vis_span, is_unsafe, unsafe_span, true) {
                 methods.push(method);
-                if self.at(&TokenKind::Newline) {
-                    self.skip_newlines();
-                } else if !self.at(&TokenKind::RBrace) && !self.at_eof() {
-                    let cur = self.current().clone();
-                    self.push_error(
-                        SyntaxError::new(
-                            format!(
-                                "expected end of line or `}}` after method, found {}",
-                                describe_token(&cur.kind)
-                            ),
-                            cur.span,
-                        )
-                        .with_fix("put each method on its own line"),
-                    );
-                    self.sync_to_statement_end();
-                    self.skip_newlines();
-                }
+                self.expect_method_end();
             } else {
                 if self.aborted_by_unclosed {
                     break;
@@ -734,28 +740,96 @@ impl Parser<'_> {
                 self.skip_newlines();
             }
         }
+        methods
+    }
 
+    fn expect_method_end(&mut self) {
+        if self.at(&TokenKind::Newline) {
+            self.skip_newlines();
+        } else if !self.at(&TokenKind::RBrace) && !self.at_eof() {
+            let cur = self.current().clone();
+            self.push_error(
+                SyntaxError::new(
+                    format!(
+                        "expected end of line or `}}` after method, found {}",
+                        describe_token(&cur.kind)
+                    ),
+                    cur.span,
+                )
+                .with_fix("put each method on its own line"),
+            );
+            self.sync_to_statement_end();
+            self.skip_newlines();
+        }
+    }
+
+    /// Parses `{ fn ... }`: a type body that holds only methods.
+    fn parse_methods_body(&mut self, opened: &str) -> Option<(Vec<FnDecl>, Span)> {
+        let lbrace = self.expect(&TokenKind::LBrace, "`{`")?;
+        self.skip_newlines();
+        let methods = self.parse_type_methods("fields");
         if self.aborted_by_unclosed && !self.at(&TokenKind::RBrace) {
             return None;
         }
-        let rbrace = self.expect_closing(
-            &TokenKind::RBrace,
-            "`{`",
-            "`}`",
-            lbrace,
-            "impl block opened here",
-        )?;
-        Some(ImplBlock {
-            target_pkg,
-            target,
-            type_params,
+        let rbrace = self.expect_closing(&TokenKind::RBrace, "`{`", "`}`", lbrace, opened)?;
+        Some((methods, rbrace))
+    }
+
+    /// `builtin string { ... }`; sema allows it only in std.core.
+    fn parse_builtin_decl(&mut self) -> Option<BuiltinDecl> {
+        let kw = self.advance_span();
+        let name = if let Some(lb) = self.eat_span(&TokenKind::LBracket) {
+            self.expect(&TokenKind::RBracket, "`]` in `builtin []u8`")?;
+            let elem = self.expect_ident("an element type after `[]`")?;
+            Ident {
+                name: format!("[]{}", elem.name),
+                span: Span::new(lb.start, elem.span.end),
+            }
+        } else {
+            self.expect_ident("a built-in type name after `builtin`")?
+        };
+        let (methods, rbrace) = self.parse_methods_body("built-in type opened here")?;
+        Some(BuiltinDecl {
+            name,
             methods,
             span: Span::new(kw.start, rbrace.end),
         })
     }
 
+    fn at_item_word(&self, word: &str) -> bool {
+        matches!(self.peek_kind(), TokenKind::Ident(s) if s == word)
+            && matches!(
+                self.peek_kind_at(1),
+                TokenKind::Ident(_) | TokenKind::LBracket
+            )
+    }
+
+    /// `impl Type { ... }` is gone: reports where its methods go, then skips the block.
+    fn reject_impl_block(&mut self) {
+        let start = self.advance_span().start;
+        let head = self.current().span.start;
+        let mut end = self.current().span.end;
+        while !matches!(
+            self.peek_kind(),
+            TokenKind::LBrace | TokenKind::Newline | TokenKind::Eof
+        ) {
+            end = self.advance_span().end;
+        }
+        let name = self.source.get(head..end).unwrap_or("the type").to_string();
+        self.push_error(
+            SyntaxError::new(
+                "`impl` is gone: methods are written inside their type",
+                Span::new(start, end),
+            )
+            .with_fix(format!(
+                "move these methods into the body of `{name}`, or run `denim fix`"
+            )),
+        );
+        self.sync_to_statement_end();
+    }
+
     #[inline(never)]
-    fn parse_type_params(&mut self, allow_bounds: bool) -> Vec<TypeParam> {
+    fn parse_type_params(&mut self) -> Vec<TypeParam> {
         let Some(lbracket) = self.eat_span(&TokenKind::LBracket) else {
             return Vec::new();
         };
@@ -788,15 +862,6 @@ impl Parser<'_> {
                     (None, first, e)
                 };
                 pend = b_end;
-                if !allow_bounds {
-                    self.push_error(
-                        SyntaxError::new(
-                            "bounds belong on the type declaration, not on `impl`",
-                            Span::new(pstart, pend),
-                        )
-                        .with_fix(format!("write `{}` without a bound here", name.name)),
-                    );
-                }
                 if self.eat_span(&TokenKind::Plus).is_some() {
                     let extra_start = self.current().span.start;
                     let extra_end = self
@@ -855,7 +920,7 @@ impl Parser<'_> {
         while !self.at(&TokenKind::RBrace) && !self.at_eof() && !self.depth_exceeded {
             if matches!(
                 self.peek_kind(),
-                TokenKind::Struct | TokenKind::Enum | TokenKind::Impl | TokenKind::Const
+                TokenKind::Struct | TokenKind::Enum | TokenKind::Const
             ) {
                 break;
             }

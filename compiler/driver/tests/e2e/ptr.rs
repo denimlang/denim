@@ -187,8 +187,9 @@ fn main() {
 fn ptr_option_mutptr_degrades_on_non_mut_and_tracks_borrows_on_mut() {
     let non_mut = "\
 struct Database { count: int }
-struct OptTx { db: Option[MutPtr[Database]] }
-impl OptTx {
+struct OptTx {
+    db: Option[MutPtr[Database]]
+
     fn smash(self) {
         if d := self.db {
             d.count = 0
@@ -646,16 +647,31 @@ fn view_returned_from_struct_or_array_param_asan_debug_and_release() {
 struct SmallBuf {
     bytes: [8]u8
     len: int in 0..=8
+
+    fn as_bytes(self) -> []u8 {
+        return self.bytes[0..self.len]
+    }
+    fn as_str(self) -> string {
+        return self.bytes[0..self.len].raw_str()
+    }
 }
 
 struct LargeBuf {
     bytes: [32]u8
     len: int in 0..=32
+
+    fn as_bytes(self) -> []u8 {
+        return self.bytes[0..self.len]
+    }
 }
 
 struct Boxed[T] {
     item: T
     tag: int
+
+    fn item_ptr(self) -> Ptr[T] {
+        return self.item
+    }
 }
 
 struct SliceBox {
@@ -676,27 +692,6 @@ struct ViewHolder {
 
 concept BytesView {
     fn as_bytes(self) -> []u8
-}
-
-impl SmallBuf {
-    fn as_bytes(self) -> []u8 {
-        return self.bytes[0..self.len]
-    }
-    fn as_str(self) -> string {
-        return self.bytes[0..self.len].raw_str()
-    }
-}
-
-impl LargeBuf {
-    fn as_bytes(self) -> []u8 {
-        return self.bytes[0..self.len]
-    }
-}
-
-impl Boxed[T] {
-    fn item_ptr(self) -> Ptr[T] {
-        return self.item
-    }
 }
 
 fn small_bytes(b: SmallBuf) -> []u8 {
@@ -883,8 +878,11 @@ fn view_returned_from_struct_or_array_param_rejects_live_mut_and_escape() {
         (
             "mut_struct_while_view_live",
             "\
-struct SmallBuf { bytes: [8]u8, len: int in 0..=8 }
-impl SmallBuf { fn as_bytes(self) -> []u8 { return self.bytes[0..self.len] } }
+struct SmallBuf {
+    bytes: [8]u8, len: int in 0..=8
+
+    fn as_bytes(self) -> []u8 { return self.bytes[0..self.len] }
+}
 fn main() {
     mut b := SmallBuf{bytes: [1, 2, 3, 0, 0, 0, 0, 0], len: 3}
     s := b.as_bytes()
@@ -909,8 +907,11 @@ fn main() {
         (
             "mut_struct_while_str_live",
             "\
-struct SmallBuf { bytes: [8]u8, len: int in 0..=8 }
-impl SmallBuf { fn as_str(self) -> string { return self.bytes[0..self.len].raw_str() } }
+struct SmallBuf {
+    bytes: [8]u8, len: int in 0..=8
+
+    fn as_str(self) -> string { return self.bytes[0..self.len].raw_str() }
+}
 fn main() {
     mut b := SmallBuf{bytes: [65, 66, 0, 0, 0, 0, 0, 0], len: 2}
     s := b.as_str()
@@ -961,8 +962,11 @@ fn main() {
         (
             "return_view_from_local_struct",
             "\
-struct SmallBuf { bytes: [8]u8, len: int in 0..=8 }
-impl SmallBuf { fn as_bytes(self) -> []u8 { return self.bytes[0..self.len] } }
+struct SmallBuf {
+    bytes: [8]u8, len: int in 0..=8
+
+    fn as_bytes(self) -> []u8 { return self.bytes[0..self.len] }
+}
 fn bad() -> []u8 {
     b := SmallBuf{bytes: [1, 2, 0, 0, 0, 0, 0, 0], len: 2}
     return b.as_bytes()
@@ -973,8 +977,11 @@ fn main() { print(bad()[0]) }
         (
             "return_view_from_temp_arg",
             "\
-struct SmallBuf { bytes: [8]u8, len: int in 0..=8 }
-impl SmallBuf { fn as_bytes(self) -> []u8 { return self.bytes[0..self.len] } }
+struct SmallBuf {
+    bytes: [8]u8, len: int in 0..=8
+
+    fn as_bytes(self) -> []u8 { return self.bytes[0..self.len] }
+}
 fn make_buf() -> SmallBuf { return SmallBuf{bytes: [1, 2, 0, 0, 0, 0, 0, 0], len: 2} }
 fn bad() -> []u8 {
     return make_buf().as_bytes()
@@ -1032,8 +1039,11 @@ fn view_returned_from_struct_or_array_param_rejects_temps_and_local_copies() {
         (
             "bind_view_from_temp_arg",
             "\
-struct SmallBuf { bytes: [8]u8, len: int in 0..=8 }
-impl SmallBuf { fn as_bytes(self) -> []u8 { return self.bytes[0..self.len] } }
+struct SmallBuf {
+    bytes: [8]u8, len: int in 0..=8
+
+    fn as_bytes(self) -> []u8 { return self.bytes[0..self.len] }
+}
 fn make_small() -> SmallBuf { return SmallBuf{bytes: [1, 2, 0, 0, 0, 0, 0, 0], len: 2} }
 fn main() {
     s := make_small().as_bytes()
@@ -1044,8 +1054,11 @@ fn main() {
         (
             "return_view_from_temp_struct_lit",
             "\
-struct SmallBuf { bytes: [8]u8, len: int in 0..=8 }
-impl SmallBuf { fn as_bytes(self) -> []u8 { return self.bytes[0..self.len] } }
+struct SmallBuf {
+    bytes: [8]u8, len: int in 0..=8
+
+    fn as_bytes(self) -> []u8 { return self.bytes[0..self.len] }
+}
 fn bad() -> []u8 {
     return SmallBuf{bytes: [1, 2, 0, 0, 0, 0, 0, 0], len: 2}.as_bytes()
 }
@@ -1246,10 +1259,13 @@ fn main() {
         (
             "two_hop_void_fn_via_concept_method",
             "\
-struct SmallBuf { bytes: [8]u8, len: int in 0..=8 }
+struct SmallBuf {
+    bytes: [8]u8, len: int in 0..=8
+
+    fn as_bytes(self) -> []u8 { return self.bytes[0..self.len] }
+}
 struct SliceBox { s: []u8 }
 concept BytesView { fn as_bytes(self) -> []u8 }
-impl SmallBuf { fn as_bytes(self) -> []u8 { return self.bytes[0..self.len] } }
 fn forward_concept[T: BytesView](b: T, mut out: SliceBox) {
     out = SliceBox{s: b.as_bytes()}
 }

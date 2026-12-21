@@ -1991,6 +1991,38 @@ fn apply_pkg_syntax_fixes(
     Ok(syntax_changed)
 }
 
+/// Moves old `impl` blocks into their types across `paths`, which form one package.
+/// Returns `false` when a file cannot be read or written.
+fn move_impl_blocks(paths: &[PathBuf], applied_log: &mut Vec<(String, u32, String)>) -> bool {
+    let mut sources = Vec::with_capacity(paths.len());
+    for path in paths {
+        match fs::read_to_string(path) {
+            Ok(s) => sources.push(s),
+            Err(e) => {
+                eprintln!("denim fix: cannot read `{}`: {e}", path.display());
+                return false;
+            }
+        }
+    }
+    let (updated, moved) = denim_syntax::impl_fix::move_impl_blocks_into_types(&sources);
+    for ((path, old), new) in paths.iter().zip(&sources).zip(&updated) {
+        if old != new
+            && let Err(e) = fs::write(path, new)
+        {
+            eprintln!("denim fix: cannot write `{}`: {e}", path.display());
+            return false;
+        }
+    }
+    for block in moved {
+        applied_log.push((
+            target::normalize_display_path(&paths[block.file]),
+            block.line,
+            format!("moved `impl {}` into the type", block.type_name),
+        ));
+    }
+    true
+}
+
 fn collect_safe_fixes_for_checked(
     display_name: &str,
     source: &str,
@@ -2063,6 +2095,9 @@ fn fix_package_dir(dir: &Path) -> bool {
         }
     };
     let mut applied_log: Vec<(String, u32, String)> = Vec::new();
+    if !move_impl_blocks(&pk_paths, &mut applied_log) {
+        return false;
+    }
     for _pass in 0..4 {
         match apply_pkg_syntax_fixes(&pk_paths, &mut applied_log) {
             Ok(true) => continue,
@@ -2140,6 +2175,13 @@ fn fix_package_dir(dir: &Path) -> bool {
 }
 
 fn fix_single_file(path: &Path) -> bool {
+    let mut moved_log = Vec::new();
+    if !move_impl_blocks(&[path.to_path_buf()], &mut moved_log) {
+        return false;
+    }
+    for (label, line, desc) in moved_log {
+        println!("{label}:{line}: {desc}");
+    }
     let original = match fs::read_to_string(path) {
         Ok(s) => s,
         Err(e) => {
