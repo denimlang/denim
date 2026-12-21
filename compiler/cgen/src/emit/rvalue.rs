@@ -112,10 +112,22 @@ impl Emitter<'_> {
                 place,
                 kind,
                 field_idx,
-            } => CExpr::AddrOf(Box::new(
-                self.emit_payload_field(f, place, kind, *field_idx),
-            )),
-            Rvalue::ViewAddrOf { place, .. } => CExpr::AddrOf(Box::new(self.emit_place(f, place))),
+            } => {
+                let ptr_ty = self.lower_type(dest_ty);
+                CExpr::Cast {
+                    ty: ptr_ty,
+                    expr: Box::new(CExpr::AddrOf(Box::new(
+                        self.emit_payload_field(f, place, kind, *field_idx),
+                    ))),
+                }
+            }
+            Rvalue::ViewAddrOf { place, .. } => {
+                let ptr_ty = self.lower_type(dest_ty);
+                CExpr::Cast {
+                    ty: ptr_ty,
+                    expr: Box::new(CExpr::AddrOf(Box::new(self.emit_place(f, place)))),
+                }
+            }
             Rvalue::PtrSame { lhs, rhs } => {
                 let lhs_c = self.emit_operand(f, lhs);
                 let rhs_c = self.emit_operand(f, rhs);
@@ -361,7 +373,11 @@ impl Emitter<'_> {
                     CInit::Expr(CExpr::AddrOf(Box::new(CExpr::Ident(sentinel))))
                 } else {
                     let arr_expr = self.emit_place(f, place);
-                    CInit::Expr(field_access(arr_expr, "data"))
+                    let data_ty = CType::Ptr(Box::new(self.lower_type(elem_ty)));
+                    CInit::Expr(CExpr::Cast {
+                        ty: data_ty,
+                        expr: Box::new(field_access(arr_expr, "data")),
+                    })
                 };
                 CExpr::CompoundLit {
                     ty: view_ty,
@@ -654,10 +670,15 @@ impl Emitter<'_> {
         self.needs_stddef_h = true;
         let data_ptr = match container {
             IndexContainer::FixedArray(0) => CExpr::Ident("NULL".to_string()),
-            IndexContainer::FixedArray(_)
-            | IndexContainer::View
-            | IndexContainer::List
-            | IndexContainer::String => {
+            IndexContainer::FixedArray(_) => {
+                let base_expr = self.emit_place(f, place);
+                let data_ty = CType::Ptr(Box::new(self.lower_type(elem_ty)));
+                CExpr::Cast {
+                    ty: data_ty,
+                    expr: Box::new(field_access(base_expr, "data")),
+                }
+            }
+            IndexContainer::View | IndexContainer::List | IndexContainer::String => {
                 let base_expr = self.emit_place(f, place);
                 field_access(base_expr, "data")
             }
@@ -917,6 +938,7 @@ impl Emitter<'_> {
     fn emit_closure_rvalue(&mut self, f: &MirFn, rv: &Rvalue, line: u32) -> CExpr {
         let Rvalue::MakeClosure {
             fn_id,
+            is_own,
             captures,
             fn_ty,
             ..
@@ -948,7 +970,8 @@ impl Emitter<'_> {
             let mk_fn = self.ensure_closure_maker(*fn_id, fn_ty);
             let mut args: Vec<CExpr> = captures
                 .iter()
-                .map(|c| self.emit_operand(f, &c.operand))
+                .enumerate()
+                .map(|(i, c)| self.emit_closure_capture_operand(f, *fn_id, *is_own, i, c))
                 .collect();
             args.push(CExpr::StringLit(self.cur_file.clone()));
             args.push(CExpr::IntLit(i128::from(line), IntKind::I32));

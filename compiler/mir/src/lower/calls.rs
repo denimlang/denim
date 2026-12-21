@@ -65,7 +65,7 @@ impl FnBuilder<'_, '_> {
         let arg_spans: Vec<Span> = args.iter().map(|a| a.span).collect();
         let raw_callee = self.lower_expr_operand(callee, hir_fn);
         let callee_op = if !self.terminated && args.iter().any(|a| expr_may_mutate(&a.value)) {
-            self.protect_read_operand_before_mut(raw_callee, callee.span)
+            self.protect_read_operand_before_mut(raw_callee, callee.span, false)
         } else {
             raw_callee
         };
@@ -75,7 +75,9 @@ impl FnBuilder<'_, '_> {
             }
             _ => (Vec::new(), MirType::Void),
         };
-        let lowered_args = self.lower_indirect_call_args(&param_modes, args, hir_fn);
+        let ret_may_borrow = ret_ty.may_borrow(self.structs, self.enums);
+        let lowered_args =
+            self.lower_indirect_call_args(&param_modes, args, ret_may_borrow, hir_fn);
         let temp_loans = self.call_temp_loans.pop().unwrap_or_default();
         if !self.terminated {
             for op in &lowered_args {
@@ -124,13 +126,19 @@ impl FnBuilder<'_, '_> {
         hir_fn: &HirFn,
     ) {
         self.call_temp_loans.push(Vec::new());
-        let (recv_mode, param_modes) = self
+        let (recv_mode, param_modes, sig_ret_may_borrow) = self
             .hir_mod
             .concepts
             .get(concept.0)
             .and_then(|c| c.methods.get(method_idx))
             .map_or_else(
-                || (ParamMode::Read, args.iter().map(|a| a.mode).collect()),
+                || {
+                    (
+                        ParamMode::Read,
+                        args.iter().map(|a| a.mode).collect(),
+                        false,
+                    )
+                },
                 |m| {
                     (
                         m.receiver_mode,
@@ -138,19 +146,25 @@ impl FnBuilder<'_, '_> {
                             .iter()
                             .map(|(_, mode, _)| *mode)
                             .collect::<Vec<_>>(),
+                        self.lower_ty(&m.return_type)
+                            .may_borrow(self.structs, self.enums),
                     )
                 },
             );
+        let ret_may_borrow = sig_ret_may_borrow
+            || dest
+                .as_ref()
+                .is_some_and(|d| d.ty.may_borrow(self.structs, self.enums));
         let raw_recv = match recv_mode {
             ParamMode::Mut => Operand::AddrOf(self.lower_place(receiver, hir_fn)),
             ParamMode::Own => self.lower_expr_move_explicit(receiver, hir_fn),
-            ParamMode::Read => self.lower_expr_operand(receiver, hir_fn),
+            ParamMode::Read => self.lower_read_call_arg_operand(receiver, ret_may_borrow, hir_fn),
         };
         let recv_op = if !self.terminated
             && recv_mode != ParamMode::Mut
             && args.iter().any(|a| expr_may_mutate(&a.value))
         {
-            self.protect_read_operand_before_mut(raw_recv, receiver.span)
+            self.protect_read_operand_before_mut(raw_recv, receiver.span, ret_may_borrow)
         } else {
             raw_recv
         };
@@ -162,7 +176,12 @@ impl FnBuilder<'_, '_> {
         arg_modes.extend(param_modes.iter().copied());
         let mut lowered_args = Vec::with_capacity(args.len() + 1);
         lowered_args.push(recv_op);
-        lowered_args.extend(self.lower_indirect_call_args(&param_modes, args, hir_fn));
+        lowered_args.extend(self.lower_indirect_call_args(
+            &param_modes,
+            args,
+            ret_may_borrow,
+            hir_fn,
+        ));
         let temp_loans = self.call_temp_loans.pop().unwrap_or_default();
         if !self.terminated {
             for op in &lowered_args {
@@ -216,7 +235,8 @@ impl FnBuilder<'_, '_> {
             return;
         }
         self.call_temp_loans.push(Vec::new());
-        let raw_recv = self.lower_method_receiver(fid, receiver, hir_fn);
+        let ret_may_borrow = self.fn_ret_may_borrow(fid);
+        let raw_recv = self.lower_method_receiver(fid, receiver, ret_may_borrow, hir_fn);
         let recv_op = if !self.terminated
             && !self
                 .fn_sigs
@@ -226,7 +246,7 @@ impl FnBuilder<'_, '_> {
                 .unwrap_or(false)
             && args.iter().any(|a| expr_may_mutate(&a.value))
         {
-            self.protect_read_operand_before_mut(raw_recv, receiver.span)
+            self.protect_read_operand_before_mut(raw_recv, receiver.span, ret_may_borrow)
         } else {
             raw_recv
         };
@@ -302,7 +322,8 @@ impl FnBuilder<'_, '_> {
             return;
         }
         self.call_temp_loans.push(Vec::new());
-        let raw_recv = self.lower_method_receiver(fid, receiver, hir_fn);
+        let ret_may_borrow = self.fn_ret_may_borrow(fid);
+        let raw_recv = self.lower_method_receiver(fid, receiver, ret_may_borrow, hir_fn);
         if self.terminated {
             for loan_id in self.call_temp_loans.pop().unwrap_or_default() {
                 self.release_active_mut_loan(loan_id);
@@ -317,7 +338,7 @@ impl FnBuilder<'_, '_> {
             .unwrap_or(false)
             && args.iter().any(|a| expr_may_mutate(&a.value))
         {
-            self.protect_read_operand_before_mut(raw_recv, receiver.span)
+            self.protect_read_operand_before_mut(raw_recv, receiver.span, ret_may_borrow)
         } else {
             raw_recv
         };
@@ -413,9 +434,41 @@ impl FnBuilder<'_, '_> {
         Some(loan_id)
     }
 
-    fn protect_read_operand_before_mut(&mut self, op: Operand, span: Span) -> Operand {
+    fn fn_ret_may_borrow(&self, fid: FnId) -> bool {
+        self.hir_mod.functions.get(fid.0).is_some_and(|f| {
+            self.lower_ty(&f.return_type)
+                .may_borrow(self.structs, self.enums)
+        })
+    }
+
+    fn lower_read_call_arg_operand(
+        &mut self,
+        expr: &HirExpr,
+        ret_may_borrow: bool,
+        hir_fn: &HirFn,
+    ) -> Operand {
+        if ret_may_borrow
+            && is_borrowable_place_expr(expr)
+            && matches!(
+                self.lower_ty(&expr.ty),
+                MirType::Struct(_) | MirType::Array { .. }
+            )
+        {
+            return Operand::Copy(self.lower_place(expr, hir_fn));
+        }
+        self.lower_expr_operand(expr, hir_fn)
+    }
+
+    fn protect_read_operand_before_mut(
+        &mut self,
+        op: Operand,
+        span: Span,
+        ret_may_borrow: bool,
+    ) -> Operand {
         if let Operand::Copy(ref place) = op
-            && !place.ty.is_copy(self.structs, self.enums)
+            && (!place.ty.is_copy(self.structs, self.enums)
+                || (ret_may_borrow
+                    && matches!(place.ty, MirType::Struct(_) | MirType::Array { .. })))
         {
             if let Some(loan_id) = self.start_temp_call_loan(place.clone(), span, LoanKind::Call)
                 && let Some(call_frame) = self.call_temp_loans.last_mut()
@@ -427,7 +480,13 @@ impl FnBuilder<'_, '_> {
         self.snapshot_operand_if_mutable_place(op)
     }
 
-    fn lower_method_receiver(&mut self, fid: FnId, receiver: &HirExpr, hir_fn: &HirFn) -> Operand {
+    fn lower_method_receiver(
+        &mut self,
+        fid: FnId,
+        receiver: &HirExpr,
+        ret_may_borrow: bool,
+        hir_fn: &HirFn,
+    ) -> Operand {
         let mode = self
             .fn_sigs
             .receiver_mode
@@ -440,12 +499,13 @@ impl FnBuilder<'_, '_> {
                 Operand::AddrOf(place)
             }
             ParamMode::Own => self.lower_expr_move_explicit(receiver, hir_fn),
-            ParamMode::Read => self.lower_expr_operand(receiver, hir_fn),
+            ParamMode::Read => self.lower_read_call_arg_operand(receiver, ret_may_borrow, hir_fn),
         }
     }
 
     fn lower_call_args(&mut self, fid: FnId, args: &[HirCallArg], hir_fn: &HirFn) -> Vec<Operand> {
         let modes = self.fn_sigs.param_modes.get(&fid).cloned();
+        let ret_may_borrow = self.fn_ret_may_borrow(fid);
         let mut out = Vec::with_capacity(args.len());
         for (idx, arg) in args.iter().enumerate() {
             let mode = modes
@@ -453,7 +513,7 @@ impl FnBuilder<'_, '_> {
                 .and_then(|v| v.get(idx))
                 .copied()
                 .unwrap_or(arg.mode);
-            let op = self.lower_one_call_arg(mode, arg, &args[idx + 1..], hir_fn);
+            let op = self.lower_one_call_arg(mode, arg, &args[idx + 1..], ret_may_borrow, hir_fn);
             if self.terminated {
                 break;
             }
@@ -466,12 +526,13 @@ impl FnBuilder<'_, '_> {
         &mut self,
         modes: &[ParamMode],
         args: &[HirCallArg],
+        ret_may_borrow: bool,
         hir_fn: &HirFn,
     ) -> Vec<Operand> {
         let mut out = Vec::with_capacity(args.len());
         for (idx, arg) in args.iter().enumerate() {
             let mode = modes.get(idx).copied().unwrap_or(arg.mode);
-            let op = self.lower_one_call_arg(mode, arg, &args[idx + 1..], hir_fn);
+            let op = self.lower_one_call_arg(mode, arg, &args[idx + 1..], ret_may_borrow, hir_fn);
             if self.terminated {
                 break;
             }
@@ -485,6 +546,7 @@ impl FnBuilder<'_, '_> {
         mode: ParamMode,
         arg: &HirCallArg,
         later_args: &[HirCallArg],
+        ret_may_borrow: bool,
         hir_fn: &HirFn,
     ) -> Operand {
         match mode {
@@ -494,9 +556,9 @@ impl FnBuilder<'_, '_> {
             }
             ParamMode::Own => self.lower_expr_move_explicit(&arg.value, hir_fn),
             ParamMode::Read => {
-                let raw = self.lower_expr_operand(&arg.value, hir_fn);
+                let raw = self.lower_read_call_arg_operand(&arg.value, ret_may_borrow, hir_fn);
                 if !self.terminated && later_args.iter().any(|a| expr_may_mutate(&a.value)) {
-                    self.protect_read_operand_before_mut(raw, arg.span)
+                    self.protect_read_operand_before_mut(raw, arg.span, ret_may_borrow)
                 } else {
                     raw
                 }
@@ -631,7 +693,7 @@ impl FnBuilder<'_, '_> {
             return false;
         };
         self.call_temp_loans.push(Vec::new());
-        let raw_recv = self.lower_method_receiver(fid, receiver, hir_fn);
+        let raw_recv = self.lower_method_receiver(fid, receiver, false, hir_fn);
         if self.terminated {
             for loan_id in self.call_temp_loans.pop().unwrap_or_default() {
                 self.release_active_mut_loan(loan_id);
@@ -649,7 +711,7 @@ impl FnBuilder<'_, '_> {
             .unwrap_or(false)
             && parts_may_mut
         {
-            self.protect_read_operand_before_mut(raw_recv, receiver.span)
+            self.protect_read_operand_before_mut(raw_recv, receiver.span, false)
         } else {
             raw_recv
         };

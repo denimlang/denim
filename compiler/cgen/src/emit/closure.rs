@@ -146,6 +146,26 @@ impl Emitter<'_> {
         fn_name
     }
 
+    pub(super) fn emit_closure_capture_operand(
+        &mut self,
+        f: &denim_mir::MirFn,
+        fn_id: FnId,
+        is_own: bool,
+        idx: usize,
+        cap: &denim_mir::MirCaptureInit,
+    ) -> CExpr {
+        let expr = self.emit_operand(f, &cap.operand);
+        if !is_own && !cap.mutated {
+            let cap_ty = self.mir.functions[fn_id.0].closure_captures[idx].ty.clone();
+            CExpr::Cast {
+                ty: CType::Ptr(Box::new(self.lower_type(&cap_ty))),
+                expr: Box::new(expr),
+            }
+        } else {
+            expr
+        }
+    }
+
     pub(super) fn ensure_fn_thunk(&mut self, fid: FnId) -> String {
         let fn_name = format!("denim_rt_thunk_{}", fid.0);
         if !self.declared_rt_helpers.insert(fn_name.clone()) {
@@ -158,17 +178,32 @@ impl Emitter<'_> {
             .iter()
             .map(|&pid| self.mir.functions[fid.0].locals[pid.0].ty.clone())
             .collect();
+        let param_modes = self.mir.functions[fid.0].param_modes.clone();
         let ret_c = self.lower_type(&ret_mir);
         let mut params = vec![("denim_env".to_string(), CType::VoidPtr)];
         let mut call_args = Vec::with_capacity(param_mir_tys.len());
         for (i, pty) in param_mir_tys.iter().enumerate() {
             let pname = format!("a_{i}");
-            params.push((pname.clone(), self.lower_type(pty)));
+            let mode = param_modes
+                .get(i)
+                .copied()
+                .unwrap_or(denim_sema::ParamMode::Read);
+            let thunk_is_const_ptr =
+                super::opt::param_passes_by_borrow_ptr(self.mir, mode, pty, &ret_mir);
+            let base_c = self.lower_type(pty);
+            let param_c = if thunk_is_const_ptr {
+                CType::ConstPtr(Box::new(base_c))
+            } else {
+                base_c
+            };
+            params.push((pname.clone(), param_c));
             let pass_const_ptr = self.const_ptr_params[fid.0]
                 .get(i)
                 .copied()
                 .unwrap_or(false);
-            if pass_const_ptr {
+            if thunk_is_const_ptr {
+                call_args.push(CExpr::Ident(pname));
+            } else if pass_const_ptr {
                 call_args.push(CExpr::AddrOf(Box::new(CExpr::Ident(pname))));
             } else {
                 call_args.push(CExpr::Ident(pname));

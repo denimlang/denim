@@ -56,19 +56,41 @@ const CONST_PTR_PARAM_MIN_BYTES: usize = 17;
 ///      at `PlaceBase::Global`, projected through `RefDeref`, or arbitrary
 ///      rvalues copy into a caller temporary before taking `&`, preventing
 ///      aliasing with global or shared-`ref` mutations inside the callee.
+pub(super) fn param_passes_by_borrow_ptr(
+    mir: &MirModule,
+    mode: denim_sema::ParamMode,
+    param_ty: &MirType,
+    ret_ty: &MirType,
+) -> bool {
+    mode == denim_sema::ParamMode::Read
+        && matches!(param_ty, MirType::Struct(_) | MirType::Array { .. })
+        && mir.ty_may_borrow(ret_ty)
+}
+
 pub(super) fn compute_const_ptr_params(mir: &MirModule) -> Vec<Vec<bool>> {
     mir.functions
         .iter()
         .map(|f| {
-            if f.is_closure {
-                return vec![false; f.params.len()];
-            }
-            let disqualified = collect_disqualified_const_ptr_locals(f);
+            let disqualified = if f.is_closure {
+                HashSet::new()
+            } else {
+                collect_disqualified_const_ptr_locals(f)
+            };
             f.params
                 .iter()
-                .map(|&pid| {
+                .enumerate()
+                .map(|(idx, &pid)| {
                     let loc = &f.locals[pid.0];
-                    matches!(loc.ty, MirType::Struct(_))
+                    let mode = f
+                        .param_modes
+                        .get(idx)
+                        .copied()
+                        .unwrap_or(denim_sema::ParamMode::Read);
+                    if param_passes_by_borrow_ptr(mir, mode, &loc.ty, &f.return_type) {
+                        return true;
+                    }
+                    !f.is_closure
+                        && matches!(loc.ty, MirType::Struct(_))
                         && !mir.needs_drop(&loc.ty)
                         && approx_type_bytes(mir, &loc.ty, 0) >= CONST_PTR_PARAM_MIN_BYTES
                         && !disqualified.contains(&pid)

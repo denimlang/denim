@@ -258,6 +258,12 @@ fn step_place_borrows_stmt(
             args,
             arg_modes,
             ..
+        }
+        | MirStmt::ConceptCall {
+            dest,
+            args,
+            arg_modes,
+            ..
         } => {
             if let Some(d) = dest
                 && let Some(dest_id) = root_local_of_place(d, loan_roots)
@@ -341,11 +347,23 @@ fn indirect_call_dest_borrows(
     borrows: &HashMap<MirLocalId, Vec<Place>>,
 ) -> Vec<Place> {
     let mut found = Vec::new();
-    let is_view_dest = mir.is_view_type(dest_ty);
+    let may_borrow_dest = mir.ty_may_borrow(dest_ty);
     for (idx, arg) in args.iter().enumerate() {
         let mode = arg_modes.get(idx).copied().unwrap_or(ParamMode::Read);
-        if mode != ParamMode::Own && is_view_dest {
-            collect_arg_borrowed_places(mir, func, arg, mode, flow_info, borrows, &mut found);
+        if mode != ParamMode::Own && may_borrow_dest {
+            let is_slot = operand_place(arg).is_some_and(|p| {
+                let base_ty = match &p.ty {
+                    MirType::Ptr(inner) => inner.as_ref(),
+                    other => other,
+                };
+                matches!(
+                    base_ty,
+                    MirType::Struct(_) | MirType::Array { .. } | MirType::TypeParam { .. }
+                )
+            });
+            collect_arg_borrowed_places(
+                mir, func, arg, mode, is_slot, flow_info, borrows, &mut found,
+            );
         } else {
             collect_operand_existing_borrows(mir, arg, borrows, &mut found);
         }
@@ -364,13 +382,17 @@ fn summary_origin_borrowed_places(
 ) -> Vec<Place> {
     let mut out = Vec::new();
     for &src in &orig.sources {
-        let OriginSource::Param(j) = src else {
-            continue;
+        let (j, is_slot) = match src {
+            OriginSource::Param(j) => (j, false),
+            OriginSource::ParamSlot(j) => (j, true),
+            _ => continue,
         };
         let Some(arg) = args.get(j) else { continue };
         let mode = param_modes.get(j).copied().unwrap_or(ParamMode::Read);
-        if mode != ParamMode::Own && orig.is_view {
-            collect_arg_borrowed_places(mir, func, arg, mode, flow_info, borrows, &mut out);
+        if mode != ParamMode::Own && (orig.is_view || is_slot) {
+            collect_arg_borrowed_places(
+                mir, func, arg, mode, is_slot, flow_info, borrows, &mut out,
+            );
         } else {
             collect_operand_existing_borrows(mir, arg, borrows, &mut out);
         }
@@ -575,6 +597,12 @@ fn stmt_synthetic_loan_pairs(
             args,
             arg_modes,
             ..
+        }
+        | MirStmt::ConceptCall {
+            dest,
+            args,
+            arg_modes,
+            ..
         } => {
             if let Some(d) = dest
                 && let Some(holder) = root_local_of_place(d, loan_roots)
@@ -705,11 +733,13 @@ pub(super) fn expand_place_borrows(
     push_unique_place(out, place.clone());
 }
 
+#[allow(clippy::too_many_arguments)]
 fn collect_arg_borrowed_places(
     mir: &MirModule,
     func: &MirFn,
     arg: &Operand,
     mode: ParamMode,
+    is_slot: bool,
     flow_info: Option<&FlowInfo>,
     borrows: &HashMap<MirLocalId, Vec<Place>>,
     out: &mut Vec<Place>,
@@ -729,7 +759,7 @@ fn collect_arg_borrowed_places(
             },
             |info| place_may_own(mir, func, p, info),
         );
-        if may_own || mode == ParamMode::Mut {
+        if is_slot || may_own || mode == ParamMode::Mut {
             push_unique_place(out, p.clone());
         }
     }

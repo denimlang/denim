@@ -6,8 +6,8 @@ use denim_mir::{
 
 use super::origin::{
     ClosureRefInfo, FnTarget, Origin, ScopeCause, cur_alloc_origin, extract_fn_targets, is_fn_type,
-    is_owned_slot_place, operand_origin, owns_nothing, root_local_of_place, strip_ptr,
-    write_dest_depth,
+    is_owned_slot_place, needs_slot_borrow, operand_origin, owns_nothing, root_local_of_place,
+    strip_ptr, write_dest_depth,
 };
 use super::summary::{
     CallSubst, FnEscapeSummary, FnInvokeSummary, WriteTarget, call_arg_origins,
@@ -33,6 +33,7 @@ struct CallerInvoke {
     alloc_origin: Origin,
     arg_origins: Vec<Origin>,
     arg_borrow_origins: Vec<Origin>,
+    arg_slot_borrow_origins: Vec<Origin>,
     mut_targets: Vec<Vec<CallerMutTarget>>,
     span: Span,
     line: u32,
@@ -255,9 +256,17 @@ fn check_concept_call_summary(
         if matches!(d.ty, MirType::TypeParam { .. }) {
             ret_orig.is_view = false;
         } else {
-            for (ab, &mode) in arg_origins.borrows.iter().zip(arg_modes) {
+            for ((ab, (asb, aty)), &mode) in arg_origins
+                .borrows
+                .iter()
+                .zip(arg_origins.slot_borrows.iter().zip(&arg_origins.tys))
+                .zip(arg_modes)
+            {
                 if mode != ParamMode::Own {
                     ret_orig = ret_orig.join(ab);
+                    if needs_slot_borrow(ctx.mir, &d.ty, aty) {
+                        ret_orig = ret_orig.join(asb);
+                    }
                 }
             }
             if ctx.mir.is_view_type(&d.ty) || matches!(d.ty, MirType::Cap(_)) {
@@ -273,9 +282,18 @@ fn check_concept_call_summary(
         {
             let mut mw = worst.clone();
             if !matches!(ap.ty, MirType::TypeParam { .. }) {
-                for (j, (ab, &amode)) in arg_origins.borrows.iter().zip(arg_modes).enumerate() {
+                for (j, ((ab, (asb, aty)), &amode)) in arg_origins
+                    .borrows
+                    .iter()
+                    .zip(arg_origins.slot_borrows.iter().zip(&arg_origins.tys))
+                    .zip(arg_modes)
+                    .enumerate()
+                {
                     if j != i && amode != ParamMode::Own {
                         mw = mw.join(ab);
+                        if needs_slot_borrow(ctx.mir, &ap.ty, aty) {
+                            mw = mw.join(asb);
+                        }
                     }
                 }
             }
@@ -323,11 +341,13 @@ pub(super) fn check_writer_fmt_summary(
         min_sink: None,
     };
     arg_origins.vals.push(chunk_orig.clone());
-    arg_origins.borrows.push(chunk_orig);
+    arg_origins.borrows.push(chunk_orig.clone());
+    arg_origins.slot_borrows.push(chunk_orig);
     let ctx_alloc = cur_alloc_origin(ctx.func, cur_arena, span);
     let subst = CallSubst::direct(
         &arg_origins.vals,
         &arg_origins.borrows,
+        &arg_origins.slot_borrows,
         &cf.param_modes,
         &ctx_alloc,
     );
@@ -359,6 +379,7 @@ fn check_direct_call_summary(
     let subst = CallSubst::direct(
         &arg_origins.vals,
         &arg_origins.borrows,
+        &arg_origins.slot_borrows,
         &cf.param_modes,
         &ctx_alloc,
     );
@@ -474,9 +495,17 @@ fn opaque_indirect_return_origin(
         if ctx.mir.holds_type_param_without_view(&dest.ty) {
             worst.is_view = false;
         } else {
-            for (ab, &mode) in arg_origins.borrows.iter().zip(call.arg_modes) {
+            for ((ab, (asb, aty)), &mode) in arg_origins
+                .borrows
+                .iter()
+                .zip(arg_origins.slot_borrows.iter().zip(&arg_origins.tys))
+                .zip(call.arg_modes)
+            {
                 if mode != ParamMode::Own {
                     worst = worst.join(ab);
+                    if needs_slot_borrow(ctx.mir, &dest.ty, aty) {
+                        worst = worst.join(asb);
+                    }
                 }
             }
             if ctx.mir.is_view_type(&dest.ty) || matches!(dest.ty, MirType::Cap(_)) {
@@ -504,9 +533,18 @@ fn check_generic_closure_param_mut_args(
             && !owns_nothing(ctx.mir, &ap.ty)
         {
             let mut mw = worst.clone();
-            for (j, (ab, &amode)) in arg_origins.borrows.iter().zip(call.arg_modes).enumerate() {
+            for (j, ((ab, (asb, aty)), &amode)) in arg_origins
+                .borrows
+                .iter()
+                .zip(arg_origins.slot_borrows.iter().zip(&arg_origins.tys))
+                .zip(call.arg_modes)
+                .enumerate()
+            {
                 if j != i && amode != ParamMode::Own {
                     mw = mw.join(ab);
+                    if needs_slot_borrow(ctx.mir, &ap.ty, aty) {
+                        mw = mw.join(asb);
+                    }
                 }
             }
             let dest_depth = write_dest_depth(ctx.func, ap, &ctx.info.loan_roots);
@@ -561,6 +599,7 @@ fn check_indirect_call_summary(
                         let subst = CallSubst::direct(
                             &arg_origins.vals,
                             &arg_origins.borrows,
+                            &arg_origins.slot_borrows,
                             &cf.param_modes,
                             &ctx_alloc,
                         );
@@ -577,6 +616,7 @@ fn check_indirect_call_summary(
                         let subst = CallSubst {
                             arg_vals: &arg_origins.vals,
                             arg_borrows: &arg_origins.borrows,
+                            arg_slot_borrows: &arg_origins.slot_borrows,
                             param_modes: &cf.param_modes,
                             cap_vals: &cap_vals,
                             cap_borrows: &cap_borrows,
@@ -615,6 +655,7 @@ fn check_indirect_call_summary(
         alloc_origin: ctx_alloc,
         arg_origins: arg_origins.vals,
         arg_borrow_origins: arg_origins.borrows,
+        arg_slot_borrow_origins: arg_origins.slot_borrows,
         mut_targets,
         span,
         line,
@@ -662,6 +703,10 @@ fn check_fn_invoke_escapes(
                 worst_owned = worst_owned.join(ao);
             }
         }
+        let mut worst_slot = worst_all.clone();
+        for asb in &inv.arg_slot_borrow_origins {
+            worst_slot = worst_slot.join(asb);
+        }
         if worst_owned.max_scope > 0 {
             report_call_origin_escape(
                 ctx,
@@ -675,7 +720,7 @@ fn check_fn_invoke_escapes(
         for targets_for_arg in &inv.mut_targets {
             for t in targets_for_arg {
                 let written = match t {
-                    CallerMutTarget::Place(ap) if ctx.mir.is_view_type(&ap.ty) => &worst_all,
+                    CallerMutTarget::Place(ap) if ctx.mir.ty_may_borrow(&ap.ty) => &worst_slot,
                     _ => &worst_owned,
                 };
                 check_caller_mut_targets(ctx, std::slice::from_ref(t), written, inv.span, inv.line);
@@ -702,6 +747,7 @@ fn check_concrete_fn_invoke(
     let subst = CallSubst {
         arg_vals: &inv.arg_origins,
         arg_borrows: &inv.arg_borrow_origins,
+        arg_slot_borrows: &inv.arg_slot_borrow_origins,
         param_modes: &cf.param_modes,
         cap_vals: &cap_vals,
         cap_borrows: &cap_borrows,
@@ -899,6 +945,7 @@ fn build_caller_invoke(
         alloc_origin: sub.alloc_origin,
         arg_origins: sub.arg_origins,
         arg_borrow_origins: sub.arg_borrow_origins,
+        arg_slot_borrow_origins: sub.arg_slot_borrow_origins,
         mut_targets,
         span,
         line,
