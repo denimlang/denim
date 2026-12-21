@@ -84,7 +84,22 @@ impl Parser<'_> {
                 }
                 self.parse_use_decl().map(Item::Use)
             }
-            TokenKind::Fn => self.parse_fn_decl(vis, vis_span, false).map(Item::Fn),
+            TokenKind::Fn => self
+                .parse_fn_decl(vis, vis_span, false, None, false)
+                .map(Item::Fn),
+            TokenKind::Unsafe => {
+                let unsafe_span = self.advance_span();
+                if self.at(&TokenKind::Fn) {
+                    self.parse_fn_decl(vis, vis_span, true, Some(unsafe_span), false)
+                        .map(Item::Fn)
+                } else {
+                    self.push_error(
+                        SyntaxError::new("expected `fn` after `unsafe`", unsafe_span)
+                            .with_fix("write `unsafe fn name(...) { ... }`"),
+                    );
+                    None
+                }
+            }
             TokenKind::Struct => self.parse_struct_decl(vis, vis_span).map(Item::Struct),
             TokenKind::Enum => self.parse_enum_decl(vis, vis_span).map(Item::Enum),
             TokenKind::Ident(s) if s == "concept" => {
@@ -204,10 +219,12 @@ impl Parser<'_> {
         &mut self,
         vis: Visibility,
         vis_span: Option<Span>,
+        is_unsafe: bool,
+        unsafe_span: Option<Span>,
         allow_receiver: bool,
     ) -> Option<FnDecl> {
         let fn_span = self.expect(&TokenKind::Fn, "`fn`")?;
-        let start = vis_span.map_or(fn_span.start, |s| s.start);
+        let start = vis_span.or(unsafe_span).map_or(fn_span.start, |s| s.start);
         let name = self.expect_ident("a function name")?;
         let type_params = self.parse_type_params(true);
 
@@ -254,6 +271,7 @@ impl Parser<'_> {
         let span = Span::new(start, body.span.end);
         Some(FnDecl {
             vis,
+            is_unsafe,
             name,
             type_params,
             receiver,
@@ -686,8 +704,10 @@ impl Parser<'_> {
             } else {
                 Visibility::Private
             };
+            let unsafe_span = self.eat_span(&TokenKind::Unsafe);
+            let is_unsafe = unsafe_span.is_some();
 
-            if let Some(method) = self.parse_fn_decl(vis, vis_span, true) {
+            if let Some(method) = self.parse_fn_decl(vis, vis_span, is_unsafe, unsafe_span, true) {
                 methods.push(method);
                 if self.at(&TokenKind::Newline) {
                     self.skip_newlines();

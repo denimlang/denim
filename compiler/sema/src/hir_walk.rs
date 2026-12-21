@@ -85,16 +85,31 @@ pub fn walk_expr_nodes(expr: &HirExpr, visit: &mut impl FnMut(HirNode<'_>)) {
         | HirExprKind::OptionSome(e)
         | HirExprKind::ResultErr(e)
         | HirExprKind::Try { expr: e, .. }
-        | HirExprKind::ResultOk(Some(e)) => walk_expr_nodes(e, visit),
+        | HirExprKind::ResultOk(Some(e))
+        | HirExprKind::RawRead(e)
+        | HirExprKind::PtrCast { expr: e, .. } => walk_expr_nodes(e, visit),
         HirExprKind::Binary { lhs, rhs, .. }
         | HirExprKind::RefSame { lhs, rhs }
         | HirExprKind::PtrSame { lhs, rhs }
         | HirExprKind::Index {
             object: lhs,
             index: rhs,
+        }
+        | HirExprKind::RawWrite {
+            ptr: lhs,
+            value: rhs,
+        }
+        | HirExprKind::RawSlice {
+            ptr: lhs, len: rhs, ..
         } => {
             walk_expr_nodes(lhs, visit);
             walk_expr_nodes(rhs, visit);
+        }
+        HirExprKind::Unsafe { body, value } => {
+            walk_block_nodes(body, visit);
+            if let Some(v) = value {
+                walk_expr_nodes(v, visit);
+            }
         }
         HirExprKind::Slice {
             object, start, end, ..
@@ -136,6 +151,8 @@ pub fn walk_expr_nodes(expr: &HirExpr, visit: &mut impl FnMut(HirNode<'_>)) {
         | HirExprKind::ArrayZero { .. }
         | HirExprKind::OptionNone
         | HirExprKind::ResultOk(None)
+        | HirExprKind::SizeOf(_)
+        | HirExprKind::AlignOf(_)
         | HirExprKind::Error => {}
     }
 }
@@ -652,6 +669,7 @@ fn walk_ast_expr(expr: &Expr, visit: &mut impl FnMut(AstNode<'_>)) {
             ClosureBody::Expr(e) => walk_ast_expr(e, visit),
             ClosureBody::Block(b) => walk_ast_block_nodes(b, visit),
         },
+        ExprKind::Unsafe(b) => walk_ast_block_nodes(b, visit),
         ExprKind::StringInterp(parts) => {
             for p in parts {
                 if let StringPart::Expr { expr: e, .. } | StringPart::DebugExpr { expr: e, .. } = p

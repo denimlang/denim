@@ -621,6 +621,7 @@ fn make_struct_rule_hir_fn(
         pkg: s.pkg.clone(),
         owner: None,
         name: format!("__check_rule_{}", s.name),
+        is_unsafe: false,
         type_params: if is_template {
             s.type_params.clone()
         } else {

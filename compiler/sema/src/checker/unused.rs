@@ -49,6 +49,8 @@ impl UsedItems {
             | Type::Weak(elem)
             | Type::Ptr(elem)
             | Type::MutPtr(elem)
+            | Type::RawPtr(elem)
+            | Type::RawMutPtr(elem)
             | Type::Atomic(elem)
             | Type::Lock(elem) => self.record_type(elem),
             Type::Result { ok, err } => {
@@ -171,6 +173,11 @@ impl UsedItems {
                     }
                     HirExprKind::EnumVariant { enum_id, .. } => {
                         self.enums.insert(*enum_id);
+                    }
+                    HirExprKind::SizeOf(ty)
+                    | HirExprKind::AlignOf(ty)
+                    | HirExprKind::PtrCast { to: ty, .. } => {
+                        self.record_type(ty);
                     }
                     HirExprKind::Switch(sw) => {
                         for c in &sw.cases {

@@ -196,6 +196,12 @@ impl<'a> Checker<'a> {
             "MutPtr" if !is_local => {
                 return Some(self.check_ptr_ctor_call(true, args, span, expected, ctx));
             }
+            "RawPtr" if !is_local => {
+                return Some(self.check_raw_ptr_ctor_call(false, args, span, ctx));
+            }
+            "RawMutPtr" if !is_local => {
+                return Some(self.check_raw_ptr_ctor_call(true, args, span, ctx));
+            }
             "Some" => return Some(self.check_prelude_some(args, span, expected, ctx)),
             "Ok" => return Some(self.check_prelude_ok(args, span, expected, ctx)),
             "Err" => return Some(self.check_prelude_err(args, span, expected, ctx)),
@@ -226,6 +232,9 @@ impl<'a> Checker<'a> {
             self.record_def(ident.span, sig.span);
             if sig.is_generic_template {
                 return Some(self.check_generic_free_call(fid, &[], args, span, ctx));
+            }
+            if sig.is_unsafe {
+                self.require_unsafe(&format!("calling `unsafe fn {}`", sig.name), span, ctx);
             }
             let hir_args = self.check_call_args(&sig.name, &sig.params, args, span, ctx);
             return Some(HirExpr {
@@ -349,6 +358,21 @@ impl<'a> Checker<'a> {
         let hir_arg = self.check_expr(&arg.value, None, ctx);
         if hir_arg.ty.is_error() {
             return hir_error(span);
+        }
+        if hir_arg.ty.is_raw_ptr() {
+            self.require_unsafe(
+                &format!("converting raw pointer to `{}`", target.name()),
+                span,
+                ctx,
+            );
+            return HirExpr {
+                kind: HirExprKind::PtrCast {
+                    expr: Box::new(hir_arg),
+                    to: Type::Int(target),
+                },
+                ty: Type::Int(target),
+                span,
+            };
         }
         if let Some(from_f) = self.peel_distinct(&hir_arg.ty).as_float() {
             return HirExpr {
@@ -643,6 +667,13 @@ impl<'a> Checker<'a> {
         if ctx.lookup(&gc.callee.name).is_some() || ctx.outer_locals.contains_key(&gc.callee.name) {
             return self.check_local_generic_call(gc, span, expected, ctx);
         }
+        match gc.callee.name.as_str() {
+            "size_of" => return self.check_size_or_align_of(true, gc, span, ctx),
+            "align_of" => return self.check_size_or_align_of(false, gc, span, ctx),
+            "RawPtr" => return self.check_raw_ptr_generic_cast(false, gc, span, ctx),
+            "RawMutPtr" => return self.check_raw_ptr_generic_cast(true, gc, span, ctx),
+            _ => {}
+        }
         if !matches!(gc.callee.name.as_str(), "list" | "try_list") {
             let generic_fid = self.fn_map.get(&gc.callee.name).copied().or_else(|| {
                 self.core_exports()
@@ -841,6 +872,9 @@ impl<'a> Checker<'a> {
         ctx: &mut FnContext,
     ) -> HirExpr {
         let sig = self.fn_sigs[fid.0].clone();
+        if sig.is_unsafe {
+            self.require_unsafe(&format!("calling `unsafe fn {}`", sig.name), span, ctx);
+        }
         let Some((subst, subst_params, ret_ty)) = self.resolve_generic_call_sig(
             &sig.name,
             &sig.type_params,

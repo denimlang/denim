@@ -374,6 +374,28 @@ pub(crate) fn format_counts(counts: ProofCounts) -> String {
     )
 }
 
+pub(crate) fn format_counts_with_unsafe(counts: ProofCounts, unsafe_count: usize) -> String {
+    let base = format_counts(counts);
+    if unsafe_count == 0 {
+        base
+    } else {
+        format!("{base}, {unsafe_count} unsafe")
+    }
+}
+
+pub(crate) fn unsafe_site_to_diagnostic(site: &denim_mir::MirUnsafeSite) -> SyntaxError {
+    let label = match site.kind {
+        denim_mir::MirUnsafeSiteKind::Fn => format!("unsafe fn `{}`", site.name),
+        denim_mir::MirUnsafeSiteKind::Block => "unsafe block".to_string(),
+    };
+    let diag = SyntaxError::check(label, site.span);
+    if site.kind == denim_mir::MirUnsafeSiteKind::Block && !site.name.is_empty() {
+        diag.with_context(format!("in {}", site.name))
+    } else {
+        diag
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn format_short_report(
     display_name: &str,
@@ -388,7 +410,10 @@ pub(crate) fn format_short_report(
     use std::fmt::Write as _;
     let mut out = String::new();
     let source = source_map.combined();
-    let summary_line = format!("{display_name}: {}", format_counts(counts));
+    let summary_line = format!(
+        "{display_name}: {}",
+        format_counts_with_unsafe(counts, mir.unsafe_sites.len())
+    );
     let _ = writeln!(
         out,
         "{}",
@@ -398,7 +423,7 @@ pub(crate) fn format_short_report(
             crate::help::stdout_color()
         )
     );
-    if unproved.is_empty() && hints.is_empty() {
+    if unproved.is_empty() && hints.is_empty() && mir.unsafe_sites.is_empty() {
         return out;
     }
     type LocatedCheck<'a> = (
@@ -466,10 +491,50 @@ pub(crate) fn format_short_report(
             "\ndetails: denim report {detail_target}:{first_line}:{first_col}"
         );
     }
+    if !mir.unsafe_sites.is_empty() {
+        write_short_unsafe_sites(&mut out, source_map, multi_file, &mir.unsafe_sites);
+    }
     if !hints.is_empty() {
         write_short_hints(&mut out, source_map, multi_file, hints);
     }
     out
+}
+
+fn write_short_unsafe_sites(
+    out: &mut String,
+    source_map: &denim_syntax::SourceMap,
+    multi_file: bool,
+    sites: &[denim_mir::MirUnsafeSite],
+) {
+    use std::fmt::Write as _;
+    let _ = writeln!(out, "\n  unsafe");
+    let entries: Vec<(String, String)> = sites
+        .iter()
+        .map(|s| {
+            let (l, c) = super::source_map_line_col(source_map, s.span.start);
+            let loc = if multi_file {
+                let file = &source_map.file_for_offset(s.span.start).name;
+                format!("{file}:{l}:{c}")
+            } else {
+                format!("{l}:{c}")
+            };
+            let desc = match s.kind {
+                denim_mir::MirUnsafeSiteKind::Fn => format!("unsafe fn {}", s.name),
+                denim_mir::MirUnsafeSiteKind::Block => {
+                    if s.name.is_empty() {
+                        "unsafe block".to_string()
+                    } else {
+                        format!("unsafe block in {}", s.name)
+                    }
+                }
+            };
+            (loc, desc)
+        })
+        .collect();
+    let max_loc = entries.iter().map(|(l, _)| l.len()).max().unwrap_or(0);
+    for (loc, desc) in entries {
+        let _ = writeln!(out, "    {loc:<max_loc$}  {desc}");
+    }
 }
 
 fn write_short_hints(

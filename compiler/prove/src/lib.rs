@@ -693,6 +693,8 @@ fn collect_type_param_bindings(
         }
         (MirType::Ptr(a), MirType::Ptr(b))
         | (MirType::ViewPtr { inner: a, .. }, MirType::ViewPtr { inner: b, .. })
+        | (MirType::RawPtr(a), MirType::RawPtr(b))
+        | (MirType::RawMutPtr(a), MirType::RawMutPtr(b))
         | (MirType::View { elem: a }, MirType::View { elem: b })
         | (MirType::List { elem: a }, MirType::List { elem: b })
         | (MirType::Array { elem: a, .. }, MirType::Array { elem: b, .. })
@@ -740,6 +742,12 @@ fn subst_mir_type_params(
             inner: Box::new(subst_mir_type_params(inner, bindings)?),
             mutable: *mutable,
         },
+        MirType::RawPtr(inner) => {
+            MirType::RawPtr(Box::new(subst_mir_type_params(inner, bindings)?))
+        }
+        MirType::RawMutPtr(inner) => {
+            MirType::RawMutPtr(Box::new(subst_mir_type_params(inner, bindings)?))
+        }
         MirType::View { elem } => MirType::View {
             elem: Box::new(subst_mir_type_params(elem, bindings)?),
         },

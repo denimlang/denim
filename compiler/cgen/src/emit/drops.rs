@@ -15,7 +15,7 @@ impl Emitter<'_> {
             return fn_name;
         }
         let c_ty = self.lower_type(ty);
-        if matches!(c_ty, CType::ConstCharPtr | CType::VoidPtr | CType::Ptr(_)) {
+        if c_ty.uses_null_zero_init() {
             self.needs_stddef_h = true;
         }
         let p_deref = CExpr::Deref(Box::new(CExpr::Ident("p".to_string())));
@@ -52,7 +52,7 @@ impl Emitter<'_> {
             return fn_name;
         }
         let c_ty = self.lower_type(ty);
-        if matches!(c_ty, CType::ConstCharPtr | CType::VoidPtr | CType::Ptr(_)) {
+        if c_ty.uses_null_zero_init() {
             self.needs_stddef_h = true;
         }
         let a_deref = CExpr::Deref(Box::new(CExpr::Ident("a".to_string())));

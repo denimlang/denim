@@ -89,7 +89,12 @@ impl Rvalue {
             | Self::MakeClosure { .. }
             | Self::Format { .. }
             | Self::ConstFloat { .. }
-            | Self::StdIntrinsic { .. } => {}
+            | Self::StdIntrinsic { .. }
+            | Self::SizeOf(_)
+            | Self::AlignOf(_)
+            | Self::RawRead { .. }
+            | Self::RawSlice { .. }
+            | Self::PtrCast { .. } => {}
         }
     }
 

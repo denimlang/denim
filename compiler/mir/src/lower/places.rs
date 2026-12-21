@@ -424,7 +424,14 @@ pub(super) fn expr_may_mutate(expr: &HirExpr) -> bool {
         | HirExprKind::ArrayZero { .. }
         | HirExprKind::ListZero { .. }
         | HirExprKind::OptionNone
+        | HirExprKind::SizeOf(_)
+        | HirExprKind::AlignOf(_)
         | HirExprKind::Error => false,
+        HirExprKind::Unsafe { .. } | HirExprKind::RawWrite { .. } => true,
+        HirExprKind::RawRead(inner) | HirExprKind::PtrCast { expr: inner, .. } => {
+            expr_may_mutate(inner)
+        }
+        HirExprKind::RawSlice { ptr, len, .. } => expr_may_mutate(ptr) || expr_may_mutate(len),
     }
 }
 

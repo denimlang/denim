@@ -50,6 +50,7 @@ impl<'a> Checker<'a> {
                     .all(|b| self.expr_is_writable_view_source(&b.value, ctx))
                     && self.expr_is_writable_view_source(&ie.else_expr, ctx)
             }
+            HirExprKind::RawSlice { mutable, .. } => *mutable,
             HirExprKind::Switch(sw) => sw.cases.iter().all(|arm| match &arm.value {
                 Some(v) => self.expr_is_writable_view_source(v, ctx),
                 None => true,

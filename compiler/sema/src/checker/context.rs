@@ -24,6 +24,7 @@ pub(super) struct FnSigInfo {
     pub(super) pkg: Option<String>,
     pub(super) owner: Option<TypeOwner>,
     pub(super) name: String,
+    pub(super) is_unsafe: bool,
     pub(super) type_params: Vec<TypeParamId>,
     pub(super) is_generic_template: bool,
     pub(super) receiver: Option<Receiver>,
@@ -124,6 +125,8 @@ pub(super) struct FnContext {
     pub(super) scopes: Vec<HashMap<String, LocalId>>,
     pub(super) loop_depth: usize,
     pub(super) defer_depth: usize,
+    /// True inside an `unsafe fn` body or an `unsafe { ... }` block.
+    pub(super) in_unsafe: bool,
     /// When checking a closure body: outer locals visible for capture.
     pub(super) outer_locals: HashMap<String, OuterLocalInfo>,
     pub(super) is_own_closure: bool,
@@ -182,6 +185,7 @@ impl FnContext {
             scopes: vec![HashMap::new()],
             loop_depth: 0,
             defer_depth: 0,
+            in_unsafe: false,
             outer_locals: HashMap::new(),
             is_own_closure: false,
             captures: Vec::new(),

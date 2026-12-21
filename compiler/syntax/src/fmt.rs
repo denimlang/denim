@@ -325,6 +325,7 @@ fn collect_expr_edits(source: &str, expr: &Expr, edits: &mut Vec<Edit>) {
             collect_expr_edits(source, &ie.else_expr, edits);
         }
         ExprKind::Switch(sw) => collect_switch_edits(source, sw, edits),
+        ExprKind::Unsafe(blk) => collect_block_edits(source, blk, edits),
         ExprKind::Or {
             expr: inner,
             fallback,

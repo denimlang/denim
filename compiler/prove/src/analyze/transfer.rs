@@ -227,6 +227,9 @@ pub fn transfer_stmt(
         | MirStmt::LoanEnd(_)
         | MirStmt::LiveEnd { .. }
         | MirStmt::Drop { .. } => {}
+        MirStmt::RawWrite { .. } => {
+            invalidate_all_derefs_and_addr_taken(state, env);
+        }
     }
 }
 

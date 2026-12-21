@@ -1264,6 +1264,8 @@ fn type_contains_rc_inner(
         | MirType::Void
         | MirType::Fn { .. }
         | MirType::Cap(_)
+        | MirType::RawPtr(_)
+        | MirType::RawMutPtr(_)
         | MirType::TypeParam { .. } => false,
     }
 }
@@ -1399,7 +1401,12 @@ pub(super) fn rvalue_origin(
         | Rvalue::RefSame { .. }
         | Rvalue::AtomicNew { .. }
         | Rvalue::AtomicLoad { .. }
-        | Rvalue::AtomicAdd { .. } => Origin::empty(),
+        | Rvalue::AtomicAdd { .. }
+        | Rvalue::SizeOf(_)
+        | Rvalue::AlignOf(_)
+        | Rvalue::RawRead { .. }
+        | Rvalue::RawSlice { .. }
+        | Rvalue::PtrCast { .. } => Origin::empty(),
     }
 }
 
@@ -1883,7 +1890,9 @@ fn type_always_owns_storage_inner(
         | MirType::String
         | MirType::Cap(_)
         | MirType::Fn { .. }
-        | MirType::Ptr(_) => false,
+        | MirType::Ptr(_)
+        | MirType::RawPtr(_)
+        | MirType::RawMutPtr(_) => false,
     }
 }
 

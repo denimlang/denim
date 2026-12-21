@@ -760,11 +760,23 @@ impl Parser<'_> {
                     span,
                 }
             }),
+            TokenKind::Unsafe => self.parse_unsafe_expr(),
             _ => {
                 self.err_expected("an expression");
                 None
             }
         }
+    }
+
+    #[inline(never)]
+    fn parse_unsafe_expr(&mut self) -> Option<Expr> {
+        let kw = self.advance_span();
+        let block = self.parse_block()?;
+        let span = Span::new(kw.start, block.span.end);
+        Some(Expr {
+            kind: ExprKind::Unsafe(Box::new(block)),
+            span,
+        })
     }
 
     #[inline(never)]

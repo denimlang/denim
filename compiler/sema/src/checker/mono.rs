@@ -219,6 +219,7 @@ impl<'a> Checker<'a> {
             pkg: tmpl.pkg.clone(),
             owner,
             name: tmpl.name.clone(),
+            is_unsafe: tmpl.is_unsafe,
             type_params: Vec::new(),
             is_generic_template: false,
             receiver: tmpl.receiver,
@@ -375,6 +376,7 @@ impl<'a> Checker<'a> {
             pkg: tmpl.pkg,
             owner,
             name: display_name,
+            is_unsafe: tmpl.is_unsafe,
             type_params: Vec::new(),
             is_generic_template: false,
             c_name,
@@ -790,8 +792,30 @@ impl<'a> Checker<'a> {
                 object: operand, ..
             }
             | HirExprKind::OptionSome(operand)
-            | HirExprKind::ResultErr(operand) => {
+            | HirExprKind::ResultErr(operand)
+            | HirExprKind::RawRead(operand) => {
                 self.mono_expr(operand, subst, depth, root, mctx);
+            }
+            HirExprKind::Unsafe { body, value } => {
+                self.mono_block(body, subst, depth, root, mctx);
+                if let Some(val) = value {
+                    self.mono_expr(val, subst, depth, root, mctx);
+                }
+            }
+            HirExprKind::SizeOf(ty) | HirExprKind::AlignOf(ty) => {
+                *ty = self.substitute_type(ty, subst, span);
+            }
+            HirExprKind::RawWrite { ptr, value } => {
+                self.mono_expr(ptr, subst, depth, root, mctx);
+                self.mono_expr(value, subst, depth, root, mctx);
+            }
+            HirExprKind::RawSlice { ptr, len, .. } => {
+                self.mono_expr(ptr, subst, depth, root, mctx);
+                self.mono_expr(len, subst, depth, root, mctx);
+            }
+            HirExprKind::PtrCast { expr: operand, to } => {
+                self.mono_expr(operand, subst, depth, root, mctx);
+                *to = self.substitute_type(to, subst, span);
             }
             HirExprKind::FloatConv {
                 expr: operand,

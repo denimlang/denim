@@ -298,6 +298,8 @@ impl Emitter<'_> {
                     )
                 }
             }
+            MirType::RawPtr(inner) => format!("RawPtr[{}]", self.format_mir_type_name(inner)),
+            MirType::RawMutPtr(inner) => format!("RawMutPtr[{}]", self.format_mir_type_name(inner)),
             MirType::TypeParam { id, .. } => format!("T{}", id.0),
         }
     }

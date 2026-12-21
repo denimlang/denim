@@ -532,9 +532,11 @@ impl<'a> Checker<'a> {
             | Type::Never
             | Type::Error => None,
             Type::Cap(_) => Some(BadConstType::leaf(ty.clone(), ConstTypeReject::Capability)),
-            Type::View(_) | Type::Ptr(_) | Type::MutPtr(_) => {
-                Some(BadConstType::leaf(ty.clone(), ConstTypeReject::View))
-            }
+            Type::View(_)
+            | Type::Ptr(_)
+            | Type::MutPtr(_)
+            | Type::RawPtr(_)
+            | Type::RawMutPtr(_) => Some(BadConstType::leaf(ty.clone(), ConstTypeReject::View)),
             Type::List(elem) => {
                 let inferred_len = match value.map(|v| &v.kind) {
                     Some(HirExprKind::ListLit { elems, .. }) => Some(elems.len()),

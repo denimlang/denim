@@ -143,6 +143,11 @@ pub(super) fn verify_and_step_stmt(
             }
         }
         MirStmt::ContextPush { value, .. } => check_operand_use(ctx, value, pos, span, line),
+        MirStmt::RawWrite { ptr, value, .. } => {
+            check_operand_use(ctx, ptr, pos, span, line);
+            check_operand_use(ctx, value, pos, span, line);
+            check_owning_sink_operand(ctx, value, span, line);
+        }
         MirStmt::Drop { place, ty } => verify_drop(ctx, place, ty, pos, span, line),
         MirStmt::ContextPop { .. } | MirStmt::LiveEnd { .. } => {}
     }
@@ -559,7 +564,9 @@ fn check_rvalue_uses(ctx: &mut VerifyCtx<'_>, rv: &Rvalue, pos: Pos, span: Span,
         | Rvalue::IntFits { operand: op, .. }
         | Rvalue::AtomicNew { value: op, .. }
         | Rvalue::ListTryReserve { cap: op, .. }
-        | Rvalue::AtomicAdd { delta: op, .. } => check_operand_use(ctx, op, pos, span, line),
+        | Rvalue::AtomicAdd { delta: op, .. }
+        | Rvalue::RawRead { ptr: op, .. }
+        | Rvalue::PtrCast { operand: op, .. } => check_operand_use(ctx, op, pos, span, line),
         Rvalue::OptionSome(op)
         | Rvalue::ResultErr(op)
         | Rvalue::ResultOk(Some(op))
@@ -579,7 +586,10 @@ fn check_rvalue_uses(ctx: &mut VerifyCtx<'_>, rv: &Rvalue, pos: Pos, span: Span,
         }
         Rvalue::Binary { lhs, rhs, .. }
         | Rvalue::RefSame { lhs, rhs, .. }
-        | Rvalue::PtrSame { lhs, rhs } => {
+        | Rvalue::PtrSame { lhs, rhs }
+        | Rvalue::RawSlice {
+            ptr: lhs, len: rhs, ..
+        } => {
             check_operand_use(ctx, lhs, pos, span, line);
             check_operand_use(ctx, rhs, pos, span, line);
         }
@@ -661,7 +671,9 @@ fn check_rvalue_uses(ctx: &mut VerifyCtx<'_>, rv: &Rvalue, pos: Pos, span: Span,
         | Rvalue::ArrayZero { .. }
         | Rvalue::ListZero { .. }
         | Rvalue::OptionNone
-        | Rvalue::ResultOk(None) => {}
+        | Rvalue::ResultOk(None)
+        | Rvalue::SizeOf(_)
+        | Rvalue::AlignOf(_) => {}
     }
 }
 

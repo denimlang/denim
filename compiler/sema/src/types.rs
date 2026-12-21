@@ -799,6 +799,10 @@ pub enum Type {
     Ptr(Box<Type>),
     /// Exclusive mutable borrowed pointer to one value (`MutPtr[T]`).
     MutPtr(Box<Type>),
+    /// Unchecked read-only raw pointer (`RawPtr[T]`, `const T*` in C).
+    RawPtr(Box<Type>),
+    /// Unchecked mutable raw pointer (`RawMutPtr[T]`, `T*` in C).
+    RawMutPtr(Box<Type>),
     /// Growable owned heap list (`[..]T`).
     List(Box<Type>),
     /// ARC-managed shared reference (`ref T`).
@@ -859,6 +863,8 @@ impl PartialEq for Type {
             Self::View(a) => matches!(other, Self::View(b) if a == b),
             Self::Ptr(a) => matches!(other, Self::Ptr(b) if a == b),
             Self::MutPtr(a) => matches!(other, Self::MutPtr(b) if a == b),
+            Self::RawPtr(a) => matches!(other, Self::RawPtr(b) if a == b),
+            Self::RawMutPtr(a) => matches!(other, Self::RawMutPtr(b) if a == b),
             Self::List(a) => matches!(other, Self::List(b) if a == b),
             Self::Ref(a) => matches!(other, Self::Ref(b) if a == b),
             Self::Weak(a) => matches!(other, Self::Weak(b) if a == b),
@@ -970,6 +976,26 @@ impl Type {
         matches!(self.peel_alias(), Self::MutPtr(_))
     }
 
+    /// Returns `Some((inner, is_mut))` if `self` is `RawPtr[T]` or `RawMutPtr[T]`.
+    #[must_use]
+    pub fn raw_ptr_inner(&self) -> Option<(&Self, bool)> {
+        match self.peel_alias() {
+            Self::RawPtr(inner) => Some((inner, false)),
+            Self::RawMutPtr(inner) => Some((inner, true)),
+            _ => None,
+        }
+    }
+
+    #[must_use]
+    pub fn is_raw_ptr(&self) -> bool {
+        self.raw_ptr_inner().is_some()
+    }
+
+    #[must_use]
+    pub fn is_raw_mut_ptr(&self) -> bool {
+        matches!(self.peel_alias(), Self::RawMutPtr(_))
+    }
+
     /// Returns `true` if `self` is or contains any `Type::TypeParam`.
     #[must_use]
     pub fn contains_type_param(&self) -> bool {
@@ -979,6 +1005,8 @@ impl Type {
             | Self::View(elem)
             | Self::Ptr(elem)
             | Self::MutPtr(elem)
+            | Self::RawPtr(elem)
+            | Self::RawMutPtr(elem)
             | Self::List(elem)
             | Self::Ref(elem)
             | Self::Weak(elem)
@@ -1024,6 +1052,14 @@ impl Type {
             ),
             Self::MutPtr(inner) => format!(
                 "MutPtr[{}]",
+                inner.display(struct_names, enum_names, distinct_names)
+            ),
+            Self::RawPtr(inner) => format!(
+                "RawPtr[{}]",
+                inner.display(struct_names, enum_names, distinct_names)
+            ),
+            Self::RawMutPtr(inner) => format!(
+                "RawMutPtr[{}]",
                 inner.display(struct_names, enum_names, distinct_names)
             ),
             Self::List(elem) => format!(

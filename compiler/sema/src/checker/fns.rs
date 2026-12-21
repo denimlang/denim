@@ -100,6 +100,13 @@ impl<'a> Checker<'a> {
 
     pub(super) fn check_main_signature(&mut self, fid: FnId, decl: &FnDecl) {
         let sig = self.fn_sigs[fid.0].clone();
+        if decl.is_unsafe {
+            self.errors.push(
+                SemaError::new("`main` cannot be declared `unsafe`", decl.name.span).with_fix(
+                    "remove `unsafe` from `main` and use an `unsafe { ... }` block inside",
+                ),
+            );
+        }
         if !sig.params.is_empty() {
             self.errors.push(
                 SemaError::new("`main` takes no parameters", decl.name.span)
@@ -243,6 +250,7 @@ impl<'a> Checker<'a> {
             }
 
             let mut ctx = FnContext::new(sig.owner, sig.receiver, sig.return_type.clone());
+            ctx.in_unsafe = sig.is_unsafe;
             ctx.predecided_locals = predecided.clone();
 
             let mut hir_params = Vec::with_capacity(sig.params.len());
@@ -354,6 +362,7 @@ impl<'a> Checker<'a> {
             pkg: sig.pkg,
             owner: sig.owner,
             name: sig.name,
+            is_unsafe: sig.is_unsafe,
             type_params: sig.type_params,
             is_generic_template: sig.is_generic_template,
             c_name: None,

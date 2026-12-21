@@ -116,9 +116,11 @@ impl Emitter<'_> {
 
     pub(super) fn option_layout(&self, inner: &MirType) -> OptionLayout {
         match inner {
-            MirType::Ref { .. } | MirType::Weak { .. } | MirType::ViewPtr { .. } => {
-                OptionLayout::NullPtr
-            }
+            MirType::Ref { .. }
+            | MirType::Weak { .. }
+            | MirType::ViewPtr { .. }
+            | MirType::RawPtr(_)
+            | MirType::RawMutPtr(_) => OptionLayout::NullPtr,
             MirType::View { .. } => OptionLayout::NullView,
             MirType::Fn { .. } => OptionLayout::NullFn,
             MirType::Enum(eid) => OptionLayout::EnumNiche(*eid),
@@ -130,7 +132,7 @@ impl Emitter<'_> {
         let name = format!("denim_rt_empty_{}", self.type_mangle(elem_ty));
         if self.declared_empty_sentinels.insert(name.clone()) {
             let elem_c = self.lower_type(elem_ty);
-            if matches!(elem_c, CType::ConstCharPtr | CType::VoidPtr | CType::Ptr(_)) {
+            if elem_c.uses_null_zero_init() {
                 self.needs_stddef_h = true;
             }
             self.empty_sentinels.push((name.clone(), elem_c));
@@ -339,6 +341,8 @@ impl Emitter<'_> {
                 if *mutable { "mptr" } else { "vptr" },
                 self.type_mangle(inner)
             ),
+            MirType::RawPtr(inner) => format!("rptr_{}", self.type_mangle(inner)),
+            MirType::RawMutPtr(inner) => format!("rmptr_{}", self.type_mangle(inner)),
             MirType::Cap(kind) => format!("cap_{}", kind.name()),
             MirType::TypeParam { id, .. } => format!("tp_{}", id.0),
         }
@@ -394,9 +398,10 @@ impl Emitter<'_> {
                 )
             }
             MirType::Fn { params, ret, .. } => self.lower_fn_type(ty, params, ret),
-            MirType::Ptr(inner) | MirType::ViewPtr { inner, .. } => {
+            MirType::Ptr(inner) | MirType::ViewPtr { inner, .. } | MirType::RawMutPtr(inner) => {
                 CType::Ptr(Box::new(self.lower_type(inner)))
             }
+            MirType::RawPtr(inner) => CType::ConstPtr(Box::new(self.lower_type(inner))),
             MirType::Cap(kind) => {
                 self.mark_cap_context_needed();
                 CType::Named(format!("denim_rt_cap_{}", kind.name()))

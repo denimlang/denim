@@ -278,6 +278,10 @@ fn step_stmt_liveness_backward(
             }
         }
         MirStmt::ContextPush { value, .. } => collect_operand_locals(value, &mut reads),
+        MirStmt::RawWrite { ptr, value, .. } => {
+            collect_operand_locals(ptr, &mut reads);
+            collect_operand_locals(value, &mut reads);
+        }
         MirStmt::ContextPop { .. } | MirStmt::LiveEnd { .. } | MirStmt::Drop { .. } => {}
     }
     extend_tracked(reads, tracked, live);

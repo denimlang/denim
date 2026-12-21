@@ -75,6 +75,21 @@ impl<'a> Checker<'a> {
                     self.check_assert_purity(&a.value);
                 }
             }
+            HirExprKind::Unsafe { .. }
+            | HirExprKind::RawRead(_)
+            | HirExprKind::RawWrite { .. }
+            | HirExprKind::RawSlice { .. }
+            | HirExprKind::PtrCast { .. } => {
+                self.errors.push(
+                    SemaError::new(
+                        "`assert` cannot use `unsafe` or raw pointer operations",
+                        expr.span,
+                    )
+                    .with_fix(
+                        "compute the value outside `assert`, or check with `if ... { panic(...) }`",
+                    ),
+                );
+            }
             HirExprKind::Print { .. } | HirExprKind::StdIntrinsic { .. } => {
                 self.errors.push(
                     SemaError::new("`assert` cannot perform I/O or runtime effects", expr.span)
@@ -241,7 +256,8 @@ impl<'a> Checker<'a> {
 
         for f in functions {
             let is_drop = self.is_drop_fn_sig(&self.fn_sigs[f.id.0]);
-            let mut is_dir_impure = (!is_drop && f.receiver.is_some_and(|r| r.mutable))
+            let mut is_dir_impure = f.is_unsafe
+                || (!is_drop && f.receiver.is_some_and(|r| r.mutable))
                 || f.params.iter().any(|p| {
                     p.mutable
                         || contains_capability(
@@ -483,7 +499,12 @@ impl<'a> Checker<'a> {
             HirExprKind::Global(_)
             | HirExprKind::CallIndirect { .. }
             | HirExprKind::Print { .. }
-            | HirExprKind::StdIntrinsic { .. } => {
+            | HirExprKind::StdIntrinsic { .. }
+            | HirExprKind::Unsafe { .. }
+            | HirExprKind::RawRead(_)
+            | HirExprKind::RawWrite { .. }
+            | HirExprKind::RawSlice { .. }
+            | HirExprKind::PtrCast { .. } => {
                 *is_impure = true;
             }
             HirExprKind::Call { callee, args } => {
@@ -888,6 +909,7 @@ enum PureMethodViolation {
     Lock,
     Atomic,
     FnValue,
+    Unsafe,
 }
 
 /// Policy and diagnostic wording for pure method passes (`format` and `eq`).
@@ -908,6 +930,7 @@ impl PureMethodPolicy {
             PureMethodViolation::Lock => "`Lock`",
             PureMethodViolation::Atomic => "`Atomic`",
             PureMethodViolation::FnValue => "a `fn(...)` call",
+            PureMethodViolation::Unsafe => "`unsafe`",
         }
     }
 }
@@ -950,7 +973,8 @@ impl<'a> Checker<'a> {
                 continue;
             }
             let mut fn_edges = Vec::new();
-            let mut first_bad: Option<(PureMethodViolation, Span)> = None;
+            let mut first_bad: Option<(PureMethodViolation, Span)> =
+                f.is_unsafe.then_some((PureMethodViolation::Unsafe, f.span));
             if let Some(owner) = f.owner
                 && f.receiver.is_some_and(|r| r.mode == ParamMode::Own)
             {
@@ -1085,6 +1109,11 @@ impl<'a> Checker<'a> {
         reject_fn_calls: bool,
     ) -> Option<PureMethodViolation> {
         match &e.kind {
+            HirExprKind::Unsafe { .. }
+            | HirExprKind::RawRead(_)
+            | HirExprKind::RawWrite { .. }
+            | HirExprKind::RawSlice { .. }
+            | HirExprKind::PtrCast { .. } => Some(PureMethodViolation::Unsafe),
             HirExprKind::Global(_) => Some(PureMethodViolation::Global),
             HirExprKind::LockNew(_) => Some(PureMethodViolation::Lock),
             HirExprKind::AtomicNew(_) => Some(PureMethodViolation::Atomic),

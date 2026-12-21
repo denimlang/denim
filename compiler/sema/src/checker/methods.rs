@@ -57,6 +57,28 @@ impl<'a> Checker<'a> {
 
         let err_before = self.errors.len();
         let res = match hir_recv.ty.peel_alias().clone() {
+            Type::RawPtr(inner) => self.check_raw_ptr_method_call(
+                hir_recv, *inner, false, method, type_args, args, span, ctx,
+            ),
+            Type::RawMutPtr(inner) => self.check_raw_ptr_method_call(
+                hir_recv, *inner, true, method, type_args, args, span, ctx,
+            ),
+            ty if matches!(method.name.as_str(), "as_ptr" | "as_mut_ptr")
+                && matches!(
+                    ty,
+                    Type::View(_) | Type::List(_) | Type::Array { .. } | Type::String
+                ) =>
+            {
+                self.check_as_ptr_method_call(
+                    hir_recv,
+                    method.name == "as_mut_ptr",
+                    method,
+                    type_args,
+                    args,
+                    span,
+                    ctx,
+                )
+            }
             Type::TypeParam { id, name, .. } => self.check_type_param_method_call(
                 id,
                 &name,
@@ -536,6 +558,9 @@ impl<'a> Checker<'a> {
                 }
                 return Some(self.check_generic_free_call(fid, &explicit, args, span, ctx));
             }
+            if sig.is_unsafe {
+                self.require_unsafe(&format!("calling `unsafe fn {}`", sig.name), span, ctx);
+            }
             let hir_args = self.check_call_args(&sig.name, &sig.params, args, span, ctx);
             return Some(HirExpr {
                 kind: HirExprKind::Call {
@@ -965,6 +990,9 @@ impl<'a> Checker<'a> {
             );
             return hir_error(span);
         }
+        if sig.is_unsafe {
+            self.require_unsafe(&format!("calling `unsafe fn {}`", sig.name), span, ctx);
+        }
         let hir_args = self.check_call_args(&sig.name, &sig.params, args, span, ctx);
         HirExpr {
             kind: HirExprKind::Call {
@@ -1130,6 +1158,9 @@ impl<'a> Checker<'a> {
             self.mark_call_args_used(args, ctx);
             return hir_error(span);
         }
+        if sig.is_unsafe {
+            self.require_unsafe(&format!("calling `unsafe fn {}`", sig.name), span, ctx);
+        }
         let Some((subst, subst_params, ret_ty)) = self.resolve_generic_call_sig(
             &sig.name,
             &sig.type_params,
@@ -1218,6 +1249,9 @@ impl<'a> Checker<'a> {
                 }
                 if recv.mutable {
                     self.mark_capture_mutated(&hir_recv, ctx);
+                }
+                if sig.is_unsafe {
+                    self.require_unsafe(&format!("calling `unsafe fn {}`", sig.name), span, ctx);
                 }
                 let explicit: Vec<Type> = explicit_fn_args
                     .iter()
@@ -1333,6 +1367,9 @@ impl<'a> Checker<'a> {
             }
             if recv.mutable {
                 self.mark_capture_mutated(&hir_recv, ctx);
+            }
+            if sig.is_unsafe {
+                self.require_unsafe(&format!("calling `unsafe fn {}`", sig.name), span, ctx);
             }
 
             let hir_args = self.check_writer_interp_arg(

@@ -19,6 +19,8 @@ MutPtr
 Never
 Option
 Ptr
+RawMutPtr
+RawPtr
 Ref
 Result
 String
@@ -70,6 +72,7 @@ WeakUpgrade
 
 [HirExprKind]
 AddrOf
+AlignOf
 ArrayLit
 ArrayToView
 ArrayZero
@@ -108,7 +111,11 @@ Or
 Own
 Panic
 Print
+PtrCast
 PtrSame
+RawRead
+RawSlice
+RawWrite
 Ref
 RefDeref
 RefSame
@@ -116,6 +123,7 @@ RefTryNew
 ResultErr
 ResultOk
 SelfRef
+SizeOf
 Slice
 StdIntrinsic
 StringInterp
@@ -124,6 +132,7 @@ StructLit
 Switch
 Try
 Unary
+Unsafe
 Weak
 Widen
 
@@ -231,10 +240,12 @@ LoanEnd
 LoanStart
 LockSet
 Print
+RawWrite
 Swap
 
 [Rvalue]
 AddrOfPayload
+AlignOf
 ArrayLit
 ArrayToView
 ArrayZero
@@ -264,7 +275,10 @@ LockReplace
 MakeClosure
 OptionNone
 OptionSome
+PtrCast
 PtrSame
+RawRead
+RawSlice
 ReadPayload
 ReadString
 ReadTag
@@ -278,6 +292,7 @@ RefTryNew
 Replace
 ResultErr
 ResultOk
+SizeOf
 Slice
 StdIntrinsic
 StructLit

@@ -145,7 +145,10 @@ impl<'a> Parser<'a> {
         let is_concept = matches!(self.peek_kind(), TokenKind::Ident(s) if s == "concept")
             && matches!(self.peek_kind_at(1), TokenKind::Ident(_))
             && matches!(self.peek_kind_at(2), TokenKind::LBrace);
+        let is_unsafe_fn = matches!(self.peek_kind(), TokenKind::Unsafe)
+            && matches!(self.peek_kind_at(1), TokenKind::Fn);
         is_concept
+            || is_unsafe_fn
             || (matches!(
                 self.peek_kind(),
                 TokenKind::Use
@@ -391,6 +394,7 @@ const fn can_start_expr(kind: &TokenKind) -> bool {
             | TokenKind::If
             | TokenKind::Switch
             | TokenKind::Own
+            | TokenKind::Unsafe
     )
 }
 

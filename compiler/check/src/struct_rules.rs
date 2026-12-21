@@ -163,7 +163,8 @@ fn stmt_span_and_line(stmt: &MirStmt) -> (Span, u32) {
         | MirStmt::LockSet { span, line, .. }
         | MirStmt::LoanStart { span, line, .. }
         | MirStmt::Check { span, line, .. }
-        | MirStmt::Print { span, line, .. } => (*span, *line),
+        | MirStmt::Print { span, line, .. }
+        | MirStmt::RawWrite { span, line, .. } => (*span, *line),
         MirStmt::ContextPush { .. }
         | MirStmt::ContextPop { .. }
         | MirStmt::LoanEnd(_)

@@ -1253,6 +1253,45 @@ fn collect_value_members_inner(
             collect_value_members_inner(ctx, inner, prefix, false, items);
             items.retain(|x| !x.detail.contains("(mut self"));
         }
+        Type::RawPtr(inner) => {
+            let mut methods: Vec<(&str, &str, &str)> = vec![
+                ("cast", "method", "fn cast[U](self) -> RawPtr[U]"),
+                ("as_mut", "method", "fn as_mut(self) -> RawMutPtr[T]"),
+                ("addr", "method", "fn addr(self) -> u64"),
+            ];
+            if **inner != Type::Void {
+                methods.extend([
+                    ("read", "method", "fn read(self) -> T"),
+                    ("add", "method", "fn add(self, n: int) -> RawPtr[T]"),
+                    ("sub", "method", "fn sub(self, n: int) -> RawPtr[T]"),
+                    ("offset", "method", "fn offset(self, n: int) -> RawPtr[T]"),
+                    ("slice", "method", "fn slice(self, len: int) -> []T"),
+                ]);
+            }
+            add_static_list(&methods, prefix, items);
+        }
+        Type::RawMutPtr(inner) => {
+            let mut methods: Vec<(&str, &str, &str)> = vec![
+                ("cast", "method", "fn cast[U](self) -> RawMutPtr[U]"),
+                ("as_const", "method", "fn as_const(self) -> RawPtr[T]"),
+                ("addr", "method", "fn addr(self) -> u64"),
+            ];
+            if **inner != Type::Void {
+                methods.extend([
+                    ("read", "method", "fn read(self) -> T"),
+                    ("write", "method", "fn write(self, own val: T)"),
+                    ("add", "method", "fn add(self, n: int) -> RawMutPtr[T]"),
+                    ("sub", "method", "fn sub(self, n: int) -> RawMutPtr[T]"),
+                    (
+                        "offset",
+                        "method",
+                        "fn offset(self, n: int) -> RawMutPtr[T]",
+                    ),
+                    ("slice", "method", "fn slice(self, len: int) -> []T"),
+                ]);
+            }
+            add_static_list(&methods, prefix, items);
+        }
         _ => {}
     }
 }

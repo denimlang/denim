@@ -93,6 +93,7 @@ impl FnBuilder<'_, '_> {
             pkg: target_hir.pkg.clone(),
             owner: None,
             name: format!("__req_wrap_{}", wrap_id.0),
+            is_unsafe: false,
             type_params: Vec::new(),
             is_generic_template: false,
             c_name: None,

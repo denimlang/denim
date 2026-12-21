@@ -106,6 +106,8 @@ impl<'a> Checker<'a> {
             | Type::Weak(_)
             | Type::Ptr(_)
             | Type::MutPtr(_)
+            | Type::RawPtr(_)
+            | Type::RawMutPtr(_)
             | Type::Fn { .. }
             | Type::TypeParam { .. } => Some(NoZeroReason {
                 leaf: NoZeroLeaf::NonZeroable(self.type_name(ty)),

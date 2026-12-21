@@ -136,6 +136,7 @@ pub struct GlobalDecl {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FnDecl {
     pub vis: Visibility,
+    pub is_unsafe: bool,
     pub name: Ident,
     pub type_params: Vec<TypeParam>,
     pub receiver: Option<Receiver>,
@@ -685,6 +686,8 @@ pub enum ExprKind {
         variant: Ident,
         args: Option<Vec<CallArg>>,
     },
+    /// `unsafe { ... }` block expression or statement.
+    Unsafe(Box<Block>),
 }
 
 /// Prefix-bracket form written in expression position without `{}` or `()`.

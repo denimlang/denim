@@ -132,6 +132,7 @@ impl<'a> Checker<'a> {
             }
             ExprKind::Closure(closure) => self.check_closure_expr(closure, expected, ctx),
             ExprKind::PrefixBracket(pb) => self.check_prefix_bracket_expr(pb, expr.span, ctx),
+            ExprKind::Unsafe(blk) => self.check_unsafe_block_expr(blk, expr.span, expected, ctx),
         }
     }
 
@@ -1059,6 +1060,17 @@ impl<'a> Checker<'a> {
         let def_span = self.fn_sigs[fid.0].span;
         self.record_def(span, def_span);
         let sig = &self.fn_sigs[fid.0];
+        if sig.is_unsafe {
+            let name = sig.name.clone();
+            self.errors.push(
+                SemaError::new(
+                    format!("cannot use `unsafe fn {name}` as a function value"),
+                    span,
+                )
+                .with_fix("wrap the call in a closure inside an `unsafe` block"),
+            );
+            return hir_error(span);
+        }
         let fn_ty = Type::Fn {
             is_mut: false,
             params: sig

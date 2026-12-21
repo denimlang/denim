@@ -664,6 +664,7 @@ fn collect_compound_expr_braces(source: &str, expr: &Expr, info: &mut BraceInfo)
                 }
             }
         }
+        ExprKind::Unsafe(blk) => collect_block_braces(source, blk, info),
         ExprKind::Or {
             expr: inner,
             fallback,

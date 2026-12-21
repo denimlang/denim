@@ -231,6 +231,7 @@ pub enum CType {
     Int(IntKind),
     Float(FloatKind),
     Size,
+    UIntPtr,
     ConstCharPtr,
     CharPtrPtr,
     VoidPtr,
@@ -239,6 +240,22 @@ pub enum CType {
     Named(String),
     Ptr(Box<CType>),
     ConstPtr(Box<CType>),
+}
+
+impl CType {
+    /// Returns true when this C type's zero-initializer is `NULL` (requiring `<stddef.h>`).
+    #[must_use]
+    pub const fn uses_null_zero_init(&self) -> bool {
+        matches!(
+            self,
+            Self::ConstCharPtr
+                | Self::CharPtrPtr
+                | Self::VoidPtr
+                | Self::DropFnPtr
+                | Self::Ptr(_)
+                | Self::ConstPtr(_)
+        )
+    }
 }
 
 /// Safe C11 statements.
@@ -526,6 +543,14 @@ pub enum CExpr {
     },
     /// `sizeof(T)` expression for safe heap allocation sizing.
     SizeOf(CType),
+    /// `_Alignof(T)` expression.
+    AlignOf(CType),
+    /// Raw pointer arithmetic (`ptr + offset` or `ptr - offset`).
+    PtrArith {
+        ptr: Box<CExpr>,
+        offset: Box<CExpr>,
+        sub: bool,
+    },
     /// `size_t` multiplication (preceded by `SIZE_MAX / sizeof(T)` overflow guard).
     SizeMul(Box<CExpr>, Box<CExpr>),
     /// `size_t` division (e.g. `SIZE_MAX / sizeof(T)`).
