@@ -109,6 +109,7 @@ impl<'a> Checker<'a> {
             variants: Vec::new(),
             is_error_set: true,
             eq_fn: None,
+            hash_fn: None,
             drop_fn: None,
             clone_fn: None,
             try_clone_fn: None,

@@ -1366,5 +1366,55 @@ pub fn try_sort[T: Ordered](mut xs: []T) -> Result[void, AllocError] {
     return try_sort_by(mut xs, (a, b) => a < b)
 }
 
+pub struct Hasher {
+    state: w64
+}
+
+impl Hasher {
+    pub fn new(seed: u64) -> Hasher {
+        return Hasher{state: w64(seed) ^ w64(0x9e3779b97f4a7c15)}
+    }
+
+    pub fn write_u64(mut self, v: u64) {
+        mut x := self.state ^ w64(v)
+        x = (x ^ (x >> w64(30))) * w64(0xbf58476d1ce4e5b9)
+        x = (x ^ (x >> w64(27))) * w64(0x94d049bb133111eb)
+        self.state = x ^ (x >> w64(31))
+    }
+
+    pub fn write_u8(mut self, b: u8) {
+        self.write_u64(u64(b))
+    }
+
+    pub fn write_bytes(mut self, bs: []u8) {
+        mut i := 0
+        for bs.len >= 8 && i <= bs.len - 8 {
+            b0 := w64(bs[i])
+            b1 := w64(bs[i + 1]) << w64(8)
+            b2 := w64(bs[i + 2]) << w64(16)
+            b3 := w64(bs[i + 3]) << w64(24)
+            b4 := w64(bs[i + 4]) << w64(32)
+            b5 := w64(bs[i + 5]) << w64(40)
+            b6 := w64(bs[i + 6]) << w64(48)
+            b7 := w64(bs[i + 7]) << w64(56)
+            chunk := b0 | b1 | b2 | b3 | b4 | b5 | b6 | b7
+            self.write_u64(u64(chunk))
+            i += 8
+        }
+        for i < bs.len {
+            self.write_u8(bs[i])
+            i += 1
+        }
+    }
+
+    pub fn finish(self) -> u64 {
+        mut x := self.state
+        x = (x ^ (x >> w64(30))) * w64(0xbf58476d1ce4e5b9)
+        x = (x ^ (x >> w64(27))) * w64(0x94d049bb133111eb)
+        return u64(x ^ (x >> w64(31)))
+    }
+}
+
+
 
 

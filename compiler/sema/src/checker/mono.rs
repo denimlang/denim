@@ -609,6 +609,9 @@ impl<'a> Checker<'a> {
                         mctx,
                     );
                     *method = HirMethod::User(target);
+                } else if matches!(method, HirMethod::KeyHash) {
+                    let rty = receiver.ty.clone();
+                    self.mono_hash_fns_in_type(&rty, depth + 1, span, call_root, mctx);
                 } else {
                     let clone_info = match method {
                         HirMethod::ValueClone | HirMethod::ValueTryClone => {
@@ -1224,6 +1227,142 @@ impl<'a> Checker<'a> {
             Type::Result { ok, err } => {
                 self.mono_eq_fns_in_type_inner(ok, depth, span, root_call_span, mctx, vs, ve);
                 self.mono_eq_fns_in_type_inner(err, depth, span, root_call_span, mctx, vs, ve);
+            }
+            _ => {}
+        }
+    }
+
+    fn mono_hash_fns_in_type(
+        &mut self,
+        ty: &Type,
+        depth: usize,
+        span: Span,
+        root_call_span: Span,
+        mctx: &mut MonoCtx<'_>,
+    ) {
+        let mut vs = HashSet::new();
+        let mut ve = HashSet::new();
+        self.mono_hash_fns_in_type_inner(ty, depth, span, root_call_span, mctx, &mut vs, &mut ve);
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn mono_hash_fns_in_type_inner(
+        &mut self,
+        ty: &Type,
+        depth: usize,
+        span: Span,
+        root_call_span: Span,
+        mctx: &mut MonoCtx<'_>,
+        vs: &mut HashSet<crate::types::StructId>,
+        ve: &mut HashSet<crate::types::EnumId>,
+    ) {
+        match ty.peel_alias() {
+            Type::Struct(sid) => {
+                if !vs.insert(*sid) || self.struct_defs[sid.0].is_generic_template {
+                    return;
+                }
+                if let Some(hash_fid) = self.struct_defs[sid.0].hash_fn {
+                    if mctx
+                        .templates
+                        .get(hash_fid.0)
+                        .is_some_and(|f| f.is_generic_template)
+                        && let Some((_, owner_args)) = self.struct_defs[sid.0].template.clone()
+                    {
+                        let concrete = self.queue_mono_fn(
+                            hash_fid,
+                            &owner_args,
+                            depth,
+                            span,
+                            root_call_span,
+                            mctx,
+                        );
+                        self.struct_defs[sid.0].hash_fn = Some(concrete);
+                    }
+                    return;
+                }
+                let field_tys: Vec<Type> = self.struct_defs[sid.0]
+                    .fields
+                    .iter()
+                    .map(|f| f.ty.clone())
+                    .collect();
+                for fty in &field_tys {
+                    self.mono_hash_fns_in_type_inner(
+                        fty,
+                        depth,
+                        span,
+                        root_call_span,
+                        mctx,
+                        vs,
+                        ve,
+                    );
+                }
+            }
+            Type::Enum(eid) => {
+                if !ve.insert(*eid) || self.enum_defs[eid.0].is_generic_template {
+                    return;
+                }
+                if let Some(hash_fid) = self.enum_defs[eid.0].hash_fn {
+                    if mctx
+                        .templates
+                        .get(hash_fid.0)
+                        .is_some_and(|f| f.is_generic_template)
+                        && let Some((_, owner_args)) = self.enum_defs[eid.0].template.clone()
+                    {
+                        let concrete = self.queue_mono_fn(
+                            hash_fid,
+                            &owner_args,
+                            depth,
+                            span,
+                            root_call_span,
+                            mctx,
+                        );
+                        self.enum_defs[eid.0].hash_fn = Some(concrete);
+                    }
+                    return;
+                }
+                let field_tys: Vec<Type> = self.enum_defs[eid.0]
+                    .variants
+                    .iter()
+                    .flat_map(|v| v.fields.iter().map(|f| f.ty.clone()))
+                    .collect();
+                for fty in &field_tys {
+                    self.mono_hash_fns_in_type_inner(
+                        fty,
+                        depth,
+                        span,
+                        root_call_span,
+                        mctx,
+                        vs,
+                        ve,
+                    );
+                }
+            }
+            Type::Distinct(did) => {
+                if self.distinct_defs[did.0].hash_fn.is_none() {
+                    let base = self.distinct_defs[did.0].base_ty.clone();
+                    self.mono_hash_fns_in_type_inner(
+                        &base,
+                        depth,
+                        span,
+                        root_call_span,
+                        mctx,
+                        vs,
+                        ve,
+                    );
+                }
+            }
+            Type::Option(inner)
+            | Type::List(inner)
+            | Type::View(inner)
+            | Type::Array { elem: inner, .. }
+            | Type::Ref(inner)
+            | Type::Ptr(inner)
+            | Type::MutPtr(inner) => {
+                self.mono_hash_fns_in_type_inner(inner, depth, span, root_call_span, mctx, vs, ve);
+            }
+            Type::Result { ok, err } => {
+                self.mono_hash_fns_in_type_inner(ok, depth, span, root_call_span, mctx, vs, ve);
+                self.mono_hash_fns_in_type_inner(err, depth, span, root_call_span, mctx, vs, ve);
             }
             _ => {}
         }

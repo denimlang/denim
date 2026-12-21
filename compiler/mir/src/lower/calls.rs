@@ -459,7 +459,7 @@ impl FnBuilder<'_, '_> {
         self.lower_expr_operand(expr, hir_fn)
     }
 
-    fn protect_read_operand_before_mut(
+    pub(super) fn protect_read_operand_before_mut(
         &mut self,
         op: Operand,
         span: Span,

@@ -429,7 +429,7 @@ impl<'a> Checker<'a> {
                     format!("`{name}` does not satisfy `Key`: {reason}"),
                     span,
                 )
-                .with_fix("`Key` requires `==` (built-in with no float, `weak`, `Lock`, `Atomic`, or OS handle, or a custom `fn eq(self, other: Self) -> bool`)"),
+                .with_fix("`Key` requires `==` and `hash` (built-in with no float, `weak`, `Lock`, `Atomic`, or OS handle, or custom `fn eq(self, other: Self) -> bool` with `fn hash(self, mut h: Hasher)`)"),
             );
             return false;
         }
@@ -469,6 +469,11 @@ impl<'a> Checker<'a> {
                     return Some("holds an OS handle".to_string());
                 }
                 if self.find_user_eq_fn(ty).is_some() {
+                    if self.find_user_hash_fn(ty).is_none() {
+                        return Some(
+                            "defines `eq` without `fn hash(self, mut h: Hasher)`".to_string(),
+                        );
+                    }
                     return None;
                 }
                 for f in &s.fields {
@@ -483,6 +488,11 @@ impl<'a> Checker<'a> {
                     return None;
                 }
                 if self.find_user_eq_fn(ty).is_some() {
+                    if self.find_user_hash_fn(ty).is_none() {
+                        return Some(
+                            "defines `eq` without `fn hash(self, mut h: Hasher)`".to_string(),
+                        );
+                    }
                     return None;
                 }
                 let e = &self.enum_defs[eid.0];
@@ -496,11 +506,17 @@ impl<'a> Checker<'a> {
                 None
             }
             Type::Distinct(did) => {
-                if self.find_user_eq_fn(ty).is_some() {
+                let d = &self.distinct_defs[did.0];
+                if d.eq_fn.is_some() {
+                    if d.hash_fn.is_none() {
+                        return Some(
+                            "defines `eq` without `fn hash(self, mut h: Hasher)`".to_string(),
+                        );
+                    }
                     return None;
                 }
-                let repr = self.distinct_defs[did.0].repr_ty.clone();
-                self.find_non_key_reason(&repr, vs, ve)
+                let base = d.base_ty.clone();
+                self.find_non_key_reason(&base, vs, ve)
             }
             Type::TypeParam { id, .. } => {
                 if matches!(
@@ -737,6 +753,14 @@ impl<'a> Checker<'a> {
             );
             return template_id;
         }
+        if tmpl
+            .type_params
+            .iter()
+            .zip(type_args.iter())
+            .all(|(tp, arg)| matches!(arg.peel_alias(), Type::TypeParam { id, .. } if id == tp))
+        {
+            return template_id;
+        }
         let mut subst = Vec::with_capacity(type_args.len());
         for (&tp_id, arg) in tmpl.type_params.iter().zip(type_args.iter()) {
             self.validate_generic_type_arg(tp_id, arg, span);
@@ -768,6 +792,7 @@ impl<'a> Checker<'a> {
             is_cursor: tmpl.is_cursor,
             has_rules: tmpl.has_rules,
             eq_fn: tmpl.eq_fn,
+            hash_fn: tmpl.hash_fn,
             drop_fn: tmpl.drop_fn,
             clone_fn: tmpl.clone_fn,
             try_clone_fn: tmpl.try_clone_fn,
@@ -822,6 +847,14 @@ impl<'a> Checker<'a> {
             );
             return template_id;
         }
+        if tmpl
+            .type_params
+            .iter()
+            .zip(type_args.iter())
+            .all(|(tp, arg)| matches!(arg.peel_alias(), Type::TypeParam { id, .. } if id == tp))
+        {
+            return template_id;
+        }
         let mut subst = Vec::with_capacity(type_args.len());
         for (&tp_id, arg) in tmpl.type_params.iter().zip(type_args.iter()) {
             self.validate_generic_type_arg(tp_id, arg, span);
@@ -850,6 +883,7 @@ impl<'a> Checker<'a> {
             variants: Vec::new(),
             is_error_set: false,
             eq_fn: tmpl.eq_fn,
+            hash_fn: tmpl.hash_fn,
             drop_fn: tmpl.drop_fn,
             clone_fn: tmpl.clone_fn,
             try_clone_fn: tmpl.try_clone_fn,
@@ -1514,21 +1548,25 @@ impl<'a> Checker<'a> {
                 self.unify_type_pattern(u.0, u.1, pr, ar, u.2, u.3, bindings)
             }
             (Type::Struct(ps), Type::Struct(asid)) => {
-                let p_tmpl = self.struct_defs[ps.0].template.clone();
-                let a_tmpl = self.struct_defs[asid.0].template.clone();
-                if let (Some((pt, pargs)), Some((at, aargs))) = (p_tmpl, a_tmpl)
+                let p_tmpl = self.owner_type_bindings(TypeOwner::Struct(*ps));
+                let a_tmpl = self.owner_type_bindings(TypeOwner::Struct(*asid));
+                if let (Some((pt, pb)), Some((at, ab))) = (p_tmpl, a_tmpl)
                     && pt == at
                 {
+                    let pargs: Vec<Type> = pb.into_iter().map(|(_, t)| t).collect();
+                    let aargs: Vec<Type> = ab.into_iter().map(|(_, t)| t).collect();
                     return self.unify_type_list(u.0, u.1, &pargs, &aargs, u.2, u.3, bindings);
                 }
                 true
             }
             (Type::Enum(pe), Type::Enum(aeid)) => {
-                let p_tmpl = self.enum_defs[pe.0].template.clone();
-                let a_tmpl = self.enum_defs[aeid.0].template.clone();
-                if let (Some((pt, pargs)), Some((at, aargs))) = (p_tmpl, a_tmpl)
+                let p_tmpl = self.owner_type_bindings(TypeOwner::Enum(*pe));
+                let a_tmpl = self.owner_type_bindings(TypeOwner::Enum(*aeid));
+                if let (Some((pt, pb)), Some((at, ab))) = (p_tmpl, a_tmpl)
                     && pt == at
                 {
+                    let pargs: Vec<Type> = pb.into_iter().map(|(_, t)| t).collect();
+                    let aargs: Vec<Type> = ab.into_iter().map(|(_, t)| t).collect();
                     return self.unify_type_list(u.0, u.1, &pargs, &aargs, u.2, u.3, bindings);
                 }
                 true

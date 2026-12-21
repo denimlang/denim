@@ -24,6 +24,7 @@ mod first_use;
 mod fns;
 mod format_check;
 mod generics;
+mod hash_check;
 mod interp_purity;
 mod lift;
 mod literals;
@@ -361,6 +362,7 @@ impl<'a> Checker<'a> {
             }],
             is_error_set: false,
             eq_fn: None,
+            hash_fn: None,
             drop_fn: None,
             clone_fn: None,
             try_clone_fn: None,

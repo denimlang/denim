@@ -282,6 +282,11 @@ impl<'a> Checker<'a> {
                     HirMethod::User(callee) | HirMethod::ConceptDispatched(callee) => {
                         stopping.contains(callee)
                     }
+                    HirMethod::KeyHash => {
+                        let mut fids = Vec::new();
+                        self.collect_hash_fns_in_type(&receiver.ty, &mut fids);
+                        fids.iter().any(|fid| stopping.contains(fid))
+                    }
                     _ => false,
                 }
             }
@@ -725,6 +730,25 @@ impl<'a> Checker<'a> {
                     | HirMethod::ListTryAppend => {
                         let mut fids = Vec::new();
                         self.collect_method_clone_fns(receiver, method, &mut fids);
+                        for fid in fids {
+                            if stopping.contains(&fid)
+                                && let Some(err) = self.oom_error_for_callee(
+                                    fid,
+                                    expr.span,
+                                    root_pkg,
+                                    stopping,
+                                    instantiated,
+                                    pkg_display,
+                                )
+                            {
+                                return Some(err);
+                            }
+                        }
+                        None
+                    }
+                    HirMethod::KeyHash => {
+                        let mut fids = Vec::new();
+                        self.collect_hash_fns_in_type(&receiver.ty, &mut fids);
                         for fid in fids {
                             if stopping.contains(&fid)
                                 && let Some(err) = self.oom_error_for_callee(

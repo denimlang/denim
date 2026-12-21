@@ -117,6 +117,10 @@ impl FnBuilder<'_, '_> {
                 self.lower_lock_set(receiver, args, span, hir_fn);
                 true
             }
+            HirMethod::KeyHash => {
+                self.lower_key_hash(receiver, args, span, hir_fn);
+                true
+            }
             _ => false,
         }
     }
@@ -251,7 +255,8 @@ impl FnBuilder<'_, '_> {
             | HirMethod::ListReserve
             | HirMethod::ListSwap
             | HirMethod::AtomicStore
-            | HirMethod::LockSet => {
+            | HirMethod::LockSet
+            | HirMethod::KeyHash => {
                 let _ = self.lower_builtin_void_method(receiver, method, args, span, hir_fn);
             }
             HirMethod::User(fid) | HirMethod::UserGeneric { fn_id: fid, .. } => {

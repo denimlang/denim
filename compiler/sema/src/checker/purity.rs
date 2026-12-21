@@ -499,6 +499,8 @@ impl<'a> Checker<'a> {
             } => {
                 if let HirMethod::User(fid) = method {
                     called.push(*fid);
+                } else if matches!(method, HirMethod::KeyHash) {
+                    self.collect_hash_fns_in_type(&receiver.ty, called);
                 } else if matches!(
                     method,
                     HirMethod::AtomicStore
@@ -1027,28 +1029,28 @@ impl<'a> Checker<'a> {
             }
         }
 
+        let mut reported_direct = HashSet::new();
+        let mut reported_callee = HashSet::new();
         for f in hir_fns {
-            if f.pkg.as_deref().is_some_and(|p| p.starts_with("std_"))
-                || f.instantiated_from.is_some()
-                || !is_target(self, f.id)
-            {
+            if f.pkg.as_deref().is_some_and(|p| p.starts_with("std_")) || !is_target(self, f.id) {
                 continue;
             }
             if let Some(&(v, span)) = direct_bad.get(&f.id) {
-                self.errors.push(
-                    SemaError::new(
-                        format!("{} {}", policy.direct_prefix, policy.violation_desc(v)),
-                        span,
-                    )
-                    .with_fix(policy.direct_fix),
-                );
+                if reported_direct.insert((v as u8, span.start, span.end)) {
+                    self.errors.push(
+                        SemaError::new(
+                            format!("{} {}", policy.direct_prefix, policy.violation_desc(v)),
+                            span,
+                        )
+                        .with_fix(policy.direct_fix),
+                    );
+                }
                 continue;
             }
             if let Some(callees) = edges.get(&f.id) {
-                let mut seen = HashSet::new();
                 for &(callee, span) in callees {
                     if let Some(&v) = trans_bad.get(&callee)
-                        && seen.insert((v as u8, span.start))
+                        && reported_callee.insert((v as u8, span.start, span.end))
                     {
                         self.errors.push(
                             SemaError::new(
@@ -1140,6 +1142,13 @@ impl<'a> Checker<'a> {
                 | HirMethod::UserGeneric { fn_id: fid, .. }
                 | HirMethod::ConceptDispatched(fid) => {
                     out.push((*fid, e.span));
+                }
+                HirMethod::KeyHash => {
+                    let mut fids = Vec::new();
+                    self.collect_hash_fns_in_type(&receiver.ty, &mut fids);
+                    for fid in fids {
+                        out.push((fid, e.span));
+                    }
                 }
                 _ => {
                     let mut fids = Vec::new();
