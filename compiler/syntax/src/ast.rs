@@ -117,6 +117,8 @@ pub struct ConceptMethod {
 pub struct TypeDecl {
     pub vis: Visibility,
     pub name: Ident,
+    /// Only on `distinct` types; an alias has none.
+    pub claims: Vec<Claim>,
     pub is_distinct: bool,
     pub ty: TypeExpr,
     pub methods: Vec<FnDecl>,
@@ -195,10 +197,19 @@ pub struct StructDecl {
     pub vis: Visibility,
     pub name: Ident,
     pub type_params: Vec<TypeParam>,
+    pub claims: Vec<Claim>,
     pub fields: Vec<StructField>,
     /// Struct-level `assert(cond)` / `test assert(cond)` invariant rules.
     pub rules: Vec<StructRule>,
     pub methods: Vec<FnDecl>,
+    pub span: Span,
+}
+
+/// A concept named on a type's first line: `Show` or `dep.Show` in `struct A: Show, dep.Show`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Claim {
+    pub pkg: Option<Ident>,
+    pub name: Ident,
     pub span: Span,
 }
 
@@ -217,6 +228,7 @@ pub struct EnumDecl {
     pub vis: Visibility,
     pub name: Ident,
     pub type_params: Vec<TypeParam>,
+    pub claims: Vec<Claim>,
     pub variants: Vec<EnumVariant>,
     pub methods: Vec<FnDecl>,
     pub span: Span,

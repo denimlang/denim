@@ -10,6 +10,8 @@ use crate::token::{Token, TokenKind};
 struct OldBlock {
     file: usize,
     type_name: String,
+    /// `Show`, `dep.Load` in `impl T: Show, dep.Load {`.
+    claims: Vec<String>,
     /// The `//` lines directly above the block.
     comment: String,
     /// Everything between the braces.
@@ -28,6 +30,9 @@ struct TypeBody {
     braces: Option<(usize, usize)>,
     /// End of the declaration.
     end: usize,
+    /// Claims already on the first line, and where new ones go.
+    claims: Vec<String>,
+    claims_at: usize,
 }
 
 /// A moved block, for the report `denim fix` prints.
@@ -39,7 +44,7 @@ pub struct MovedBlock {
 }
 
 /// Moves every `impl` block of a package into its type. Returns the new sources and what moved.
-/// A block whose type is not in `sources`, or that claims concepts, is left for the user.
+/// A block whose type is not in `sources` is left for the user.
 #[must_use]
 pub fn move_impl_blocks_into_types(sources: &[String]) -> (Vec<String>, Vec<MovedBlock>) {
     let mut blocks = Vec::new();
@@ -57,6 +62,18 @@ pub fn move_impl_blocks_into_types(sources: &[String]) -> (Vec<String>, Vec<Move
         let methods: Vec<String> = own.iter().filter_map(|b| indented_methods(b)).collect();
         let (start, end, text) = body_with_methods(&sources[ty.file], ty, &methods.join("\n\n"));
         edits.push((ty.file, start, end, text));
+        let mut claims = ty.claims.clone();
+        for claim in own.iter().flat_map(|b| &b.claims) {
+            if !claims.contains(claim) {
+                claims.push(claim.clone());
+            }
+        }
+        let added = claims.split_off(ty.claims.len());
+        if !added.is_empty() {
+            let lead = if ty.claims.is_empty() { ": " } else { ", " };
+            let text = format!("{lead}{}", added.join(", "));
+            edits.push((ty.file, ty.claims_at, ty.claims_at, text));
+        }
         for b in own {
             edits.push((b.file, b.start, b.end, String::new()));
             moved.push(MovedBlock {
@@ -95,7 +112,10 @@ fn scan_file(file: usize, source: &str, blocks: &mut Vec<OldBlock>, types: &mut 
             TokenKind::RBrace => depth = depth.saturating_sub(1),
             TokenKind::Struct | TokenKind::Enum if depth == 0 => {
                 if let Some((open, close)) = braces_after(&tokens, i) {
+                    let (claims, claims_at) = claims_between(&tokens, i + 2, open);
                     types.push(TypeBody {
+                        claims,
+                        claims_at,
                         file,
                         name: ident_at(&tokens, i + 1),
                         braces: Some((tokens[open].span.start, tokens[close].span.start)),
@@ -141,10 +161,33 @@ fn braces_after(tokens: &[Token], from: usize) -> Option<(usize, usize)> {
     None
 }
 
+/// The concepts named after `:` in `tokens[from..to]`, past any `[T: Bound]`, and the offset
+/// where that part ends.
+fn claims_between(tokens: &[Token], from: usize, to: usize) -> (Vec<String>, usize) {
+    let mut depth = 0usize;
+    let mut claims: Option<Vec<String>> = None;
+    for t in &tokens[from..to] {
+        match (&t.kind, &mut claims) {
+            (TokenKind::LBracket, _) => depth += 1,
+            (TokenKind::RBracket, _) => depth = depth.saturating_sub(1),
+            (TokenKind::Colon, None) if depth == 0 => claims = Some(vec![String::new()]),
+            (TokenKind::Comma, Some(names)) => names.push(String::new()),
+            (TokenKind::Dot, Some(names)) => names.last_mut().unwrap().push('.'),
+            (TokenKind::Ident(name), Some(names)) => names.last_mut().unwrap().push_str(name),
+            _ => {}
+        }
+    }
+    let mut claims = claims.unwrap_or_default();
+    claims.retain(|c| !c.is_empty());
+    (claims, tokens[to - 1].span.end)
+}
+
 fn distinct_type(file: usize, source: &str, tokens: &[Token], i: usize) -> Option<TypeBody> {
-    if ident_at(tokens, i + 3) != "distinct" {
+    let eq = i + tokens[i..].iter().position(|t| t.kind == TokenKind::Eq)?;
+    if ident_at(tokens, eq + 1) != "distinct" {
         return None;
     }
+    let (claims, claims_at) = claims_between(tokens, i + 2, eq);
     let start = tokens[i].span.start;
     let line_end = source[start..]
         .find('\n')
@@ -156,6 +199,8 @@ fn distinct_type(file: usize, source: &str, tokens: &[Token], i: usize) -> Optio
     Some(TypeBody {
         file,
         name: ident_at(tokens, i + 1),
+        claims,
+        claims_at,
         braces: None,
         end: last.span.end,
     })
@@ -164,15 +209,11 @@ fn distinct_type(file: usize, source: &str, tokens: &[Token], i: usize) -> Optio
 fn old_block(file: usize, source: &str, tokens: &[Token], i: usize) -> Option<OldBlock> {
     let type_name = ident_at(tokens, i + 1);
     let (open, close) = braces_after(tokens, i)?;
-    // `impl T: Concept` and `impl pkg.T` need the user.
-    let header = &tokens[i + 2..open];
-    if type_name.is_empty()
-        || header
-            .iter()
-            .any(|t| matches!(t.kind, TokenKind::Colon | TokenKind::Dot))
-    {
+    // `impl pkg.T` needs the user.
+    if type_name.is_empty() || tokens[i + 2].kind == TokenKind::Dot {
         return None;
     }
+    let (claims, _) = claims_between(tokens, i + 2, open);
     let impl_start = tokens[i].span.start;
     let mut start = source[..impl_start].rfind('\n').map_or(0, |n| n + 1);
     let block_line = start;
@@ -196,6 +237,7 @@ fn old_block(file: usize, source: &str, tokens: &[Token], i: usize) -> Option<Ol
     Some(OldBlock {
         file,
         type_name,
+        claims,
         comment: source[start..block_line].to_string(),
         body: source[tokens[open].span.end..tokens[close].span.start].to_string(),
         start,

@@ -8,7 +8,7 @@ fn is_ascii_ws(b: u8) -> bool {
     return b == 32 || b == 9 || b == 10 || b == 13
 }
 
-pub struct SplitOnce {
+pub struct SplitOnce: Key {
     pub before: string
     pub after: string
 }
@@ -490,7 +490,7 @@ builtin u8 {
 const POOL_MAX_LEN: int = 2147483647
 const POOL_MAX_GEN: u32 = 4294967295
 
-pub struct Handle[T] {
+pub struct Handle[T]: Key {
     idx: u32
     gen: u32
 }
@@ -704,7 +704,7 @@ pub struct Pool[T] {
     }
 }
 
-pub struct Id[T] {
+pub struct Id[T]: Key {
     idx: u32 < 2147483647
 }
 

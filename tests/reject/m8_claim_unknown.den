@@ -1,0 +1,7 @@
+// error-line: 3
+// error-contains: unknown concept `Shw`
+struct Point: Shw {
+    n: int
+}
+
+fn main() {}

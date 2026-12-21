@@ -1,10 +1,10 @@
-pub enum Kind {
+pub enum Kind: Key {
     Windows
     MacOs
     Linux
 }
 
-pub struct Var {
+pub struct Var: Key {
     pub name: string
     pub value: string
 }

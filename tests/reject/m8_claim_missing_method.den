@@ -1,0 +1,17 @@
+// error-line: 7
+// error-contains: `Card` does not satisfy `Show`: missing method `show`
+concept Show {
+    fn show(self, pad: int) -> string
+}
+
+struct Card: Show {
+    n: int
+
+    fn shwo(self, pad: int) -> string {
+        return ""
+    }
+}
+
+fn main() {
+    _ := Card{}.shwo(1)
+}

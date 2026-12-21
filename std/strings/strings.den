@@ -186,7 +186,7 @@ pub fn repeat(s: string, count: int) -> string {
     return out.finish()
 }
 
-pub enum ParseError {
+pub enum ParseError: Key {
     Empty
     Invalid(offset: int)
     Overflow

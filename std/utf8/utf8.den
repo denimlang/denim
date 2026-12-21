@@ -1,4 +1,4 @@
-pub enum Error {
+pub enum Error: Key {
     Invalid(offset: int)
 
     pub fn offset(self) -> int {
@@ -9,7 +9,7 @@ pub enum Error {
     }
 }
 
-pub struct Decoded {
+pub struct Decoded: Key {
     pub code: u32
     pub len: int in 1..=4
 }

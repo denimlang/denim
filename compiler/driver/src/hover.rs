@@ -38,6 +38,8 @@ struct HoverInfo {
     doc: Option<String>,
     package: Option<String>,
     facts: Vec<String>,
+    /// Concepts the hovered type or method meets, and whether the type claims them.
+    concepts: Vec<(String, bool)>,
     range: HoverRange,
 }
 
@@ -389,6 +391,7 @@ fn resolve_hover_item(
             doc: Some(intr.doc.to_string()),
             package: external_pkg_name(target, file_pkg.as_deref(), Some(intr.pkg.c_prefix())),
             facts: Vec::new(),
+            concepts: Vec::new(),
             range: span_to_hover_range(file_src, entry_start, range_span),
         });
     }
@@ -677,6 +680,7 @@ fn hover_self(
             doc: None,
             package: None,
             facts: Vec::new(),
+            concepts: Vec::new(),
             range: span_to_hover_range(file_src, entry_start, tok_span),
         },
         HoverFactsTarget::SelfVal {
@@ -711,6 +715,7 @@ fn hover_for_def(
                 doc: None,
                 package: None,
                 facts: Vec::new(),
+                concepts: Vec::new(),
                 range,
             },
             None,
@@ -735,7 +740,9 @@ fn hover_for_def(
         return Some((hover_fn(tctx, hir, f, ast_file, ast_fn, range), None));
     }
     if let Some(s) = hir.structs.iter().find(|s| s.span == def_span) {
-        return Some((hover_struct(tctx, s, &ast_files, range), None));
+        let mut info = hover_struct(tctx, s, &ast_files, range);
+        info.concepts = concepts_met(hir, Some(TypeOwner::Struct(s.id)), None);
+        return Some((info, None));
     }
     for s in &hir.structs {
         if let Some((idx, field)) = s
@@ -754,7 +761,9 @@ fn hover_for_def(
         .iter()
         .find(|e| !e.is_error_set && e.span == def_span)
     {
-        return Some((hover_enum(tctx, e, &ast_files, range), None));
+        let mut info = hover_enum(tctx, e, &ast_files, range);
+        info.concepts = concepts_met(hir, Some(TypeOwner::Enum(e.id)), None);
+        return Some((info, None));
     }
     for e in &hir.enums {
         if !e.is_error_set
@@ -785,6 +794,8 @@ fn hover_for_def(
     }
     if let Some((ast_file, td, pkg_prefix)) = find_type_decl(target, std_ast.as_ref(), def_span) {
         let distinct = if td.is_distinct { "distinct " } else { "" };
+        let distinct_def = hir.distincts.iter().find(|d| d.span == def_span);
+        let distinct_owner = distinct_def.map(|d| TypeOwner::Distinct(d.id));
         let ty_str = tctx.format_ast_type(&td.ty, pkg_prefix.as_deref(), Some(ast_file));
         return Some((
             HoverInfo {
@@ -792,6 +803,7 @@ fn hover_for_def(
                 doc: doc_comment_at_span(&target.source_map, td.span.start),
                 package: external_pkg_name(target, tctx.file_pkg, pkg_prefix.as_deref()),
                 facts: Vec::new(),
+                concepts: concepts_met(hir, distinct_owner, None),
                 range,
             },
             None,
@@ -824,6 +836,7 @@ fn hover_const(
         doc: doc_comment_at_span(&tctx.target.source_map, ast_c.span.start),
         package: external_pkg_name(tctx.target, tctx.file_pkg, c.pkg.as_deref()),
         facts: Vec::new(),
+        concepts: Vec::new(),
         range,
     }
 }
@@ -847,6 +860,7 @@ fn hover_global(
         doc: doc_comment_at_span(&tctx.target.source_map, ast_g.span.start),
         package: external_pkg_name(tctx.target, tctx.file_pkg, g.pkg.as_deref()),
         facts: Vec::new(),
+        concepts: Vec::new(),
         range,
     }
 }
@@ -919,6 +933,32 @@ fn find_inst_call_in_block<'a>(
     });
 }
 
+/// The concepts `owner` meets; with `method`, only those that ask for that method.
+fn concepts_met(
+    hir: &HirModule,
+    owner: Option<TypeOwner>,
+    method: Option<&str>,
+) -> Vec<(String, bool)> {
+    // An instance such as `Stack[int]` answers for the declaration it comes from.
+    let owner = match owner {
+        Some(TypeOwner::Struct(id)) => {
+            let template = hir.structs[id.0].template.as_ref();
+            Some(TypeOwner::Struct(template.map_or(id, |t| t.0)))
+        }
+        Some(TypeOwner::Enum(id)) => {
+            let template = hir.enums[id.0].template.as_ref();
+            Some(TypeOwner::Enum(template.map_or(id, |t| t.0)))
+        }
+        other => other,
+    };
+    hir.type_concepts
+        .iter()
+        .filter(|c| Some(c.owner) == owner)
+        .filter(|c| method.is_none_or(|m| c.methods.iter().any(|name| name == m)))
+        .map(|c| (c.name.clone(), c.claimed))
+        .collect()
+}
+
 fn hover_instantiated_fn(
     tctx: &HoverTypeCtx<'_>,
     hir: &HirModule,
@@ -967,6 +1007,7 @@ fn hover_instantiated_fn(
         doc: doc_comment_at_span(&tctx.target.source_map, ast_fn.span.start),
         package: external_pkg_name(tctx.target, tctx.file_pkg, f.pkg.as_deref()),
         facts: Vec::new(),
+        concepts: concepts_met(hir, f.owner, Some(&f.name)),
         range,
     }
 }
@@ -991,6 +1032,7 @@ fn hover_fn(
         doc: doc_comment_at_span(&tctx.target.source_map, ast_fn.span.start),
         package: external_pkg_name(tctx.target, tctx.file_pkg, f.pkg.as_deref()),
         facts: Vec::new(),
+        concepts: concepts_met(hir, f.owner, Some(&f.name)),
         range,
     }
 }
@@ -1034,6 +1076,7 @@ fn hover_struct(
         doc: doc_comment_at_span(&tctx.target.source_map, doc_off),
         package: external_pkg_name(tctx.target, tctx.file_pkg, s.pkg.as_deref()),
         facts: Vec::new(),
+        concepts: Vec::new(),
         range,
     }
 }
@@ -1063,6 +1106,7 @@ fn hover_field(
         doc: doc_comment_at_span(&tctx.target.source_map, doc_off),
         package: external_pkg_name(tctx.target, tctx.file_pkg, s.pkg.as_deref()),
         facts: Vec::new(),
+        concepts: Vec::new(),
         range,
     }
 }
@@ -1097,6 +1141,7 @@ fn hover_enum(
         doc: doc_comment_at_span(&tctx.target.source_map, doc_off),
         package: external_pkg_name(tctx.target, tctx.file_pkg, e.pkg.as_deref()),
         facts: Vec::new(),
+        concepts: Vec::new(),
         range,
     }
 }
@@ -1118,6 +1163,7 @@ fn hover_variant(
         doc: doc_comment_at_span(&tctx.target.source_map, doc_off),
         package: external_pkg_name(tctx.target, tctx.file_pkg, e.pkg.as_deref()),
         facts: Vec::new(),
+        concepts: Vec::new(),
         range,
     }
 }
@@ -1175,6 +1221,7 @@ fn hover_local_or_param(
                     doc: None,
                     package: None,
                     facts: Vec::new(),
+                    concepts: Vec::new(),
                     range,
                 },
                 Some(HoverFactsTarget::Local {
@@ -1201,6 +1248,7 @@ fn hover_local_or_param(
                     doc: None,
                     package: None,
                     facts: Vec::new(),
+                    concepts: Vec::new(),
                     range,
                 },
                 None,
@@ -1477,6 +1525,7 @@ fn hover_innermost_expr(
         doc: None,
         package: None,
         facts: Vec::new(),
+        concepts: Vec::new(),
         range: span_to_hover_range(file_src, entry_start, span),
     })
 }
@@ -1772,9 +1821,20 @@ fn render_hover_json(info: Option<&HoverInfo>) -> String {
         }
         push_json_str(&mut out, fact);
     }
+    out.push(']');
+    if !info.concepts.is_empty() {
+        out.push_str(", \"concepts\": [");
+        for (idx, (name, claimed)) in info.concepts.iter().enumerate() {
+            let sep = if idx > 0 { ", " } else { "" };
+            let _ = write!(out, "{sep}{{\"name\": ");
+            push_json_str(&mut out, name);
+            let _ = write!(out, ", \"claimed\": {claimed}}}");
+        }
+        out.push(']');
+    }
     let _ = writeln!(
         out,
-        "], \"range\": {{\"line\": {}, \"col\": {}, \"end_line\": {}, \"end_col\": {}}}}}}}",
+        ", \"range\": {{\"line\": {}, \"col\": {}, \"end_line\": {}, \"end_col\": {}}}}}}}",
         info.range.line, info.range.col, info.range.end_line, info.range.end_col
     );
     out

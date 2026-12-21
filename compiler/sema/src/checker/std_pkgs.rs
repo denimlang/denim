@@ -208,6 +208,7 @@ impl<'a> Checker<'a> {
             self.resolve_fn_signature(fid, decl);
         }
         let method_ast = self.collect_and_resolve_methods(files);
+        self.check_claims(&decls, &[]);
         let pkg_consts =
             self.check_all_consts(&decls.consts, &declared_const_tys, &std_file_imports);
         self.deferred_std_consts.extend(pkg_consts);

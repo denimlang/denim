@@ -1,0 +1,7 @@
+// error-line: 3
+// error-contains: `Point` does not satisfy `Ordered`
+struct Point: Ordered {
+    n: int
+}
+
+fn main() {}

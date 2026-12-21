@@ -3258,3 +3258,104 @@ fn main() -> Result[void, io.Error] {
     let (_, out) = run_san(&dir, "writer_concept_fmt", src);
     assert_eq!(out, "stream=4\n15:2:4:true:true:true:m=7;+T#3:9\n");
 }
+
+#[test]
+fn claims_across_packages_hover_and_fix() {
+    let dir = temp_dir("m8_claims");
+    let dep = dir.join("shapes");
+    let app = dir.join("app");
+    fs::create_dir_all(dep.join("src")).expect("mkdir dep");
+    fs::create_dir_all(app.join("src")).expect("mkdir app");
+    fs::write(
+        dep.join("package.toml"),
+        "[package]\nname = \"shapes\"\nversion = \"0.1.0\"\n",
+    )
+    .expect("dep manifest");
+    fs::write(
+        dep.join("src/lib.den"),
+        "pub concept Area {\n    fn area(self) -> int\n}\n",
+    )
+    .expect("dep source");
+    fs::write(
+        app.join("package.toml"),
+        "[package]\nname = \"app\"\nversion = \"0.1.0\"\n\n[deps]\nshapes = { path = \"../shapes\" }\n",
+    )
+    .expect("app manifest");
+    let main = app.join("src/main.den");
+    fs::write(
+        &main,
+        "use shapes\n\nstruct Sq {\n    s: int\n}\n\nimpl Sq: shapes.Area {\n    fn area(self) -> int {\n        return self.s\n    }\n}\n\nfn main() {\n    print(\"{Sq{s: 4}.area()}\")\n}\n",
+    )
+    .expect("app source");
+    let run = |args: &[&str]| {
+        let out = denim_cmd()
+            .current_dir(&app)
+            .args(args)
+            .output()
+            .expect("denim");
+        let text = String::from_utf8_lossy(&out.stdout).into_owned()
+            + &String::from_utf8_lossy(&out.stderr);
+        (out.status.success(), text)
+    };
+
+    assert!(run(&["fix", "."]).0);
+    let fixed = fs::read_to_string(&main).expect("read");
+    assert!(
+        fixed.contains("struct Sq: shapes.Area {\n    s: int\n\n    fn area(self)"),
+        "{fixed}"
+    );
+    let (ok, text) = run(&["check", "."]);
+    assert!(ok && !text.contains("hint"), "{text}");
+
+    // The type names every concept it meets; a method only those that ask for it.
+    let area = "{\"name\": \"shapes.Area\", \"claimed\": true}";
+    let (_, on_type) = run(&["check", "--json", "--hover", "3:8", "src/main.den"]);
+    let key = "{\"name\": \"Key\", \"claimed\": false}";
+    assert!(
+        on_type.contains(&format!("\"concepts\": [{key}, {area}]")),
+        "{on_type}"
+    );
+    let (_, on_method) = run(&["check", "--json", "--hover", "6:8", "src/main.den"]);
+    assert!(
+        on_method.contains(&format!("\"concepts\": [{area}]")),
+        "{on_method}"
+    );
+
+    // A concept of another package needs its package name.
+    fs::write(&main, fixed.replace("Sq: shapes.Area", "Sq: Area")).expect("bare name");
+    let (ok, text) = run(&["check", "."]);
+    assert!(!ok && text.contains("unknown concept `Area`"), "{text}");
+
+    fs::write(
+        &main,
+        fixed
+            .replace("fn area", "fn aera")
+            .replace(".area()", ".aera()"),
+    )
+    .expect("break it");
+    let (ok, text) = run(&["check", "."]);
+    assert!(!ok);
+    assert!(
+        text.contains("`Sq` does not satisfy `Area`: missing method `area`")
+            && text.contains("add `fn area(self) -> int` inside `Sq`")
+            && text.contains("1 error"),
+        "{text}"
+    );
+}
+
+#[test]
+fn unused_private_concept_gets_a_hint_and_a_pub_one_does_not() {
+    let dir = temp_dir("m8_unused_concept");
+    let path = dir.join("c.den");
+    fs::write(
+        &path,
+        "concept Dead {\n    fn a(self)\n}\n\npub concept Open {\n    fn b(self)\n}\n\nfn main() {}\n",
+    )
+    .expect("write");
+    let out = denim_cmd().arg("check").arg(&path).output().expect("check");
+    let text =
+        String::from_utf8_lossy(&out.stdout).into_owned() + &String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "{text}");
+    assert!(text.contains("unused concept `Dead`"), "{text}");
+    assert!(!text.contains("unused concept `Open`"), "{text}");
+}

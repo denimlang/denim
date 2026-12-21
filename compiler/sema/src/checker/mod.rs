@@ -7,6 +7,7 @@ mod binary;
 mod bind_else;
 mod builtin_methods;
 mod calls;
+mod claims;
 mod closure;
 mod coerce;
 mod const_eval;
@@ -85,6 +86,7 @@ pub fn check(source: &str) -> CheckResult {
         errors.sort_by_key(|e| (e.span.start, e.span.end));
         return CheckResult {
             module: HirModule {
+                type_concepts: Vec::new(),
                 concepts: Vec::new(),
                 type_params: Vec::new(),
                 structs: Vec::new(),
@@ -176,6 +178,8 @@ struct Checker<'a> {
     concept_map: HashMap<String, ConceptId>,
     concept_defs: Vec<HirConcept>,
     concept_used_fns: HashSet<FnId>,
+    used_concepts: HashSet<crate::types::ConceptId>,
+    type_concepts: Vec<crate::hir::HirTypeConcept>,
     type_params: Vec<HirTypeParam>,
     active_type_params: Vec<HashMap<String, TypeParamId>>,
     struct_inst_cache: HashMap<(StructId, Vec<String>), StructId>,
@@ -235,6 +239,8 @@ impl<'a> Checker<'a> {
             concept_map: HashMap::new(),
             concept_defs: Vec::new(),
             concept_used_fns: HashSet::new(),
+            used_concepts: HashSet::new(),
+            type_concepts: Vec::new(),
             type_params: Vec::new(),
             active_type_params: Vec::new(),
             struct_inst_cache: HashMap::new(),

@@ -1,0 +1,49 @@
+// expect: 5 3 42 true
+// Claims are checked on the first line and change nothing else: `Plain` meets `Size` unclaimed.
+concept Size {
+    fn size(self) -> int
+}
+
+struct Rope: Size, Key {
+    n: int
+
+    fn size(self) -> int {
+        return self.n
+    }
+}
+
+enum Shape: Size {
+    Dot
+    Side(n: int)
+
+    fn size(self) -> int {
+        switch self {
+            case .Dot:
+                return 0
+            case .Side(n):
+                return n
+        }
+    }
+}
+
+type Id: Ordered, Key = distinct u64
+
+struct Pair[T: Key]: Key {
+    a: T
+    b: T
+}
+
+struct Plain {
+    fn size(self) -> int {
+        return 42
+    }
+}
+
+fn measure[T: Size](x: T) -> int {
+    return x.size()
+}
+
+fn main() {
+    print("{measure(Rope{n: 5})} {measure(Shape.Side(3))} {measure(Plain{})} {Id(1) < Id(2)}")
+    _ := Pair[int]{a: 1, b: 2}
+}

@@ -1,7 +1,7 @@
 use std.fmt
 use std.io
 
-pub enum Error {
+pub enum Error: Key {
     NotFound(path: string)
     PermissionDenied(path: string)
     Io(path: string)
@@ -25,20 +25,20 @@ pub enum Error {
     }
 }
 
-pub enum Kind {
+pub enum Kind: Key {
     File
     Folder
     Link
 }
 
-pub struct Info {
+pub struct Info: Key {
     pub kind: Kind
     pub size: i64
     pub mode: u32
     pub modified_ns: i64
 }
 
-pub struct DirEntry {
+pub struct DirEntry: Key {
     pub name: string
     pub is_dir: bool
 }

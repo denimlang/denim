@@ -2,7 +2,7 @@ use std.fmt
 use std.os
 use std.strings
 
-pub struct Cmd {
+pub struct Cmd: Key {
     pub bin: string
     pub args: [..]string
     pub dir: Option[string]
@@ -15,18 +15,18 @@ pub struct Cmd {
     }
 }
 
-pub enum Exit {
+pub enum Exit: Key {
     Code(code: int in 0..=255)
     Signal(signal: int)
 }
 
-pub struct Output {
+pub struct Output: Key {
     pub exit: Exit
     pub stdout: string
     pub stderr: string
 }
 
-pub enum Error {
+pub enum Error: Key {
     NotFound(bin: string)
     BadDir(dir: string)
     NotPermitted

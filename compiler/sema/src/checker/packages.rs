@@ -166,6 +166,7 @@ impl<'a> Checker<'a> {
         (
             HirModule {
                 concepts: self.concept_defs.clone(),
+                type_concepts: std::mem::take(&mut self.type_concepts),
                 type_params: self.type_params.clone(),
                 structs: self.struct_defs.clone(),
                 enums: self.enum_defs.clone(),
@@ -323,6 +324,7 @@ impl<'a> Checker<'a> {
             }
         }
         let method_ast = self.collect_and_resolve_methods_with_imports(&pkg.files, &file_imports);
+        self.check_claims(&decls, &file_imports);
 
         // Pass 2e: Check constants.
         let pkg_consts = self.check_all_consts(&decls.consts, &declared_const_tys, &file_imports);
@@ -399,6 +401,7 @@ impl<'a> Checker<'a> {
         self.struct_map.clear();
         self.enum_map.clear();
         self.type_map.clear();
+        self.concept_map.clear();
         self.const_map.clear();
         self.global_map.clear();
         self.fn_map.clear();

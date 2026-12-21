@@ -78,7 +78,7 @@ fn choose_sep(a: string) -> u8 {
     return 47
 }
 
-pub struct Path {
+pub struct Path: Key {
     raw: string
 
     pub fn str(self) -> string {

@@ -1,0 +1,8 @@
+// error-line: 3
+// error-contains: `Id` is an alias, so it cannot claim concepts
+type Id: Key = u64
+
+fn main() {
+    x: Id = 1
+    _ := x
+}

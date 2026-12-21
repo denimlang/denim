@@ -1,0 +1,15 @@
+// error-line: 7
+// error-contains: has receiver `mut self` but concept requires `self`
+concept Show {
+    fn show(self, pad: int) -> string
+}
+
+enum Card: Show {
+    A
+
+    fn show(mut self, pad: int) -> string {
+        return ""
+    }
+}
+
+fn main() {}

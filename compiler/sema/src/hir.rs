@@ -65,10 +65,23 @@ pub struct HirUnsafeSite {
     pub span: Span,
 }
 
+/// A concept that a type meets.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HirTypeConcept {
+    pub owner: TypeOwner,
+    /// As the type's file writes it: `Show`, `dep.Load`.
+    pub name: String,
+    pub claimed: bool,
+    /// The type's methods that the concept asks for.
+    pub methods: Vec<String>,
+}
+
 /// A fully resolved and type-checked module.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HirModule {
     pub concepts: Vec<HirConcept>,
+    /// Which concepts each declared type meets, for the editor.
+    pub type_concepts: Vec<HirTypeConcept>,
     pub type_params: Vec<HirTypeParam>,
     pub structs: Vec<HirStruct>,
     pub enums: Vec<HirEnum>,

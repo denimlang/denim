@@ -1,0 +1,7 @@
+// error-line: 3
+// error-contains: type parameter is not bounded by `Key`
+struct Box[T]: Key {
+    v: T
+}
+
+fn main() {}

@@ -1,6 +1,6 @@
 use std.fmt
 
-pub enum Error {
+pub enum Error: Key {
     Io
     Closed
     Invalid

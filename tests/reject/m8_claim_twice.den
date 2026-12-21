@@ -1,0 +1,13 @@
+// error-line: 7
+// error-contains: `Show` is claimed twice
+concept Show {
+    fn show(self, pad: int) -> string
+}
+
+struct Card: Show, Show {
+    fn show(self, pad: int) -> string {
+        return ""
+    }
+}
+
+fn main() {}

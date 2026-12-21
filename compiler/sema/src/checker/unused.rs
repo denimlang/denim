@@ -435,6 +435,14 @@ impl<'a> Checker<'a> {
                 ));
             }
         }
+        for &(_, cid, decl) in &decls.concepts {
+            if decl.vis == Visibility::Private && !self.used_concepts.contains(&cid) {
+                self.hints.push(SemaError::hint(
+                    format!("unused concept `{}`", decl.name.name),
+                    decl.name.span,
+                ));
+            }
+        }
         for &(_, gid, decl) in &decls.globals {
             if decl.vis == Visibility::Private
                 && !used.globals.contains(&gid)

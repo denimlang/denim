@@ -191,6 +191,7 @@ impl<'a> Checker<'a> {
                 self.mark_pkg_used_at(pkg_name, pkg_id.span);
                 if let Some(&cid) = exports.concepts.get(&name.name) {
                     self.record_def(name.span, self.concept_defs[cid.0].span);
+                    self.used_concepts.insert(cid);
                     return Some(ConceptBound::User(cid));
                 }
                 self.errors.push(
@@ -217,12 +218,14 @@ impl<'a> Checker<'a> {
             other => {
                 if let Some(&cid) = self.concept_map.get(other) {
                     self.record_def(name.span, self.concept_defs[cid.0].span);
+                    self.used_concepts.insert(cid);
                     Some(ConceptBound::User(cid))
                 } else if let Some(cid) = self
                     .core_exports()
                     .and_then(|c| c.concepts.get(other).copied())
                 {
                     self.record_def(name.span, self.concept_defs[cid.0].span);
+                    self.used_concepts.insert(cid);
                     Some(ConceptBound::User(cid))
                 } else {
                     self.errors.push(
@@ -425,8 +428,9 @@ impl<'a> Checker<'a> {
     }
 
     pub(super) fn check_key_bound(&mut self, arg: &Type, span: Span) -> bool {
-        if let Some(reason) =
-            self.find_non_key_reason(arg, &mut HashSet::new(), &mut HashSet::new())
+        if let Some(reason) = self
+            .non_key_member(arg)
+            .or_else(|| self.find_non_key_reason(arg, &mut HashSet::new(), &mut HashSet::new()))
         {
             let name = self.type_name(arg);
             self.errors.push(
@@ -439,6 +443,37 @@ impl<'a> Checker<'a> {
             return false;
         }
         true
+    }
+
+    /// The field or variant that keeps a struct or enum from being a `Key`, with the reason.
+    fn non_key_member(&self, ty: &Type) -> Option<String> {
+        if self.find_user_eq_fn(ty).is_some() {
+            return None;
+        }
+        let (kind, members): (_, Vec<(&str, &Type)>) = match ty.peel_alias() {
+            Type::Struct(sid) if !self.struct_defs[sid.0].is_resource => {
+                let fields = &self.struct_defs[sid.0].fields;
+                let members = fields.iter().map(|f| (f.name.as_str(), &f.ty));
+                ("field", members.collect())
+            }
+            Type::Enum(eid) => {
+                let variants = self.enum_defs[eid.0].variants.iter();
+                let members =
+                    variants.flat_map(|v| v.fields.iter().map(|f| (v.name.as_str(), &f.ty)));
+                ("variant", members.collect())
+            }
+            _ => return None,
+        };
+        members.into_iter().find_map(|(name, member)| {
+            let reason =
+                self.find_non_key_reason(member, &mut HashSet::new(), &mut HashSet::new())?;
+            let sep = if reason.starts_with("holds") || reason.starts_with("defines") {
+                " "
+            } else {
+                ": "
+            };
+            Some(format!("{kind} `{name}`{sep}{reason}"))
+        })
     }
 
     fn find_non_key_reason(
@@ -599,20 +634,43 @@ impl<'a> Checker<'a> {
             } else if self.builtin_satisfies_concept_method(arg, req) {
                 continue;
             } else {
-                self.errors.push(
-                    SemaError::new(
-                        format!(
-                            "`{arg_name}` does not satisfy `{}`: missing method `{}`",
-                            concept.name, req.name
-                        ),
-                        span,
-                    )
-                    .with_fix(format!("add `fn {}(...)` in `impl {arg_name}`", req.name)),
+                let mut error = SemaError::new(
+                    format!(
+                        "`{arg_name}` does not satisfy `{}`: missing method `{}`",
+                        concept.name, req.name
+                    ),
+                    span,
                 );
+                if matches!(
+                    arg.peel_alias(),
+                    Type::Struct(_) | Type::Enum(_) | Type::Distinct(_)
+                ) {
+                    let sig = self.concept_method_text(req);
+                    error = error.with_fix(format!("add `{sig}` inside `{arg_name}`"));
+                }
+                self.errors.push(error);
                 return false;
             }
         }
         true
+    }
+
+    /// `fn step(mut self, n: int) -> bool`
+    fn concept_method_text(&self, req: &HirConceptMethod) -> String {
+        let mut text = format!("fn {}({}", req.name, mode_self_str(req.receiver_mode));
+        for (name, mode, ty) in &req.params {
+            let mode = match mode {
+                ParamMode::Read => "",
+                ParamMode::Mut => "mut ",
+                ParamMode::Own => "own ",
+            };
+            text.push_str(&format!(", {mode}{name}: {}", self.type_name(ty)));
+        }
+        text.push(')');
+        if !matches!(req.return_type.peel_alias(), Type::Void) {
+            text.push_str(&format!(" -> {}", self.type_name(&req.return_type)));
+        }
+        text
     }
 
     pub(super) fn find_concept_method_impl(&self, ty: &Type, method_name: &str) -> Option<FnId> {

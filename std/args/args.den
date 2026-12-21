@@ -8,12 +8,12 @@
 
 use std.fmt
 
-pub enum Arg {
+pub enum Arg: Key {
     Flag(name: string)
     Word(text: string)
 }
 
-pub enum Error {
+pub enum Error: Key {
     Missing(flag: string)
     Unexpected(text: string)
 

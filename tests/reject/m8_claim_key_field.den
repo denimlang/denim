@@ -1,0 +1,8 @@
+// error-line: 3
+// error-contains: `Point` does not satisfy `Key`: field `x` holds a float
+struct Point: Key {
+    n: int
+    x: f64
+}
+
+fn main() {}

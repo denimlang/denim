@@ -1,9 +1,9 @@
 //! Top-level item parsing (`fn`, `struct`, `enum`, `const`, `mut` globals) and the methods inside types.
 
 use crate::ast::{
-    BuiltinDecl, ConceptDecl, ConceptMethod, ConstDecl, EnumDecl, EnumVariant, EnumVariantField,
-    FnDecl, GlobalDecl, Ident, Item, Param, ParamMode, Receiver, SourceFile, StructDecl,
-    StructField, StructRule, TestDecl, TypeDecl, TypeParam, UseDecl, Visibility,
+    BuiltinDecl, Claim, ConceptDecl, ConceptMethod, ConstDecl, EnumDecl, EnumVariant,
+    EnumVariantField, FnDecl, GlobalDecl, Ident, Item, Param, ParamMode, Receiver, SourceFile,
+    StructDecl, StructField, StructRule, TestDecl, TypeDecl, TypeParam, UseDecl, Visibility,
 };
 use crate::span::{Span, SyntaxError};
 use crate::token::TokenKind;
@@ -137,12 +137,23 @@ impl Parser<'_> {
         let kw = self.expect(&TokenKind::Type, "`type`")?;
         let start = vis_span.map_or(kw.start, |s| s.start);
         let name = self.expect_ident("a type name after `type`")?;
+        let mut claims = self.parse_claims();
         self.expect(&TokenKind::Eq, "`=` after type name")?;
         // Contextual `distinct` right after `type Name =`.
         let is_distinct = matches!(self.peek_kind(), TokenKind::Ident(s) if s == "distinct")
             && !matches!(self.peek_kind_at(1), TokenKind::Dot);
         if is_distinct {
             self.advance();
+        }
+        if !is_distinct && let Some(first) = claims.first() {
+            self.push_error(
+                SyntaxError::new(
+                    format!("`{}` is an alias, so it cannot claim concepts", name.name),
+                    first.span,
+                )
+                .with_fix("claim them where the type it names is declared"),
+            );
+            claims.clear();
         }
         let ty = self.parse_type()?;
         let mut end = ty.span.end;
@@ -170,6 +181,7 @@ impl Parser<'_> {
         Some(TypeDecl {
             vis,
             name,
+            claims,
             is_distinct,
             ty,
             methods,
@@ -419,6 +431,7 @@ impl Parser<'_> {
         let start = vis_span.map_or(kw.start, |s| s.start);
         let name = self.expect_ident("a struct name")?;
         let type_params = self.parse_type_params();
+        let claims = self.parse_claims();
         let lbrace = self.expect(&TokenKind::LBrace, "`{` to start struct body")?;
         self.skip_newlines();
 
@@ -502,6 +515,7 @@ impl Parser<'_> {
             vis,
             name,
             type_params,
+            claims,
             fields,
             rules,
             methods,
@@ -546,6 +560,7 @@ impl Parser<'_> {
         let start = vis_span.map_or(kw.start, |s| s.start);
         let name = self.expect_ident("an enum name")?;
         let type_params = self.parse_type_params();
+        let claims = self.parse_claims();
         let lbrace = self.expect(&TokenKind::LBrace, "`{` to start enum body")?;
         self.skip_newlines();
 
@@ -599,6 +614,7 @@ impl Parser<'_> {
             vis,
             name,
             type_params,
+            claims,
             variants,
             methods,
             span: Span::new(start, rbrace.end),
@@ -828,6 +844,38 @@ impl Parser<'_> {
         self.sync_to_statement_end();
     }
 
+    fn parse_concept_name(&mut self, what: &str) -> Option<Claim> {
+        let first = self.expect_ident(what)?;
+        let start = first.span.start;
+        let (pkg, name) = if self.eat_span(&TokenKind::Dot).is_some() {
+            (Some(first), self.expect_ident("a concept name after `.`")?)
+        } else {
+            (None, first)
+        };
+        let span = Span::new(start, name.span.end);
+        Some(Claim { pkg, name, span })
+    }
+
+    /// `: Show, dep.Load` on a type's first line.
+    fn parse_claims(&mut self) -> Vec<Claim> {
+        let mut claims = Vec::new();
+        if self.eat_span(&TokenKind::Colon).is_none() {
+            return claims;
+        }
+        while let Some(claim) = self.parse_concept_name("a concept name after `:`") {
+            claims.push(claim);
+            if let Some(plus) = self.eat_span(&TokenKind::Plus) {
+                self.push_error(
+                    SyntaxError::new("claims are separated with `,`, not `+`", plus)
+                        .with_fix("write `,`"),
+                );
+            } else if self.eat_span(&TokenKind::Comma).is_none() {
+                break;
+            }
+        }
+        claims
+    }
+
     #[inline(never)]
     fn parse_type_params(&mut self) -> Vec<TypeParam> {
         let Some(lbracket) = self.eat_span(&TokenKind::LBracket) else {
@@ -850,18 +898,9 @@ impl Parser<'_> {
             let mut bound_pkg = None;
             let mut bound = None;
             if self.eat_span(&TokenKind::Colon).is_some()
-                && let Some(first) = self.expect_ident("a concept name after `:`")
+                && let Some(concept) = self.parse_concept_name("a concept name after `:`")
             {
-                let (b_pkg, b_name, b_end) = if self.eat_span(&TokenKind::Dot).is_some()
-                    && let Some(second) = self.expect_ident("a concept name after `.`")
-                {
-                    let e = second.span.end;
-                    (Some(first), second, e)
-                } else {
-                    let e = first.span.end;
-                    (None, first, e)
-                };
-                pend = b_end;
+                pend = concept.span.end;
                 if self.eat_span(&TokenKind::Plus).is_some() {
                     let extra_start = self.current().span.start;
                     let extra_end = self
@@ -875,8 +914,8 @@ impl Parser<'_> {
                         .with_fix("combine the required methods into one `concept`"),
                     );
                 }
-                bound_pkg = b_pkg;
-                bound = Some(b_name);
+                bound_pkg = concept.pkg;
+                bound = Some(concept.name);
             }
             params.push(TypeParam {
                 name,

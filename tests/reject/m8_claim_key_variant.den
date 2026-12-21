@@ -1,0 +1,8 @@
+// error-line: 3
+// error-contains: `Shape` does not satisfy `Key`: variant `Circle` holds a float
+enum Shape: Key {
+    Dot
+    Circle(r: f64)
+}
+
+fn main() {}

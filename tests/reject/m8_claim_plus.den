@@ -1,0 +1,7 @@
+// error-line: 3
+// error-contains: claims are separated with `,`, not `+`
+struct Point: Key + Key {
+    n: int
+}
+
+fn main() {}
