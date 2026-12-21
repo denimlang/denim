@@ -6050,3 +6050,183 @@ fn main() -> Result[void, fs.Error] {
     );
     assert_eq!(String::from_utf8_lossy(&run.stdout), "no-trap-ok\n");
 }
+
+#[test]
+fn fs_read_bytes_and_write_bytes_under_san_and_gating() {
+    if !clang_available() {
+        return;
+    }
+    let dir = TempDir::new("fs_read_write_bytes");
+    let work = dir.0.join("work");
+    fs::create_dir_all(&work).unwrap();
+
+    let pk = dir.0.join("fs_bytes.den");
+    fs::write(
+        &pk,
+        r##"use std.fs
+use std.os
+use std.sim
+
+fn check_bytes(got: []u8, want: []u8, label: string) {
+    if got.len != want.len {
+        panic("{label}: len {got.len} != {want.len}")
+    }
+    for i in 0..want.len {
+        if got[i] != want[i] {
+            panic("{label}: byte {i} mismatch")
+        }
+    }
+}
+
+fn run_suite(prefix: string, test_links: bool) -> Result[void, fs.Error] {
+    empty_path := "{prefix}empty.bin"
+    empty := [..]u8{}
+    fs.write_bytes(empty_path, empty)?
+    got_empty := fs.read_bytes(empty_path)?
+    check_bytes(got_empty, empty, "empty")
+
+    bin_path := "{prefix}binary.bin"
+    payload := [
+        u8(0x00), u8(0x01), u8(0x7F), u8(0x80), u8(0xC0),
+        u8(0xAF), u8(0xFE), u8(0xFF), u8(0x00), u8(0x41), u8(0x00),
+    ]
+    fs.write_bytes(bin_path, payload[..])?
+    got_bin := fs.read_bytes(bin_path)?
+    check_bytes(got_bin, payload[..], "binary")
+
+    // Overwrite truncates existing file
+    short := [u8(0xFF), u8(0x00), u8(0x80)]
+    fs.write_bytes(bin_path, short[..])?
+    got_short := fs.read_bytes(bin_path)?
+    check_bytes(got_short, short[..], "truncate")
+
+    // Multi-chunk (> 8192 bytes) with embedded NULs and non-UTF-8 bytes
+    big_path := "{prefix}big.bin"
+    mut big := [..]u8{}
+    for i in 0..20000 {
+        big.push(u8(i % 256))
+    }
+    fs.write_bytes(big_path, big)?
+    got_big := fs.read_bytes(big_path)?
+    check_bytes(got_big, big, "big")
+
+    if test_links {
+        ln := "{prefix}bin.link"
+        fs.link(bin_path, ln)?
+        check_bytes(fs.read_bytes(ln)?, short[..], "read_link_target")
+        fs.write_bytes(ln, payload[..])?
+        check_bytes(fs.read_bytes(bin_path)?, payload[..], "write_link_target")
+    }
+
+    missing := "{prefix}does_not_exist.bin"
+    switch fs.read_bytes(missing) {
+        case Err(.NotFound(p)):
+            if p != missing { panic("bad missing path") }
+        default:
+            panic("expected NotFound from read_bytes")
+    }
+    return
+}
+
+fn main() -> Result[void, _] {
+    args := os.args()
+    assert(args.len >= 2)
+    root := args[1].clone()
+    run_suite("{root}/", true)?
+
+    // Disk-only error paths: reading a directory and writing into a missing parent
+    switch fs.read_bytes(root) {
+        case Err(.Io(_)):
+        default:
+            panic("expected Io reading directory")
+    }
+    switch fs.write_bytes("{root}/no_such_dir/out.bin", [u8(1)][..]) {
+        case Err(.NotFound(_)):
+        default:
+            panic("expected NotFound writing into missing parent")
+    }
+
+    // sim.Disk parity
+    disk := sim.Disk.new()
+    with Fs = disk.fs() {
+        run_suite("sim/", false)?
+    }
+
+    print("fs-bytes-ok")
+    return
+}
+"##,
+    )
+    .unwrap();
+
+    let san_bin = build_r14_san_binary(&pk, &dir.0, "fs_bytes");
+    let run = Command::new(&san_bin).arg(&work).output().unwrap();
+    assert!(
+        run.status.success(),
+        "fs_bytes_san failed:\nstdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&run.stdout),
+        String::from_utf8_lossy(&run.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&run.stdout), "fs-bytes-ok\n");
+
+    // Capability gating: dep calling read_bytes or write_bytes without allow = ["fs"] is rejected.
+    let app = dir.0.join("fs_bytes_gate_app");
+    let dep = dir.0.join("fs_bytes_gate_dep");
+    fs::create_dir_all(app.join("src")).unwrap();
+    fs::create_dir_all(dep.join("src")).unwrap();
+    fs::write(
+        dep.join("package.toml"),
+        "[package]\nname = \"fs_bytes_gate_dep\"\nversion = \"0.1.0\"\n",
+    )
+    .unwrap();
+    fs::write(
+        app.join("package.toml"),
+        format!(
+            "[package]\nname = \"fs_bytes_gate_app\"\nversion = \"0.1.0\"\n\n[deps]\nfs_bytes_gate_dep = {{ path = \"{}\" }}\n",
+            dep.display()
+        ),
+    )
+    .unwrap();
+    for (name, body) in [
+        (
+            "read_bytes",
+            "use std.fs\npub fn act() -> Result[[..]u8, fs.Error] {\n    return fs.read_bytes(\"a\")\n}\n",
+        ),
+        (
+            "write_bytes",
+            "use std.fs\npub fn act() -> Result[void, fs.Error] {\n    return fs.write_bytes(\"a\", [u8(0)][..])\n}\n",
+        ),
+    ] {
+        fs::write(dep.join("src/lib.den"), body).unwrap();
+        fs::write(
+            app.join("src/main.den"),
+            "use fs_bytes_gate_dep\nfn main() {\n    _ := fs_bytes_gate_dep.act()\n}\n",
+        )
+        .unwrap();
+        let denied = crate::common::denim_cmd()
+            .current_dir(&app)
+            .args(["check"])
+            .output()
+            .unwrap();
+        assert!(
+            !denied.status.success(),
+            "fs.{name} in dep without allow = [\"fs\"] must be rejected"
+        );
+    }
+
+    // Reject test: fs.read_bytes inside `with Alloc = mem.none` must fail at check time.
+    let none_pk = dir.0.join("read_bytes_mem_none.den");
+    fs::write(
+        &none_pk,
+        "use std.fs\nuse std.mem\nfn main() {\n    with Alloc = mem.none {\n        _ := fs.read_bytes(\"a\")\n    }\n}\n",
+    )
+    .unwrap();
+    let chk_none = crate::common::denim_cmd()
+        .args(["check", none_pk.to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert!(
+        !chk_none.status.success(),
+        "expected fs.read_bytes under mem.none to be rejected"
+    );
+}
