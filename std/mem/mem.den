@@ -60,3 +60,244 @@ impl Limit {
     fn drop(mut self) {
     }
 }
+
+// Big- and little-endian scalar byte helpers.
+// Reads and in-place writes never allocate and return `None` / `false` when the
+// slice has fewer than the required bytes. Appends push the encoded bytes onto
+// a `[..]u8` buffer (`try_append_*` for `oom = "error"`).
+
+pub fn read_u16_be(buf: []u8) -> Option[u16] {
+    if buf.len < 2 {
+        return None
+    }
+    return (u16(buf[0]) << 8) | u16(buf[1])
+}
+
+pub fn read_u16_le(buf: []u8) -> Option[u16] {
+    if buf.len < 2 {
+        return None
+    }
+    return u16(buf[0]) | (u16(buf[1]) << 8)
+}
+
+pub fn read_u32_be(buf: []u8) -> Option[u32] {
+    if buf.len < 4 {
+        return None
+    }
+    hi := (u32(buf[0]) << 24) | (u32(buf[1]) << 16)
+    lo := (u32(buf[2]) << 8) | u32(buf[3])
+    return hi | lo
+}
+
+pub fn read_u32_le(buf: []u8) -> Option[u32] {
+    if buf.len < 4 {
+        return None
+    }
+    lo := u32(buf[0]) | (u32(buf[1]) << 8)
+    hi := (u32(buf[2]) << 16) | (u32(buf[3]) << 24)
+    return lo | hi
+}
+
+pub fn read_u64_be(buf: []u8) -> Option[u64] {
+    if buf.len < 8 {
+        return None
+    }
+    hi := ((u64(buf[0]) << 56) | (u64(buf[1]) << 48)) | ((u64(buf[2]) << 40) | (u64(buf[3]) << 32))
+    lo := ((u64(buf[4]) << 24) | (u64(buf[5]) << 16)) | ((u64(buf[6]) << 8) | u64(buf[7]))
+    return hi | lo
+}
+
+pub fn read_u64_le(buf: []u8) -> Option[u64] {
+    if buf.len < 8 {
+        return None
+    }
+    lo := (u64(buf[0]) | (u64(buf[1]) << 8)) | ((u64(buf[2]) << 16) | (u64(buf[3]) << 24))
+    hi := ((u64(buf[4]) << 32) | (u64(buf[5]) << 40)) | ((u64(buf[6]) << 48) | (u64(buf[7]) << 56))
+    return lo | hi
+}
+
+pub fn write_u16_be(mut dst: []u8, v: u16) -> bool {
+    if dst.len < 2 {
+        return false
+    }
+    dst[0] = u8((v >> 8) & 0xFF)
+    dst[1] = u8(v & 0xFF)
+    return true
+}
+
+pub fn write_u16_le(mut dst: []u8, v: u16) -> bool {
+    if dst.len < 2 {
+        return false
+    }
+    dst[0] = u8(v & 0xFF)
+    dst[1] = u8((v >> 8) & 0xFF)
+    return true
+}
+
+pub fn write_u32_be(mut dst: []u8, v: u32) -> bool {
+    if dst.len < 4 {
+        return false
+    }
+    dst[0] = u8((v >> 24) & 0xFF)
+    dst[1] = u8((v >> 16) & 0xFF)
+    dst[2] = u8((v >> 8) & 0xFF)
+    dst[3] = u8(v & 0xFF)
+    return true
+}
+
+pub fn write_u32_le(mut dst: []u8, v: u32) -> bool {
+    if dst.len < 4 {
+        return false
+    }
+    dst[0] = u8(v & 0xFF)
+    dst[1] = u8((v >> 8) & 0xFF)
+    dst[2] = u8((v >> 16) & 0xFF)
+    dst[3] = u8((v >> 24) & 0xFF)
+    return true
+}
+
+pub fn write_u64_be(mut dst: []u8, v: u64) -> bool {
+    if dst.len < 8 {
+        return false
+    }
+    dst[0] = u8((v >> 56) & 0xFF)
+    dst[1] = u8((v >> 48) & 0xFF)
+    dst[2] = u8((v >> 40) & 0xFF)
+    dst[3] = u8((v >> 32) & 0xFF)
+    dst[4] = u8((v >> 24) & 0xFF)
+    dst[5] = u8((v >> 16) & 0xFF)
+    dst[6] = u8((v >> 8) & 0xFF)
+    dst[7] = u8(v & 0xFF)
+    return true
+}
+
+pub fn write_u64_le(mut dst: []u8, v: u64) -> bool {
+    if dst.len < 8 {
+        return false
+    }
+    dst[0] = u8(v & 0xFF)
+    dst[1] = u8((v >> 8) & 0xFF)
+    dst[2] = u8((v >> 16) & 0xFF)
+    dst[3] = u8((v >> 24) & 0xFF)
+    dst[4] = u8((v >> 32) & 0xFF)
+    dst[5] = u8((v >> 40) & 0xFF)
+    dst[6] = u8((v >> 48) & 0xFF)
+    dst[7] = u8((v >> 56) & 0xFF)
+    return true
+}
+
+pub fn append_u16_be(mut dst: [..]u8, v: u16) {
+    dst.push(u8((v >> 8) & 0xFF))
+    dst.push(u8(v & 0xFF))
+}
+
+pub fn append_u16_le(mut dst: [..]u8, v: u16) {
+    dst.push(u8(v & 0xFF))
+    dst.push(u8((v >> 8) & 0xFF))
+}
+
+pub fn append_u32_be(mut dst: [..]u8, v: u32) {
+    dst.push(u8((v >> 24) & 0xFF))
+    dst.push(u8((v >> 16) & 0xFF))
+    dst.push(u8((v >> 8) & 0xFF))
+    dst.push(u8(v & 0xFF))
+}
+
+pub fn append_u32_le(mut dst: [..]u8, v: u32) {
+    dst.push(u8(v & 0xFF))
+    dst.push(u8((v >> 8) & 0xFF))
+    dst.push(u8((v >> 16) & 0xFF))
+    dst.push(u8((v >> 24) & 0xFF))
+}
+
+pub fn append_u64_be(mut dst: [..]u8, v: u64) {
+    dst.push(u8((v >> 56) & 0xFF))
+    dst.push(u8((v >> 48) & 0xFF))
+    dst.push(u8((v >> 40) & 0xFF))
+    dst.push(u8((v >> 32) & 0xFF))
+    dst.push(u8((v >> 24) & 0xFF))
+    dst.push(u8((v >> 16) & 0xFF))
+    dst.push(u8((v >> 8) & 0xFF))
+    dst.push(u8(v & 0xFF))
+}
+
+pub fn append_u64_le(mut dst: [..]u8, v: u64) {
+    dst.push(u8(v & 0xFF))
+    dst.push(u8((v >> 8) & 0xFF))
+    dst.push(u8((v >> 16) & 0xFF))
+    dst.push(u8((v >> 24) & 0xFF))
+    dst.push(u8((v >> 32) & 0xFF))
+    dst.push(u8((v >> 40) & 0xFF))
+    dst.push(u8((v >> 48) & 0xFF))
+    dst.push(u8((v >> 56) & 0xFF))
+}
+
+pub fn try_append_u16_be(mut dst: [..]u8, v: u16) -> Result[void, AllocError] {
+    if dst.len > int.MAX - 2 {
+        return Err(.OutOfMemory)
+    }
+    dst.try_reserve(dst.len + 2)?
+    dst.try_push(u8((v >> 8) & 0xFF))?
+    return dst.try_push(u8(v & 0xFF))
+}
+
+pub fn try_append_u16_le(mut dst: [..]u8, v: u16) -> Result[void, AllocError] {
+    if dst.len > int.MAX - 2 {
+        return Err(.OutOfMemory)
+    }
+    dst.try_reserve(dst.len + 2)?
+    dst.try_push(u8(v & 0xFF))?
+    return dst.try_push(u8((v >> 8) & 0xFF))
+}
+
+pub fn try_append_u32_be(mut dst: [..]u8, v: u32) -> Result[void, AllocError] {
+    if dst.len > int.MAX - 4 {
+        return Err(.OutOfMemory)
+    }
+    dst.try_reserve(dst.len + 4)?
+    dst.try_push(u8((v >> 24) & 0xFF))?
+    dst.try_push(u8((v >> 16) & 0xFF))?
+    dst.try_push(u8((v >> 8) & 0xFF))?
+    return dst.try_push(u8(v & 0xFF))
+}
+
+pub fn try_append_u32_le(mut dst: [..]u8, v: u32) -> Result[void, AllocError] {
+    if dst.len > int.MAX - 4 {
+        return Err(.OutOfMemory)
+    }
+    dst.try_reserve(dst.len + 4)?
+    dst.try_push(u8(v & 0xFF))?
+    dst.try_push(u8((v >> 8) & 0xFF))?
+    dst.try_push(u8((v >> 16) & 0xFF))?
+    return dst.try_push(u8((v >> 24) & 0xFF))
+}
+
+pub fn try_append_u64_be(mut dst: [..]u8, v: u64) -> Result[void, AllocError] {
+    if dst.len > int.MAX - 8 {
+        return Err(.OutOfMemory)
+    }
+    dst.try_reserve(dst.len + 8)?
+    dst.try_push(u8((v >> 56) & 0xFF))?
+    dst.try_push(u8((v >> 48) & 0xFF))?
+    dst.try_push(u8((v >> 40) & 0xFF))?
+    dst.try_push(u8((v >> 32) & 0xFF))?
+    dst.try_push(u8((v >> 24) & 0xFF))?
+    dst.try_push(u8((v >> 16) & 0xFF))?
+    dst.try_push(u8((v >> 8) & 0xFF))?
+    return dst.try_push(u8(v & 0xFF))
+}
+
+pub fn try_append_u64_le(mut dst: [..]u8, v: u64) -> Result[void, AllocError] {
+    if dst.len > int.MAX - 8 {
+        return Err(.OutOfMemory)
+    }
+    dst.try_reserve(dst.len + 8)?
+    dst.try_push(u8(v & 0xFF))?
+    dst.try_push(u8((v >> 8) & 0xFF))?
+    dst.try_push(u8((v >> 16) & 0xFF))?
+    dst.try_push(u8((v >> 24) & 0xFF))?
+    dst.try_push(u8((v >> 32) & 0xFF))?
+    dst.try_push(u8((v >> 40) & 0xFF))?
+    dst.try_push(u8((v >> 48) & 0xFF))?
+    return dst.try_push(u8((v >> 56) & 0xFF))
+}

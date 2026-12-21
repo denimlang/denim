@@ -1,0 +1,360 @@
+// expect: vectors=ok
+// expect: short=ok
+// expect: offsets=ok
+// expect: append=ok
+// expect: try_append=ok
+// expect: oom=ok
+
+use std.mem
+
+fn eq_bytes(a: []u8, b: []u8) -> bool {
+    if a.len != b.len {
+        return false
+    }
+    mut i := 0
+    for i < a.len {
+        if a[i] != b[i] {
+            return false
+        }
+        i += 1
+    }
+    return true
+}
+
+fn check_u16_vectors() {
+    with Alloc = mem.none {
+        // Known byte vectors: 0, 1, 0x0102, u16.MAX
+        if mem.read_u16_be([u8(0x00), 0x00]) != 0 {
+            panic("u16_be 0")
+        }
+        if mem.read_u16_le([u8(0x00), 0x00]) != 0 {
+            panic("u16_le 0")
+        }
+        if mem.read_u16_be([u8(0x00), 0x01]) != 1 {
+            panic("u16_be 1")
+        }
+        if mem.read_u16_le([u8(0x01), 0x00]) != 1 {
+            panic("u16_le 1")
+        }
+        if mem.read_u16_be([u8(0x01), 0x02]) != 0x0102 {
+            panic("u16_be 0x0102")
+        }
+        if mem.read_u16_le([u8(0x02), 0x01]) != 0x0102 {
+            panic("u16_le 0x0102")
+        }
+        if mem.read_u16_be([u8(0xFF), 0xFF]) != u16.MAX {
+            panic("u16_be MAX")
+        }
+        if mem.read_u16_le([u8(0xFF), 0xFF]) != u16.MAX {
+            panic("u16_le MAX")
+        }
+
+        mut buf := [2]u8{}
+        if !mem.write_u16_be(mut buf, 0x0102) || !eq_bytes(buf, [u8(0x01), 0x02]) {
+            panic("write_u16_be 0x0102")
+        }
+        if !mem.write_u16_le(mut buf, 0x0102) || !eq_bytes(buf, [u8(0x02), 0x01]) {
+            panic("write_u16_le 0x0102")
+        }
+        if !mem.write_u16_be(mut buf, u16.MAX) || mem.read_u16_be(buf) != u16.MAX {
+            panic("write_u16_be MAX")
+        }
+        if !mem.write_u16_le(mut buf, 1) || !eq_bytes(buf, [u8(0x01), 0x00]) {
+            panic("write_u16_le 1")
+        }
+    }
+}
+
+fn check_u32_vectors() {
+    with Alloc = mem.none {
+        if mem.read_u32_be([u8(0x00), 0x00, 0x00, 0x00]) != 0 {
+            panic("u32_be 0")
+        }
+        if mem.read_u32_le([u8(0x00), 0x00, 0x00, 0x00]) != 0 {
+            panic("u32_le 0")
+        }
+        if mem.read_u32_be([u8(0x00), 0x00, 0x00, 0x01]) != 1 {
+            panic("u32_be 1")
+        }
+        if mem.read_u32_le([u8(0x01), 0x00, 0x00, 0x00]) != 1 {
+            panic("u32_le 1")
+        }
+        if mem.read_u32_be([u8(0x01), 0x02, 0x03, 0x04]) != 0x01020304 {
+            panic("u32_be 0x01020304")
+        }
+        if mem.read_u32_le([u8(0x04), 0x03, 0x02, 0x01]) != 0x01020304 {
+            panic("u32_le 0x01020304")
+        }
+        if mem.read_u32_be([u8(0xFF), 0xFF, 0xFF, 0xFF]) != u32.MAX {
+            panic("u32_be MAX")
+        }
+        if mem.read_u32_le([u8(0xFF), 0xFF, 0xFF, 0xFF]) != u32.MAX {
+            panic("u32_le MAX")
+        }
+
+        mut buf := [4]u8{}
+        if !mem.write_u32_be(mut buf, 0x01020304) || !eq_bytes(buf, [u8(0x01), 0x02, 0x03, 0x04]) {
+            panic("write_u32_be 0x01020304")
+        }
+        if !mem.write_u32_le(mut buf, 0x01020304) || !eq_bytes(buf, [u8(0x04), 0x03, 0x02, 0x01]) {
+            panic("write_u32_le 0x01020304")
+        }
+        if !mem.write_u32_be(mut buf, u32.MAX) || mem.read_u32_be(buf) != u32.MAX {
+            panic("write_u32_be MAX")
+        }
+        if !mem.write_u32_le(mut buf, 1) || !eq_bytes(buf, [u8(0x01), 0x00, 0x00, 0x00]) {
+            panic("write_u32_le 1")
+        }
+    }
+}
+
+fn check_u64_vectors() {
+    with Alloc = mem.none {
+        if mem.read_u64_be([u8(0x00), 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00]) != 0 {
+            panic("u64_be 0")
+        }
+        if mem.read_u64_le([u8(0x00), 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00]) != 0 {
+            panic("u64_le 0")
+        }
+        if mem.read_u64_be([u8(0x00), 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x01]) != 1 {
+            panic("u64_be 1")
+        }
+        if mem.read_u64_le([u8(0x01), 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00]) != 1 {
+            panic("u64_le 1")
+        }
+        if mem.read_u64_be([u8(0x01), 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08]) != 0x0102030405060708 {
+            panic("u64_be 0x0102030405060708")
+        }
+        if mem.read_u64_le([u8(0x08), 0x07, 0x06, 0x05, 0x04, 0x03, 0x02, 0x01]) != 0x0102030405060708 {
+            panic("u64_le 0x0102030405060708")
+        }
+        if mem.read_u64_be([u8(0xFF), 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF]) != u64.MAX {
+            panic("u64_be MAX")
+        }
+        if mem.read_u64_le([u8(0xFF), 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF]) != u64.MAX {
+            panic("u64_le MAX")
+        }
+
+        mut buf := [8]u8{}
+        if !mem.write_u64_be(mut buf, 0x0102030405060708) || !eq_bytes(buf, [u8(0x01), 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08]) {
+            panic("write_u64_be 0x0102030405060708")
+        }
+        if !mem.write_u64_le(mut buf, 0x0102030405060708) || !eq_bytes(buf, [u8(0x08), 0x07, 0x06, 0x05, 0x04, 0x03, 0x02, 0x01]) {
+            panic("write_u64_le 0x0102030405060708")
+        }
+        if !mem.write_u64_be(mut buf, u64.MAX) || mem.read_u64_be(buf) != u64.MAX {
+            panic("write_u64_be MAX")
+        }
+        if !mem.write_u64_le(mut buf, 1) || !eq_bytes(buf, [u8(0x01), 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00]) {
+            panic("write_u64_le 1")
+        }
+    }
+}
+
+fn check_short_buffers() {
+    with Alloc = mem.none {
+        mut b := [7]u8{}
+        mut n := 0
+        for n < 2 {
+            if mem.read_u16_be(b[0..n]) != None || mem.read_u16_le(b[0..n]) != None {
+                panic("short u16 read")
+            }
+            if mem.write_u16_be(mut b[0..n], 0x1234) || mem.write_u16_le(mut b[0..n], 0x1234) {
+                panic("short u16 write")
+            }
+            n += 1
+        }
+        n = 0
+        for n < 4 {
+            if mem.read_u32_be(b[0..n]) != None || mem.read_u32_le(b[0..n]) != None {
+                panic("short u32 read")
+            }
+            if mem.write_u32_be(mut b[0..n], 0x12345678) || mem.write_u32_le(mut b[0..n], 0x12345678) {
+                panic("short u32 write")
+            }
+            n += 1
+        }
+        n = 0
+        for n < 8 {
+            if mem.read_u64_be(b[0..n]) != None || mem.read_u64_le(b[0..n]) != None {
+                panic("short u64 read")
+            }
+            if mem.write_u64_be(mut b[0..n], 0x123456789ABCDEF0) || mem.write_u64_le(mut b[0..n], 0x123456789ABCDEF0) {
+                panic("short u64 write")
+            }
+            n += 1
+        }
+    }
+}
+
+fn check_variable_offsets() {
+    with Alloc = mem.none {
+        mut frame := [32]u8{}
+        mut off := 1
+        if !mem.write_u16_be(mut frame[off..], 0xCAFE) {
+            panic("off u16_be")
+        }
+        off += 2
+        if !mem.write_u16_le(mut frame[off..], 0xBEEF) {
+            panic("off u16_le")
+        }
+        off += 2
+        if !mem.write_u32_be(mut frame[off..], 0x11223344) {
+            panic("off u32_be")
+        }
+        off += 4
+        if !mem.write_u32_le(mut frame[off..], 0x55667788) {
+            panic("off u32_le")
+        }
+        off += 4
+        if !mem.write_u64_be(mut frame[off..], 0x0102030405060708) {
+            panic("off u64_be")
+        }
+        off += 8
+        if !mem.write_u64_le(mut frame[off..], 0xFEDCBA9876543210) {
+            panic("off u64_le")
+        }
+
+        mut pos := 1
+        if mem.read_u16_be(frame[pos..]) != 0xCAFE {
+            panic("read off u16_be")
+        }
+        pos += 2
+        if mem.read_u16_le(frame[pos..]) != 0xBEEF {
+            panic("read off u16_le")
+        }
+        pos += 2
+        if mem.read_u32_be(frame[pos..]) != 0x11223344 {
+            panic("read off u32_be")
+        }
+        pos += 4
+        if mem.read_u32_le(frame[pos..]) != 0x55667788 {
+            panic("read off u32_le")
+        }
+        pos += 4
+        if mem.read_u64_be(frame[pos..]) != 0x0102030405060708 {
+            panic("read off u64_be")
+        }
+        pos += 8
+        if mem.read_u64_le(frame[pos..]) != 0xFEDCBA9876543210 {
+            panic("read off u64_le")
+        }
+        pos += 8
+        if mem.read_u64_be(frame[pos..]) != None {
+            panic("read off trailing short")
+        }
+    }
+}
+
+fn check_append_roundtrip() {
+    mut out := list()
+    mem.append_u16_be(mut out, 0x0102)
+    mem.append_u16_le(mut out, 0x0102)
+    mem.append_u32_be(mut out, 0x01020304)
+    mem.append_u32_le(mut out, 0x01020304)
+    mem.append_u64_be(mut out, 0x0102030405060708)
+    mem.append_u64_le(mut out, 0x0102030405060708)
+    if out.len != 28 {
+        panic("append len")
+    }
+    with Alloc = mem.none {
+        if mem.read_u16_be(out[0..]) != 0x0102 {
+            panic("append rt u16_be")
+        }
+        if mem.read_u16_le(out[2..]) != 0x0102 {
+            panic("append rt u16_le")
+        }
+        if mem.read_u32_be(out[4..]) != 0x01020304 {
+            panic("append rt u32_be")
+        }
+        if mem.read_u32_le(out[8..]) != 0x01020304 {
+            panic("append rt u32_le")
+        }
+        if mem.read_u64_be(out[12..]) != 0x0102030405060708 {
+            panic("append rt u64_be")
+        }
+        if mem.read_u64_le(out[20..]) != 0x0102030405060708 {
+            panic("append rt u64_le")
+        }
+    }
+}
+
+fn check_try_append_roundtrip() {
+    mut out := list()
+    mem.try_append_u16_be(mut out, u16.MAX) or _ { panic("try u16_be") }
+    mem.try_append_u16_le(mut out, 0) or _ { panic("try u16_le") }
+    mem.try_append_u32_be(mut out, u32.MAX) or _ { panic("try u32_be") }
+    mem.try_append_u32_le(mut out, 1) or _ { panic("try u32_le") }
+    mem.try_append_u64_be(mut out, u64.MAX) or _ { panic("try u64_be") }
+    mem.try_append_u64_le(mut out, 0x0102030405060708) or _ { panic("try u64_le") }
+    if out.len != 28 {
+        panic("try_append len")
+    }
+    with Alloc = mem.none {
+        if mem.read_u16_be(out[0..]) != u16.MAX {
+            panic("try rt u16_be")
+        }
+        if mem.read_u16_le(out[2..]) != 0 {
+            panic("try rt u16_le")
+        }
+        if mem.read_u32_be(out[4..]) != u32.MAX {
+            panic("try rt u32_be")
+        }
+        if mem.read_u32_le(out[8..]) != 1 {
+            panic("try rt u32_le")
+        }
+        if mem.read_u64_be(out[12..]) != u64.MAX {
+            panic("try rt u64_be")
+        }
+        if mem.read_u64_le(out[20..]) != 0x0102030405060708 {
+            panic("try rt u64_le")
+        }
+    }
+}
+
+fn check_try_append_oom() {
+    mut lim := mem.Limit.new(0)
+    with Alloc = lim.alloc() {
+        mut dst := list()
+        if !mem.try_append_u16_be(mut dst, 1).is_err() || dst.len != 0 {
+            panic("oom u16_be")
+        }
+        if !mem.try_append_u16_le(mut dst, 1).is_err() || dst.len != 0 {
+            panic("oom u16_le")
+        }
+        if !mem.try_append_u32_be(mut dst, 1).is_err() || dst.len != 0 {
+            panic("oom u32_be")
+        }
+        if !mem.try_append_u32_le(mut dst, 1).is_err() || dst.len != 0 {
+            panic("oom u32_le")
+        }
+        if !mem.try_append_u64_be(mut dst, 1).is_err() || dst.len != 0 {
+            panic("oom u64_be")
+        }
+        if !mem.try_append_u64_le(mut dst, 1).is_err() || dst.len != 0 {
+            panic("oom u64_le")
+        }
+    }
+}
+
+fn main() {
+    check_u16_vectors()
+    check_u32_vectors()
+    check_u64_vectors()
+    print("vectors=ok")
+
+    check_short_buffers()
+    print("short=ok")
+
+    check_variable_offsets()
+    print("offsets=ok")
+
+    check_append_roundtrip()
+    print("append=ok")
+
+    check_try_append_roundtrip()
+    print("try_append=ok")
+
+    check_try_append_oom()
+    print("oom=ok")
+}

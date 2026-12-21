@@ -1,0 +1,11 @@
+// error-line: 9
+// error-contains: mem.none
+
+use std.mem
+
+fn main() {
+    mut dst := list()
+    with Alloc = mem.none {
+        mem.append_u16_be(mut dst, 0x0102)
+    }
+}
