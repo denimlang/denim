@@ -1033,6 +1033,9 @@ fn wrap_single_fn_mir(func: denim_mir::MirFn) -> denim_mir::MirModule {
             is_copy: true,
             needs_drop: false,
             eq_fn: None,
+            drop_fn: None,
+            clone_fn: None,
+            try_clone_fn: None,
         }],
         distincts: Vec::new(),
         consts: Vec::new(),
@@ -1165,6 +1168,9 @@ fn rejects_raw_mir_clone_in_weak_without_sema() {
         ruled_fields: Vec::new(),
         cross_ruled_fields: Vec::new(),
         eq_fn: None,
+        drop_fn: None,
+        clone_fn: None,
+        try_clone_fn: None,
     };
 
     let mk_field = |name: &str, ty: MirType| MirField {

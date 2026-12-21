@@ -151,12 +151,14 @@ pub(super) fn collect_reachable_fns(mir: &MirModule, roots: &[FnId]) -> HashSet<
     let mut stack: Vec<FnId> = roots.to_vec();
     for g in &mir.globals {
         stack.push(g.init_fn);
+        mir.push_drop_fns_in_type(&g.ty, &mut stack, &reachable);
     }
     while let Some(fid) = stack.pop() {
         if !reachable.insert(fid) {
             continue;
         }
         let f = &mir.functions[fid.0];
+        mir.push_drop_fns_in_type(&f.return_type, &mut stack, &reachable);
         for bb in &f.blocks {
             for stmt in &bb.stmts {
                 match stmt {
@@ -174,8 +176,12 @@ pub(super) fn collect_reachable_fns(mir: &MirModule, roots: &[FnId]) -> HashSet<
                             collect_operand_fn_refs(a, &reachable, &mut stack);
                         }
                     }
-                    MirStmt::Assign { rvalue, .. } => {
+                    MirStmt::Assign { place, rvalue, .. } => {
+                        mir.push_drop_fns_in_type(&place.ty, &mut stack, &reachable);
                         collect_rvalue_fn_refs(mir, rvalue, &reachable, &mut stack);
+                    }
+                    MirStmt::Drop { place, .. } | MirStmt::ListClear { place, .. } => {
+                        mir.push_drop_fns_in_type(&place.ty, &mut stack, &reachable);
                     }
                     MirStmt::ListPush { value, .. }
                     | MirStmt::ListInsert { value, .. }
@@ -183,7 +189,8 @@ pub(super) fn collect_reachable_fns(mir: &MirModule, roots: &[FnId]) -> HashSet<
                     | MirStmt::LockSet { value, .. } => {
                         collect_operand_fn_refs(value, &reachable, &mut stack);
                     }
-                    MirStmt::ListTruncate { new_len, .. } => {
+                    MirStmt::ListTruncate { place, new_len, .. } => {
+                        mir.push_drop_fns_in_type(&place.ty, &mut stack, &reachable);
                         collect_operand_fn_refs(new_len, &reachable, &mut stack);
                     }
                     MirStmt::ListReserve { cap, .. } => {
@@ -294,9 +301,27 @@ fn collect_rvalue_fn_refs(
             collect_operand_fn_refs(lhs, reachable, stack);
             collect_operand_fn_refs(rhs, reachable, stack);
         }
+        Rvalue::ListClone { place, .. }
+        | Rvalue::ListTryClone { place, .. }
+        | Rvalue::ValueClone { place, .. }
+        | Rvalue::ValueTryClone { place, .. }
+        | Rvalue::CloneIn { place, .. }
+        | Rvalue::TryCloneIn { place, .. } => {
+            mir.push_clone_fns_in_type(&place.ty, stack, reachable);
+            mir.push_drop_fns_in_type(&place.ty, stack, reachable);
+        }
+        Rvalue::RefMakeMut { inner_ty, .. } | Rvalue::RefTryMakeMut { inner_ty, .. } => {
+            mir.push_clone_fns_in_type(inner_ty, stack, reachable);
+            mir.push_drop_fns_in_type(inner_ty, stack, reachable);
+        }
+        Rvalue::TryListLit { elems, elem_ty, .. } => {
+            mir.push_drop_fns_in_type(elem_ty, stack, reachable);
+            for e in elems {
+                collect_operand_fn_refs(e, reachable, stack);
+            }
+        }
         Rvalue::ArrayLit { elems, .. }
         | Rvalue::ListLit { elems, .. }
-        | Rvalue::TryListLit { elems, .. }
         | Rvalue::EnumLit { args: elems, .. } => {
             for e in elems {
                 collect_operand_fn_refs(e, reachable, stack);

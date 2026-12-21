@@ -3,7 +3,7 @@
 use std::collections::{HashMap, HashSet};
 
 use denim_syntax::Span;
-use denim_syntax::ast::BinaryOp;
+use denim_syntax::ast::{BinaryOp, ParamMode};
 
 use crate::diagnostic::SemaError;
 use crate::hir::{
@@ -240,7 +240,8 @@ impl<'a> Checker<'a> {
         let mut callees: HashMap<FnId, Vec<FnId>> = HashMap::new();
 
         for f in functions {
-            let mut is_dir_impure = f.receiver.is_some_and(|r| r.mutable)
+            let is_drop = self.is_drop_fn_sig(&self.fn_sigs[f.id.0]);
+            let mut is_dir_impure = (!is_drop && f.receiver.is_some_and(|r| r.mutable))
                 || f.params.iter().any(|p| {
                     p.mutable
                         || contains_capability(
@@ -251,7 +252,17 @@ impl<'a> Checker<'a> {
                         )
                 });
             let mut called = Vec::new();
-            Self::scan_block_impurity(&f.body, &mut is_dir_impure, &mut called);
+            if let Some(owner) = f.owner
+                && f.receiver.is_some_and(|r| r.mode == ParamMode::Own)
+            {
+                self.collect_drop_fns_in_type(&Self::owner_type(owner), &mut called);
+            }
+            for p in &f.params {
+                if p.mode == ParamMode::Own {
+                    self.collect_drop_fns_in_type(&p.ty, &mut called);
+                }
+            }
+            self.scan_block_impurity(&f.body, &mut is_dir_impure, &mut called);
             if is_dir_impure {
                 impure.insert(f.id);
             }
@@ -383,77 +394,81 @@ impl<'a> Checker<'a> {
         }
     }
 
-    fn scan_block_impurity(blk: &HirBlock, is_impure: &mut bool, called: &mut Vec<FnId>) {
+    fn scan_block_impurity(&self, blk: &HirBlock, is_impure: &mut bool, called: &mut Vec<FnId>) {
         for s in &blk.stmts {
-            Self::scan_stmt_impurity(s, is_impure, called);
+            self.scan_stmt_impurity(s, is_impure, called);
         }
     }
 
-    fn scan_stmt_impurity(stmt: &HirStmt, is_impure: &mut bool, called: &mut Vec<FnId>) {
+    fn scan_stmt_impurity(&self, stmt: &HirStmt, is_impure: &mut bool, called: &mut Vec<FnId>) {
         match &stmt.kind {
-            HirStmtKind::LocalDecl { value, .. }
-            | HirStmtKind::Expr(value)
-            | HirStmtKind::Assert { cond: value, .. } => {
-                Self::scan_expr_impurity(value, is_impure, called);
+            HirStmtKind::LocalDecl { value, .. } | HirStmtKind::Expr(value) => {
+                self.collect_drop_fns_in_type(&value.ty, called);
+                self.scan_expr_impurity(value, is_impure, called);
+            }
+            HirStmtKind::Assert { cond: value, .. } => {
+                self.scan_expr_impurity(value, is_impure, called);
             }
             HirStmtKind::Assign { target, value, .. } => {
-                Self::scan_expr_impurity(target, is_impure, called);
-                Self::scan_expr_impurity(value, is_impure, called);
+                self.collect_drop_fns_in_type(&target.ty, called);
+                self.scan_expr_impurity(target, is_impure, called);
+                self.scan_expr_impurity(value, is_impure, called);
             }
-            HirStmtKind::Return(Some(e)) => Self::scan_expr_impurity(e, is_impure, called),
+            HirStmtKind::Return(Some(e)) => self.scan_expr_impurity(e, is_impure, called),
             HirStmtKind::Return(None) | HirStmtKind::Break | HirStmtKind::Continue => {}
             HirStmtKind::If {
                 branches,
                 else_block,
             } => {
                 for b in branches {
-                    Self::scan_expr_impurity(&b.cond, is_impure, called);
-                    Self::scan_block_impurity(&b.body, is_impure, called);
+                    self.scan_expr_impurity(&b.cond, is_impure, called);
+                    self.scan_block_impurity(&b.body, is_impure, called);
                 }
                 if let Some(eb) = else_block {
-                    Self::scan_block_impurity(eb, is_impure, called);
+                    self.scan_block_impurity(eb, is_impure, called);
                 }
             }
             HirStmtKind::For { kind, body } => {
                 match kind {
                     HirForKind::Infinite => {}
-                    HirForKind::While(c) => Self::scan_expr_impurity(c, is_impure, called),
+                    HirForKind::While(c) => self.scan_expr_impurity(c, is_impure, called),
                     HirForKind::ForRange { start, end, .. } => {
-                        Self::scan_expr_impurity(start, is_impure, called);
-                        Self::scan_expr_impurity(end, is_impure, called);
+                        self.scan_expr_impurity(start, is_impure, called);
+                        self.scan_expr_impurity(end, is_impure, called);
                     }
                     HirForKind::ForEach { iter, .. } | HirForKind::ForCursor { iter, .. } => {
-                        Self::scan_expr_impurity(iter, is_impure, called);
+                        self.scan_expr_impurity(iter, is_impure, called);
                     }
                     HirForKind::ForOpt { expr, .. } => {
-                        Self::scan_expr_impurity(expr, is_impure, called);
+                        self.scan_expr_impurity(expr, is_impure, called);
                     }
                 }
-                Self::scan_block_impurity(body, is_impure, called);
+                self.scan_block_impurity(body, is_impure, called);
             }
             HirStmtKind::Switch(sw) => {
-                Self::scan_expr_impurity(&sw.scrutinee, is_impure, called);
+                self.scan_expr_impurity(&sw.scrutinee, is_impure, called);
                 for arm in &sw.cases {
-                    Self::scan_block_impurity(&arm.body, is_impure, called);
+                    self.scan_block_impurity(&arm.body, is_impure, called);
                     if let Some(v) = &arm.value {
-                        Self::scan_expr_impurity(v, is_impure, called);
+                        self.scan_expr_impurity(v, is_impure, called);
                     }
                 }
             }
-            HirStmtKind::Defer(b) => Self::scan_block_impurity(b, is_impure, called),
+            HirStmtKind::Defer(b) => self.scan_block_impurity(b, is_impure, called),
             HirStmtKind::With { value, body, .. } => {
-                Self::scan_expr_impurity(value, is_impure, called);
-                Self::scan_block_impurity(body, is_impure, called);
+                self.scan_expr_impurity(value, is_impure, called);
+                self.scan_block_impurity(body, is_impure, called);
             }
             HirStmtKind::WithContext { value, body, .. } => {
                 *is_impure = true;
-                Self::scan_expr_impurity(value, is_impure, called);
-                Self::scan_block_impurity(body, is_impure, called);
+                self.scan_expr_impurity(value, is_impure, called);
+                self.scan_block_impurity(body, is_impure, called);
             }
         }
     }
 
-    fn scan_expr_impurity(expr: &HirExpr, is_impure: &mut bool, called: &mut Vec<FnId>) {
+    fn scan_expr_impurity(&self, expr: &HirExpr, is_impure: &mut bool, called: &mut Vec<FnId>) {
+        self.collect_expr_drop_fns(expr, called);
         match &expr.kind {
             HirExprKind::StdIntrinsic { kind, args }
                 if matches!(
@@ -462,7 +477,7 @@ impl<'a> Checker<'a> {
                 ) || kind.is_pure_int_op() =>
             {
                 for a in args {
-                    Self::scan_expr_impurity(&a.value, is_impure, called);
+                    self.scan_expr_impurity(&a.value, is_impure, called);
                 }
             }
             HirExprKind::Global(_)
@@ -474,7 +489,7 @@ impl<'a> Checker<'a> {
             HirExprKind::Call { callee, args } => {
                 called.push(*callee);
                 for a in args {
-                    Self::scan_expr_impurity(&a.value, is_impure, called);
+                    self.scan_expr_impurity(&a.value, is_impure, called);
                 }
             }
             HirExprKind::MethodCall {
@@ -492,10 +507,12 @@ impl<'a> Checker<'a> {
                         | HirMethod::LockReplace
                 ) {
                     *is_impure = true;
+                } else {
+                    self.collect_method_clone_fns(receiver, method, called);
                 }
-                Self::scan_expr_impurity(receiver, is_impure, called);
+                self.scan_expr_impurity(receiver, is_impure, called);
                 for a in args {
-                    Self::scan_expr_impurity(&a.value, is_impure, called);
+                    self.scan_expr_impurity(&a.value, is_impure, called);
                 }
             }
             HirExprKind::Unary { expr: operand, .. }
@@ -519,9 +536,9 @@ impl<'a> Checker<'a> {
             | HirExprKind::OptionSome(operand)
             | HirExprKind::ResultErr(operand)
             | HirExprKind::Try { expr: operand, .. } => {
-                Self::scan_expr_impurity(operand, is_impure, called);
+                self.scan_expr_impurity(operand, is_impure, called);
             }
-            HirExprKind::ResultOk(Some(e)) => Self::scan_expr_impurity(e, is_impure, called),
+            HirExprKind::ResultOk(Some(e)) => self.scan_expr_impurity(e, is_impure, called),
             HirExprKind::Binary { lhs, rhs, .. }
             | HirExprKind::Index {
                 object: lhs,
@@ -529,64 +546,69 @@ impl<'a> Checker<'a> {
             }
             | HirExprKind::RefSame { lhs, rhs }
             | HirExprKind::PtrSame { lhs, rhs } => {
-                Self::scan_expr_impurity(lhs, is_impure, called);
-                Self::scan_expr_impurity(rhs, is_impure, called);
+                self.scan_expr_impurity(lhs, is_impure, called);
+                self.scan_expr_impurity(rhs, is_impure, called);
             }
-            _ => Self::scan_compound_expr_impurity(expr, is_impure, called),
+            _ => self.scan_compound_expr_impurity(expr, is_impure, called),
         }
     }
 
-    fn scan_compound_expr_impurity(expr: &HirExpr, is_impure: &mut bool, called: &mut Vec<FnId>) {
+    fn scan_compound_expr_impurity(
+        &self,
+        expr: &HirExpr,
+        is_impure: &mut bool,
+        called: &mut Vec<FnId>,
+    ) {
         match &expr.kind {
             HirExprKind::Slice {
                 object, start, end, ..
             } => {
-                Self::scan_expr_impurity(object, is_impure, called);
+                self.scan_expr_impurity(object, is_impure, called);
                 if let Some(s) = start {
-                    Self::scan_expr_impurity(s, is_impure, called);
+                    self.scan_expr_impurity(s, is_impure, called);
                 }
                 if let Some(e) = end {
-                    Self::scan_expr_impurity(e, is_impure, called);
+                    self.scan_expr_impurity(e, is_impure, called);
                 }
             }
             HirExprKind::ArrayLit(es) | HirExprKind::EnumVariant { args: es, .. } => {
                 for e in es {
-                    Self::scan_expr_impurity(e, is_impure, called);
+                    self.scan_expr_impurity(e, is_impure, called);
                 }
             }
             HirExprKind::StructLit { fields, .. } => {
                 for (_, e) in fields {
-                    Self::scan_expr_impurity(e, is_impure, called);
+                    self.scan_expr_impurity(e, is_impure, called);
                 }
             }
             HirExprKind::If(ie) => {
                 for b in &ie.branches {
-                    Self::scan_expr_impurity(&b.cond, is_impure, called);
-                    Self::scan_expr_impurity(&b.value, is_impure, called);
+                    self.scan_expr_impurity(&b.cond, is_impure, called);
+                    self.scan_expr_impurity(&b.value, is_impure, called);
                 }
-                Self::scan_expr_impurity(&ie.else_expr, is_impure, called);
+                self.scan_expr_impurity(&ie.else_expr, is_impure, called);
             }
             HirExprKind::Switch(sw) => {
-                Self::scan_expr_impurity(&sw.scrutinee, is_impure, called);
+                self.scan_expr_impurity(&sw.scrutinee, is_impure, called);
                 for arm in &sw.cases {
-                    Self::scan_block_impurity(&arm.body, is_impure, called);
+                    self.scan_block_impurity(&arm.body, is_impure, called);
                     if let Some(v) = &arm.value {
-                        Self::scan_expr_impurity(v, is_impure, called);
+                        self.scan_expr_impurity(v, is_impure, called);
                     }
                 }
             }
             HirExprKind::Or { expr, fallback, .. }
             | HirExprKind::BindElse { expr, fallback, .. } => {
-                Self::scan_expr_impurity(expr, is_impure, called);
+                self.scan_expr_impurity(expr, is_impure, called);
                 match &**fallback {
-                    HirOrFallback::Default(e) => Self::scan_expr_impurity(e, is_impure, called),
+                    HirOrFallback::Default(e) => self.scan_expr_impurity(e, is_impure, called),
                     HirOrFallback::Block { body, .. } => {
-                        Self::scan_block_impurity(body, is_impure, called);
+                        self.scan_block_impurity(body, is_impure, called);
                     }
                 }
             }
             HirExprKind::Closure(c) => {
-                Self::scan_block_impurity(&c.body, is_impure, called);
+                self.scan_block_impurity(&c.body, is_impure, called);
             }
             _ => {}
         }
@@ -626,6 +648,20 @@ impl<'a> Checker<'a> {
     }
 
     fn check_expr_assert_callees(&mut self, expr: &HirExpr, impure: &HashSet<FnId>) {
+        let mut drop_fns = Vec::new();
+        self.collect_expr_drop_fns(expr, &mut drop_fns);
+        for fid in drop_fns {
+            if impure.contains(&fid) {
+                self.errors.push(
+                    SemaError::new(
+                        "`assert` cannot drop a value with an impure `drop` method",
+                        expr.span,
+                    )
+                    .with_fix("bind and inspect the value outside `assert`, or keep `drop` pure"),
+                );
+                break;
+            }
+        }
         match &expr.kind {
             HirExprKind::Call { callee, args } => {
                 let has_mut_arg = args.iter().any(|a| a.mutable);
@@ -650,17 +686,33 @@ impl<'a> Checker<'a> {
                 method,
                 args,
             } => {
-                if let HirMethod::User(fid) = method
-                    && impure.contains(fid)
-                {
-                    let name = self.fn_sigs[fid.0].name.clone();
-                    self.errors.push(
-                        SemaError::new(
-                            format!("`assert` cannot call impure method `{name}`"),
-                            expr.span,
-                        )
-                        .with_fix("use a pure method in `assert`"),
-                    );
+                if let HirMethod::User(fid) = method {
+                    if impure.contains(fid) {
+                        let name = self.fn_sigs[fid.0].name.clone();
+                        self.errors.push(
+                            SemaError::new(
+                                format!("`assert` cannot call impure method `{name}`"),
+                                expr.span,
+                            )
+                            .with_fix("use a pure method in `assert`"),
+                        );
+                    }
+                } else {
+                    let mut clone_fns = Vec::new();
+                    self.collect_method_clone_fns(receiver, method, &mut clone_fns);
+                    for fid in clone_fns {
+                        if impure.contains(&fid) {
+                            let name = self.fn_sigs[fid.0].name.clone();
+                            self.errors.push(
+                                SemaError::new(
+                                    format!("`assert` cannot call impure method `{name}`"),
+                                    expr.span,
+                                )
+                                .with_fix("use a pure method in `assert`"),
+                            );
+                            break;
+                        }
+                    }
                 }
                 self.check_expr_assert_callees(receiver, impure);
                 for a in args {
@@ -897,17 +949,48 @@ impl<'a> Checker<'a> {
             }
             let mut fn_edges = Vec::new();
             let mut first_bad: Option<(PureMethodViolation, Span)> = None;
+            if let Some(owner) = f.owner
+                && f.receiver.is_some_and(|r| r.mode == ParamMode::Own)
+            {
+                let mut drop_fns = Vec::new();
+                self.collect_drop_fns_in_type(&Self::owner_type(owner), &mut drop_fns);
+                for fid in drop_fns {
+                    fn_edges.push((fid, f.span));
+                }
+            }
             for p in &f.params {
                 if let Some(v) = Self::type_pure_method_violation(&p.ty) {
                     first_bad.get_or_insert((v, p.span));
                 }
-            }
-            walk_block_nodes(&f.body, &mut |node| match node {
-                HirNode::Stmt(stmt) => {
-                    if let HirStmtKind::WithContext { .. } = &stmt.kind {
-                        first_bad.get_or_insert((PureMethodViolation::Cap, stmt.span));
+                if p.mode == ParamMode::Own {
+                    let mut drop_fns = Vec::new();
+                    self.collect_drop_fns_in_type(&p.ty, &mut drop_fns);
+                    for fid in drop_fns {
+                        fn_edges.push((fid, p.span));
                     }
                 }
+            }
+            walk_block_nodes(&f.body, &mut |node| match node {
+                HirNode::Stmt(stmt) => match &stmt.kind {
+                    HirStmtKind::WithContext { .. } => {
+                        first_bad.get_or_insert((PureMethodViolation::Cap, stmt.span));
+                    }
+                    HirStmtKind::LocalDecl { value, .. } | HirStmtKind::Expr(value) => {
+                        let mut drop_fns = Vec::new();
+                        self.collect_drop_fns_in_type(&value.ty, &mut drop_fns);
+                        for fid in drop_fns {
+                            fn_edges.push((fid, stmt.span));
+                        }
+                    }
+                    HirStmtKind::Assign { target, .. } => {
+                        let mut drop_fns = Vec::new();
+                        self.collect_drop_fns_in_type(&target.ty, &mut drop_fns);
+                        for fid in drop_fns {
+                            fn_edges.push((fid, stmt.span));
+                        }
+                    }
+                    _ => {}
+                },
                 HirNode::Expr(e) => {
                     if let Some(v) = self.expr_pure_method_violation(e, policy.reject_fn_calls) {
                         first_bad.get_or_insert((v, e.span));
@@ -1041,19 +1124,31 @@ impl<'a> Checker<'a> {
     }
 
     fn collect_pure_method_callees(&self, e: &HirExpr, out: &mut Vec<(FnId, Span)>) {
+        let mut drop_fns = Vec::new();
+        self.collect_expr_drop_fns(e, &mut drop_fns);
+        for fid in drop_fns {
+            out.push((fid, e.span));
+        }
         match &e.kind {
             HirExprKind::Call { callee, .. } | HirExprKind::GenericCall { callee, .. } => {
                 out.push((*callee, e.span));
             }
             HirExprKind::MethodCall {
-                method:
-                    HirMethod::User(fid)
-                    | HirMethod::UserGeneric { fn_id: fid, .. }
-                    | HirMethod::ConceptDispatched(fid),
-                ..
-            } => {
-                out.push((*fid, e.span));
-            }
+                receiver, method, ..
+            } => match method {
+                HirMethod::User(fid)
+                | HirMethod::UserGeneric { fn_id: fid, .. }
+                | HirMethod::ConceptDispatched(fid) => {
+                    out.push((*fid, e.span));
+                }
+                _ => {
+                    let mut fids = Vec::new();
+                    self.collect_method_clone_fns(receiver, method, &mut fids);
+                    for fid in fids {
+                        out.push((fid, e.span));
+                    }
+                }
+            },
             HirExprKind::Binary {
                 op: BinaryOp::Eq | BinaryOp::NotEq,
                 lhs,

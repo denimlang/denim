@@ -419,6 +419,7 @@ impl<'a> Checker<'a> {
         }
         let needs_alloc_arg = matches!(method.name.as_str(), "clone_in" | "try_clone_in");
         let fallible = matches!(method.name.as_str(), "try_clone" | "try_clone_in");
+        self.check_type_is_clonable(&recv_ty, !needs_alloc_arg, span);
         if needs_alloc_arg && self.type_contains_weak(&recv_ty) {
             self.errors.push(
                 SemaError::new(
@@ -656,6 +657,7 @@ impl<'a> Checker<'a> {
                 .with_fix("wrap the closure in `ref` or move elements with `push`"),
             );
         }
+        self.check_type_is_clonable(&elem_ty, true, span);
         let view_ty = Type::View(Box::new(elem_ty));
         let params = vec![ParamSig::plain(
             ParamMode::Read,
@@ -846,6 +848,7 @@ impl<'a> Checker<'a> {
                 .with_fix("wrap the closure in `ref` or avoid cloning the list"),
             );
         }
+        self.check_type_is_clonable(&elem_ty, true, span);
         let recv_ty = hir_recv.ty.clone();
         let (method, ty) = if fallible {
             let alloc_err = Type::Enum(self.ensure_alloc_error_enum());
@@ -981,6 +984,7 @@ impl<'a> Checker<'a> {
                 .with_fix("wrap the closure in its own `ref` or avoid cloning it"),
             );
         }
+        self.check_type_is_clonable(&inner_ty, true, span);
         if ctx.allowing_make_mut_span != Some(span) {
             let recv_raw = self.slice(recv_span).trim();
             let recv_text = if recv_raw.is_empty() || recv_raw.contains('\n') {

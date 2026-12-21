@@ -983,17 +983,21 @@ impl Emitter<'_> {
             },
             Rvalue::StructLit { struct_id, fields } => {
                 let struct_ty = self.lower_type(dest_ty);
-                let init = if fields.is_empty() {
+                let has_user_drop = self.has_user_drop_struct(*struct_id);
+                let init = if fields.is_empty() && !has_user_drop {
                     CInit::Zero
                 } else {
                     let sdef = &self.mir.structs[struct_id.0];
-                    let inits = fields
+                    let mut inits: Vec<(String, CInit)> = fields
                         .iter()
                         .map(|(idx, op)| {
                             let fname = format!("f_{}", sdef.fields[*idx].name);
                             (fname, CInit::Expr(self.emit_operand(f, op)))
                         })
                         .collect();
+                    if has_user_drop {
+                        inits.push(("_denim_live".to_string(), CInit::Expr(CExpr::BoolLit(true))));
+                    }
                     CInit::StructFields(inits)
                 };
                 CExpr::CompoundLit {

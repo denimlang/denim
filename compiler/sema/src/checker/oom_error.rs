@@ -7,12 +7,12 @@
 use std::collections::{HashMap, HashSet};
 
 use denim_syntax::Span;
-use denim_syntax::ast::Visibility;
+use denim_syntax::ast::{ParamMode, Visibility};
 
 use crate::diagnostic::SemaError;
 use crate::hir::{
     HirBlock, HirExpr, HirExprKind, HirFn, HirForKind, HirMethod, HirOrFallback, HirStmt,
-    HirStmtKind, is_copy_type,
+    HirStmtKind,
 };
 use crate::types::{FnId, LocalId, Type, TypeOwner};
 
@@ -61,6 +61,12 @@ impl<'a> Checker<'a> {
         }
     }
 
+    fn type_drop_stops_on_oom(&self, ty: &Type, stopping: &HashSet<FnId>) -> bool {
+        let mut fids = Vec::new();
+        self.collect_drop_fns_in_type(ty, &mut fids);
+        fids.iter().any(|fid| stopping.contains(fid))
+    }
+
     fn infer_oom_stopping_fns(
         &self,
         hir_fns: &[HirFn],
@@ -73,8 +79,14 @@ impl<'a> Checker<'a> {
                 if stopping.contains(&f.id) {
                     continue;
                 }
+                let own_drop_stops = f.owner.is_some_and(|o| {
+                    f.receiver.is_some_and(|r| r.mode == ParamMode::Own)
+                        && self.type_drop_stops_on_oom(&Self::owner_type(o), &stopping)
+                }) || f.params.iter().any(|p| {
+                    p.mode == ParamMode::Own && self.type_drop_stops_on_oom(&p.ty, &stopping)
+                });
                 let ghosts = &ghosts_by_fn[&f.id];
-                if self.block_may_stop_on_oom(&f.body, ghosts, &stopping) {
+                if own_drop_stops || self.block_may_stop_on_oom(&f.body, ghosts, &stopping) {
                     stopping.insert(f.id);
                     changed = true;
                 }
@@ -106,11 +118,14 @@ impl<'a> Checker<'a> {
     ) -> bool {
         match &stmt.kind {
             HirStmtKind::LocalDecl { local, value, .. } => {
-                !ghosts.contains(local) && self.expr_may_stop_on_oom(value, ghosts, stopping)
+                !ghosts.contains(local)
+                    && (self.expr_may_stop_on_oom(value, ghosts, stopping)
+                        || self.type_drop_stops_on_oom(&value.ty, stopping))
             }
             HirStmtKind::Assign { target, value, .. } => {
                 self.expr_may_stop_on_oom(target, ghosts, stopping)
                     || self.expr_may_stop_on_oom(value, ghosts, stopping)
+                    || self.type_drop_stops_on_oom(&target.ty, stopping)
             }
             HirStmtKind::If {
                 branches,
@@ -169,7 +184,10 @@ impl<'a> Checker<'a> {
             HirStmtKind::Return(opt) => opt
                 .as_ref()
                 .is_some_and(|e| self.expr_may_stop_on_oom(e, ghosts, stopping)),
-            HirStmtKind::Expr(e) => self.expr_may_stop_on_oom(e, ghosts, stopping),
+            HirStmtKind::Expr(e) => {
+                self.expr_may_stop_on_oom(e, ghosts, stopping)
+                    || self.type_drop_stops_on_oom(&e.ty, stopping)
+            }
         }
     }
 
@@ -224,7 +242,7 @@ impl<'a> Checker<'a> {
     }
 
     fn expr_directly_stops_on_oom(&self, expr: &HirExpr, stopping: &HashSet<FnId>) -> bool {
-        match &expr.kind {
+        let direct = match &expr.kind {
             HirExprKind::ListLit {
                 fallible: false, ..
             }
@@ -245,8 +263,21 @@ impl<'a> Checker<'a> {
                     | HirMethod::ListReserve
                     | HirMethod::ListClone
                     | HirMethod::RefMakeMut => true,
-                    HirMethod::ValueClone | HirMethod::CloneIn => {
-                        self.clone_receiver_allocates(receiver)
+                    HirMethod::ValueClone | HirMethod::CloneIn => self.clone_type_may_alloc(
+                        &receiver.ty,
+                        false,
+                        matches!(method, HirMethod::ValueClone),
+                        true,
+                        &|fid| stopping.contains(&fid),
+                    ),
+                    HirMethod::ValueTryClone
+                    | HirMethod::TryCloneIn
+                    | HirMethod::ListTryClone
+                    | HirMethod::RefTryMakeMut
+                    | HirMethod::ListTryAppend => {
+                        let mut fids = Vec::new();
+                        self.collect_method_clone_fns(receiver, method, &mut fids);
+                        fids.iter().any(|fid| stopping.contains(fid))
                     }
                     HirMethod::User(callee) | HirMethod::ConceptDispatched(callee) => {
                         stopping.contains(callee)
@@ -265,17 +296,13 @@ impl<'a> Checker<'a> {
                 fids.iter().any(|fid| stopping.contains(fid))
             }
             _ => false,
+        };
+        if direct {
+            return true;
         }
-    }
-
-    fn clone_receiver_allocates(&self, receiver: &HirExpr) -> bool {
-        matches!(self.peel_distinct(&receiver.ty), Type::View(_))
-            || !is_copy_type(
-                &receiver.ty,
-                &self.struct_defs,
-                &self.enum_defs,
-                &self.distinct_defs,
-            )
+        let mut drop_fns = Vec::new();
+        self.collect_expr_drop_fns(expr, &mut drop_fns);
+        drop_fns.iter().any(|fid| stopping.contains(fid))
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -395,6 +422,14 @@ impl<'a> Checker<'a> {
                         instantiated,
                         pkg_display,
                     );
+                    self.check_type_drop_oom(
+                        &value.ty,
+                        stmt.span,
+                        root_pkg,
+                        stopping,
+                        instantiated,
+                        pkg_display,
+                    );
                 }
             }
             HirStmtKind::Assign { target, value, .. } => {
@@ -407,6 +442,14 @@ impl<'a> Checker<'a> {
                     pkg_display,
                 );
                 self.check_expr_oom(value, root_pkg, ghosts, stopping, instantiated, pkg_display);
+                self.check_type_drop_oom(
+                    &target.ty,
+                    stmt.span,
+                    root_pkg,
+                    stopping,
+                    instantiated,
+                    pkg_display,
+                );
             }
             HirStmtKind::If {
                 branches,
@@ -457,10 +500,49 @@ impl<'a> Checker<'a> {
                 self.check_block_oom(body, root_pkg, ghosts, stopping, instantiated, pkg_display);
             }
             HirStmtKind::Assert { .. } | HirStmtKind::Break | HirStmtKind::Continue => {}
-            HirStmtKind::Return(Some(e)) | HirStmtKind::Expr(e) => {
+            HirStmtKind::Return(Some(e)) => {
                 self.check_expr_oom(e, root_pkg, ghosts, stopping, instantiated, pkg_display);
             }
+            HirStmtKind::Expr(e) => {
+                self.check_expr_oom(e, root_pkg, ghosts, stopping, instantiated, pkg_display);
+                self.check_type_drop_oom(
+                    &e.ty,
+                    stmt.span,
+                    root_pkg,
+                    stopping,
+                    instantiated,
+                    pkg_display,
+                );
+            }
             HirStmtKind::Return(None) => {}
+        }
+    }
+
+    fn check_type_drop_oom(
+        &mut self,
+        ty: &Type,
+        span: Span,
+        root_pkg: &Option<String>,
+        stopping: &HashSet<FnId>,
+        instantiated: &HashSet<FnId>,
+        pkg_display: &HashMap<String, String>,
+    ) {
+        let mut fids = Vec::new();
+        self.collect_drop_fns_in_type(ty, &mut fids);
+        for fid in fids {
+            if stopping.contains(&fid)
+                && let Some(err) = self.oom_error_for_callee(
+                    fid,
+                    span,
+                    root_pkg,
+                    stopping,
+                    instantiated,
+                    pkg_display,
+                )
+            {
+                self.errors.push(err);
+                break;
+            }
         }
     }
 
@@ -547,6 +629,7 @@ impl<'a> Checker<'a> {
         &self,
         receiver: &HirExpr,
         method: &HirMethod,
+        stopping: &HashSet<FnId>,
     ) -> Option<(&'static str, &'static str)> {
         match method {
             HirMethod::ListPush => Some((
@@ -565,14 +648,26 @@ impl<'a> Checker<'a> {
                 "`.clone()` stops on out-of-memory (`[checks] oom = \"error\"`)",
                 "use `.try_clone()?` instead",
             )),
-            HirMethod::ValueClone if self.clone_receiver_allocates(receiver) => Some((
-                "`.clone()` stops on out-of-memory (`[checks] oom = \"error\"`)",
-                "use `.try_clone()?` instead",
-            )),
-            HirMethod::CloneIn if self.clone_receiver_allocates(receiver) => Some((
-                "`.clone_in(...)` stops on out-of-memory (`[checks] oom = \"error\"`)",
-                "use `.try_clone_in(...)?` instead",
-            )),
+            HirMethod::ValueClone
+                if self.clone_type_may_alloc(&receiver.ty, false, true, true, &|fid| {
+                    stopping.contains(&fid)
+                }) =>
+            {
+                Some((
+                    "`.clone()` stops on out-of-memory (`[checks] oom = \"error\"`)",
+                    "use `.try_clone()?` instead",
+                ))
+            }
+            HirMethod::CloneIn
+                if self.clone_type_may_alloc(&receiver.ty, false, false, true, &|fid| {
+                    stopping.contains(&fid)
+                }) =>
+            {
+                Some((
+                    "`.clone_in(...)` stops on out-of-memory (`[checks] oom = \"error\"`)",
+                    "use `.try_clone_in(...)?` instead",
+                ))
+            }
             HirMethod::RefMakeMut => Some((
                 "`.make_mut()` stops on out-of-memory (`[checks] oom = \"error\"`)",
                 "use `.try_make_mut()?` instead",
@@ -607,7 +702,7 @@ impl<'a> Checker<'a> {
                     }
                     return parts_oom_error(parts, stopping);
                 }
-                if let Some((op, fix)) = self.oom_builtin_method_msg(receiver, method) {
+                if let Some((op, fix)) = self.oom_builtin_method_msg(receiver, method, stopping) {
                     return Some(mk(op, fix));
                 }
                 match method {
@@ -622,6 +717,29 @@ impl<'a> Checker<'a> {
                             instantiated,
                             pkg_display,
                         )
+                    }
+                    HirMethod::ValueTryClone
+                    | HirMethod::TryCloneIn
+                    | HirMethod::ListTryClone
+                    | HirMethod::RefTryMakeMut
+                    | HirMethod::ListTryAppend => {
+                        let mut fids = Vec::new();
+                        self.collect_method_clone_fns(receiver, method, &mut fids);
+                        for fid in fids {
+                            if stopping.contains(&fid)
+                                && let Some(err) = self.oom_error_for_callee(
+                                    fid,
+                                    expr.span,
+                                    root_pkg,
+                                    stopping,
+                                    instantiated,
+                                    pkg_display,
+                                )
+                            {
+                                return Some(err);
+                            }
+                        }
+                        None
                     }
                     _ => None,
                 }
@@ -680,6 +798,25 @@ impl<'a> Checker<'a> {
             }
             _ => None,
         }
+        .or_else(|| {
+            let mut drop_fns = Vec::new();
+            self.collect_expr_drop_fns(expr, &mut drop_fns);
+            for fid in drop_fns {
+                if stopping.contains(&fid)
+                    && let Some(err) = self.oom_error_for_callee(
+                        fid,
+                        expr.span,
+                        root_pkg,
+                        stopping,
+                        instantiated,
+                        pkg_display,
+                    )
+                {
+                    return Some(err);
+                }
+            }
+            None
+        })
     }
 
     fn oom_error_for_callee(

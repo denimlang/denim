@@ -71,10 +71,12 @@ impl<'a> Checker<'a> {
             self.mono_expr(&mut c.value, &[], 0, None, &mut mctx);
         }
 
+        self.mono_drop_fns_on_concrete_types(&mut mctx);
         while let Some(job) = mctx.queue.pop_front() {
             let specialized = self.specialize_fn(&job, &mut mctx);
             let slot = job.concrete_id.0 - mctx.base_fn_count;
             mctx.new_fns[slot] = Some(specialized);
+            self.mono_drop_fns_on_concrete_types(&mut mctx);
         }
 
         for f in mctx.new_fns.into_iter().flatten() {
@@ -607,6 +609,40 @@ impl<'a> Checker<'a> {
                         mctx,
                     );
                     *method = HirMethod::User(target);
+                } else {
+                    let clone_info = match method {
+                        HirMethod::ValueClone | HirMethod::ValueTryClone => {
+                            Some((receiver.ty.clone(), true))
+                        }
+                        HirMethod::CloneIn | HirMethod::TryCloneIn => {
+                            Some((receiver.ty.clone(), false))
+                        }
+                        HirMethod::ListClone
+                        | HirMethod::ListAppend
+                        | HirMethod::ListTryClone
+                        | HirMethod::ListTryAppend => match self.peel_distinct(&receiver.ty) {
+                            Type::List(el) => Some(((**el).clone(), true)),
+                            _ => None,
+                        },
+                        HirMethod::RefMakeMut | HirMethod::RefTryMakeMut => {
+                            match self.peel_distinct(&receiver.ty) {
+                                Type::Ref(inner) => Some(((**inner).clone(), true)),
+                                _ => None,
+                            }
+                        }
+                        _ => None,
+                    };
+                    if let Some((target_ty, allow_ref_shallow)) = clone_info {
+                        self.check_type_is_clonable(&target_ty, allow_ref_shallow, call_root);
+                        self.mono_clone_fns_in_type(
+                            &target_ty,
+                            allow_ref_shallow,
+                            depth + 1,
+                            span,
+                            call_root,
+                            mctx,
+                        );
+                    }
                 }
             }
             _ => self.mono_expr_rest(expr, subst, depth, root, mctx),
@@ -1188,6 +1224,266 @@ impl<'a> Checker<'a> {
             Type::Result { ok, err } => {
                 self.mono_eq_fns_in_type_inner(ok, depth, span, root_call_span, mctx, vs, ve);
                 self.mono_eq_fns_in_type_inner(err, depth, span, root_call_span, mctx, vs, ve);
+            }
+            _ => {}
+        }
+    }
+
+    fn mono_drop_fns_on_concrete_types(&mut self, mctx: &mut MonoCtx<'_>) {
+        for sid_idx in 0..self.struct_defs.len() {
+            if self.struct_defs[sid_idx].is_generic_template {
+                continue;
+            }
+            if let Some(drop_fid) = self.struct_defs[sid_idx].drop_fn
+                && mctx
+                    .templates
+                    .get(drop_fid.0)
+                    .is_some_and(|f| f.is_generic_template)
+                && let Some((_, owner_args)) = self.struct_defs[sid_idx].template.clone()
+            {
+                let span = self.struct_defs[sid_idx].span;
+                let concrete = self.queue_mono_fn(drop_fid, &owner_args, 1, span, span, mctx);
+                self.struct_defs[sid_idx].drop_fn = Some(concrete);
+            }
+        }
+        for eid_idx in 0..self.enum_defs.len() {
+            if self.enum_defs[eid_idx].is_generic_template {
+                continue;
+            }
+            if let Some(drop_fid) = self.enum_defs[eid_idx].drop_fn
+                && mctx
+                    .templates
+                    .get(drop_fid.0)
+                    .is_some_and(|f| f.is_generic_template)
+                && let Some((_, owner_args)) = self.enum_defs[eid_idx].template.clone()
+            {
+                let span = self.enum_defs[eid_idx].span;
+                let concrete = self.queue_mono_fn(drop_fid, &owner_args, 1, span, span, mctx);
+                self.enum_defs[eid_idx].drop_fn = Some(concrete);
+            }
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn mono_clone_fns_in_type(
+        &mut self,
+        ty: &Type,
+        allow_ref_shallow: bool,
+        depth: usize,
+        span: Span,
+        root_call_span: Span,
+        mctx: &mut MonoCtx<'_>,
+    ) {
+        let mut vs = HashSet::new();
+        let mut ve = HashSet::new();
+        self.mono_clone_fns_in_type_inner(
+            ty,
+            allow_ref_shallow,
+            depth,
+            span,
+            root_call_span,
+            mctx,
+            &mut vs,
+            &mut ve,
+        );
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn mono_clone_fns_in_type_inner(
+        &mut self,
+        ty: &Type,
+        allow_ref_shallow: bool,
+        depth: usize,
+        span: Span,
+        root_call_span: Span,
+        mctx: &mut MonoCtx<'_>,
+        vs: &mut HashSet<crate::types::StructId>,
+        ve: &mut HashSet<crate::types::EnumId>,
+    ) {
+        match ty.peel_alias() {
+            Type::Struct(sid) => {
+                if !vs.insert(*sid) || self.struct_defs[sid.0].is_generic_template {
+                    return;
+                }
+                if self.struct_defs[sid.0].clone_fn.is_some()
+                    || self.struct_defs[sid.0].try_clone_fn.is_some()
+                {
+                    if let Some((_, owner_args)) = self.struct_defs[sid.0].template.clone() {
+                        if let Some(fid) = self.struct_defs[sid.0].clone_fn
+                            && mctx
+                                .templates
+                                .get(fid.0)
+                                .is_some_and(|f| f.is_generic_template)
+                        {
+                            let concrete = self.queue_mono_fn(
+                                fid,
+                                &owner_args,
+                                depth,
+                                span,
+                                root_call_span,
+                                mctx,
+                            );
+                            self.struct_defs[sid.0].clone_fn = Some(concrete);
+                        }
+                        if let Some(fid) = self.struct_defs[sid.0].try_clone_fn
+                            && mctx
+                                .templates
+                                .get(fid.0)
+                                .is_some_and(|f| f.is_generic_template)
+                        {
+                            let concrete = self.queue_mono_fn(
+                                fid,
+                                &owner_args,
+                                depth,
+                                span,
+                                root_call_span,
+                                mctx,
+                            );
+                            self.struct_defs[sid.0].try_clone_fn = Some(concrete);
+                        }
+                    }
+                    return;
+                }
+                let field_tys: Vec<Type> = self.struct_defs[sid.0]
+                    .fields
+                    .iter()
+                    .map(|f| f.ty.clone())
+                    .collect();
+                for fty in &field_tys {
+                    self.mono_clone_fns_in_type_inner(
+                        fty,
+                        allow_ref_shallow,
+                        depth,
+                        span,
+                        root_call_span,
+                        mctx,
+                        vs,
+                        ve,
+                    );
+                }
+            }
+            Type::Enum(eid) => {
+                if !ve.insert(*eid) || self.enum_defs[eid.0].is_generic_template {
+                    return;
+                }
+                if self.enum_defs[eid.0].clone_fn.is_some()
+                    || self.enum_defs[eid.0].try_clone_fn.is_some()
+                {
+                    if let Some((_, owner_args)) = self.enum_defs[eid.0].template.clone() {
+                        if let Some(fid) = self.enum_defs[eid.0].clone_fn
+                            && mctx
+                                .templates
+                                .get(fid.0)
+                                .is_some_and(|f| f.is_generic_template)
+                        {
+                            let concrete = self.queue_mono_fn(
+                                fid,
+                                &owner_args,
+                                depth,
+                                span,
+                                root_call_span,
+                                mctx,
+                            );
+                            self.enum_defs[eid.0].clone_fn = Some(concrete);
+                        }
+                        if let Some(fid) = self.enum_defs[eid.0].try_clone_fn
+                            && mctx
+                                .templates
+                                .get(fid.0)
+                                .is_some_and(|f| f.is_generic_template)
+                        {
+                            let concrete = self.queue_mono_fn(
+                                fid,
+                                &owner_args,
+                                depth,
+                                span,
+                                root_call_span,
+                                mctx,
+                            );
+                            self.enum_defs[eid.0].try_clone_fn = Some(concrete);
+                        }
+                    }
+                    return;
+                }
+                let field_tys: Vec<Type> = self.enum_defs[eid.0]
+                    .variants
+                    .iter()
+                    .flat_map(|v| v.fields.iter().map(|f| f.ty.clone()))
+                    .collect();
+                for fty in &field_tys {
+                    self.mono_clone_fns_in_type_inner(
+                        fty,
+                        allow_ref_shallow,
+                        depth,
+                        span,
+                        root_call_span,
+                        mctx,
+                        vs,
+                        ve,
+                    );
+                }
+            }
+            Type::Distinct(did) => {
+                let base = self.distinct_defs[did.0].base_ty.clone();
+                self.mono_clone_fns_in_type_inner(
+                    &base,
+                    allow_ref_shallow,
+                    depth,
+                    span,
+                    root_call_span,
+                    mctx,
+                    vs,
+                    ve,
+                );
+            }
+            Type::Option(inner)
+            | Type::List(inner)
+            | Type::View(inner)
+            | Type::Array { elem: inner, .. } => {
+                self.mono_clone_fns_in_type_inner(
+                    inner,
+                    allow_ref_shallow,
+                    depth,
+                    span,
+                    root_call_span,
+                    mctx,
+                    vs,
+                    ve,
+                );
+            }
+            Type::Ref(inner) if !allow_ref_shallow => {
+                self.mono_clone_fns_in_type_inner(
+                    inner,
+                    false,
+                    depth,
+                    span,
+                    root_call_span,
+                    mctx,
+                    vs,
+                    ve,
+                );
+            }
+            Type::Result { ok, err } => {
+                self.mono_clone_fns_in_type_inner(
+                    ok,
+                    allow_ref_shallow,
+                    depth,
+                    span,
+                    root_call_span,
+                    mctx,
+                    vs,
+                    ve,
+                );
+                self.mono_clone_fns_in_type_inner(
+                    err,
+                    allow_ref_shallow,
+                    depth,
+                    span,
+                    root_call_span,
+                    mctx,
+                    vs,
+                    ve,
+                );
             }
             _ => {}
         }

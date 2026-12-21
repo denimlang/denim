@@ -399,7 +399,13 @@ fn compute_post_aggregate(
         }
         | Rvalue::CloneIn {
             place: src_place, ..
-        } => compute_copy_aggregate_post(core, variants, dest_pk, place, src_place, env),
+        } => {
+            if env.module.has_custom_clone(&place.ty) {
+                PostAggregate::None
+            } else {
+                compute_copy_aggregate_post(core, variants, dest_pk, place, src_place, env)
+            }
+        }
         Rvalue::StructLit { struct_id, fields } => {
             compute_struct_lit_post(core, *struct_id, fields, env)
         }

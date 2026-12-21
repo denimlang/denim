@@ -152,7 +152,8 @@ impl Emitter<'_> {
         let p_id = CExpr::Ident("p".to_string());
         let old_id = CExpr::Ident("old_rc".to_string());
         let new_id = CExpr::Ident("new_rc".to_string());
-        let cloned_val = if self.mir.is_copy_type(inner_ty) {
+        let cloned_val = if self.mir.is_copy_type(inner_ty) && !self.mir.has_custom_clone(inner_ty)
+        {
             field_access_ptr(old_id.clone(), "val")
         } else {
             let clone_fn = self.ensure_clone_in_helper(inner_ty);
@@ -255,7 +256,7 @@ impl Emitter<'_> {
             err: Box::new(MirType::Enum(err_enum)),
         };
         let res_c_ty = self.lower_type(&res_mir_ty);
-        let try_clone = if self.mir.is_copy_type(inner_ty) {
+        let try_clone = if self.mir.is_copy_type(inner_ty) && !self.mir.has_custom_clone(inner_ty) {
             None
         } else {
             self.needs_free_fn = true;

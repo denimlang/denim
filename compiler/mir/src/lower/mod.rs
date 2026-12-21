@@ -355,7 +355,10 @@ fn lower_structs(hir: &HirModule) -> Vec<MirStruct> {
             is_resource: s.is_resource,
             is_copy: s.is_copy,
             needs_drop: s.needs_drop,
-            eq_fn: s.eq_fn,
+            eq_fn: concrete_hook_fn(hir, s.is_generic_template, s.eq_fn),
+            drop_fn: concrete_hook_fn(hir, s.is_generic_template, s.drop_fn),
+            clone_fn: concrete_hook_fn(hir, s.is_generic_template, s.clone_fn),
+            try_clone_fn: concrete_hook_fn(hir, s.is_generic_template, s.try_clone_fn),
             rule_check_fn: None,
             rules: Vec::new(),
             ruled_fields: Vec::new(),
@@ -404,9 +407,25 @@ fn lower_enums(hir: &HirModule) -> Vec<MirEnum> {
             is_error_set: e.is_error_set,
             is_copy: e.is_copy,
             needs_drop: e.needs_drop,
-            eq_fn: e.eq_fn,
+            eq_fn: concrete_hook_fn(hir, e.is_generic_template, e.eq_fn),
+            drop_fn: concrete_hook_fn(hir, e.is_generic_template, e.drop_fn),
+            clone_fn: concrete_hook_fn(hir, e.is_generic_template, e.clone_fn),
+            try_clone_fn: concrete_hook_fn(hir, e.is_generic_template, e.try_clone_fn),
         })
         .collect()
+}
+
+fn concrete_hook_fn(hir: &HirModule, is_template_type: bool, fid: Option<FnId>) -> Option<FnId> {
+    let id = fid?;
+    if !is_template_type
+        && hir
+            .functions
+            .get(id.0)
+            .is_some_and(|f| f.is_generic_template)
+    {
+        return None;
+    }
+    Some(id)
 }
 
 fn lower_distincts(hir: &HirModule) -> Vec<MirDistinct> {

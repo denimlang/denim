@@ -15,6 +15,7 @@ mod contracts;
 mod control_flow;
 mod cycles;
 mod decls;
+mod drop_clone_check;
 mod eq_check;
 mod error_sets;
 mod exhaustiveness;
@@ -360,6 +361,9 @@ impl<'a> Checker<'a> {
             }],
             is_error_set: false,
             eq_fn: None,
+            drop_fn: None,
+            clone_fn: None,
+            try_clone_fn: None,
             is_copy: true,
             needs_drop: false,
             span: Span::new(0, 0),

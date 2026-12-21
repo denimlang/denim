@@ -272,6 +272,10 @@ impl MirModule {
             let Some(f) = self.functions.get(fid.0) else {
                 continue;
             };
+            self.push_drop_fns_in_type(&f.return_type, &mut stack, &reachable);
+            for loc in &f.locals {
+                self.push_drop_fns_in_type(&loc.ty, &mut stack, &reachable);
+            }
             for bb in &f.blocks {
                 for stmt in &bb.stmts {
                     match stmt {
@@ -331,6 +335,20 @@ impl MirModule {
                                 push_op(lhs, &mut stack, &reachable);
                                 push_op(rhs, &mut stack, &reachable);
                                 self.push_eq_fns_in_type(operand_ty, &mut stack, &reachable);
+                            }
+                            super::Rvalue::ValueClone { ty, .. }
+                            | super::Rvalue::ValueTryClone { ty, .. }
+                            | super::Rvalue::CloneIn { ty, .. }
+                            | super::Rvalue::TryCloneIn { ty, .. } => {
+                                self.push_clone_fns_in_type(ty, &mut stack, &reachable);
+                            }
+                            super::Rvalue::ListClone { elem_ty, .. }
+                            | super::Rvalue::ListTryClone { elem_ty, .. } => {
+                                self.push_clone_fns_in_type(elem_ty, &mut stack, &reachable);
+                            }
+                            super::Rvalue::RefMakeMut { inner_ty, .. }
+                            | super::Rvalue::RefTryMakeMut { inner_ty, .. } => {
+                                self.push_clone_fns_in_type(inner_ty, &mut stack, &reachable);
                             }
                             super::Rvalue::Format { parts, .. } => {
                                 push_format_part_fns(parts, &mut stack, &reachable);
@@ -427,6 +445,217 @@ impl MirModule {
             _ => {}
         }
     }
+
+    /// Pushes all custom `drop` functions reachable when dropping a value of type `ty`.
+    pub fn push_drop_fns_in_type(
+        &self,
+        ty: &MirType,
+        stack: &mut Vec<FnId>,
+        reachable: &HashSet<FnId>,
+    ) {
+        let mut vs = HashSet::new();
+        let mut ve = HashSet::new();
+        self.push_drop_fns_in_type_inner(ty, &mut vs, &mut ve, stack, reachable);
+    }
+
+    fn push_drop_fns_in_type_inner(
+        &self,
+        ty: &MirType,
+        vs: &mut HashSet<StructId>,
+        ve: &mut HashSet<EnumId>,
+        stack: &mut Vec<FnId>,
+        reachable: &HashSet<FnId>,
+    ) {
+        match ty {
+            MirType::Array { elem: inner, .. }
+            | MirType::View { elem: inner }
+            | MirType::List { elem: inner }
+            | MirType::Option(inner)
+            | MirType::Ref { inner }
+            | MirType::Weak { inner }
+            | MirType::Lock { inner }
+            | MirType::Atomic { inner }
+            | MirType::Ptr(inner)
+            | MirType::ViewPtr { inner, .. } => {
+                self.push_drop_fns_in_type_inner(inner, vs, ve, stack, reachable);
+            }
+            MirType::Result { ok, err } => {
+                self.push_drop_fns_in_type_inner(ok, vs, ve, stack, reachable);
+                self.push_drop_fns_in_type_inner(err, vs, ve, stack, reachable);
+            }
+            MirType::Struct(sid) => {
+                if !vs.insert(*sid) {
+                    return;
+                }
+                if let Some(s) = self.structs.get(sid.0) {
+                    if !s.is_std_resource_struct()
+                        && let Some(fid) = s.drop_fn
+                        && !reachable.contains(&fid)
+                    {
+                        stack.push(fid);
+                    }
+                    for f in &s.fields {
+                        self.push_drop_fns_in_type_inner(&f.ty, vs, ve, stack, reachable);
+                    }
+                }
+            }
+            MirType::Enum(eid) => {
+                if !ve.insert(*eid) {
+                    return;
+                }
+                if let Some(e) = self.enums.get(eid.0) {
+                    if let Some(fid) = e.drop_fn
+                        && !reachable.contains(&fid)
+                    {
+                        stack.push(fid);
+                    }
+                    for v in &e.variants {
+                        for f in &v.fields {
+                            self.push_drop_fns_in_type_inner(&f.ty, vs, ve, stack, reachable);
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// Pushes all custom `clone` / `try_clone` functions reachable when cloning `ty`.
+    pub fn push_clone_fns_in_type(
+        &self,
+        ty: &MirType,
+        stack: &mut Vec<FnId>,
+        reachable: &HashSet<FnId>,
+    ) {
+        let mut vs = HashSet::new();
+        let mut ve = HashSet::new();
+        self.push_clone_fns_in_type_inner(ty, &mut vs, &mut ve, stack, reachable);
+    }
+
+    fn push_clone_fns_in_type_inner(
+        &self,
+        ty: &MirType,
+        vs: &mut HashSet<StructId>,
+        ve: &mut HashSet<EnumId>,
+        stack: &mut Vec<FnId>,
+        reachable: &HashSet<FnId>,
+    ) {
+        match ty {
+            MirType::Array { elem: inner, .. }
+            | MirType::View { elem: inner }
+            | MirType::List { elem: inner }
+            | MirType::Option(inner)
+            | MirType::Ptr(inner)
+            | MirType::ViewPtr { inner, .. } => {
+                self.push_clone_fns_in_type_inner(inner, vs, ve, stack, reachable);
+            }
+            MirType::Result { ok, err } => {
+                self.push_clone_fns_in_type_inner(ok, vs, ve, stack, reachable);
+                self.push_clone_fns_in_type_inner(err, vs, ve, stack, reachable);
+            }
+            MirType::Struct(sid) => {
+                if !vs.insert(*sid) {
+                    return;
+                }
+                if let Some(s) = self.structs.get(sid.0) {
+                    if s.clone_fn.is_some() || s.try_clone_fn.is_some() {
+                        if let Some(fid) = s.clone_fn
+                            && !reachable.contains(&fid)
+                        {
+                            stack.push(fid);
+                        }
+                        if let Some(fid) = s.try_clone_fn
+                            && !reachable.contains(&fid)
+                        {
+                            stack.push(fid);
+                        }
+                        return;
+                    }
+                    for f in &s.fields {
+                        self.push_clone_fns_in_type_inner(&f.ty, vs, ve, stack, reachable);
+                    }
+                }
+            }
+            MirType::Enum(eid) => {
+                if !ve.insert(*eid) {
+                    return;
+                }
+                if let Some(e) = self.enums.get(eid.0) {
+                    if e.clone_fn.is_some() || e.try_clone_fn.is_some() {
+                        if let Some(fid) = e.clone_fn
+                            && !reachable.contains(&fid)
+                        {
+                            stack.push(fid);
+                        }
+                        if let Some(fid) = e.try_clone_fn
+                            && !reachable.contains(&fid)
+                        {
+                            stack.push(fid);
+                        }
+                        return;
+                    }
+                    for v in &e.variants {
+                        for f in &v.fields {
+                            self.push_clone_fns_in_type_inner(&f.ty, vs, ve, stack, reachable);
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// Returns `true` if `ty` or any transitively owned component defines custom `clone`/`try_clone`.
+    #[must_use]
+    pub fn has_custom_clone(&self, ty: &MirType) -> bool {
+        let mut vs = HashSet::new();
+        let mut ve = HashSet::new();
+        self.has_custom_clone_inner(ty, &mut vs, &mut ve)
+    }
+
+    fn has_custom_clone_inner(
+        &self,
+        ty: &MirType,
+        vs: &mut HashSet<StructId>,
+        ve: &mut HashSet<EnumId>,
+    ) -> bool {
+        match ty {
+            MirType::Array { elem: inner, .. }
+            | MirType::List { elem: inner }
+            | MirType::Option(inner)
+            | MirType::Ptr(inner) => self.has_custom_clone_inner(inner, vs, ve),
+            MirType::Result { ok, err } => {
+                self.has_custom_clone_inner(ok, vs, ve) || self.has_custom_clone_inner(err, vs, ve)
+            }
+            MirType::Struct(sid) => {
+                if !vs.insert(*sid) {
+                    return false;
+                }
+                self.structs.get(sid.0).is_some_and(|s| {
+                    s.clone_fn.is_some()
+                        || s.try_clone_fn.is_some()
+                        || s.fields
+                            .iter()
+                            .any(|f| self.has_custom_clone_inner(&f.ty, vs, ve))
+                })
+            }
+            MirType::Enum(eid) => {
+                if !ve.insert(*eid) {
+                    return false;
+                }
+                self.enums.get(eid.0).is_some_and(|e| {
+                    e.clone_fn.is_some()
+                        || e.try_clone_fn.is_some()
+                        || e.variants.iter().any(|v| {
+                            v.fields
+                                .iter()
+                                .any(|f| self.has_custom_clone_inner(&f.ty, vs, ve))
+                        })
+                })
+            }
+            _ => false,
+        }
+    }
 }
 
 fn push_format_part_fns(
@@ -471,6 +700,9 @@ pub struct MirEnum {
     /// Decided by `denim-sema`: true iff this enum owns resources needing drop.
     pub needs_drop: bool,
     pub eq_fn: Option<FnId>,
+    pub drop_fn: Option<FnId>,
+    pub clone_fn: Option<FnId>,
+    pub try_clone_fn: Option<FnId>,
 }
 
 /// One variant of a lowered MIR enum.
@@ -496,6 +728,9 @@ pub struct MirStruct {
     /// Decided by `denim-sema`: true iff this struct owns resources needing drop.
     pub needs_drop: bool,
     pub eq_fn: Option<FnId>,
+    pub drop_fn: Option<FnId>,
+    pub clone_fn: Option<FnId>,
+    pub try_clone_fn: Option<FnId>,
     /// Synthetic `__check_rule_S` function checking all rules of this struct, if any.
     pub rule_check_fn: Option<FnId>,
     /// Ordered list of rules checked by `rule_check_fn`.
@@ -544,6 +779,19 @@ pub enum MirStructRule {
 }
 
 impl MirStruct {
+    /// Returns `true` for the runtime-backed `std` resource handles whose C drop
+    /// body is emitted directly by `cgen` instead of calling their empty `drop` stub.
+    #[must_use]
+    pub fn is_std_resource_struct(&self) -> bool {
+        matches!(
+            (self.pkg.as_deref(), self.name.as_str()),
+            (Some("std_io"), "Stream")
+                | (Some("std_fs"), "Dir")
+                | (Some("std_sim"), "Disk")
+                | (Some("std_mem"), "Arena" | "FixedBuf" | "Limit")
+        )
+    }
+
     /// Returns `true` if `field_idx` participates in any rule or invariant of this struct.
     #[must_use]
     pub fn is_ruled_field(&self, field_idx: usize) -> bool {

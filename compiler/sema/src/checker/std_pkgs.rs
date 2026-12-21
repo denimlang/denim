@@ -137,7 +137,7 @@ impl<'a> Checker<'a> {
         self.active_int_width = crate::types::IntWidth::Portable32Or64;
         self.active_file_idx = 0;
 
-        let exports = self.check_std_package_items(pkg, files, out_fns);
+        let exports = self.check_std_package_items(files, out_fns);
 
         self.checking_std_pkg = saved_checking_std_pkg;
         self.active_int_width = saved_int_width;
@@ -176,7 +176,6 @@ impl<'a> Checker<'a> {
 
     fn check_std_package_items(
         &mut self,
-        pkg: StdPkg,
         files: &[SourceFile],
         out_fns: &mut Vec<HirFn>,
     ) -> PkgExports {
@@ -187,7 +186,6 @@ impl<'a> Checker<'a> {
         }
         for &(_, sid, decl) in &decls.structs {
             self.resolve_struct_fields(sid, decl);
-            self.mark_std_struct_flags(pkg, sid, &decl.name.name);
         }
         for &(_, eid, decl) in &decls.enums {
             self.resolve_enum_variants(eid, decl);
@@ -256,16 +254,6 @@ impl<'a> Checker<'a> {
             return true;
         }
         false
-    }
-
-    fn mark_std_struct_flags(&mut self, pkg: StdPkg, sid: crate::types::StructId, name: &str) {
-        if (pkg == StdPkg::Io && name == "Stream")
-            || (pkg == StdPkg::Fs && name == "Dir")
-            || (pkg == StdPkg::Sim && name == "Disk")
-            || (pkg == StdPkg::Mem && matches!(name, "Arena" | "FixedBuf" | "Limit"))
-        {
-            self.struct_defs[sid.0].is_resource = true;
-        }
     }
 
     pub(super) fn report_unimported_std_pkg(&mut self, pkg_name: &str, span: Span) {

@@ -18,8 +18,13 @@ impl Emitter<'_> {
         let src_id = CExpr::Ident("src".to_string());
         let out_id = CExpr::Ident("out".to_string());
         let mut body = Vec::new();
+        let custom = self.custom_clone_fns_of(ty);
 
-        if self.mir.is_copy_type(ty) || matches!(ty, MirType::Atomic { .. } | MirType::Fn { .. }) {
+        if custom.0.is_some() || custom.1.is_some() {
+            self.build_try_clone_custom_body(custom.0, custom.1, src_id, out_id, &mut body);
+        } else if (self.mir.is_copy_type(ty) && !self.mir.has_custom_clone(ty))
+            || matches!(ty, MirType::Atomic { .. } | MirType::Fn { .. })
+        {
             body.push(CStmt::Assign {
                 lhs: CExpr::Deref(Box::new(out_id)),
                 rhs: src_id,
@@ -271,7 +276,7 @@ impl Emitter<'_> {
         body: &mut Vec<CStmt>,
     ) {
         self.needs_alloc_fn = true;
-        if !self.mir.is_copy_type(elem) {
+        if !self.mir.is_copy_type(elem) || self.mir.has_custom_clone(elem) {
             self.needs_free_fn = true;
         }
         self.needs_stddef_h = true;
@@ -374,7 +379,7 @@ impl Emitter<'_> {
         alloc_bytes: &CExpr,
     ) -> Vec<CStmt> {
         let mut loop_body = Vec::new();
-        if self.mir.is_copy_type(elem) {
+        if self.mir.is_copy_type(elem) && !self.mir.has_custom_clone(elem) {
             loop_body.push(CStmt::Assign {
                 lhs: CExpr::Index {
                     arr: Box::new(nd_id.clone()),
@@ -470,7 +475,7 @@ impl Emitter<'_> {
             rhs: zero_expr_for_type(c_ty),
         });
         for (idx, (fname, fty)) in fields.iter().enumerate() {
-            if self.mir.is_copy_type(fty) {
+            if self.mir.is_copy_type(fty) && !self.mir.has_custom_clone(fty) {
                 body.push(CStmt::Assign {
                     lhs: field_access_ptr(out_id.clone(), fname),
                     rhs: field_access(src_id.clone(), fname),

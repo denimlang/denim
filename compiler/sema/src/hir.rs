@@ -186,6 +186,12 @@ pub struct HirStruct {
     pub has_rules: bool,
     /// Custom `fn eq(self, other: Self) -> bool` method, if defined.
     pub eq_fn: Option<FnId>,
+    /// Custom `fn drop(mut self)` method, if defined.
+    pub drop_fn: Option<FnId>,
+    /// Custom `fn clone(self) -> Self` method, if defined.
+    pub clone_fn: Option<FnId>,
+    /// Custom `fn try_clone(self) -> Result[Self, AllocError]` method, if defined.
+    pub try_clone_fn: Option<FnId>,
     /// True iff this struct owns nothing and copies freely.
     pub is_copy: bool,
     /// True iff this struct owns resources that need cleanup on drop.
@@ -233,6 +239,12 @@ pub struct HirEnum {
     pub is_error_set: bool,
     /// Custom `fn eq(self, other: Self) -> bool` method, if defined.
     pub eq_fn: Option<FnId>,
+    /// Custom `fn drop(mut self)` method, if defined.
+    pub drop_fn: Option<FnId>,
+    /// Custom `fn clone(self) -> Self` method, if defined.
+    pub clone_fn: Option<FnId>,
+    /// Custom `fn try_clone(self) -> Result[Self, AllocError]` method, if defined.
+    pub try_clone_fn: Option<FnId>,
     /// True iff this enum owns nothing and copies freely.
     pub is_copy: bool,
     /// True iff this enum owns resources that need cleanup on drop.
@@ -1014,6 +1026,7 @@ fn compute_type_needs_drop(
             }
             structs.get(sid.0).is_some_and(|s| {
                 s.is_resource
+                    || s.drop_fn.is_some()
                     || s.fields.iter().any(|f| {
                         compute_type_needs_drop(
                             &f.ty, structs, enums, distincts, visited_s, visited_e,
@@ -1026,13 +1039,14 @@ fn compute_type_needs_drop(
                 return false;
             }
             enums.get(eid.0).is_some_and(|e| {
-                e.variants.iter().any(|v| {
-                    v.fields.iter().any(|f| {
-                        compute_type_needs_drop(
-                            &f.ty, structs, enums, distincts, visited_s, visited_e,
-                        )
+                e.drop_fn.is_some()
+                    || e.variants.iter().any(|v| {
+                        v.fields.iter().any(|f| {
+                            compute_type_needs_drop(
+                                &f.ty, structs, enums, distincts, visited_s, visited_e,
+                            )
+                        })
                     })
-                })
             })
         }
         Type::Distinct(did) => distincts.get(did.0).is_some_and(|d| {
@@ -1081,6 +1095,7 @@ fn compute_type_is_copy(
             }
             structs.get(sid.0).is_none_or(|s| {
                 !s.is_resource
+                    && s.drop_fn.is_none()
                     && s.fields.iter().all(|f| {
                         compute_type_is_copy(&f.ty, structs, enums, distincts, visited_s, visited_e)
                     })
@@ -1091,11 +1106,14 @@ fn compute_type_is_copy(
                 return true;
             }
             enums.get(eid.0).is_none_or(|e| {
-                e.variants.iter().all(|v| {
-                    v.fields.iter().all(|f| {
-                        compute_type_is_copy(&f.ty, structs, enums, distincts, visited_s, visited_e)
+                e.drop_fn.is_none()
+                    && e.variants.iter().all(|v| {
+                        v.fields.iter().all(|f| {
+                            compute_type_is_copy(
+                                &f.ty, structs, enums, distincts, visited_s, visited_e,
+                            )
+                        })
                     })
-                })
             })
         }
         Type::Distinct(did) => distincts.get(did.0).is_none_or(|d| {

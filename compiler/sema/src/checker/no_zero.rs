@@ -77,6 +77,12 @@ impl<'a> Checker<'a> {
                     return None;
                 }
                 let sdef = self.struct_defs.get(sid.0)?;
+                if sdef.is_resource {
+                    return Some(NoZeroReason {
+                        leaf: NoZeroLeaf::NonZeroable(self.type_name(ty)),
+                        steps: Vec::new(),
+                    });
+                }
                 for f in &sdef.fields {
                     if let Some(mut sub) = self.find_no_zero_value_inner(&f.ty, visited) {
                         sub.steps

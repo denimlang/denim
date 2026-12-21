@@ -625,6 +625,12 @@ impl<'a> Checker<'a> {
                     return None;
                 }
                 let e = self.enum_defs.get(eid.0)?;
+                if e.drop_fn.is_some() {
+                    return Some(BadConstType::leaf(
+                        ty.clone(),
+                        ConstTypeReject::OwnedResource,
+                    ));
+                }
                 for (v_idx, v) in e.variants.iter().enumerate() {
                     let lit_args = match value.map(|val| &val.kind) {
                         Some(HirExprKind::EnumVariant {

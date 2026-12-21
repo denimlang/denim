@@ -63,10 +63,14 @@ impl Emitter<'_> {
         self.declared_types.insert(name.clone());
         self.ensure_forward_decl(&name);
         let fields_mir = self.mir.structs[sid.0].fields.clone();
-        let mut fields = Vec::with_capacity(fields_mir.len());
+        let has_user_drop = self.has_user_drop_struct(sid);
+        let mut fields = Vec::with_capacity(fields_mir.len() + usize::from(has_user_drop));
         for f in &fields_mir {
             let c_ty = self.lower_type(&f.ty);
             fields.push((format!("f_{}", f.name), c_ty));
+        }
+        if has_user_drop {
+            fields.push(("_denim_live".to_string(), CType::Bool));
         }
         let kind = if fields.is_empty() {
             CTypedefKind::ForwardEmptyMarker

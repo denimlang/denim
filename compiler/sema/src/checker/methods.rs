@@ -164,12 +164,20 @@ impl<'a> Checker<'a> {
         span: Span,
         ctx: &mut FnContext,
     ) -> HirExpr {
+        if method.name == "drop" && self.struct_defs[sid.0].drop_fn.is_some() {
+            self.mark_call_args_used(args, ctx);
+            let sname = self.struct_names[sid.0].clone();
+            self.errors.push(
+                SemaError::new(
+                    format!("`{sname}.drop` cannot be called directly"),
+                    method.span,
+                )
+                .with_fix("let the value go out of scope or overwrite it to run `drop`"),
+            );
+            return hir_error(span);
+        }
         let owner = TypeOwner::Struct(sid);
-        let has_own_method = self.method_map.contains_key(&(owner, method.name.clone()))
-            || self.owner_type_bindings(owner).is_some_and(|(tmpl, _)| {
-                self.method_map.contains_key(&(tmpl, method.name.clone()))
-            });
-        if !self.struct_defs[sid.0].is_cursor && is_clone_method(&method.name) && !has_own_method {
+        if !self.struct_defs[sid.0].is_cursor && is_clone_method(&method.name) {
             return self.check_generic_clone_method(hir_recv, method, args, span, ctx);
         }
         let sname = self.struct_names[sid.0].clone();
@@ -644,12 +652,20 @@ impl<'a> Checker<'a> {
         span: Span,
         ctx: &mut FnContext,
     ) -> HirExpr {
+        if method.name == "drop" && self.enum_defs[eid.0].drop_fn.is_some() {
+            self.mark_call_args_used(args, ctx);
+            let ename = self.enum_names[eid.0].clone();
+            self.errors.push(
+                SemaError::new(
+                    format!("`{ename}.drop` cannot be called directly"),
+                    method.span,
+                )
+                .with_fix("let the value go out of scope or overwrite it to run `drop`"),
+            );
+            return hir_error(span);
+        }
         let owner = TypeOwner::Enum(eid);
-        let has_own_method = self.method_map.contains_key(&(owner, method.name.clone()))
-            || self.owner_type_bindings(owner).is_some_and(|(tmpl, _)| {
-                self.method_map.contains_key(&(tmpl, method.name.clone()))
-            });
-        if is_clone_method(&method.name) && !has_own_method {
+        if is_clone_method(&method.name) {
             return self.check_generic_clone_method(hir_recv, method, args, span, ctx);
         }
         let ename = self.enum_names[eid.0].clone();

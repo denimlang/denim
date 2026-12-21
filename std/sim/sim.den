@@ -14,4 +14,7 @@ impl Disk {
     pub fn fs(self) -> Fs {
         return __rt_sim_disk_fs(self.handle)
     }
+
+    fn drop(mut self) {
+    }
 }

@@ -3,11 +3,12 @@
 use std::collections::{HashMap, HashSet};
 
 use denim_syntax::Span;
+use denim_syntax::ast::ParamMode;
 
 use crate::diagnostic::SemaError;
 use crate::hir::{
     HirBlock, HirExpr, HirExprKind, HirFn, HirForKind, HirMethod, HirOrFallback, HirStmt,
-    HirStmtKind, HirStringPart, is_copy_type,
+    HirStmtKind, HirStringPart,
 };
 use crate::types::{FnId, LocalId, StdIntrinsic, Type};
 
@@ -41,6 +42,24 @@ impl<'a> Checker<'a> {
         fn_allocs.into_keys().collect()
     }
 
+    fn drop_alloc_desc(
+        &self,
+        ty: &Type,
+        fn_allocs: &HashMap<FnId, (Span, String)>,
+    ) -> Option<(FnId, String)> {
+        let mut fids = Vec::new();
+        self.collect_drop_fns_in_type(ty, &mut fids);
+        for fid in fids {
+            if fn_allocs.contains_key(&fid) {
+                return Some((
+                    fid,
+                    format!("dropping `{}` (allocating `drop`)", self.type_name(ty)),
+                ));
+            }
+        }
+        None
+    }
+
     fn infer_allocating_fns(
         &self,
         hir_fns: &[HirFn],
@@ -51,6 +70,26 @@ impl<'a> Checker<'a> {
             let mut changed = false;
             for f in hir_fns {
                 if allocs.contains_key(&f.id) {
+                    continue;
+                }
+                if let Some(owner) = f.owner
+                    && f.receiver.is_some_and(|r| r.mode == ParamMode::Own)
+                    && let Some((_, desc)) = self.drop_alloc_desc(&Self::owner_type(owner), &allocs)
+                {
+                    allocs.insert(f.id, (f.span, desc));
+                    changed = true;
+                    continue;
+                }
+                if let Some(site) = f.params.iter().find_map(|p| {
+                    (p.mode == ParamMode::Own)
+                        .then(|| {
+                            self.drop_alloc_desc(&p.ty, &allocs)
+                                .map(|(_, d)| (p.span, d))
+                        })
+                        .flatten()
+                }) {
+                    allocs.insert(f.id, site);
+                    changed = true;
                     continue;
                 }
                 let ghosts = &ghosts_by_fn[&f.id];
@@ -92,10 +131,18 @@ impl<'a> Checker<'a> {
                     return None;
                 }
                 self.find_alloc_in_expr(value, ghosts, fn_allocs)
+                    .or_else(|| {
+                        self.drop_alloc_desc(&value.ty, fn_allocs)
+                            .map(|(_, d)| (stmt.span, d))
+                    })
             }
             HirStmtKind::Assign { target, value, .. } => self
                 .find_alloc_in_expr(target, ghosts, fn_allocs)
-                .or_else(|| self.find_alloc_in_expr(value, ghosts, fn_allocs)),
+                .or_else(|| self.find_alloc_in_expr(value, ghosts, fn_allocs))
+                .or_else(|| {
+                    self.drop_alloc_desc(&target.ty, fn_allocs)
+                        .map(|(_, d)| (stmt.span, d))
+                }),
             HirStmtKind::If {
                 branches,
                 else_block,
@@ -158,7 +205,10 @@ impl<'a> Checker<'a> {
             HirStmtKind::Return(opt) => opt
                 .as_ref()
                 .and_then(|e| self.find_alloc_in_expr(e, ghosts, fn_allocs)),
-            HirStmtKind::Expr(e) => self.find_alloc_in_expr(e, ghosts, fn_allocs),
+            HirStmtKind::Expr(e) => self.find_alloc_in_expr(e, ghosts, fn_allocs).or_else(|| {
+                self.drop_alloc_desc(&e.ty, fn_allocs)
+                    .map(|(_, d)| (stmt.span, d))
+            }),
         }
     }
 
@@ -246,16 +296,22 @@ impl<'a> Checker<'a> {
                     HirMethod::ValueClone
                     | HirMethod::ValueTryClone
                     | HirMethod::CloneIn
-                    | HirMethod::TryCloneIn
-                        if matches!(self.peel_distinct(&receiver.ty), Type::View(_))
-                            || !is_copy_type(
-                                &receiver.ty,
-                                &self.struct_defs,
-                                &self.enum_defs,
-                                &self.distinct_defs,
-                            ) =>
-                    {
-                        Some("`.clone()` allocation".to_string())
+                    | HirMethod::TryCloneIn => {
+                        let fallible =
+                            matches!(method, HirMethod::ValueTryClone | HirMethod::TryCloneIn);
+                        let allow_ref_shallow =
+                            matches!(method, HirMethod::ValueClone | HirMethod::ValueTryClone);
+                        if self.clone_type_may_alloc(
+                            &receiver.ty,
+                            fallible,
+                            allow_ref_shallow,
+                            false,
+                            &|fid| fn_allocs.contains_key(&fid),
+                        ) {
+                            Some("`.clone()` allocation".to_string())
+                        } else {
+                            None
+                        }
                     }
                     HirMethod::User(callee) | HirMethod::ConceptDispatched(callee)
                         if fn_allocs.contains_key(callee) =>
@@ -288,6 +344,18 @@ impl<'a> Checker<'a> {
             }
             _ => None,
         }
+        .or_else(|| {
+            let mut drop_fns = Vec::new();
+            self.collect_expr_drop_fns(expr, &mut drop_fns);
+            drop_fns.into_iter().find_map(|fid| {
+                fn_allocs.contains_key(&fid).then(|| {
+                    format!(
+                        "dropping `{}` (allocating `drop`)",
+                        self.type_name(&expr.ty)
+                    )
+                })
+            })
+        })
     }
 
     fn parts_alloc_desc(
@@ -334,6 +402,11 @@ impl<'a> Checker<'a> {
             HirStmtKind::LocalDecl { local, value, .. } => {
                 if in_alloc_none && !ghosts.contains(local) {
                     self.check_expr_alloc_none(value, ghosts, fn_allocs);
+                    if self.direct_alloc_desc(value, fn_allocs).is_none()
+                        && let Some((fid, desc)) = self.drop_alloc_desc(&value.ty, fn_allocs)
+                    {
+                        self.push_drop_alloc_none_error(fid, desc, stmt.span, fn_allocs);
+                    }
                 } else if !in_alloc_none {
                     self.scan_expr_for_nested_alloc_none(value, ghosts, fn_allocs);
                 }
@@ -342,6 +415,9 @@ impl<'a> Checker<'a> {
                 if in_alloc_none {
                     self.check_expr_alloc_none(target, ghosts, fn_allocs);
                     self.check_expr_alloc_none(value, ghosts, fn_allocs);
+                    if let Some((fid, desc)) = self.drop_alloc_desc(&target.ty, fn_allocs) {
+                        self.push_drop_alloc_none_error(fid, desc, stmt.span, fn_allocs);
+                    }
                 } else {
                     self.scan_expr_for_nested_alloc_none(target, ghosts, fn_allocs);
                     self.scan_expr_for_nested_alloc_none(value, ghosts, fn_allocs);
@@ -409,15 +485,47 @@ impl<'a> Checker<'a> {
                 self.check_block_alloc_none(body, in_alloc_none || is_none, ghosts, fn_allocs);
             }
             HirStmtKind::Assert { .. } | HirStmtKind::Break | HirStmtKind::Continue => {}
-            HirStmtKind::Return(Some(e)) | HirStmtKind::Expr(e) => {
+            HirStmtKind::Return(Some(e)) => {
                 if in_alloc_none {
                     self.check_expr_alloc_none(e, ghosts, fn_allocs);
                 } else {
                     self.scan_expr_for_nested_alloc_none(e, ghosts, fn_allocs);
                 }
             }
+            HirStmtKind::Expr(e) => {
+                if in_alloc_none {
+                    self.check_expr_alloc_none(e, ghosts, fn_allocs);
+                    if self.direct_alloc_desc(e, fn_allocs).is_none()
+                        && let Some((fid, desc)) = self.drop_alloc_desc(&e.ty, fn_allocs)
+                    {
+                        self.push_drop_alloc_none_error(fid, desc, stmt.span, fn_allocs);
+                    }
+                } else {
+                    self.scan_expr_for_nested_alloc_none(e, ghosts, fn_allocs);
+                }
+            }
             HirStmtKind::Return(None) => {}
         }
+    }
+
+    fn push_drop_alloc_none_error(
+        &mut self,
+        fid: FnId,
+        desc: String,
+        span: Span,
+        fn_allocs: &HashMap<FnId, (Span, String)>,
+    ) {
+        let mut err = SemaError::new(
+            format!("{desc} is not allowed inside `with Alloc = mem.none`"),
+            span,
+        )
+        .with_fix("remove the allocation in `drop` or avoid dropping this value inside `with Alloc = mem.none`");
+        if let Some((site_span, _)) = fn_allocs.get(&fid)
+            && self.fn_sigs[fid.0].pkg.is_none()
+        {
+            err = err.with_secondary(*site_span, "allocates here");
+        }
+        self.errors.push(err);
     }
 
     fn check_for_head_alloc_none(

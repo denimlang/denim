@@ -1820,11 +1820,12 @@ fn type_always_owns_storage_inner(
             let Some(edef) = mir.enums.get(eid.0) else {
                 return false;
             };
-            edef.variants.iter().any(|v| {
-                v.fields
-                    .iter()
-                    .any(|f| type_always_owns_storage_inner(mir, &f.ty, visited_s, visited_e))
-            })
+            edef.drop_fn.is_some()
+                || edef.variants.iter().any(|v| {
+                    v.fields
+                        .iter()
+                        .any(|f| type_always_owns_storage_inner(mir, &f.ty, visited_s, visited_e))
+                })
         }
         MirType::TypeParam { is_copy, .. } => !*is_copy,
         MirType::Int(_)

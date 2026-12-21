@@ -126,7 +126,7 @@ impl Emitter<'_> {
                 }
             }
             MirType::Struct(sid) => {
-                self.build_drop_struct_body(*sid, p_id, &mut body, &mut unused_params);
+                self.build_drop_struct_body(*sid, &c_ty, p_id, &mut body, &mut unused_params);
             }
             MirType::Enum(eid) => {
                 self.build_drop_enum_body(*eid, &c_ty, p_id, &mut body, &mut unused_params);
@@ -510,16 +510,42 @@ impl Emitter<'_> {
         });
     }
 
+    pub(super) fn is_std_resource_struct(&self, sid: StructId) -> bool {
+        self.mir.structs[sid.0].is_std_resource_struct()
+    }
+
+    pub(super) fn has_user_drop_struct(&self, sid: StructId) -> bool {
+        self.mir.structs[sid.0].drop_fn.is_some() && !self.is_std_resource_struct(sid)
+    }
+
     fn build_drop_struct_body(
         &mut self,
         sid: StructId,
+        c_ty: &CType,
         p_id: CExpr,
         body: &mut Vec<CStmt>,
         unused_params: &mut Vec<String>,
     ) {
-        if self.mir.structs[sid.0].is_resource {
+        if self.is_std_resource_struct(sid) {
             self.build_drop_resource_body(sid, p_id, body, unused_params);
             return;
+        }
+        let drop_fn = self.mir.structs[sid.0].drop_fn;
+        if let Some(drop_fid) = drop_fn {
+            let live_f = field_access_ptr(p_id.clone(), "_denim_live");
+            body.push(CStmt::If {
+                cond: CExpr::BoolNot(Box::new(live_f.clone())),
+                then_body: vec![CStmt::Return(None)],
+                else_body: Vec::new(),
+            });
+            body.push(CStmt::Assign {
+                lhs: live_f,
+                rhs: CExpr::BoolLit(false),
+            });
+            body.push(CStmt::Expr(CExpr::Call {
+                callee: self.fn_c_names[drop_fid.0].clone(),
+                args: vec![p_id.clone()],
+            }));
         }
         let fields: Vec<(String, MirType)> = self.mir.structs[sid.0]
             .fields
@@ -538,7 +564,12 @@ impl Emitter<'_> {
                 }));
             }
         }
-        if body.is_empty() {
+        if drop_fn.is_some() {
+            body.push(CStmt::Assign {
+                lhs: CExpr::Deref(Box::new(p_id)),
+                rhs: zero_expr_for_type(c_ty),
+            });
+        } else if body.is_empty() {
             unused_params.push("p".to_string());
         }
     }
@@ -660,10 +691,26 @@ impl Emitter<'_> {
                 )
             })
             .collect();
-        let mut any_drop = false;
+        let drop_fn = self.mir.enums[eid.0].drop_fn;
+        let mut any_drop = drop_fn.is_some();
         let tag_expr = field_access_ptr(p_id.clone(), "tag");
         let data_expr = field_access_ptr(p_id.clone(), "data");
         let tag_kind = self.enum_tag_kind_of(eid);
+        if let Some(drop_fid) = drop_fn {
+            body.push(CStmt::If {
+                cond: CExpr::Cmp {
+                    op: CCmpOp::Eq,
+                    lhs: Box::new(tag_expr.clone()),
+                    rhs: Box::new(CExpr::IntLit(0, tag_kind)),
+                },
+                then_body: vec![CStmt::Return(None)],
+                else_body: Vec::new(),
+            });
+            body.push(CStmt::Expr(CExpr::Call {
+                callee: self.fn_c_names[drop_fid.0].clone(),
+                args: vec![p_id.clone()],
+            }));
+        }
         for (v_idx, vfields) in &variants {
             let mut v_stmts = Vec::new();
             let v_mem = field_access(data_expr.clone(), &format!("v_{v_idx}"));

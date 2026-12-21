@@ -72,6 +72,9 @@ impl Stream {
     pub fn close(own self) -> Result[void, Error] {
         return __rt_stream_close(own self)
     }
+
+    fn drop(mut self) {
+    }
 }
 
 pub struct Reader {

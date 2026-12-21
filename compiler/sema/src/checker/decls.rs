@@ -146,6 +146,9 @@ impl<'a> Checker<'a> {
                 is_cursor: false,
                 has_rules: !s.rules.is_empty(),
                 eq_fn: None,
+                drop_fn: None,
+                clone_fn: None,
+                try_clone_fn: None,
                 is_copy: true,
                 needs_drop: false,
                 span: s.name.span,
@@ -218,6 +221,9 @@ impl<'a> Checker<'a> {
                 variants: Vec::new(),
                 is_error_set: false,
                 eq_fn: None,
+                drop_fn: None,
+                clone_fn: None,
+                try_clone_fn: None,
                 is_copy: true,
                 needs_drop: false,
                 span: e.name.span,
@@ -411,6 +417,12 @@ impl<'a> Checker<'a> {
         }
         self.mark_cursor_structs();
         self.populate_eq_fns();
+        self.populate_drop_and_clone_fns();
+        crate::hir::compute_copy_and_drop_flags(
+            &mut self.struct_defs,
+            &mut self.enum_defs,
+            &mut self.distinct_defs,
+        );
         method_ast
     }
 

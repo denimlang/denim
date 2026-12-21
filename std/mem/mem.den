@@ -14,6 +14,9 @@ impl Arena {
     pub fn reset(mut self) {
         __rt_mem_arena_reset(self.handle)
     }
+
+    fn drop(mut self) {
+    }
 }
 
 pub struct FixedBuf {
@@ -32,6 +35,9 @@ impl FixedBuf {
     pub fn reset(mut self) {
         __rt_mem_fixed_reset(self.handle)
     }
+
+    fn drop(mut self) {
+    }
 }
 
 pub struct Limit {
@@ -49,5 +55,8 @@ impl Limit {
 
     pub fn used(self) -> int {
         return __rt_mem_limit_used(self.handle)
+    }
+
+    fn drop(mut self) {
     }
 }

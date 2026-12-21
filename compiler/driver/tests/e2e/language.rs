@@ -3597,3 +3597,1058 @@ fn main() {
         "expected out-of-memory diagnostic, got:\n{err}"
     );
 }
+
+#[test]
+fn custom_drop_order_control_flow_containers_and_generics_under_san() {
+    let dir = temp_dir("custom-drop-e2e");
+    let src = dir.join("custom_drop.den");
+    fs::write(
+        &src,
+        r#"
+struct Res {
+    id: int
+    label: string
+    nums: [..]int
+}
+
+impl Res {
+    fn drop(mut self) {
+        print("drop:Res:{self.id}:{self.label}:{self.nums.len}")
+    }
+}
+
+enum TaggedRes {
+    Held(id: int, text: string)
+    Bare(id: int)
+}
+
+impl TaggedRes {
+    fn drop(mut self) {
+        switch self {
+            case .Held(id, text):
+                print("drop:Tagged:Held:{id}:{text}")
+            case .Bare(id):
+                print("drop:Tagged:Bare:{id}")
+        }
+    }
+}
+
+struct Outer {
+    first: Res
+    second: Res
+}
+
+enum Wrap {
+    One(r: Res)
+    Empty
+}
+
+struct Holder[T] {
+    tag: int
+    val: T
+}
+
+impl Holder[T] {
+    fn drop(mut self) {
+        print("drop:Holder:{self.tag}")
+    }
+}
+
+fn make_res(id: int, label: string) -> Res {
+    return Res{ id: id, label: "{label}", nums: list(id, id + 1) }
+}
+
+fn early_return_test(flag: bool) {
+    a := make_res(10, "er1")
+    if flag {
+        b := make_res(11, "er2")
+        _ := b.id
+        return
+    }
+    _ := a.id
+}
+
+enum Fail {
+    Boom
+}
+
+fn maybe_fail(fail: bool) -> Result[int, Fail] {
+    if fail {
+        return Err(Fail.Boom)
+    }
+    return Ok(1)
+}
+
+fn try_op_test() -> Result[int, Fail] {
+    r := make_res(20, "qmark")
+    x := maybe_fail(true)?
+    return Ok(r.id + x)
+}
+
+fn loop_test() {
+    for i in 0..3 {
+        r := make_res(30 + i, "loop")
+        if i == 0 {
+            continue
+        }
+        if i == 1 {
+            break
+        }
+        _ := r.id
+    }
+}
+
+fn scope_order_test() {
+    a := make_res(1, "a")
+    b := make_res(2, "b")
+    _ := a.id + b.id
+}
+
+fn overwrite_test() {
+    mut x := make_res(3, "old")
+    x = make_res(4, "new")
+    _ := x.id
+}
+
+fn container_test() {
+    mut xs := list(make_res(40, "l0"), make_res(41, "l1"))
+    popped := xs.pop()
+    switch popped {
+        case Some(p):
+            print("popped:{p.id}")
+        case None:
+    }
+    opt := Option[Res](Some(make_res(42, "opt")))
+    res := Result[Res, int](Ok(make_res(43, "res")))
+    out := Outer{ first: make_res(44, "o1"), second: make_res(45, "o2") }
+    w := Wrap.One(make_res(46, "wrap"))
+    _ := opt
+    _ := res
+    _ := out
+    _ := w
+}
+
+fn enum_drop_test() {
+    t1 := TaggedRes.Held(50, "hi{1}")
+    t2 := TaggedRes.Bare(51)
+    _ := t1
+    _ := t2
+}
+
+fn generic_drop_test() {
+    h1 := Holder[int]{ tag: 60, val: 99 }
+    h2 := Holder[string]{ tag: 61, val: "owned{2}" }
+    h3 := Holder[Res]{ tag: 62, val: make_res(63, "inner") }
+    _ := h1.tag + h2.tag + h3.tag
+}
+
+fn main() {
+    scope_order_test()
+    overwrite_test()
+    early_return_test(true)
+    _ := try_op_test()
+    loop_test()
+    container_test()
+    enum_drop_test()
+    generic_drop_test()
+}
+"#,
+    )
+    .expect("write custom_drop.den");
+
+    let (_, run, san_run) = build_emit_and_run_san(&src, &dir, "custom_drop");
+    assert!(
+        run.status.success(),
+        "run failed:\n{}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+    assert!(
+        san_run.status.success(),
+        "san run failed:\n{}",
+        String::from_utf8_lossy(&san_run.stderr)
+    );
+    let want = [
+        // 1. Scope exit reverse order
+        "drop:Res:2:b:2",
+        "drop:Res:1:a:2",
+        // 2. Overwrite
+        "drop:Res:3:old:2",
+        "drop:Res:4:new:2",
+        // 3. Early return, ?, break/continue
+        "drop:Res:11:er2:2",
+        "drop:Res:10:er1:2",
+        "drop:Res:20:qmark:2",
+        "drop:Res:30:loop:2",
+        "drop:Res:31:loop:2",
+        // 4. Containers (reverse declaration order: w, out (second then first), res, opt, popped, xs)
+        "popped:41",
+        "drop:Res:46:wrap:2",
+        "drop:Res:45:o2:2",
+        "drop:Res:44:o1:2",
+        "drop:Res:43:res:2",
+        "drop:Res:42:opt:2",
+        "drop:Res:41:l1:2",
+        "drop:Res:40:l0:2",
+        // 5. Enum custom drop (reverse order)
+        "drop:Tagged:Bare:51",
+        "drop:Tagged:Held:50:hi1",
+        // 6. Generic Holder[T] (h3's user drop runs before its Res field drops)
+        "drop:Holder:62",
+        "drop:Res:63:inner:2",
+        "drop:Holder:61",
+        "drop:Holder:60",
+    ]
+    .join("\n");
+    assert_eq!(String::from_utf8_lossy(&run.stdout).trim(), want);
+    assert_eq!(String::from_utf8_lossy(&san_run.stdout).trim(), want);
+}
+
+#[test]
+fn custom_clone_try_clone_clone_in_composites_and_generics_under_san() {
+    let dir = temp_dir("custom-clone-e2e");
+    let src = dir.join("custom_clone.den");
+    fs::write(
+        &src,
+        r#"
+use std.mem
+
+struct Bump {
+    v: int
+}
+
+impl Bump {
+    fn clone(self) -> Bump {
+        return Bump{ v: self.v + 1 }
+    }
+}
+
+struct Buf {
+    gen: int
+    name: string
+    items: [..]int
+}
+
+impl Buf {
+    fn drop(mut self) {
+        _ := self.gen
+    }
+
+    fn clone(self) -> Buf {
+        return Buf{
+            gen: self.gen + 1,
+            name: self.name.clone(),
+            items: self.items.clone(),
+        }
+    }
+
+    fn try_clone(self) -> Result[Buf, AllocError] {
+        n := self.name.try_clone()?
+        xs := self.items.try_clone()?
+        return Ok(Buf{ gen: self.gen + 10, name: own n, items: own xs })
+    }
+}
+
+enum CloneEnum {
+    Val(n: int, s: string)
+    NoneVal
+}
+
+impl CloneEnum {
+    fn clone(self) -> CloneEnum {
+        switch self {
+            case .Val(n, s):
+                return CloneEnum.Val(n + 100, s.clone())
+            case .NoneVal:
+                return CloneEnum.NoneVal
+        }
+    }
+}
+
+struct Pair {
+    a: Buf
+    b: Buf
+}
+
+enum BoxOr {
+    One(b: Buf)
+    Empty
+}
+
+struct GenBox[T] {
+    ver: int
+    inner: T
+}
+
+impl GenBox[T] {
+    fn drop(mut self) {
+        _ := self.ver
+    }
+
+    fn clone(self) -> GenBox[T] {
+        return GenBox[T]{ ver: self.ver + 1, inner: self.inner.clone() }
+    }
+
+    fn try_clone(self) -> Result[GenBox[T], AllocError] {
+        v := self.inner.try_clone()?
+        return Ok(GenBox[T]{ ver: self.ver + 10, inner: own v })
+    }
+}
+
+fn make_buf(gen: int, tag: string) -> Buf {
+    return Buf{ gen: gen, name: "buf-{tag}", items: list(1, 2, 3) }
+}
+
+fn main() {
+    // 1. Copy struct with custom clone
+    b1 := Bump{ v: 5 }
+    b2 := b1.clone()
+    b3 := b1.try_clone() or Bump{ v: 0 }
+
+    // 2. Custom-drop struct with custom clone / try_clone / clone_in / try_clone_in
+    buf := make_buf(1, "x")
+    c1 := buf.clone()
+    c2 := buf.try_clone() or make_buf(0, "err")
+
+    arena := mem.Arena.new(4096)
+    mut c3 := make_buf(0, "init")
+    mut c4 := make_buf(0, "init2")
+    with Alloc = arena {
+        c3 = buf.clone_in(mem.heap)
+        switch buf.try_clone_in(mem.heap) {
+            case Ok(v): c4 = own v
+            case Err(_):
+        }
+    }
+
+    // 3. Composites holding Buf: list, Option, Result, struct, enum, fixed array
+    xs := list(make_buf(1, "a"), make_buf(2, "b"))
+    xs2 := xs.clone()
+    opt := Option[Buf](Some(make_buf(3, "o")))
+    opt2 := opt.clone()
+    opt_gen := switch opt2 {
+        case Some(v): v.gen
+        case None: -1
+    }
+    res := Result[Buf, int](Ok(make_buf(4, "r")))
+    res2 := res.clone()
+    res_gen := switch res2 {
+        case Ok(v): v.gen
+        case Err(_): -1
+    }
+    pair := Pair{ a: make_buf(5, "p1"), b: make_buf(6, "p2") }
+    pair2 := pair.clone()
+    bo := BoxOr.One(make_buf(7, "bo"))
+    bo2 := bo.clone()
+    bo_gen := switch bo2 {
+        case .One(v): v.gen
+        case .Empty: -1
+    }
+    arr := [make_buf(8, "ar0"), make_buf(9, "ar1")]
+    arr2 := arr.clone()
+
+    // 4. Custom clone on enum
+    ce := CloneEnum.Val(7, "e{1}")
+    ce2 := ce.clone()
+    ce_n := switch ce2 {
+        case .Val(n, _): n
+        case .NoneVal: -1
+    }
+
+    // 5. Generic GenBox[T]
+    gb := GenBox[Buf]{ ver: 1, inner: make_buf(2, "g") }
+    gb2 := gb.clone()
+    gb3 := gb.try_clone() or GenBox[Buf]{ ver: 0, inner: make_buf(0, "ge") }
+
+    // 6. Tight mem.Limit causes try_clone to return Err(Oom) with zero leaks
+    lim := mem.Limit.new(0)
+    mut oom_ok := false
+    with Alloc = lim {
+        tc := buf.try_clone()
+        switch tc {
+            case Ok(_): oom_ok = false
+            case Err(_): oom_ok = true
+        }
+    }
+
+    // 7. std resource types (Arena, FixedBuf, Limit) work and drop cleanly
+    fb := mem.FixedBuf.new(256)
+    with Alloc = fb {
+        tmp := list(10, 20)
+        assert(tmp.len == 2)
+    }
+
+    print("{b2.v} {b3.v} {c1.gen} {c2.gen} {c3.gen} {c4.gen} {xs2[0].gen},{xs2[1].gen} {opt_gen} {res_gen} {pair2.a.gen},{pair2.b.gen} {bo_gen} {arr2[0].gen},{arr2[1].gen} {ce_n} {gb2.ver},{gb2.inner.gen} {gb3.ver},{gb3.inner.gen} {oom_ok} {lim.used()}")
+}
+"#,
+    )
+    .expect("write custom_clone.den");
+
+    let (_, run, san_run) = build_emit_and_run_san(&src, &dir, "custom_clone");
+    assert!(
+        run.status.success(),
+        "run failed:\n{}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+    assert!(
+        san_run.status.success(),
+        "san run failed:\n{}",
+        String::from_utf8_lossy(&san_run.stderr)
+    );
+    let want = "6 6 2 11 2 11 11,12 13 14 15,16 17 18,19 107 2,3 11,12 true 0";
+    assert_eq!(String::from_utf8_lossy(&run.stdout).trim(), want);
+    assert_eq!(String::from_utf8_lossy(&san_run.stdout).trim(), want);
+}
+
+#[test]
+fn custom_drop_and_clone_rejects_mem_none_and_oom_error() {
+    let dir = temp_dir("custom-drop-clone-reject");
+
+    let cases: &[(&str, &str, &str)] = &[
+        (
+            "clone_drop_struct.den",
+            "struct R { x: int }\nimpl R { fn drop(mut self) {} }\nfn main() {\n    r := R{ x: 1 }\n    _ := r.clone()\n}\n",
+            "cannot clone",
+        ),
+        (
+            "try_clone_drop_struct.den",
+            "struct R { x: int }\nimpl R { fn drop(mut self) {} }\nfn main() {\n    r := R{ x: 1 }\n    _ := r.try_clone()\n}\n",
+            "cannot clone",
+        ),
+        (
+            "clone_in_drop_struct.den",
+            "use std.mem\nstruct R { x: int }\nimpl R { fn drop(mut self) {} }\nfn main() {\n    r := R{ x: 1 }\n    _ := r.clone_in(mem.heap)\n}\n",
+            "cannot clone",
+        ),
+        (
+            "clone_outer_holding_drop.den",
+            "struct R { x: int }\nimpl R { fn drop(mut self) {} }\nstruct Wrap { r: R }\nfn main() {\n    w := Wrap{ r: R{ x: 1 } }\n    _ := w.clone()\n}\n",
+            "cannot clone",
+        ),
+        (
+            "clone_list_holding_drop.den",
+            "struct R { x: int }\nimpl R { fn drop(mut self) {} }\nfn main() {\n    xs := list(R{ x: 1 })\n    _ := xs.clone()\n}\n",
+            "cannot clone",
+        ),
+        (
+            "clone_std_arena.den",
+            "use std.mem\nfn main() {\n    a := mem.Arena.new(64)\n    _ := a.clone()\n}\n",
+            "cannot clone",
+        ),
+        (
+            "clone_std_fixed_buf.den",
+            "use std.mem\nfn main() {\n    fb := mem.FixedBuf.new(64)\n    _ := fb.clone()\n}\n",
+            "cannot clone",
+        ),
+        (
+            "clone_std_limit.den",
+            "use std.mem\nfn main() {\n    l := mem.Limit.new(64)\n    _ := l.clone()\n}\n",
+            "cannot clone",
+        ),
+        (
+            "clone_std_disk.den",
+            "use std.sim\nfn main() {\n    d := sim.Disk.new()\n    _ := d.clone()\n}\n",
+            "cannot clone",
+        ),
+        (
+            "clone_std_stream.den",
+            "use std.io\nfn f(s: io.Stream) {\n    _ := s.clone()\n}\nfn main() {}\n",
+            "cannot clone",
+        ),
+        (
+            "clone_std_dir.den",
+            "use std.fs\nfn f(d: fs.Dir) {\n    _ := d.clone()\n}\nfn main() {}\n",
+            "has no method `clone`",
+        ),
+        (
+            "partial_move_drop_struct.den",
+            "struct R { s: string, x: int }\nimpl R { fn drop(mut self) {} }\nfn take(own s: string) -> int { return s.len }\nfn main() {\n    r := R{ s: \"hi\", x: 1 }\n    _ := take(own r.s)\n}\n",
+            "cannot move",
+        ),
+        (
+            "direct_drop_call.den",
+            "struct R { x: int }\nimpl R { fn drop(mut self) {} }\nfn main() {\n    mut r := R{ x: 1 }\n    r.drop()\n}\n",
+            "drop",
+        ),
+        (
+            "bad_drop_sig_self.den",
+            "struct R { x: int }\nimpl R { fn drop(self) {} }\nfn main() {}\n",
+            "fn drop(mut self)",
+        ),
+        (
+            "bad_drop_sig_ret.den",
+            "struct R { x: int }\nimpl R { fn drop(mut self) -> int { return 0 } }\nfn main() {}\n",
+            "fn drop(mut self)",
+        ),
+        (
+            "bad_drop_sig_param.den",
+            "struct R { x: int }\nimpl R { fn drop(mut self, x: int) { _ := x } }\nfn main() {}\n",
+            "fn drop(mut self)",
+        ),
+        (
+            "bad_drop_sig_tparam.den",
+            "struct R { x: int }\nimpl R { fn drop[T](mut self) {} }\nfn main() {}\n",
+            "fn drop(mut self)",
+        ),
+        (
+            "bad_clone_sig_mut.den",
+            "struct S { x: int }\nimpl S { fn clone(mut self) -> S { return S{ x: self.x } } }\nfn main() {}\n",
+            "fn clone(self) -> S",
+        ),
+        (
+            "bad_clone_sig_ret.den",
+            "struct S { x: int }\nimpl S { fn clone(self) -> int { return self.x } }\nfn main() {}\n",
+            "fn clone(self) -> S",
+        ),
+        (
+            "bad_try_clone_sig_ret.den",
+            "struct S { x: int }\nimpl S { fn try_clone(self) -> S { return S{ x: self.x } } }\nfn main() {}\n",
+            "fn try_clone(self) -> Result[S, AllocError]",
+        ),
+        (
+            "const_drop_struct.den",
+            "struct R { x: int }\nimpl R { fn drop(mut self) {} }\nconst C: R = R{ x: 1 }\nfn main() {}\n",
+            "const",
+        ),
+        (
+            "zero_init_drop_struct.den",
+            "struct R { x: int }\nimpl R { fn drop(mut self) {} }\nstruct Outer { r: R }\nfn main() {\n    _ := Outer{}\n}\n",
+            "no empty value",
+        ),
+        (
+            "alloc_none_custom_clone.den",
+            "use std.mem\nstruct S { x: int }\nimpl S {\n    fn clone(self) -> S {\n        xs := list(self.x)\n        return S{ x: xs.len }\n    }\n}\nfn main() {\n    s := S{ x: 1 }\n    with Alloc = mem.none {\n        _ := s.clone()\n    }\n}\n",
+            "mem.none",
+        ),
+    ];
+
+    for (name, code, want) in cases {
+        let p = dir.join(name);
+        fs::write(&p, code).expect("write reject case");
+        let out = crate::common::denim_cmd()
+            .args(["check"])
+            .arg(&p)
+            .output()
+            .expect("denim check");
+        assert!(!out.status.success(), "{name} should fail");
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            err.to_lowercase().contains(&want.to_lowercase()),
+            "{name}: expected `{want}` in:\n{err}"
+        );
+    }
+
+    // `[checks] oom = "error"` rejects allocating custom `clone` (direct and generic).
+    let oom_pkg = dir.join("oom_clone");
+    fs::create_dir_all(oom_pkg.join("src")).expect("mkdir oom_clone");
+    fs::write(
+        oom_pkg.join("package.toml"),
+        "[package]\nname = \"oom_clone\"\nversion = \"0.1.0\"\n\n[checks]\noom = \"error\"\n",
+    )
+    .expect("write package.toml");
+    fs::write(
+        oom_pkg.join("src/main.den"),
+        r#"
+struct S {
+    x: int
+}
+
+impl S {
+    fn clone(self) -> S {
+        xs := list(self.x)
+        return S{ x: xs.len }
+    }
+}
+
+fn main() {
+    s := S{ x: 1 }
+    _ := s.clone()
+}
+"#,
+    )
+    .expect("write main.den");
+    let oom_out = crate::common::denim_cmd()
+        .args(["check", oom_pkg.to_str().unwrap()])
+        .output()
+        .expect("denim check oom_clone");
+    assert!(
+        !oom_out.status.success(),
+        "expected `[checks] oom = \"error\"` to reject allocating custom `clone`"
+    );
+    let oom_err = String::from_utf8_lossy(&oom_out.stderr);
+    assert!(
+        oom_err.contains("out-of-memory"),
+        "expected out-of-memory diagnostic, got:\n{oom_err}"
+    );
+}
+
+#[test]
+fn custom_clone_prover_does_not_assume_field_equality() {
+    let dir = temp_dir("custom-clone-prover");
+    let pkg = dir.join("clone_prover");
+    fs::create_dir_all(pkg.join("src")).expect("mkdir clone_prover");
+    fs::write(
+        pkg.join("package.toml"),
+        "[package]\nname = \"clone_prover\"\nversion = \"0.1.0\"\n\n[checks]\nunproved = \"error\"\n",
+    )
+    .expect("write package.toml");
+    fs::write(
+        pkg.join("src/main.den"),
+        r#"
+struct Idx {
+    i: int
+}
+
+impl Idx {
+    fn clone(self) -> Idx {
+        return Idx{ i: self.i + 1 }
+    }
+}
+
+fn read_cloned(a: Idx, xs: []int) -> int {
+    if a.i >= 0 && a.i < xs.len {
+        b := a.clone()
+        return xs[b.i]
+    }
+    return 0
+}
+
+fn main() {
+    xs := [10, 20, 30]
+    print("{read_cloned(Idx{ i: 0 }, xs)}")
+}
+"#,
+    )
+    .expect("write main.den");
+
+    let out = crate::common::denim_cmd()
+        .args(["check", pkg.to_str().unwrap()])
+        .output()
+        .expect("denim check clone_prover");
+    assert!(
+        !out.status.success(),
+        "prover must NOT assume b.i == a.i after custom `clone`"
+    );
+}
+
+#[test]
+fn custom_clone_ref_make_mut_arena_limit_and_copy_under_san() {
+    let dir = temp_dir("custom-clone-ref-make-mut");
+    let src = dir.join("ref_make_mut.den");
+    fs::write(
+        &src,
+        r#"
+use std.mem
+
+struct CopyBump {
+    v: int
+}
+
+impl CopyBump {
+    fn clone(self) -> CopyBump {
+        return CopyBump{ v: self.v + 1 }
+    }
+}
+
+struct CopyDual {
+    v: int
+}
+
+impl CopyDual {
+    fn clone(self) -> CopyDual {
+        return CopyDual{ v: self.v + 1 }
+    }
+
+    fn try_clone(self) -> Result[CopyDual, AllocError] {
+        return Ok(CopyDual{ v: self.v + 10 })
+    }
+}
+
+struct Tracked {
+    gen: int
+    xs: [..]int
+}
+
+impl Tracked {
+    fn drop(mut self) {
+        _ := self.gen
+    }
+
+    fn clone(self) -> Tracked {
+        return Tracked{ gen: self.gen + 1, xs: self.xs.clone() }
+    }
+
+    fn try_clone(self) -> Result[Tracked, AllocError] {
+        c := self.xs.try_clone()?
+        return Ok(Tracked{ gen: self.gen + 10, xs: own c })
+    }
+}
+
+fn try_bump_copy(mut r: ref CopyBump) -> Result[int, AllocError] {
+    with mut g := r.try_make_mut()? {
+        return g.v
+    }
+}
+
+fn try_bump_dual(mut r: ref CopyDual) -> Result[int, AllocError] {
+    with mut g := r.try_make_mut()? {
+        return g.v
+    }
+}
+
+fn try_tracked_gen(mut r: ref Tracked) -> Result[int, AllocError] {
+    with mut g := r.try_make_mut()? {
+        return g.gen
+    }
+}
+
+fn main() {
+    // 1. Copy types with custom clone / try_clone must not be bypassed by make_mut / try_make_mut.
+    cb1 := ref(CopyBump{ v: 5 })
+    mut cb2 := cb1.clone()
+    mut cb3 := cb1.clone()
+    with mut g := cb2.make_mut() {
+        g.v += 100
+    }
+    cb3_v := try_bump_copy(mut cb3) or -1
+
+    cd1 := ref(CopyDual{ v: 5 })
+    mut cd2 := cd1.clone()
+    mut cd3 := cd1.clone()
+    with mut g := cd2.make_mut() {
+        g.v += 100
+    }
+    cd3_v := try_bump_dual(mut cd3) or -1
+
+    // 2. ref.make_mut / try_make_mut on a custom-clone type inside mem.Arena.
+    arena := mem.Arena.new(8192)
+    mut arena_g1 := -1
+    mut arena_g2 := -1
+    with Alloc = arena {
+        r1 := ref(Tracked{ gen: 1, xs: list(10, 20, 30) })
+        mut r2 := r1.clone()
+        mut r3 := r1.clone()
+        with mut g := r2.make_mut() {
+            arena_g1 = g.gen
+        }
+        arena_g2 = try_tracked_gen(mut r3) or -1
+    }
+
+    // 3. ref.make_mut / try_make_mut inside mem.Limit tracks the clone allocation via the Limit vtable.
+    lim := mem.Limit.new(4096)
+    mut lim_grew := false
+    mut lim_gen := -1
+    with Alloc = lim {
+        r1 := ref(Tracked{ gen: 2, xs: list(1, 2, 3, 4) })
+        mut r2 := r1.clone()
+        before := lim.used()
+        with mut g := r2.make_mut() {
+            lim_gen = g.gen
+        }
+        after := lim.used()
+        lim_grew = after > before
+    }
+
+    // 4. Tight mem.Limit causes try_make_mut on a shared ref to fail cleanly with zero leaks.
+    tight := mem.Limit.new(192)
+    mut tight_oom := false
+    with Alloc = tight {
+        r1 := ref(Tracked{ gen: 3, xs: list(1, 2, 3, 4, 5, 6, 7, 8) })
+        mut r2 := r1.clone()
+        switch try_tracked_gen(mut r2) {
+            case Ok(_):
+                tight_oom = false
+            case Err(_):
+                tight_oom = true
+        }
+    }
+
+    print("{cb1.v} {cb2.v} {cb3_v} {cd1.v} {cd2.v} {cd3_v} {arena_g1} {arena_g2} {lim_gen} {lim_grew} {lim.used()} {tight_oom} {tight.used()}")
+}
+"#,
+    )
+    .expect("write ref_make_mut.den");
+
+    let (_, run, san_run) = build_emit_and_run_san(&src, &dir, "ref_make_mut");
+    assert!(
+        run.status.success(),
+        "run failed:\n{}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+    assert!(
+        san_run.status.success(),
+        "san run failed:\n{}",
+        String::from_utf8_lossy(&san_run.stderr)
+    );
+    let want = "5 106 6 5 106 15 2 11 3 true 0 true 0";
+    assert_eq!(String::from_utf8_lossy(&run.stdout).trim(), want);
+    assert_eq!(String::from_utf8_lossy(&san_run.stdout).trim(), want);
+}
+
+#[test]
+fn custom_clone_sema_cgen_dispatch_consistency() {
+    let dir = temp_dir("custom-clone-dispatch");
+
+    let dual_def = r#"
+use std.mem
+
+struct Dual {
+    x: int
+}
+
+impl Dual {
+    fn clone(self) -> Dual {
+        return Dual{ x: self.x + 1 }
+    }
+
+    fn try_clone(self) -> Result[Dual, AllocError] {
+        xs := try_list(self.x)?
+        return Dual{ x: xs.len }
+    }
+}
+
+struct Wrap {
+    d: Dual
+}
+"#;
+
+    // 1. Top-level `clone_in` dispatches to non-allocating `clone`: allowed under mem.none and oom = error.
+    let ok_pkg = dir.join("dual_ok");
+    fs::create_dir_all(ok_pkg.join("src")).expect("mkdir dual_ok");
+    fs::write(
+        ok_pkg.join("package.toml"),
+        "[package]\nname = \"dual_ok\"\nversion = \"0.1.0\"\n\n[checks]\noom = \"error\"\n",
+    )
+    .expect("write package.toml");
+    fs::write(
+        ok_pkg.join("src/main.den"),
+        format!(
+            "{dual_def}
+fn main() {{
+    d := Dual{{ x: 1 }}
+    with Alloc = mem.none {{
+        c1 := d.clone()
+        c2 := d.clone_in(mem.heap)
+        _ := c1.x + c2.x
+    }}
+}}
+"
+        ),
+    )
+    .expect("write dual_ok main.den");
+    let ok_out = crate::common::denim_cmd()
+        .args(["check", ok_pkg.to_str().unwrap()])
+        .output()
+        .expect("check dual_ok");
+    assert!(
+        ok_out.status.success(),
+        "expected non-allocating top-level clone / clone_in to pass:\n{}",
+        String::from_utf8_lossy(&ok_out.stderr)
+    );
+
+    // 2. Composite `Wrap.clone()` and `list(d).clone()` dispatch to allocating `try_clone`: rejected under mem.none.
+    for (name, body) in [
+        (
+            "wrap_mem_none.den",
+            "fn main() {
+    w := Wrap{ d: Dual{ x: 1 } }
+    with Alloc = mem.none {
+        _ := w.clone()
+    }
+}
+",
+        ),
+        (
+            "list_mem_none.den",
+            "fn main() {
+    xs := list(Dual{ x: 1 })
+    with Alloc = mem.none {
+        _ := xs.clone()
+    }
+}
+",
+        ),
+    ] {
+        let p = dir.join(name);
+        fs::write(&p, format!("{dual_def}\n{body}")).expect("write mem_none case");
+        let out = crate::common::denim_cmd()
+            .args(["check", p.to_str().unwrap()])
+            .output()
+            .expect("check mem_none case");
+        assert!(!out.status.success(), "{name} should fail under mem.none");
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            err.contains("mem.none"),
+            "{name}: expected mem.none error, got:\n{err}"
+        );
+    }
+
+    // 3. Composite `Wrap.clone()` is also rejected under `[checks] oom = "error"`.
+    let bad_oom = dir.join("dual_wrap_oom");
+    fs::create_dir_all(bad_oom.join("src")).expect("mkdir dual_wrap_oom");
+    fs::write(
+        bad_oom.join("package.toml"),
+        "[package]\nname = \"dual_wrap_oom\"\nversion = \"0.1.0\"\n\n[checks]\noom = \"error\"\n",
+    )
+    .expect("write package.toml");
+    fs::write(
+        bad_oom.join("src/main.den"),
+        format!(
+            "{dual_def}
+fn main() {{
+    w := Wrap{{ d: Dual{{ x: 1 }} }}
+    _ := w.clone()
+}}
+"
+        ),
+    )
+    .expect("write dual_wrap_oom main.den");
+    let bad_oom_out = crate::common::denim_cmd()
+        .args(["check", bad_oom.to_str().unwrap()])
+        .output()
+        .expect("check dual_wrap_oom");
+    assert!(
+        !bad_oom_out.status.success(),
+        "expected Wrap.clone() to fail under oom = error"
+    );
+    let bad_oom_err = String::from_utf8_lossy(&bad_oom_out.stderr);
+    assert!(
+        bad_oom_err.contains("out-of-memory"),
+        "expected out-of-memory error, got:\n{bad_oom_err}"
+    );
+}
+
+#[test]
+fn custom_clone_assert_purity_and_custom_drop_checks() {
+    let dir = temp_dir("custom-drop-clone-checks");
+
+    let reject_cases: &[(&str, &str, &str)] = &[
+        // Finding 4: impure custom clone / try_clone inside assert(...)
+        (
+            "impure_clone_in_assert.den",
+            "struct S { x: int }\nimpl S {\n    fn clone(self) -> S {\n        print(\"side effect\")\n        return S{ x: self.x }\n    }\n}\nfn main() {\n    s := S{ x: 1 }\n    assert(s.clone().x == 1)\n}\n",
+            "impure",
+        ),
+        // Finding 5a: allocating custom drop inside with Alloc = mem.none
+        (
+            "alloc_drop_in_mem_none.den",
+            "use std.mem\nstruct R { x: int }\nimpl R {\n    fn drop(mut self) {\n        tmp := list(self.x)\n        _ := tmp.len\n    }\n}\nfn main() {\n    with Alloc = mem.none {\n        r := R{ x: 1 }\n        _ := r.x\n    }\n}\n",
+            "mem.none",
+        ),
+        // Finding 5b: impure custom drop inside assert(...)
+        (
+            "impure_drop_in_assert.den",
+            "struct R { x: int }\nimpl R {\n    fn drop(mut self) {\n        print(\"dropping\")\n    }\n}\nfn make_r(x: int) -> R { return R{ x: x } }\nfn main() {\n    assert(make_r(1).x == 1)\n}\n",
+            "impure",
+        ),
+        // Finding 5c: impure custom drop inside pure fn eq
+        (
+            "impure_drop_in_eq.den",
+            "struct R { x: int }\nimpl R {\n    fn drop(mut self) {\n        print(\"dropping\")\n    }\n}\nstruct K { x: int }\nimpl K {\n    fn eq(self, other: K) -> bool {\n        r := R{ x: self.x }\n        return r.x == other.x\n    }\n}\nfn main() {\n    _ := K{ x: 1 } == K{ x: 1 }\n}\n",
+            "must be pure",
+        ),
+    ];
+
+    for (name, code, want) in reject_cases {
+        let p = dir.join(name);
+        fs::write(&p, code).expect("write reject case");
+        let out = crate::common::denim_cmd()
+            .args(["check", p.to_str().unwrap()])
+            .output()
+            .expect("denim check");
+        assert!(!out.status.success(), "{name} should fail");
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            err.to_lowercase().contains(&want.to_lowercase()),
+            "{name}: expected `{want}` in:\n{err}"
+        );
+    }
+
+    // Finding 5d: OOM-stopping custom drop (direct + generic) rejected under `[checks] oom = "error"`.
+    let oom_drop_pkg = dir.join("oom_drop");
+    fs::create_dir_all(oom_drop_pkg.join("src")).expect("mkdir oom_drop");
+    fs::write(
+        oom_drop_pkg.join("package.toml"),
+        "[package]\nname = \"oom_drop\"\nversion = \"0.1.0\"\n\n[checks]\noom = \"error\"\n",
+    )
+    .expect("write package.toml");
+    fs::write(
+        oom_drop_pkg.join("src/main.den"),
+        r#"
+struct DropBox[T] {
+    v: T
+}
+
+impl DropBox[T] {
+    fn drop(mut self) {
+        xs := list(1, 2)
+        _ := xs.len
+    }
+}
+
+fn main() {
+    b := DropBox[int]{ v: 7 }
+    _ := b.v
+}
+"#,
+    )
+    .expect("write oom_drop main.den");
+    let oom_drop_out = crate::common::denim_cmd()
+        .args(["check", oom_drop_pkg.to_str().unwrap()])
+        .output()
+        .expect("check oom_drop");
+    assert!(
+        !oom_drop_out.status.success(),
+        "expected OOM-stopping custom drop to fail under oom = error"
+    );
+    let oom_drop_err = String::from_utf8_lossy(&oom_drop_out.stderr);
+    assert!(
+        oom_drop_err.contains("out-of-memory"),
+        "expected out-of-memory diagnostic, got:\n{oom_drop_err}"
+    );
+
+    // Positive control: pure, non-allocating `fn drop(mut self)` passes mem.none, oom = error, and assert(...).
+    let pure_drop_pkg = dir.join("pure_drop_ok");
+    fs::create_dir_all(pure_drop_pkg.join("src")).expect("mkdir pure_drop_ok");
+    fs::write(
+        pure_drop_pkg.join("package.toml"),
+        "[package]\nname = \"pure_drop_ok\"\nversion = \"0.1.0\"\n\n[checks]\noom = \"error\"\n",
+    )
+    .expect("write package.toml");
+    fs::write(
+        pure_drop_pkg.join("src/main.den"),
+        r#"
+use std.mem
+
+struct PureDrop {
+    x: int
+}
+
+impl PureDrop {
+    fn drop(mut self) {
+        self.x = 0
+    }
+}
+
+fn make_pd(x: int) -> PureDrop {
+    return PureDrop{ x: x }
+}
+
+fn main() {
+    with Alloc = mem.none {
+        p := PureDrop{ x: 5 }
+        assert(make_pd(5).x == p.x)
+    }
+}
+"#,
+    )
+    .expect("write pure_drop_ok main.den");
+    let pure_drop_out = crate::common::denim_cmd()
+        .args(["check", pure_drop_pkg.to_str().unwrap()])
+        .output()
+        .expect("check pure_drop_ok");
+    assert!(
+        pure_drop_out.status.success(),
+        "expected pure non-allocating drop to pass mem.none, oom = error, and assert:\n{}",
+        String::from_utf8_lossy(&pure_drop_out.stderr)
+    );
+}
