@@ -1,3 +1,5 @@
+//! Checks that a struct with rules is checked again after a write, before anything else can see it.
+
 #![forbid(unsafe_code)]
 
 use std::collections::{BTreeMap, BTreeSet};

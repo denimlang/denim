@@ -1,3 +1,5 @@
+//! View escape check: no view or borrow outlives the value it points into.
+
 mod calls;
 mod origin;
 mod summary;

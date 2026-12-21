@@ -1,3 +1,5 @@
+//! Proof recipes: replays the steps of a proof over known facts and checks that they reach the goal.
+
 use super::facts::{Affine, FactBank, Ineq, LinExpr};
 use super::vars::Var;
 

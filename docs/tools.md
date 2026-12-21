@@ -26,7 +26,7 @@ The four modes:
 Notes on `codemap`:
 
 - Passing a single file to `codemap <file>` is usually more useful than passing a whole crate directory.
-- Under `codemap --check`, files inside the trusted core (`compiler/check/`, `compiler/certify/`, `compiler/lower/src/delete_checks.rs`) have few comments, so missing `//!` lines there are expected.
+- Under `codemap --check`, files inside the trusted core (`compiler/check/`, `compiler/certify/`, `compiler/lower/src/delete_checks.rs`) carry one `//!` line each.
 
 ## `scripts/`
 

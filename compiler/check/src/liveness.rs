@@ -1,3 +1,5 @@
+//! Control flow and liveness queries: block successors, reachability, last uses and live view holders.
+
 use std::collections::{HashMap, HashSet};
 
 use denim_mir::{

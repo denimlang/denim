@@ -1,3 +1,5 @@
+//! Checks that each generated rule check function has exactly the body its rule asks for.
+
 use denim_mir::{
     AssertOrigin, BasicBlock, BinaryOp, BlockId, CheckFact, CheckKind, IndexContainer, IntKind,
     LenContainer, MirElemBoundSpec, MirElemRuleSpec, MirFn, MirLocalId, MirModule, MirRuleCmpOp,

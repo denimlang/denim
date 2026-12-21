@@ -1,3 +1,5 @@
+//! Runs the struct rule check again when a `mut` loan of a ruled field ends.
+
 use std::collections::HashMap;
 
 use denim_mir::{

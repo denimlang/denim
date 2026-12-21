@@ -1,3 +1,5 @@
+//! Works out which places each local borrows, and adds the loans that views and calls imply.
+
 use std::collections::{HashMap, HashSet};
 
 use denim_mir::{

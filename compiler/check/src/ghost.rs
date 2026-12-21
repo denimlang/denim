@@ -1,3 +1,5 @@
+//! Finds ghost locals, used only by `assert`, and checks that computing them has no side effects.
+
 use std::collections::HashSet;
 
 use denim_mir::{

@@ -1,3 +1,5 @@
+//! Verifies a module's certificates block by block and edge by edge, and marks the checks they prove.
+
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use denim_mir::{

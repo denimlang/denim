@@ -1,3 +1,5 @@
+//! What each MIR statement and branch does to the known facts: which it adds and which it forgets.
+
 use std::collections::BTreeSet;
 
 use denim_mir::{

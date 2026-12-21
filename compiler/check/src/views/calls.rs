@@ -1,3 +1,5 @@
+//! Checks that views passed to calls and closures do not escape through what the callee stores or returns.
+
 use std::collections::HashSet;
 
 use denim_mir::{

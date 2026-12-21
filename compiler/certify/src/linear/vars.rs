@@ -1,3 +1,5 @@
+//! Variables of the linear facts: versioned values, lengths and tags of places, their products, and the `int` limits.
+
 use denim_mir::{MirType, PayloadKind, Place, PlaceBase, Projection};
 
 pub const MIN_MAXINT: i128 = i32::MAX as i128;

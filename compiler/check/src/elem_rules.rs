@@ -1,3 +1,5 @@
+//! Checks that every write to a collection with an element rule is followed by the rule check it needs.
+
 #![forbid(unsafe_code)]
 
 use std::collections::{HashMap, HashSet, VecDeque};

@@ -1,3 +1,5 @@
+//! What must be proved before a runtime check may go, and the certificate that proves it.
+
 use denim_mir::{CheckFact, MirModule, MirType, Operand};
 use denim_sema::{BinaryOp, IntKind};
 

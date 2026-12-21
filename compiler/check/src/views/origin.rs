@@ -1,3 +1,5 @@
+//! Works out where each view comes from: which parameters, locals and scopes it may point into.
+
 use std::collections::{BTreeSet, HashMap, HashSet};
 
 use denim_mir::{

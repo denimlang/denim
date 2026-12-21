@@ -1,3 +1,5 @@
+//! Proof certifier: checks the certificates made by `denim-prove` again, on its own, before any runtime check is deleted.
+
 #![forbid(unsafe_code)]
 
 pub mod linear;

@@ -1,3 +1,5 @@
+//! Function summaries: what a call may write and what holds on return, each checked against the function body.
+
 use std::collections::{BTreeMap, BTreeSet};
 
 use denim_mir::{

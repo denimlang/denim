@@ -1,3 +1,5 @@
+//! Slice ranges: whether two parts of one container overlap, are disjoint, or need a runtime check.
+
 use std::collections::HashMap;
 
 use denim_mir::{

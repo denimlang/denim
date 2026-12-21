@@ -1,3 +1,5 @@
+//! Tests accesses against active loans, and reports moves and loan conflicts with their places named.
+
 use std::collections::HashMap;
 
 use denim_mir::{

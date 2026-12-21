@@ -1,3 +1,5 @@
+//! Safety checks on MIR: ownership, views, ghosts, and element and struct rules, with the errors they report.
+
 #![forbid(unsafe_code)]
 
 mod elem_rules;

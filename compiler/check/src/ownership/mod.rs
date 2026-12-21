@@ -1,3 +1,5 @@
+//! Ownership check: follows moves and active loans through the blocks of a function.
+
 mod borrows;
 mod diag;
 mod ranges;

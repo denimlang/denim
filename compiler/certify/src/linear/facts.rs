@@ -1,3 +1,5 @@
+//! Linear expressions, inequalities and the bank of facts known to hold at one point of a function.
+
 use std::collections::{BTreeMap, BTreeSet};
 
 use denim_mir::{MirModule, MirType};

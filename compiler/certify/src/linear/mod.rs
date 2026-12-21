@@ -1,3 +1,5 @@
+//! The linear certifier: facts, goals, statement meaning, proof steps, function summaries and verification.
+
 pub mod facts;
 pub mod goals;
 pub mod meaning;

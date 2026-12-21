@@ -1,3 +1,5 @@
+//! Escape summaries: what each function lets its arguments flow into, used to check its callers.
+
 use std::collections::{BTreeSet, HashMap, HashSet};
 
 use denim_mir::{

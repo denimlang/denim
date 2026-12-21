@@ -1,3 +1,5 @@
+//! Checks each statement for uses after a move, conflicts with loans, and moves out of borrowed places.
+
 use std::collections::{HashMap, HashSet};
 
 use denim_mir::{
