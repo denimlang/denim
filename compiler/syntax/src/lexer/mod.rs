@@ -378,6 +378,13 @@ impl<'a> Lexer<'a> {
             }
             b'>' if self.eat_byte(b'=') => TokenKind::GtEq,
             b'>' => TokenKind::Gt,
+            b'\\'
+                if self.bytes.get(start + 1) == Some(&b'"')
+                    && self.delims.contains(&Delim::Interp)
+                    && self.recover_escaped_quote_in_interp(start) =>
+            {
+                return;
+            }
             _ => {
                 let rest = &self.source[start..];
                 let ch = rest.chars().next().unwrap_or('\u{FFFD}');

@@ -168,6 +168,7 @@ impl<'a> Checker<'a> {
                 self.check_bytes_method_call(hir_recv, method, args, span, ctx)
             }
             _ => {
+                self.mark_call_args_used(args, ctx);
                 self.report_missing_method(&hir_recv, hir_recv.span, method, args);
                 hir_error(span)
             }
@@ -1094,6 +1095,7 @@ impl<'a> Checker<'a> {
                 }
             }
             _ => {
+                self.mark_call_args_used(args, ctx);
                 self.report_missing_method(&hir_recv, hir_recv.span, method, args);
                 hir_error(span)
             }
@@ -1178,6 +1180,7 @@ impl<'a> Checker<'a> {
                 }
             }
             _ => {
+                self.mark_call_args_used(args, ctx);
                 self.report_missing_method(&hir_recv, hir_recv.span, method, args);
                 hir_error(span)
             }
@@ -1267,6 +1270,7 @@ impl<'a> Checker<'a> {
                 }
             }
             _ => {
+                self.mark_call_args_used(args, ctx);
                 self.report_missing_method(&hir_recv, hir_recv.span, method, args);
                 hir_error(span)
             }

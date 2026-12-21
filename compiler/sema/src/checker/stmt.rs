@@ -489,6 +489,20 @@ impl<'a> Checker<'a> {
         value: &Expr,
         ctx: &mut FnContext,
     ) -> HirStmtKind {
+        if op == AssignOp::Assign
+            && let ExprKind::Ident(id) = &target.kind
+            && id.name == "_"
+        {
+            self.check_expr(value, None, ctx);
+            self.errors.push(
+                SemaError::new(
+                    "`_` is not a variable, so `=` cannot assign to it",
+                    target.span,
+                )
+                .with_code_fix(Span::new(target.span.start, op_span.end), "_ :="),
+            );
+            return HirStmtKind::Expr(hir_error(value.span));
+        }
         // Plain assignment `x = v` does not count as reading `x` (unless `x` is a `for mut` binding).
         let saved_used = if op == AssignOp::Assign
             && let ExprKind::Ident(id) = &target.kind
@@ -1184,7 +1198,7 @@ impl<'a> Checker<'a> {
             })),
             (None, Type::Never) => {
                 self.errors.push(
-                    SemaError::new("a function returning `never` cannot return", stmt_span)
+                    SemaError::new("a `never` function cannot return", stmt_span)
                         .with_fix("remove `return` or change the function return type"),
                 );
                 HirStmtKind::Return(None)
@@ -1202,7 +1216,7 @@ impl<'a> Checker<'a> {
                 let hir_e = self.check_expr(expr, None, ctx);
                 if !hir_e.ty.is_error() && !hir_e.ty.is_never() {
                     self.errors.push(
-                        SemaError::new("a function returning `never` cannot return", stmt_span)
+                        SemaError::new("a `never` function cannot return", stmt_span)
                             .with_fix("remove `return` or change the function return type"),
                     );
                 }

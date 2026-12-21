@@ -9,7 +9,7 @@ use crate::std_lib::StdPkg;
 use crate::types::{EnumId, FloatKind, IntKind, StructId, Type, TypeOwner};
 
 use super::Checker;
-use super::context::FnContext;
+use super::context::{FnContext, LocalOrigin};
 use super::expr::hir_error;
 
 impl<'a> Checker<'a> {
@@ -737,6 +737,17 @@ impl<'a> Checker<'a> {
         ctx.outer_locals.get(name).map(|o| o.span)
     }
 
+    pub(super) fn local_word(name: &str, ctx: &FnContext) -> &'static str {
+        let is_param = match ctx.lookup(name) {
+            Some(lid) => ctx.local_origins.get(lid.0) == Some(&LocalOrigin::Param),
+            None => ctx
+                .outer_locals
+                .get(name)
+                .is_some_and(|o| o.origin == LocalOrigin::Param),
+        };
+        if is_param { "parameter" } else { "local" }
+    }
+
     pub(super) fn maybe_annotate_hidden_pkg(
         &mut self,
         err_before: usize,
@@ -754,16 +765,17 @@ impl<'a> Checker<'a> {
             && let Some(decl_span) = Self::local_decl_span(&id.name, ctx)
         {
             self.mark_pkg_used(&id.name);
+            let word = Self::local_word(&id.name, ctx);
             let orig = self.errors[err_before].clone();
             self.errors[err_before] = orig
                 .with_secondary(
                     decl_span,
                     format!(
-                        "`{}` here is the local from line {{line}}, which hides package `{}`",
+                        "`{}` here is the {word} from line {{line}}, which hides package `{}`",
                         id.name, id.name
                     ),
                 )
-                .with_hint("rename the local");
+                .with_hint(format!("rename the {word}"));
         }
     }
 

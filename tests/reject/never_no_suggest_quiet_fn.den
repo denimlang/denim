@@ -1,0 +1,17 @@
+// error-line: 8
+// error-contains: add `return ...` returning `int` on every path
+
+fn quiet(msg: string) {
+    print(msg)
+}
+
+fn pick(x: int) -> int {
+    if x > 0 {
+        return x
+    }
+    quiet("bad")
+}
+
+fn main() {
+    print(pick(1))
+}

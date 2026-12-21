@@ -960,6 +960,70 @@ const R6_REJECT_CASES: &[(&str, &str, &[&str], &[&str])] = &[
         &["unused import"],
     ),
     (
+        "unknown_type_case.den",
+        "struct MachO {\n    a: int,\n}\nenum Fail {\n    Bad,\n}\nfn f(x: int) -> Result[Macho, Fail] {\n    if x > 1 {\n        return Ok(MachO{a: 1})\n    }\n    return Err(Fail.Bad)\n}\nfn main() {\n    _ := f(1)\n}\n",
+        &[
+            "unknown type `Macho`",
+            "fix │ fn f(x: int) -> Result[MachO, Fail] {",
+            "the type is `MachO`",
+        ],
+        &["cannot tell the", "check the spelling"],
+    ),
+    (
+        "unknown_type_spelling.den",
+        "enum Fail {\n    Bad,\n}\nfn f() -> Result[Nothing, Fail] {\n    return Err(Fail.Bad)\n}\nfn main() {\n    _ := f()\n}\n",
+        &["unknown type `Nothing`", "check the spelling"],
+        &["cannot tell the"],
+    ),
+    (
+        "interp_escaped_quote.den",
+        "fn f(s: string) -> string {\n    return s\n}\nfn main() {\n    print(\"{f(\\\"ab\\\")}\")\n}\n",
+        &[
+            "`\\\"` is not allowed inside `{}`",
+            "inside `{}` write a string with plain quotes",
+        ],
+        &["unrecognized character", "unescaped `}`", "unclosed"],
+    ),
+    (
+        "list_extend.den",
+        "fn main() {\n    mut xs := [..]u8{}\n    ys := [..]u8{}\n    xs.extend(ys)\n    print(xs.len)\n}\n",
+        &["`[..]u8` has no method `extend`", "fix │ xs.append(ys)"],
+        &[],
+    ),
+    (
+        "string_raw_str.den",
+        "fn main() {\n    s := \"abc\"\n    print(s.raw_str())\n}\n",
+        &[
+            "`string` has no method `raw_str`",
+            "a `string` already is text",
+        ],
+        &[],
+    ),
+    (
+        "list_no_such_method.den",
+        "fn main() {\n    mut xs := [..]u8{}\n    xs.grow(1)\n}\n",
+        &["`[..]u8` has no method `grow`"],
+        &["hint:", "fix"],
+    ),
+    (
+        "hide_pkg_param.den",
+        "use std.os\nfn pick(os: int) -> int {\n    _ := os.args()\n    return os\n}\nfn main() {\n    _ := pick(1)\n}\n",
+        &[
+            "`os` here is the parameter from line 2, which hides package `os`",
+            "hint: rename the parameter",
+        ],
+        &["is the local", "rename the local"],
+    ),
+    (
+        "hide_print_param.den",
+        "fn pick(print: int) {\n    print(\"hi\")\n}\nfn main() {\n    pick(1)\n}\n",
+        &[
+            "`print` here is the parameter from line 1, which hides the built-in",
+            "hint: rename the parameter",
+        ],
+        &["is the local", "rename the local"],
+    ),
+    (
         "empty_unknown.den",
         "fn main() {\n    _ := list()\n}\n",
         &["hint: write the element type: `[..]int{}`"],

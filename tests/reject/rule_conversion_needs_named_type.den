@@ -1,0 +1,10 @@
+// error-line: 6
+// error-contains: write `type Name = int in 0..=65535` at the top of the file, then `Name(b0)`
+
+fn main() {
+    b0 := 5
+    x := (int in 0..=65535)(b0) else {
+        return
+    }
+    print(x)
+}

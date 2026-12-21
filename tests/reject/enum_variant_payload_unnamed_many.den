@@ -1,0 +1,9 @@
+// error-line: 5
+// error-contains: write every payload field as `name: Type`
+
+enum Op {
+    Pair(int, string)
+}
+
+fn main() {
+}

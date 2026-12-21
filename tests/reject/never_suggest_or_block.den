@@ -1,0 +1,18 @@
+// error-line: 14
+// error-contains: `die` never returns; declare it `fn die(...) -> never`
+
+use std.os
+
+fn die(msg: string) {
+    print(msg)
+    os.exit(1)
+}
+
+fn find() -> Option[int] { return None }
+
+fn main() {
+    y := find() or {
+        die("missing")
+    }
+    print(y)
+}

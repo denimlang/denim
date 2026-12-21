@@ -214,6 +214,7 @@ impl<'a> Checker<'a> {
                         "add `return ...` returning `{ret_name}` on every path"
                     )),
                 );
+                self.note_trailing_call(decl.name.span, body);
             }
         }
     }

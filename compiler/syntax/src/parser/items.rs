@@ -633,6 +633,23 @@ impl Parser<'_> {
                 payload_err = true;
                 break;
             };
+            if self.at(&TokenKind::RParen) || self.at(&TokenKind::Comma) {
+                let mut err = SyntaxError::new(
+                    format!(
+                        "`{}` is a type, but variant payload fields have names",
+                        fname.name
+                    ),
+                    fname.span,
+                );
+                err = if fields.is_empty() && self.at(&TokenKind::RParen) {
+                    err.with_code_fix(fname.span, format!("value: {}", fname.name))
+                } else {
+                    err.with_fix("write every payload field as `name: Type`")
+                };
+                self.push_error(err);
+                payload_err = true;
+                break;
+            }
             if self
                 .expect(&TokenKind::Colon, "`:` before field type")
                 .is_none()

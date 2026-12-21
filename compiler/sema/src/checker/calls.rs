@@ -135,15 +135,16 @@ impl<'a> Checker<'a> {
                 )
                 && let Some(decl_span) = Self::local_decl_span(&id.name, ctx)
             {
+                let word = Self::local_word(&id.name, ctx);
                 SemaError::new(format!("cannot call value of type `{found}`"), callee.span)
                     .with_secondary(
                         decl_span,
                         format!(
-                            "`{}` here is the local from line {{line}}, which hides the built-in",
+                            "`{}` here is the {word} from line {{line}}, which hides the built-in",
                             id.name
                         ),
                     )
-                    .with_hint("rename the local")
+                    .with_hint(format!("rename the {word}"))
             } else {
                 SemaError::new(format!("cannot call value of type `{found}`"), callee.span)
                     .with_fix("only functions, closures, and conversions can be called")
@@ -761,15 +762,16 @@ impl<'a> Checker<'a> {
             gc.callee.span,
         );
         if let Some(decl_span) = Self::local_decl_span(&gc.callee.name, ctx) {
+            let word = Self::local_word(&gc.callee.name, ctx);
             err = err
                 .with_secondary(
                     decl_span,
                     format!(
-                        "`{}` here is the local from line {{line}}, which hides the built-in",
+                        "`{}` here is the {word} from line {{line}}, which hides the built-in",
                         gc.callee.name
                     ),
                 )
-                .with_hint("rename the local");
+                .with_hint(format!("rename the {word}"));
         }
         self.errors.push(err);
         hir_error(span)

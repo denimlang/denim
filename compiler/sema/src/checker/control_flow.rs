@@ -10,6 +10,7 @@ use crate::hir::{
     HirBlock, HirExpr, HirExprKind, HirFn, HirForKind, HirMethod, HirOrFallback, HirStmt,
     HirStmtKind, HirStringPart,
 };
+use crate::hir_walk::{self, HirNode};
 use crate::types::{FnId, Type, TypeParamId};
 
 use super::Checker;
@@ -47,6 +48,17 @@ fn stmt_always_returns(stmt: &HirStmt) -> bool {
         }
         _ => false,
     }
+}
+
+/// True when the block neither reaches its end nor returns: every path exits, panics or loops forever.
+fn block_never_completes(block: &HirBlock) -> bool {
+    let mut has_return = false;
+    hir_walk::walk_block_nodes(block, &mut |node| {
+        if let HirNode::Stmt(s) = node {
+            has_return |= matches!(s.kind, HirStmtKind::Return(_));
+        }
+    });
+    !has_return && block_always_returns(block)
 }
 
 pub(super) fn block_always_leaves(block: &HirBlock) -> bool {
@@ -218,6 +230,38 @@ impl SelfTarget<'_> {
 }
 
 impl Checker<'_> {
+    /// Remembers that the block ends in a call to a user function, in case that function never returns.
+    pub(super) fn note_trailing_call(&mut self, error_span: Span, block: &HirBlock) {
+        if let Some(HirStmt {
+            kind: HirStmtKind::Expr(e),
+            ..
+        }) = block.stmts.last()
+            && let HirExprKind::Call { callee, .. } = &e.kind
+        {
+            self.pending_never_calls.push((error_span, *callee));
+        }
+    }
+
+    /// Rewrites the hint of a recorded error when the function called last never returns.
+    pub(super) fn suggest_never_for_exit_fns(&mut self, hir_fns: &[HirFn]) {
+        for (span, callee) in std::mem::take(&mut self.pending_never_calls) {
+            let Some(f) = hir_fns.iter().find(|f| f.id == callee) else {
+                continue;
+            };
+            if f.return_type != Type::Void || !block_never_completes(&f.body) {
+                continue;
+            }
+            for err in &mut self.errors {
+                if err.span == span && err.is_error() {
+                    err.hint = Some(format!(
+                        "`{0}` never returns; declare it `fn {0}(...) -> never`",
+                        f.name
+                    ));
+                }
+            }
+        }
+    }
+
     /// Reports any function that calls itself on every path without returning, before MIR/C.
     pub(super) fn check_unconditional_self_recursion(&mut self, hir_fns: &[HirFn]) {
         let mut reported_spans: HashSet<(usize, usize)> = HashSet::new();

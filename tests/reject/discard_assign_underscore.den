@@ -1,0 +1,9 @@
+// error-line: 8
+// error-contains: fix │ _ := compute()
+
+fn compute() -> int {
+    return 1
+}
+fn main() {
+    _ = compute()
+}

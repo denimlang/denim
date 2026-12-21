@@ -147,6 +147,7 @@ impl<'a> Checker<'a> {
         self.check_hash_methods(&all_functions);
         self.check_drop_and_clone_methods(&all_functions);
         self.check_unconditional_self_recursion(&all_functions);
+        self.suggest_never_for_exit_fns(&all_functions);
         self.check_target_os_branches(&all_functions);
         self.check_recursive_types();
         self.check_ref_leak_cycles();

@@ -454,7 +454,7 @@ impl<'a> Checker<'a> {
                             SemaError::new("`Err` does not lift into `Option`", span)
                                 .with_fix("write `Some(Err(...))`"),
                         );
-                    } else {
+                    } else if !joined.is_some_and(Type::is_error) {
                         self.errors.push(
                             SemaError::new("cannot tell the success type for `Err` here", span)
                                 .with_fix(
@@ -522,6 +522,9 @@ impl<'a> Checker<'a> {
         }
         if !flags.ok_err {
             flags.ok_err = true;
+            if joined.is_some_and(Type::is_error) {
+                return hir_error(span);
+            }
             self.errors.push(
                 SemaError::new("cannot tell the error type for `Ok` here", span).with_fix(
                     "use `Ok(...)` where a `Result[T, E]` is expected, such as a function returning `-> Result[T, E]`",

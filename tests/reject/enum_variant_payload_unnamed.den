@@ -1,0 +1,9 @@
+// error-line: 5
+// error-contains: fix │ PushImm(value: int)
+
+enum Op {
+    PushImm(int)
+}
+
+fn main() {
+}

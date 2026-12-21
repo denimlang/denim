@@ -1,5 +1,5 @@
 // error-line: 5
-// error-contains: a function returning `never` cannot return
+// error-contains: a `never` function cannot return
 
 fn bad_return() -> never {
     return

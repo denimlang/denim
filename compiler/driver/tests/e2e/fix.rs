@@ -1074,3 +1074,27 @@ fn main() {
         String::from_utf8_lossy(&run.stderr)
     );
 }
+
+#[test]
+fn denim_fix_keeps_locals_used_in_a_call_to_a_missing_method() {
+    let dir = temp_dir("fix-missing-method");
+    let path = dir.join("extend.den");
+    let source = "fn main() {\n    mut xs := [..]u8{}\n    ys := [..]u8{}\n    xs.extend(ys)\n    print(xs.len)\n}\n";
+    fs::write(&path, source).expect("write extend.den");
+
+    let out = crate::common::denim_cmd()
+        .current_dir(&dir)
+        .args(["fix", "extend.den"])
+        .output()
+        .expect("denim fix");
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let after = fs::read_to_string(&path).expect("read extend.den");
+    assert!(
+        after.contains("ys := ") && !after.contains("_ := [..]u8{}"),
+        "`ys` is used by the failing call and must not be renamed:\n{after}"
+    );
+}

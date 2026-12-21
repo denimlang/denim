@@ -349,21 +349,39 @@ impl<'a> Checker<'a> {
                     }
                 }
             } else {
-                self.errors.push(
-                    SemaError::new(format!("unknown type `{other}`"), span).with_fix(format!(
-                        "define `struct {other} {{ ... }}` or `enum {other} {{ ... }}`, or check the spelling"
-                    )),
-                );
+                self.report_unknown_type(other, span);
                 Type::Error
             }
         } else {
-            self.errors.push(
-                SemaError::new(format!("unknown type `{other}`"), span).with_fix(format!(
-                    "define `struct {other} {{ ... }}` or `enum {other} {{ ... }}`, or check the spelling"
-                )),
-            );
+            self.report_unknown_type(other, span);
             Type::Error
         }
+    }
+
+    /// Reports an unknown type name; when a known type differs only in letter case, offers it as the fix.
+    fn report_unknown_type(&mut self, name: &str, span: Span) {
+        let mut known: Vec<String> = self.struct_map.keys().cloned().collect();
+        known.extend(self.enum_map.keys().cloned());
+        known.extend(self.type_map.keys().cloned());
+        if let Some(core) = self.core_exports() {
+            known.extend(core.structs.keys().cloned());
+            known.extend(core.enums.keys().cloned());
+            known.extend(core.types.keys().cloned());
+        }
+        known.sort();
+        let same_but_case = known
+            .into_iter()
+            .find(|k| k.eq_ignore_ascii_case(name) && k != name);
+        let err = SemaError::new(format!("unknown type `{name}`"), span);
+        let err = if let Some(right) = same_but_case {
+            err.with_code_fix(span, right.clone())
+                .with_hint(format!("the type is `{right}`; names are case-sensitive"))
+        } else {
+            err.with_fix(format!(
+                "define `struct {name} {{ ... }}` or `enum {name} {{ ... }}`, or check the spelling"
+            ))
+        };
+        self.errors.push(err);
     }
 
     fn resolve_generic_type(&mut self, gty: &GenericType, span: Span) -> Type {

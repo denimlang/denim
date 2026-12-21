@@ -207,11 +207,13 @@ impl<'a> Checker<'a> {
     ) -> HirExpr {
         let Some((ok, err)) = expected.and_then(peel_for_ok) else {
             self.mark_call_args_used(args, ctx);
-            self.errors.push(
-                SemaError::new("cannot tell the error type for `Ok` here", span).with_fix(
-                    "use `Ok(...)` where a `Result[T, E]` is expected, such as a function returning `-> Result[T, E]`",
-                ),
-            );
+            if !expected.is_some_and(Type::is_error) {
+                self.errors.push(
+                    SemaError::new("cannot tell the error type for `Ok` here", span).with_fix(
+                        "use `Ok(...)` where a `Result[T, E]` is expected, such as a function returning `-> Result[T, E]`",
+                    ),
+                );
+            }
             return hir_error(span);
         };
 
@@ -342,6 +344,8 @@ impl<'a> Checker<'a> {
                     SemaError::new("`Err` does not lift into `Option`", span)
                         .with_fix("write `Some(Err(...))`"),
                 );
+            } else if expected.is_some_and(Type::is_error) {
+                // The expected type already failed to resolve and was reported.
             } else {
                 self.errors.push(
                     SemaError::new("cannot tell the success type for `Err` here", span).with_fix(
@@ -906,6 +910,7 @@ impl<'a> Checker<'a> {
                 )
                 .with_fix("end the block with `return`, `break`, `continue`, or `panic(...)`"),
             );
+            self.note_trailing_call(body.span, &hir_body);
         }
 
         HirExpr {

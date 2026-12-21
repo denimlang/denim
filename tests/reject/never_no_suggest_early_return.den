@@ -1,0 +1,20 @@
+// error-line: 14
+// error-contains: add `return ...` returning `int` on every path
+
+use std.os
+
+fn leave_unless(ok: bool) {
+    if ok {
+        return
+    }
+    os.exit(1)
+}
+
+// A `return` on any path means it is not a `never` function.
+fn pick() -> int {
+    leave_unless(true)
+}
+
+fn main() {
+    print(pick())
+}

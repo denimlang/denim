@@ -5,7 +5,7 @@ use crate::ast::{
     TypeExpr, TypeKind, UnaryOp,
 };
 use crate::span::{Span, SyntaxError};
-use crate::token::TokenKind;
+use crate::token::{TokenKind, is_builtin_type_name};
 
 use super::{MAX_NESTING_DEPTH, Parser, can_start_expr};
 
@@ -40,6 +40,11 @@ impl Parser<'_> {
                 }
                 self.leave_nesting();
                 let inner = inner?;
+                if self.at(&TokenKind::In)
+                    && matches!(&inner.kind, ExprKind::Ident(id) if is_builtin_type_name(&id.name))
+                {
+                    return self.report_rule_conversion_in_parens(lparen);
+                }
                 let rparen = self.expect_closing(
                     &TokenKind::RParen,
                     "`(`",
@@ -541,6 +546,48 @@ impl Parser<'_> {
             },
             span,
         })
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn report_rule_conversion_in_parens(&mut self, lparen: Span) -> Option<Expr> {
+        let rule_start = lparen.end;
+        while !self.at(&TokenKind::RParen) && !self.at_eof() && !self.at(&TokenKind::Newline) {
+            self.pos += 1;
+        }
+        let rparen = self.eat_span(&TokenKind::RParen)?;
+        let rule_text = self
+            .slice(Span::new(rule_start, rparen.start))
+            .trim()
+            .to_string();
+        let mut end = rparen.end;
+        let mut args_text = String::new();
+        if self.at(&TokenKind::LParen) {
+            let args_start = self.current().span.start;
+            let mut depth = 0_usize;
+            while !self.at_eof() && !self.at(&TokenKind::Newline) {
+                match self.peek_kind() {
+                    TokenKind::LParen => depth += 1,
+                    TokenKind::RParen => depth -= 1,
+                    _ => {}
+                }
+                end = self.advance_span().end;
+                if depth == 0 {
+                    break;
+                }
+            }
+            args_text = self.slice(Span::new(args_start, end)).to_string();
+        }
+        self.push_error(
+            SyntaxError::new(
+                "a conversion that checks a rule needs a named type",
+                Span::new(lparen.start, rparen.end),
+            )
+            .with_fix(format!(
+                "write `type Name = {rule_text}` at the top of the file, then `Name{args_text}`"
+            )),
+        );
+        None
     }
 
     #[cold]

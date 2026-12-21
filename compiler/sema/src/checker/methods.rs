@@ -1463,10 +1463,21 @@ impl<'a> Checker<'a> {
                 .with_fix(call_fix),
             );
         } else {
-            self.errors.push(SemaError::new(
+            let err = SemaError::new(
                 format!("`{ty_name}` has no method `{}`", method.name),
                 method.span,
-            ));
+            );
+            let err = match (&hir_recv.ty, method.name.as_str()) {
+                (Type::List(_), "extend") => err
+                    .with_code_fix(method.span, "append")
+                    .with_hint("`append` adds every element of another list or view"),
+                (Type::String, "raw_str" | "utf8") => err.with_hint(format!(
+                    "`{}` is for bytes (`[]u8`); a `string` already is text, so use it as it is",
+                    method.name
+                )),
+                _ => err,
+            };
+            self.errors.push(err);
         }
     }
 }

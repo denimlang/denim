@@ -511,6 +511,47 @@ impl Lexer<'_> {
         );
     }
 
+    /// Handles `\"` written inside `{}` of a string: reports one error, drops the half-read
+    /// expression and resumes at the closing quote, so no follow-on errors appear.
+    /// Returns false (nothing changed) when no closing quote is on the line.
+    pub(super) fn recover_escaped_quote_in_interp(&mut self, backslash: usize) -> bool {
+        let mut q = backslash;
+        while q < self.bytes.len() && self.bytes[q] != b'\n' && self.bytes[q] != b'"' {
+            q += if self.bytes[q] == b'\\' { 2 } else { 1 };
+        }
+        if q >= self.bytes.len() || self.bytes[q] != b'"' {
+            return false;
+        }
+        let Some(open) = self
+            .tokens
+            .iter()
+            .rposition(|t| matches!(t.kind, TokenKind::InterpStart(_) | TokenKind::InterpMid(_)))
+        else {
+            return false;
+        };
+        self.errors.push(
+            SyntaxError::new(
+                "`\\\"` is not allowed inside `{}`",
+                Span::new(backslash, backslash + 2),
+            )
+            .with_fix(
+                "inside `{}` write a string with plain quotes, such as `\"ab\"`, or bind the value on the line above",
+            ),
+        );
+        let hole = Span::new(backslash, q);
+        self.tokens.truncate(open + 1);
+        self.tokens
+            .push(Token::new(TokenKind::Ident("_".to_string()), hole));
+        while let Some(d) = self.delims.pop() {
+            if d == Delim::Interp {
+                break;
+            }
+        }
+        self.pos = q - 1;
+        self.lex_string(true);
+        true
+    }
+
     pub(super) fn lex_string(&mut self, continuing_interp: bool) {
         let start = self.pos;
         // Skip opening `"` or closing `}` of the preceding interpolation expression.
