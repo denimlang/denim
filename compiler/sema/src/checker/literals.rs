@@ -291,6 +291,7 @@ impl<'a> Checker<'a> {
                     res.ty = outer_ty.clone();
                     if fields.is_empty()
                         && no_rule
+                        && !self.suppress_lit_conv_hint
                         && self.checking_std_pkg.is_none()
                         && let Some(Type::List(exp_el)) =
                             expected.map(|t| peel_lift_target(t).peel_alias())

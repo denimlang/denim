@@ -980,3 +980,97 @@ fn denim_fix_moves_impl_blocks_across_a_package_and_the_result_runs() {
         String::from_utf8_lossy(&after.stderr)
     );
 }
+
+/// Writes `src/main.den` in a new package, runs `denim fix` on it, and returns success, the file and stderr.
+fn fix_one_file_package(name: &str, source: &str) -> (std::path::PathBuf, bool, String, String) {
+    let pkg = common::temp_dir(name).join("app");
+    let main_den = pkg.join("src/main.den");
+    fs::create_dir_all(pkg.join("src")).expect("mkdir");
+    fs::write(
+        pkg.join("package.toml"),
+        "[package]\nname = \"app\"\nversion = \"0.1.0\"\n",
+    )
+    .expect("toml");
+    fs::write(&main_den, source).expect("write main.den");
+    let out = common::denim_cmd()
+        .current_dir(&pkg)
+        .arg("fix")
+        .output()
+        .expect("denim fix");
+    let fixed = fs::read_to_string(&main_den).expect("read main.den");
+    let stderr = String::from_utf8_lossy(&out.stderr).into_owned();
+    (pkg, out.status.success(), fixed, stderr)
+}
+
+#[test]
+fn denim_fix_changes_nothing_else_in_a_package_with_syntax_errors() {
+    let source = "\
+struct Cmd {
+    args: [..]string
+}
+
+fn main() {
+    c := Cmd{args: [..]string{\"-x\", \"-k\"}}
+    n := int(5)
+    print(\"{c.args.len} {n}\")
+    m := )
+}
+";
+    let (_, ok, fixed, stderr) = fix_one_file_package("fix-syntax-errors", source);
+    assert_eq!(fixed, source);
+    assert!(!ok, "a file it cannot read is a failure");
+    assert!(
+        stderr.contains("main.den:9:") && stderr.contains("correct the syntax errors above"),
+        "{stderr}"
+    );
+}
+
+#[test]
+fn denim_fix_keeps_types_that_decide_a_type_parameter() {
+    let source = "\
+enum Shape {
+    Side(n: int)
+    Dot
+}
+
+fn size[T](xs: [..]T) -> int {
+    return xs.len
+}
+
+fn same[T](own x: T) -> T {
+    return x
+}
+
+fn main() {
+    mut xs := [..]int{}
+    print(\"{size(xs)} {size([..]string{})}\")
+    xs.push(1)
+    s := same(Shape.Side(3))
+    n := switch s {
+        case Shape.Side(n): n
+        case Shape.Dot: 0
+    }
+    print(\"{n} {xs.len}\")
+}
+";
+    let (pkg, ok, fixed, stderr) = fix_one_file_package("fix-type-params", source);
+    assert!(ok, "{stderr}");
+    for kept in [
+        "xs := [..]int{}",
+        "size([..]string{})",
+        "same(Shape.Side(3))",
+    ] {
+        assert!(fixed.contains(kept), "lost `{kept}`:\n{fixed}");
+    }
+    let run = common::denim_cmd()
+        .current_dir(&pkg)
+        .arg("run")
+        .output()
+        .expect("denim run");
+    assert_eq!(
+        String::from_utf8_lossy(&run.stdout),
+        "0 0\n3 1\n",
+        "{fixed}\n{}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+}

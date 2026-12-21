@@ -233,6 +233,18 @@ impl<'a> Checker<'a> {
         if let Some(cand) = ctx.redundant_decl_candidates.get(&lid)
             && cand.matched.is_none()
         {
+            if self.suppress_lit_conv_hint {
+                // This use takes its type from the local, so only a default type can be left out.
+                let is_default = matches!(
+                    cand.kind,
+                    RedundantDeclKind::IntLitConv(IntKind::Int)
+                        | RedundantDeclKind::FloatLitConv(FloatKind::F64)
+                );
+                if !is_default && let Some(c) = ctx.redundant_decl_candidates.get_mut(&lid) {
+                    c.matched = Some(false);
+                }
+                return;
+            }
             let pkind = match cand.kind {
                 RedundantDeclKind::ListZero => PendingKind::EmptyList,
                 RedundantDeclKind::IntLitConv(_) => PendingKind::IntLit,

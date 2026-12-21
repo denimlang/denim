@@ -582,7 +582,10 @@ impl<'a> Checker<'a> {
         variant: &Ident,
         expected: Option<&Type>,
     ) {
-        if self.checking_std_pkg.is_some() || self.is_error_set_enum(eid) {
+        if self.checking_std_pkg.is_some()
+            || self.is_error_set_enum(eid)
+            || self.suppress_lit_conv_hint
+        {
             return;
         }
         let Some(exp_ty) = expected else {

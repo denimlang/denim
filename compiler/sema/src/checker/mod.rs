@@ -172,6 +172,7 @@ struct Checker<'a> {
     source: &'a str,
     errors: Vec<SemaError>,
     hints: Vec<SemaError>,
+    /// Set while checking arguments whose types decide a type parameter, so none is called redundant.
     suppress_lit_conv_hint: bool,
 
     // Collected declarations

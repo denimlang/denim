@@ -2141,6 +2141,7 @@ fn fix_package_dir(dir: &Path) -> bool {
     if !move_impl_blocks(&pk_paths, &mut applied_log) {
         return false;
     }
+    let mut had_syntax_error = false;
     for _pass in 0..4 {
         match apply_pkg_syntax_fixes(&pk_paths, &mut applied_log) {
             Ok(true) => continue,
@@ -2154,6 +2155,16 @@ fn fix_package_dir(dir: &Path) -> bool {
                 return false;
             }
         };
+        // The parser fills in for text it could not read, so a later fix could delete that text.
+        if !target.parse_errors.is_empty() {
+            eprint!(
+                "{}",
+                target.source_map.render_errors(&target.parse_errors, false)
+            );
+            eprintln!("denim fix: correct the syntax errors above, then run it again");
+            had_syntax_error = true;
+            break;
+        }
         let oom_error = target
             .manifest
             .as_ref()
@@ -2214,7 +2225,7 @@ fn fix_package_dir(dir: &Path) -> bool {
     for (label, line, desc) in applied_log {
         println!("{label}:{line}: {desc}");
     }
-    true
+    !had_syntax_error
 }
 
 fn fix_single_file(path: &Path) -> bool {
