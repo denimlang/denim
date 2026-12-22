@@ -1,0 +1,56 @@
+// expect: true false false true false true
+// expect: true false
+// expect: true false
+// expect: true false
+// expect: true false
+// expect: false true
+// expect: c == c = true
+// expect: same
+// expect: 3 true 1.5 7
+// Comparing a value with itself, and assigning it to itself, are legal Denim.
+// The generated C has to compile: clang rejects a plain `x == x` or `x = x`.
+const N = 3
+
+struct P {
+    x: int
+}
+
+enum E {
+    A
+    B
+}
+
+fn same(x: c_int) -> bool {
+    return x == x
+}
+
+fn main() {
+    c := 3
+    print("{c == c} {c != c} {c < c} {c <= c} {c > c} {c >= c}")
+    print("{same(1)} {N < N}")
+    b := true
+    print("{b == b} {b != b}")
+    e := E.A
+    print("{e == e} {e != e}")
+    xs := [..]int{1}
+    unsafe {
+        mut p := xs.as_ptr()
+        p = p
+        print("{p == p} {p != p}")
+    }
+    i := 0
+    print("{xs[i] < xs[i]} {N == N}")
+    print("{c == c=}")
+    mut n := 3
+    n = int(n)
+    if n == n {
+        print("same")
+    }
+    mut flag := true
+    flag = flag
+    mut f := 1.5
+    f = f
+    mut s := P{x: 7}
+    s = s
+    print("{n} {flag} {f} {s.x}")
+}

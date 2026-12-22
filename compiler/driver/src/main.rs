@@ -2475,9 +2475,7 @@ pub(crate) fn compile_c_with_clang(
         .iter()
         .map(|s| (*s).to_string())
         .collect();
-    if link.lto {
-        args.push("-flto".to_string());
-    }
+    args.extend(link.lto.link_flags().iter().map(|f| (*f).to_string()));
     args.push(c_arg);
     args.extend(link.objects.iter().map(|o| o.display().to_string()));
     args.push("-o".to_string());
@@ -2533,9 +2531,7 @@ fn compile_c_with_clang_macos_repro(
     }
     push_unique_prefix_map(&mut cc_args, &canon_c_dir);
     push_unique_prefix_map(&mut cc_args, &canon_obj_dir);
-    if link.lto {
-        cc_args.push("-flto".to_string());
-    }
+    cc_args.extend(link.lto.compile_flags().iter().map(|f| (*f).to_string()));
     cc_args.extend(["-c".to_string(), c_arg, "-o".to_string(), obj_arg.clone()]);
 
     let (cc_out, cc_dur) = verbose::measure(|| Command::new("clang").args(&cc_args).output());
@@ -2551,7 +2547,7 @@ fn compile_c_with_clang_macos_repro(
     link_args.extend(link.objects.iter().map(|o| o.display().to_string()));
     link_args.extend(["-o".to_string(), bin_arg]);
     link_args.extend(link.libs.iter().cloned());
-    if link.lto {
+    if link.lto != c_build::Lto::Off {
         // Keeps the object LTO makes, which `dsymutil` reads the debug info from.
         link_args.push("-flto".to_string());
         link_args.push(format!(

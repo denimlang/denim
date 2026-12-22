@@ -29,9 +29,73 @@ pub(crate) struct NativeBuild {
 pub(crate) struct NativeLink {
     pub objects: Vec<PathBuf>,
     pub libs: Vec<String>,
-    /// Shims are inlined at link time, so release builds with C need LTO.
-    pub lto: bool,
+    /// Shims are inlined at link time, so release builds with C want LTO.
+    pub lto: Lto,
     pub commands: Vec<(String, Duration)>,
+}
+
+/// How a release build with C gets link-time optimization.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Lto {
+    /// Not wanted, or no linker here can do it. The build is only slower without it.
+    #[default]
+    Off,
+    /// The system linker reads LTO objects itself (macOS).
+    SystemLinker,
+    /// Elsewhere it takes `lld`, used only after it has linked a test program.
+    Lld,
+}
+
+impl Lto {
+    /// What `-c` needs, so that an object can take part in LTO.
+    pub(crate) fn compile_flags(self) -> &'static [&'static str] {
+        match self {
+            Self::Off => &[],
+            Self::SystemLinker | Self::Lld => &["-flto"],
+        }
+    }
+
+    /// What the link needs where the C is compiled and linked by one command.
+    pub(crate) fn link_flags(self) -> &'static [&'static str] {
+        match self {
+            Self::Off => &[],
+            Self::SystemLinker => &["-flto"],
+            Self::Lld => &["-flto", "-fuse-ld=lld"],
+        }
+    }
+}
+
+/// `lld_links` is asked only where the answer matters.
+fn choose_lto(wanted: bool, os: &str, lld_links: impl FnOnce() -> bool) -> Lto {
+    if !wanted {
+        Lto::Off
+    } else if os == "macos" {
+        Lto::SystemLinker
+    } else if lld_links() {
+        Lto::Lld
+    } else {
+        Lto::Off
+    }
+}
+
+/// Whether this `clang` can do LTO with `lld`: an `lld` that is installed but too old
+/// for the `clang` fails here too.
+fn lld_links_with_lto(c_path: &Path) -> bool {
+    let source = c_path.with_extension("lto_probe.c");
+    let binary = c_path.with_extension("lto_probe");
+    if fs::write(&source, "int main(void) { return 0; }\n").is_err() {
+        return false;
+    }
+    let linked = Command::new("clang")
+        .args(Lto::Lld.link_flags())
+        .arg(&source)
+        .arg("-o")
+        .arg(&binary)
+        .output()
+        .is_ok_and(|out| out.status.success());
+    let _ = fs::remove_file(&source);
+    let _ = fs::remove_file(&binary);
+    linked
 }
 
 pub(crate) fn plan(mir: &MirModule, target: &LoadedTarget) -> NativeBuild {
@@ -72,9 +136,13 @@ pub(crate) fn compile(
     native: &NativeBuild,
     target: &LoadedTarget,
 ) -> Result<NativeLink, ExitCode> {
+    let has_c = !native.shims.is_empty() || !target.c.sources.is_empty();
     let mut link = NativeLink {
-        lto: mode == BuildMode::Release
-            && (!native.shims.is_empty() || !target.c.sources.is_empty()),
+        lto: choose_lto(
+            mode == BuildMode::Release && has_c,
+            std::env::consts::OS,
+            || lld_links_with_lto(c_path),
+        ),
         ..NativeLink::default()
     };
     // Every mode flag, the warnings included, applies to the shims.
@@ -99,9 +167,9 @@ pub(crate) fn compile(
         ]
         .map(ToString::to_string),
     );
-    if link.lto {
-        shim_flags.push("-flto".to_string());
-        own_flags.push("-flto".to_string());
+    for flag in link.lto.compile_flags() {
+        shim_flags.push((*flag).to_string());
+        own_flags.push((*flag).to_string());
     }
 
     for (i, source) in target.c.sources.iter().enumerate() {
@@ -277,5 +345,32 @@ fn denim_type_name(ty: &MirType) -> String {
         MirType::RawPtr(to) => format!("RawPtr[{}]", denim_type_name(to)),
         MirType::RawMutPtr(to) => format!("RawMutPtr[{}]", denim_type_name(to)),
         _ => "this type".to_string(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Lto, choose_lto};
+
+    #[test]
+    fn linux_uses_lto_only_with_a_working_lld() {
+        assert_eq!(choose_lto(true, "linux", || true), Lto::Lld);
+        assert_eq!(choose_lto(true, "linux", || false), Lto::Off);
+        assert!(Lto::Off.compile_flags().is_empty());
+        assert!(Lto::Off.link_flags().is_empty());
+        assert_eq!(Lto::Lld.link_flags(), ["-flto", "-fuse-ld=lld"]);
+    }
+
+    #[test]
+    fn macos_uses_its_own_linker_without_looking_for_lld() {
+        let no_probe = || panic!("lld is not looked for");
+        assert_eq!(choose_lto(true, "macos", no_probe), Lto::SystemLinker);
+        assert_eq!(Lto::SystemLinker.link_flags(), ["-flto"]);
+    }
+
+    #[test]
+    fn a_build_that_does_not_want_lto_looks_for_nothing() {
+        let no_probe = || panic!("lld is not looked for");
+        assert_eq!(choose_lto(false, "linux", no_probe), Lto::Off);
     }
 }

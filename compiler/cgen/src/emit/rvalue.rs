@@ -318,24 +318,14 @@ impl Emitter<'_> {
     ) -> CExpr {
         let lhs_c = self.emit_operand(f, lhs);
         let rhs_c = self.emit_operand(f, rhs);
-        let is_const_c = match &lhs_c {
-            CExpr::IntLit(..) | CExpr::BoolLit(_) => true,
-            CExpr::Ident(name) => name.starts_with("denim_c_"),
-            _ => false,
-        };
-        if lhs_c == rhs_c && is_const_c && matches!(operand_ty, MirType::Int(_) | MirType::Bool) {
-            match op {
-                BinaryOp::Eq | BinaryOp::LtEq | BinaryOp::GtEq => return CExpr::BoolLit(true),
-                BinaryOp::NotEq | BinaryOp::Lt | BinaryOp::Gt => return CExpr::BoolLit(false),
-                _ => {}
-            }
-        }
         match op {
             BinaryOp::Eq | BinaryOp::NotEq => {
-                self.emit_eq_rvalue(op == BinaryOp::NotEq, operand_ty, lhs_c, rhs_c)
+                let cmp = self.emit_eq_rvalue(op == BinaryOp::NotEq, operand_ty, lhs_c, rhs_c);
+                self.hide_self_comparison(cmp, operand_ty)
             }
             BinaryOp::Lt | BinaryOp::LtEq | BinaryOp::Gt | BinaryOp::GtEq => {
-                self.emit_cmp_rvalue(op, operand_ty, lhs_c, rhs_c)
+                let cmp = self.emit_cmp_rvalue(op, operand_ty, lhs_c, rhs_c);
+                self.hide_self_comparison(cmp, operand_ty)
             }
             BinaryOp::BitAnd | BinaryOp::BitOr | BinaryOp::BitXor => {
                 let bop = match op {
@@ -434,6 +424,23 @@ impl Emitter<'_> {
                 rhs,
             },
             other => CExpr::BoolNot(Box::new(other)),
+        }
+    }
+
+    /// `x == x` is legal Denim, but clang rejects it under `-Wtautological-compare`.
+    /// A cast of one side to its own type keeps the meaning and is accepted.
+    fn hide_self_comparison(&mut self, cmp: CExpr, operand_ty: &MirType) -> CExpr {
+        match cmp {
+            CExpr::Cmp { op, lhs, rhs } if lhs == rhs => {
+                // A payload-free enum is compared by its tag.
+                let ty = match operand_ty {
+                    MirType::Enum(eid) => CType::Int(self.enum_tag_kind_of(*eid)),
+                    _ => self.lower_type(operand_ty),
+                };
+                let rhs = Box::new(CExpr::Cast { ty, expr: rhs });
+                CExpr::Cmp { op, lhs, rhs }
+            }
+            other => other,
         }
     }
 

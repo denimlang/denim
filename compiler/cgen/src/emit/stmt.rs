@@ -339,6 +339,14 @@ impl Emitter<'_> {
             return;
         }
         let rhs = self.emit_rvalue(f, rvalue, &place.ty, effective_line);
+        if lhs == rhs {
+            // `x = x` does nothing, and clang rejects it under `-Wself-assign`.
+            out.push(CStmt::Expr(CExpr::Cast {
+                ty: CType::Void,
+                expr: Box::new(rhs),
+            }));
+            return;
+        }
         out.push(CStmt::Assign { lhs, rhs });
     }
 
