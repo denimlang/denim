@@ -4,6 +4,7 @@
 mod aggregate;
 mod branch;
 mod env;
+mod held;
 mod int_assign;
 mod invariants;
 mod loops;
@@ -26,6 +27,7 @@ use crate::summary::{
 };
 
 pub(crate) use env::compute_liveness;
+pub use held::{CheckHistory, HeldQuery, check_histories};
 pub(crate) use loops::collect_loop_exiting_blocks;
 pub use transfer::{
     invalidate_all_derefs_and_addr_taken, invalidate_place_key, invalidate_write, transfer_stmt,

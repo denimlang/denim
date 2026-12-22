@@ -24,7 +24,8 @@ pub(super) struct UnprovedReport {
     pub full_reason: Option<String>,
     pub known: Vec<KnownFact>,
     pub missing: Option<String>,
-    pub fixes: Vec<String>,
+    /// Condition that, tested before the check, would prove it.
+    pub guard: Option<String>,
 }
 
 /// Scans `func` to map temporary locals holding `Rvalue::Len { place }` back to `a.len`.
@@ -206,17 +207,17 @@ pub(super) fn build_unproved_report(
                 "divisor could be 0".to_string()
             };
             let known = collect_known_facts(&ev.core, &[(&ev.operands[0], &d_name, d_ok)], ctx);
-            let fixes = if d_ok {
-                guard_hint(format!("{dc} != 0"))
+            let guard = if d_ok {
+                Some(format!("{dc} != 0"))
             } else {
-                Vec::new()
+                None
             };
             UnprovedReport {
                 reason,
                 full_reason: None,
                 known,
                 missing: Some(format!("{dc} != 0")),
-                fixes,
+                guard,
             }
         }
         CheckFact::ArithNoOverflow { .. }
@@ -230,7 +231,7 @@ pub(super) fn build_unproved_report(
             full_reason: None,
             known: Vec::new(),
             missing: None,
-            fixes: Vec::new(),
+            guard: None,
         },
         CheckFact::Assert {
             cond,
@@ -270,17 +271,17 @@ fn report_disjoint_ranges(
             ],
             ctx,
         );
-        let fixes = if a_ok && b_ok {
-            guard_hint(format!("{a_name} != {b_name}"))
+        let guard = if a_ok && b_ok {
+            Some(format!("{a_name} != {b_name}"))
         } else {
-            Vec::new()
+            None
         };
         return UnprovedReport {
             reason: "values could be equal".to_string(),
             full_reason: None,
             known,
             missing: Some(format!("{a_name} != {b_name}")),
-            fixes,
+            guard,
         };
     }
     let (a0, a0_ok) = fmt_operand_report(a_start, ctx);
@@ -304,7 +305,7 @@ fn report_disjoint_ranges(
         full_reason: None,
         known,
         missing: Some(format!("{a0}{op_a}{a1} and {b0}{op_b}{b1} do not overlap")),
-        fixes: Vec::new(),
+        guard: None,
     }
 }
 
@@ -331,7 +332,7 @@ fn report_overflow_check(
                 full_reason: None,
                 known,
                 missing: Some(format!("{expr_str} fits in {}", kind.name())),
-                fixes: Vec::new(),
+                guard: None,
             }
         }
         CheckFact::NegNoOverflow { kind, operand } => {
@@ -339,17 +340,17 @@ fn report_overflow_check(
             let xc = expr_for_cmp(&x_name);
             let known = collect_known_facts(&ev.core, &[(&ev.operands[0], &x_name, x_ok)], ctx);
             let min_v = kind.min_value_for(ctx.func.int_width);
-            let fixes = if x_ok {
-                guard_hint(format!("{xc} > {min_v}"))
+            let guard = if x_ok {
+                Some(format!("{xc} > {min_v}"))
             } else {
-                Vec::new()
+                None
             };
             UnprovedReport {
                 reason: format!("negation could overflow {}", kind.name()),
                 full_reason: None,
                 known,
                 missing: Some(format!("-{x_name} fits in {}", kind.name())),
-                fixes,
+                guard,
             }
         }
         CheckFact::DivNoOverflow { kind, lhs, rhs } => {
@@ -376,7 +377,7 @@ fn report_overflow_check(
                 full_reason: None,
                 known,
                 missing: Some(format!("{ac} != {min_label} or {bc} != -1")),
-                fixes: Vec::new(),
+                guard: None,
             }
         }
         CheckFact::ShlNoOverflow { kind, lhs, rhs } => {
@@ -395,7 +396,7 @@ fn report_overflow_check(
                 full_reason: None,
                 known,
                 missing: Some(format!("{a_name} << {b_name} fits in {}", kind.name())),
-                fixes: Vec::new(),
+                guard: None,
             }
         }
         _ => unreachable!(),
@@ -418,7 +419,7 @@ fn report_assert_check(
             full_reason: Some(lit.clone()),
             known: Vec::new(),
             missing: None,
-            fixes: Vec::new(),
+            guard: None,
         };
     }
 
@@ -462,7 +463,7 @@ fn report_assert_check(
                     full_reason: Some(full_reason),
                     known,
                     missing: Some(missing),
-                    fixes: Vec::new(),
+                    guard: None,
                 };
             }
         }
@@ -478,7 +479,7 @@ fn report_assert_check(
         full_reason: None,
         known,
         missing,
-        fixes: Vec::new(),
+        guard: None,
     }
 }
 
@@ -736,22 +737,22 @@ fn report_in_bounds(
         (true, false) => Some(format!("{ic} < {lc}")),
         (true, true) => None,
     };
-    let fixes = if i_ok && l_ok {
+    let guard = if i_ok && l_ok {
         match (non_neg, lt_len) {
-            (false, false) => guard_hint(format!("{ic} >= 0 && {ic} < {lc}")),
-            (false, true) => guard_hint(format!("{ic} >= 0")),
-            (true, false) => guard_hint(format!("{ic} < {lc}")),
-            (true, true) => Vec::new(),
+            (false, false) => Some(format!("{ic} >= 0 && {ic} < {lc}")),
+            (false, true) => Some(format!("{ic} >= 0")),
+            (true, false) => Some(format!("{ic} < {lc}")),
+            (true, true) => None,
         }
     } else {
-        Vec::new()
+        None
     };
     UnprovedReport {
         reason,
         full_reason: None,
         known,
         missing,
-        fixes,
+        guard,
     }
 }
 
@@ -808,17 +809,17 @@ fn report_slice_in_bounds(
     }
     let known = collect_known_facts(&ev.core, &known_ops, ctx);
     let missing = (!parts.is_empty()).then(|| join_with_and(&parts));
-    let fixes = if parts.is_empty() || !(s_ok && e_ok && l_ok) {
-        Vec::new()
+    let guard = if parts.is_empty() || !(s_ok && e_ok && l_ok) {
+        None
     } else {
-        guard_hint(parts.join(" && "))
+        Some(parts.join(" && "))
     };
     UnprovedReport {
         reason: "slice bounds could be out of range".to_string(),
         full_reason: None,
         known,
         missing,
-        fixes,
+        guard,
     }
 }
 
@@ -846,15 +847,15 @@ fn report_shift_in_range(
         (true, false) => Some(format!("{sc} < {w}")),
         (true, true) => None,
     };
-    let fixes = if s_ok {
+    let guard = if s_ok {
         match (ge0, ltw) {
-            (false, false) => guard_hint(format!("{sc} >= 0 && {sc} < {w}")),
-            (false, true) => guard_hint(format!("{sc} >= 0")),
-            (true, false) => guard_hint(format!("{sc} < {w}")),
-            (true, true) => Vec::new(),
+            (false, false) => Some(format!("{sc} >= 0 && {sc} < {w}")),
+            (false, true) => Some(format!("{sc} >= 0")),
+            (true, false) => Some(format!("{sc} < {w}")),
+            (true, true) => None,
         }
     } else {
-        Vec::new()
+        None
     };
     let known = collect_known_facts(&ev.core, &[(s, &s_name, s_ok)], ctx);
     UnprovedReport {
@@ -862,7 +863,7 @@ fn report_shift_in_range(
         full_reason: None,
         known,
         missing,
-        fixes,
+        guard,
     }
 }
 
@@ -886,15 +887,15 @@ fn report_in_int_range(
         }
         (true, true) => None,
     };
-    let fixes = if v_ok {
+    let guard = if v_ok {
         match (ge_min, le_max) {
-            (false, false) => guard_hint(format!("{vc} >= {min_v} && {vc} <= {max_v}")),
-            (false, true) => guard_hint(format!("{vc} >= {min_v}")),
-            (true, false) => guard_hint(format!("{vc} <= {max_v}")),
-            (true, true) => Vec::new(),
+            (false, false) => Some(format!("{vc} >= {min_v} && {vc} <= {max_v}")),
+            (false, true) => Some(format!("{vc} >= {min_v}")),
+            (true, false) => Some(format!("{vc} <= {max_v}")),
+            (true, true) => None,
         }
     } else {
-        Vec::new()
+        None
     };
     let known = collect_known_facts(&ev.core, &[(v, &v_name, v_ok)], ctx);
     UnprovedReport {
@@ -902,12 +903,8 @@ fn report_in_int_range(
         full_reason: None,
         known,
         missing,
-        fixes,
+        guard,
     }
-}
-
-fn guard_hint(cond: impl std::fmt::Display) -> Vec<String> {
-    vec![format!("guard with `if {cond} {{ ... }}`")]
 }
 
 fn join_with_and(parts: &[String]) -> String {

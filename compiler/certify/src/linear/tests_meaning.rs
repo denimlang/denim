@@ -1335,6 +1335,58 @@ fn row_18_slice_exclusive_and_inclusive_len() {
     assert!(find_bank_fact(&bank, &eq_incl).is_some());
 }
 
+// Row 18b: `RawSlice(p, n)`: exact for a written count, only `len >= n` for a computed one
+#[test]
+fn row_18b_raw_slice_len() {
+    let mir = empty_mir();
+    let i_ty = MirType::Int(IntKind::Int);
+    let view = |id: usize| {
+        Place::local(
+            MirLocalId(id),
+            MirType::View {
+                elem: Box::new(i_ty.clone()),
+            },
+        )
+    };
+    let raw_slice = |count: Operand| Rvalue::RawSlice {
+        ptr: Operand::Copy(Place::local(
+            MirLocalId(0),
+            MirType::RawPtr(Box::new(i_ty.clone())),
+        )),
+        len: count,
+        elem_ty: i_ty.clone(),
+        mutable: false,
+    };
+
+    let mut bank = FactBank::new();
+    step_one(
+        &mut bank,
+        &assign(view(2), raw_slice(Operand::ConstInt(3, IntKind::Int))),
+        &mir,
+    );
+    assert!(find_bank_fact(&bank, &Ineq::var_le(len(&bank, 2), 3)).is_some());
+
+    // `len == n` with `len >= 0` would claim `n >= 0`, so the upper half is never recorded.
+    let mut bank = FactBank::new();
+    step_one(
+        &mut bank,
+        &assign(view(2), raw_slice(Operand::Copy(int_place(1)))),
+        &mir,
+    );
+    let (n, count_len) = (val(&bank, 1), len(&bank, 2));
+    assert!(find_bank_fact(&bank, &Ineq::diff_le(n.clone(), count_len.clone(), 0)).is_some());
+    assert!(find_bank_fact(&bank, &Ineq::diff_le(count_len, n, 0)).is_none());
+
+    // A negative count is a mistake in `unsafe` code; nothing is concluded from it.
+    let mut bank = FactBank::new();
+    step_one(
+        &mut bank,
+        &assign(view(2), raw_slice(Operand::ConstInt(-1, IntKind::Int))),
+        &mir,
+    );
+    assert!(find_bank_fact(&bank, &Ineq::var_le(len(&bank, 2), -1)).is_none());
+}
+
 // Row 19: `StructLit` (`p.f = operand`, field by field)
 #[test]
 fn row_19_struct_lit_sets_each_field() {

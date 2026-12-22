@@ -1,6 +1,6 @@
 //! Compiler-backed hover for `denim check --json --hover <line>:<col>`.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::fmt::Write as _;
 use std::path::Path;
 
@@ -1263,6 +1263,42 @@ fn hover_local_or_param(
         }
     }
     None
+}
+
+/// The type of every local declared in the file under check, by the span of its name, written as
+/// hover writes it.
+pub(crate) fn file_binding_types(target: &LoadedTarget, hir: &HirModule) -> Vec<(Span, String)> {
+    let entry_start = find_entry_start(target);
+    let entry = target.source_map.file_for_offset(entry_start);
+    let file_pkg = root_pkg_prefix(target);
+    let file_aliases = collect_hovered_file_aliases(target, entry.start, entry.end);
+    let names = build_type_names(target, hir, file_pkg.as_deref(), &file_aliases);
+    let mut types: BTreeMap<(usize, usize), String> = BTreeMap::new();
+    let mut add = |locals: &[HirLocal]| {
+        for l in locals {
+            if l.span.start < l.span.end
+                && entry.start <= l.span.start
+                && l.span.end <= entry.end
+                && !l.ty.is_error()
+            {
+                types.entry((l.span.start, l.span.end)).or_insert_with(|| {
+                    l.ty.display(&names.structs, &names.enums, &names.distincts)
+                });
+            }
+        }
+    };
+    for f in &hir.functions {
+        add(&f.locals);
+        walk_block_exprs(&f.body, &mut |expr| {
+            if let HirExprKind::Closure(c) = &expr.kind {
+                add(&c.locals);
+            }
+        });
+    }
+    types
+        .into_iter()
+        .map(|((start, end), ty)| (Span::new(start, end), ty))
+        .collect()
 }
 
 fn find_in_closure(

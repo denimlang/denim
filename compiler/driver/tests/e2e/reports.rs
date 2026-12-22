@@ -1658,3 +1658,143 @@ fn main() {
         "expected inclusive single range in hover:\n{incl_hover}"
     );
 }
+
+/// `denim check --json` with `extra` arguments on `source`.
+fn check_json(source: &str, extra: &[&str]) -> String {
+    let dir = temp_dir("report-check-json");
+    fs::write(dir.join("a.den"), source).expect("write a.den");
+    let out = crate::common::denim_cmd()
+        .current_dir(&dir)
+        .args(["check", "--json"])
+        .args(extra)
+        .arg("a.den")
+        .output()
+        .expect("invoke denim check --json");
+    String::from_utf8_lossy(&out.stdout).into_owned()
+}
+
+#[test]
+fn check_json_says_why_a_check_is_kept_and_until_when_it_held() {
+    let json = check_json(
+        "fn next(xs: []int, m: int) -> int {
+    mut n := m
+    if n >= 0 && n < xs.len && n < 100 {
+        n += 1
+        return xs[n]
+    }
+    return 0
+}
+fn main() {
+    print(next([1, 2, 3], 1) + next([1], 0))
+}
+",
+        &[],
+    );
+    assert!(
+        json.contains(
+            "\"line\": 5,
+      \"col\": 16,
+      \"end_line\": 5,
+      \"end_col\": 21,
+      \"kind\": \"bounds\",
+      \"proved\": false,"
+        ),
+        "{json}"
+    );
+    assert!(
+        json.contains(
+            "\"reason\": \"index could be equal to length\",
+      \"guard\": \"n < xs.len\",
+      \"held_until\": 4,
+      \"raw_reachable\": null"
+        ),
+        "{json}"
+    );
+}
+
+/// Each binding type equals what `--hover` shows for the same name.
+#[test]
+fn check_json_binding_types_match_hover() {
+    let src = "struct P { x: int }
+fn main() {
+    mut p := P{x: 1}
+    xs := [1, 2, 3]
+    f := (q: int) => q + p.x
+    for i, v in xs { print(i + v) }
+    if s := Some(\"\u{e9}\") { print(s) }
+    print(f(1))
+}
+";
+    let json = check_json(src, &[]);
+    let bindings = json
+        .split("\"bindings\": [")
+        .nth(1)
+        .and_then(|rest| rest.split("\n  ]").next())
+        .unwrap_or_else(|| panic!("no bindings:\n{json}"));
+    let mut seen = 0;
+    for row in bindings.lines().filter(|l| l.contains("\"line\"")) {
+        let field = |name: &str| {
+            let rest = row
+                .split(&format!("\"{name}\": "))
+                .nth(1)
+                .expect("binding field");
+            rest.split([',', '}']).next().expect("value").to_string()
+        };
+        let ty = row
+            .split("\"type\": \"")
+            .nth(1)
+            .and_then(|r| r.split("\"}").next())
+            .expect("type");
+        let pos = format!("{}:{}", field("line"), field("col"));
+        let hover = check_json(src, &["--hover", &pos]);
+        assert!(hover.contains(&format!(": {ty}\"")), "{pos} {ty}: {hover}");
+        seen += 1;
+    }
+    assert!(seen >= 6, "{bindings}");
+}
+
+#[test]
+fn guard_action_wraps_a_statement_only_when_the_result_checks() {
+    let src = "fn put(mut xs: [3]int, from: [6]int) -> int {
+    i := from[0]
+    k := from[1]
+    xs[i] = 1 // set it
+    print(
+        xs[k],
+    )
+    m := from[2]
+    if m > 0 { return xs[m] }
+    y := xs[from[3]]
+    n := from[4]
+    for xs[n] > 0 { break }
+    q := from[5]
+    print(xs[q]) /* a
+b */
+    return y
+}
+fn main() {
+    mut a := [1, 2, 3]
+    print(put(mut a, [1, 2, 0, 1, 2, 0]))
+}
+";
+    let at = |pos: &str| check_json(src, &["--actions", pos]);
+    let none = "{\"version\": 1, \"actions\": []}\n";
+
+    let assign = at("4:7");
+    assert!(
+        assign.contains("\"title\": \"guard with `if i >= 0 && i < 3`\"")
+            && assign.contains("\"line\": 4, \"col\": 5, \"end_line\": 4, \"end_col\": 24")
+            && assign.contains("{\\n        xs[i] = 1 // set it\\n    }\""),
+        "{assign}"
+    );
+    let lines = at("6:12");
+    assert!(
+        lines.contains("{\\n        print(\\n            xs[k],\\n        )\\n    }\""),
+        "{lines}"
+    );
+    // Not alone on its line; declares `y`, used later; a loop condition; a comment that
+    // continues below; no check there.
+    for pos in ["9:26", "10:12", "12:11", "14:14", "16:12"] {
+        assert_eq!(at(pos), none, "{pos}");
+    }
+}

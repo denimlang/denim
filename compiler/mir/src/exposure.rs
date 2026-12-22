@@ -51,6 +51,14 @@ impl MirExposure {
         })
     }
 
+    /// Whether a raw pointer may reach `local` of `func`, so facts about it do not last.
+    #[must_use]
+    pub fn reaches(&self, func: &MirFn, local: usize) -> bool {
+        self.locals
+            .get(&func.id.0)
+            .is_some_and(|exposed| exposed.contains(&local))
+    }
+
     fn may_write_elsewhere(&self, func: &MirFn, stmt: &MirStmt, exposed: &BTreeSet<usize>) -> bool {
         if self.templates.contains(&func.id.0) && may_hide_drop(func, stmt) {
             return true;

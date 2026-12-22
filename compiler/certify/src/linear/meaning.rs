@@ -484,6 +484,10 @@ fn step_assign(bank: &mut FactBank, place: &Place, rvalue: &Rvalue, mir: &MirMod
             *inclusive,
             mir,
         ),
+        Rvalue::RawSlice { len, .. } => {
+            forget_addressed_operands(bank, rvalue, mir);
+            step_raw_slice(bank, dst_path.as_ref(), &place.ty, len, mir);
+        }
         Rvalue::StructLit { fields, .. } => {
             step_struct_lit(bank, dst_path.as_ref(), &place.ty, fields, mir);
         }
@@ -1433,6 +1437,29 @@ fn step_slice(
         let len_v = bank.current_var(&BaseVar::place_len(dst.clone()));
         if let Some(eq) = Affine::var(len_v).eq_ineq(&diff) {
             bank.add_eq(eq);
+        }
+    }
+}
+
+fn step_raw_slice(
+    bank: &mut FactBank,
+    dst: Option<&PlacePath>,
+    dst_ty: &MirType,
+    count: &Operand,
+    mir: &MirModule,
+) {
+    if let Operand::ConstInt(n, _) = count
+        && let Ok(n) = usize::try_from(*n)
+    {
+        step_fixed_len(bank, dst, dst_ty, n, mir);
+        return;
+    }
+    let count = operand_affine(bank, count, mir);
+    reset_dst(bank, dst, dst_ty, mir);
+    if let (Some(dst), Some(count)) = (dst, count) {
+        let len = bank.current_var(&BaseVar::place_len(dst.clone()));
+        if let Some(at_least) = Affine::var(len).ge(&count) {
+            bank.add_ineq(at_least);
         }
     }
 }

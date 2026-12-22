@@ -28,7 +28,7 @@ use denim_mir::{
 };
 use denim_sema::{FnId, IntKind, TypeParamId};
 
-pub use analyze::core_state_at_point;
+pub use analyze::{CheckHistory, HeldQuery, check_histories, core_state_at_point};
 pub use domain::{CoreState, Interval, PlaceBaseKey, PlaceKey, Provenance, Sym};
 pub use store::{ProofStore, ProofStoreStats};
 pub use summary::{FnSummary, InferredNeed, ParamNeed, ParamWriteEffect, ReachableSummary};

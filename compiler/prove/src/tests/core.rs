@@ -2,7 +2,10 @@
 
 use denim_mir::CheckKind;
 
+use std::collections::{BTreeMap, HashSet};
+
 use super::{checks_in_fn, prove_src};
+use crate::domain::{CoreState, FnEnv, PlaceBaseKey, PlaceKey, Sym};
 
 #[test]
 fn proves_for_range_over_view_len_indexing_and_step() {
@@ -550,4 +553,51 @@ fn unbounded_product_not_proved(a: int, b: int) -> int {
             .any(|e| e.kind == CheckKind::Overflow && !e.proved),
         "expected unbounded `a * b` overflow check to remain unproved: {unbounded:#?}"
     );
+}
+
+#[test]
+fn full_difference_map_still_derives_bounds_through_a_temporary() {
+    const CHAIN: usize = 70;
+    let names: Vec<String> = (0..CHAIN + 3).map(|i| format!("a{i}: int")).collect();
+    let src = format!(
+        "fn many({}) -> int {{\n    return a0\n}}\n",
+        names.join(", ")
+    );
+    let (module, _) = prove_src("many.den", &src);
+    let func = module.functions.iter().find(|f| f.name == "many").unwrap();
+    let env = FnEnv {
+        module: &module,
+        func,
+        addr_taken_locals: HashSet::new(),
+        param_ptrs: HashSet::new(),
+        ptr_local_count: 0,
+        closure_mut_targets: BTreeMap::new(),
+    };
+    let sym = |i: usize| {
+        Sym::Place(PlaceKey {
+            base: PlaceBaseKey::Local(func.params[i].0),
+            fields: Vec::new(),
+        })
+    };
+    let mut state = CoreState::new();
+    for i in 1..CHAIN {
+        assert!(state.add_diff(sym(i - 1), sym(i), -1, &env));
+    }
+    assert!(state.diffs.len() >= 2048, "the chain must fill the map");
+
+    // `t <= len`, then `i < t`: the loop guard of `for i in 0..xs.len`.
+    let (i, t, len) = (sym(CHAIN), sym(CHAIN + 1), sym(CHAIN + 2));
+    assert!(state.add_diff(t.clone(), len.clone(), 0, &env));
+    assert!(state.add_diff(i.clone(), t.clone(), -1, &env));
+    assert_eq!(state.diffs.get(&(i, len)), Some(&-1));
+
+    // The other direction: `lo <= t` is known first, then `t < hi` arrives.
+    let mut state = CoreState::new();
+    for i in 1..CHAIN {
+        assert!(state.add_diff(sym(i - 1), sym(i), -1, &env));
+    }
+    let (lo, t, hi) = (sym(CHAIN), sym(CHAIN + 1), sym(CHAIN + 2));
+    assert!(state.add_diff(lo.clone(), t.clone(), 0, &env));
+    assert!(state.add_diff(t, hi.clone(), -1, &env));
+    assert_eq!(state.diffs.get(&(lo, hi)), Some(&-1));
 }

@@ -5,6 +5,7 @@ mod c_build;
 mod c_pkg;
 mod complete;
 mod definition;
+mod guard_action;
 mod help;
 mod hover;
 mod json_out;
@@ -125,6 +126,8 @@ pub(crate) struct CheckOutcome {
     pub(crate) errors: Vec<SyntaxError>,
     pub(crate) hints: Vec<SyntaxError>,
     pub(crate) proved: Option<ProvedModule>,
+    /// The typed module, when the source parsed.
+    pub(crate) module: Option<denim_sema::hir::HirModule>,
     pub(crate) pkg_reports: std::collections::HashMap<String, denim_sema::PackageReport>,
 }
 
@@ -207,6 +210,7 @@ pub(crate) fn run_check_pipeline(
             errors,
             hints: Vec::new(),
             proved: None,
+            module: None,
             pkg_reports: std::collections::HashMap::new(),
         });
     }
@@ -227,6 +231,7 @@ pub(crate) fn run_check_pipeline(
             errors,
             hints: Vec::new(),
             proved: None,
+            module: Some(checked.module),
             pkg_reports: checked.pkg_reports,
         });
     }
@@ -257,6 +262,7 @@ pub(crate) fn run_check_pipeline(
             errors,
             hints,
             proved: None,
+            module: Some(checked.module),
             pkg_reports: checked.pkg_reports,
         });
     }
@@ -290,6 +296,7 @@ pub(crate) fn run_check_pipeline(
             summary,
             counts,
         }),
+        module: Some(checked.module),
         pkg_reports: checked.pkg_reports,
     })
 }
@@ -1012,7 +1019,7 @@ fn emit_check_json_result(
     let proved_ref = outcome.proved.as_ref().map(|p| (&p.mir, &p.summary));
     print!(
         "{}",
-        json_out::render_check_json(target, &all_diags, proved_ref)
+        json_out::render_check_json(target, &all_diags, proved_ref, outcome.module.as_ref())
     );
     stages.print_only();
     if all_diags.iter().any(SyntaxError::is_error) {

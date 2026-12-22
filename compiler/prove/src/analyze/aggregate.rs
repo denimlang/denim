@@ -374,6 +374,7 @@ fn compute_post_aggregate(
             inclusive,
             ..
         } => compute_slice_post(core, base_place, *container, start, end, *inclusive, env),
+        Rvalue::RawSlice { len, .. } => compute_raw_slice_post(core, len, env),
         Rvalue::Use(Operand::ConstString(s)) => {
             PostAggregate::LenExact(i128::try_from(s.len()).unwrap_or(0))
         }
@@ -525,6 +526,24 @@ fn compute_slice_post(
         eq_offset,
         upper_diffs,
         lower_diffs: Vec::new(),
+    }
+}
+
+/// `p.slice(n)`: a written count is the exact length. For a computed `n` only `len >= n` is
+/// recorded: every length is taken to be at least 0, so `len == n` would also claim `n >= 0`,
+/// which a wrong `unsafe` count makes false.
+fn compute_raw_slice_post(core: &CoreState, count: &Operand, env: &FnEnv<'_>) -> PostAggregate {
+    if let Operand::ConstInt(n, _) = count
+        && *n >= 0
+    {
+        return PostAggregate::LenExact(*n);
+    }
+    let n = eval_operand(core, count, env);
+    PostAggregate::LenFrom {
+        iv: Interval::at_least(n.iv.lo.unwrap_or(0).max(0)),
+        eq_offset: None,
+        upper_diffs: Vec::new(),
+        lower_diffs: n.sym.map(|sym| (sym, 0)).into_iter().collect(),
     }
 }
 

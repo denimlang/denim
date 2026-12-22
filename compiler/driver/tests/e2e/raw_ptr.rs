@@ -813,3 +813,103 @@ fn a_plain_list_keeps_its_length_beside_a_raw_pointer() {
     let stdout = String::from_utf8_lossy(&out.stdout);
     assert!(stdout.contains("0 run at runtime"), "{stdout}");
 }
+
+/// Runs `check --json` with every proof certified and returns the output.
+fn check_json(name: &str, source: &str) -> String {
+    let dir = temp_dir(name);
+    let file = dir.path().join("main.den");
+    fs::write(&file, source).expect("write source");
+    let out = denim_cmd()
+        .env("DENIM_STRICT_CERTIFY", "1")
+        .args(["check", "--json"])
+        .arg(&file)
+        .output()
+        .expect("run denim");
+    assert!(
+        out.status.success(),
+        "{name}: {}",
+        String::from_utf8_lossy(&out.stdout)
+    );
+    String::from_utf8_lossy(&out.stdout).into_owned()
+}
+
+/// `proved` of the bounds check on `line`.
+fn bounds_proved(json: &str, line: usize) -> bool {
+    let check = json
+        .split("\n    {\n")
+        .find(|c| c.contains(&format!("\"line\": {line},")) && c.contains("\"kind\": \"bounds\""))
+        .unwrap_or_else(|| panic!("no bounds check on line {line}:\n{json}"));
+    check.contains("\"proved\": true")
+}
+
+#[test]
+fn raw_ptr_slice_count_gives_its_length() {
+    let src = "\
+unsafe fn written(p: RawPtr[int]) -> int {
+    b := p.slice(2)
+    return b[1]
+}
+unsafe fn computed(p: RawPtr[int], n: int, i: int) -> int {
+    b := p.slice(n)
+    if i >= 0 && i < n { return b[i] }
+    return 0
+}
+unsafe fn count_stays_unknown(p: RawPtr[int], n: int, a: [4]int) -> int {
+    b := p.slice(n)
+    print(b.len)
+    if n < 4 { return a[n] }
+    return 0
+}
+unsafe fn no_upper_bound(p: RawPtr[int], n: int, a: [4]int, i: int) -> int {
+    b := p.slice(n)
+    if n <= 4 && i >= 0 && i < b.len { return a[i] }
+    return 0
+}
+unsafe fn negative(p: RawPtr[int]) -> int {
+    b := p.slice(-1)
+    return b[0]
+}
+unsafe fn sliced_again(p: RawPtr[int], n: int) -> int {
+    c := if n > 2 then p.slice(4) else p.slice(1)
+    return c[3]
+}
+fn main() {
+    x := [1, 2, 3, 4]
+    unsafe {
+        p := x.as_ptr()
+        print(written(p) + computed(p, 2, 1) + count_stays_unknown(p, 1, x))
+        print(no_upper_bound(p, 2, x, 1) + negative(p) + sliced_again(p, 3))
+    }
+}
+";
+    let json = check_json("raw_ptr_slice_len", src);
+    assert!(bounds_proved(&json, 3), "{json}");
+    assert!(bounds_proved(&json, 7), "{json}");
+    // A wrong count is the `unsafe` code's mistake; it must not remove other checks.
+    for line in [13, 18, 23, 27] {
+        assert!(!bounds_proved(&json, line), "line {line}:\n{json}");
+    }
+}
+
+/// A raw pointer to `a` can change `a.x` behind the prover's back, whatever `.slice` says.
+#[test]
+fn raw_ptr_overlapping_write_keeps_the_check_and_says_why() {
+    let src = "\
+struct A { x: int }
+struct B { y: i32 }
+fn main() {
+    list := [1, 2, 3]
+    mut a := A{x: 0}
+    unsafe {
+        mut b := RawMutPtr(a).cast[B]().slice(1)
+        mut m := MutPtr(b[0])
+        a.x = 2
+        m.y = 10000000
+        print(list[a.x])
+    }
+}
+";
+    let json = check_json("raw_ptr_overlap", src);
+    assert!(!bounds_proved(&json, 11), "{json}");
+    assert!(json.contains("\"raw_reachable\": \"a\""), "{json}");
+}

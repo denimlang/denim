@@ -14,7 +14,7 @@ use self::ghosts::{format_kept_ghosts, kept_ghost_lines};
 use std::collections::BTreeMap;
 
 use denim_mir::{MirLocalId, MirModule};
-use denim_prove::{CheckReportEntry, ProofCounts, ProofSummary};
+use denim_prove::{CheckHistory, CheckReportEntry, HeldQuery, ProofCounts, ProofSummary};
 use denim_syntax::SyntaxError;
 
 pub(crate) use self::render_check::collect_hover_known_facts;
@@ -35,7 +35,7 @@ pub(crate) struct FormattedReport {
     pub full_reason: Option<String>,
     pub known: Vec<KnownFact>,
     pub missing: Option<String>,
-    pub fixes: Vec<String>,
+    pub guard: Option<String>,
 }
 
 /// Formats one `CheckReportEntry` into plain-English sentences using `mir`.
@@ -55,7 +55,7 @@ pub(crate) fn format_entry(mir: &MirModule, entry: &CheckReportEntry) -> Formatt
             full_reason: None,
             known: Vec::new(),
             missing: None,
-            fixes: Vec::new(),
+            guard: None,
         };
     }
     let mut rep = build_unproved_report(entry.evidence.as_ref(), &entry.fact, &ctx);
@@ -71,8 +71,33 @@ pub(crate) fn format_entry(mir: &MirModule, entry: &CheckReportEntry) -> Formatt
         full_reason: rep.full_reason,
         known: rep.known,
         missing: rep.missing,
-        fixes: rep.fixes,
+        guard: rep.guard,
     }
+}
+
+/// For each entry, why its check is not known to hold (empty when it is proved).
+pub(crate) fn check_histories(mir: &MirModule, entries: &[&CheckReportEntry]) -> Vec<CheckHistory> {
+    let mut by_fn: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
+    for (i, entry) in entries.iter().enumerate() {
+        if !entry.proved {
+            by_fn.entry(entry.fn_id.0).or_default().push(i);
+        }
+    }
+    let mut histories = vec![CheckHistory::default(); entries.len()];
+    for (fn_id, indices) in by_fn {
+        let queries: Vec<HeldQuery<'_>> = indices
+            .iter()
+            .map(|&i| HeldQuery {
+                span: entries[i].span,
+                fact: &entries[i].fact,
+            })
+            .collect();
+        let found = denim_prove::check_histories(mir, &mir.functions[fn_id], &queries);
+        for (i, history) in indices.into_iter().zip(found) {
+            histories[i] = history;
+        }
+    }
+    histories
 }
 
 pub(crate) fn check_snippet<'a>(
@@ -154,7 +179,11 @@ pub(crate) fn entry_to_check_diagnostic(
     if let Some(missing) = filter_missing_fact(source, entry, fmt.missing.as_deref()) {
         diag = diag.with_missing(missing);
     }
-    let mut hints = fmt.fixes;
+    let mut hints: Vec<String> = fmt
+        .guard
+        .iter()
+        .map(|cond| format!("guard with `if {cond} {{ ... }}`"))
+        .collect();
     if let Some(keeps) = format_kept_ghosts(&kept_ghost_lines(source, mir, entry)) {
         hints.push(keeps);
     }

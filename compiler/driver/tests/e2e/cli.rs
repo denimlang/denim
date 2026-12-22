@@ -853,6 +853,10 @@ fn main() {
         }
       ],
       "checks": [],
+      "bindings": [
+        {"line": 2, "col": 5, "type": "string"},
+        {"line": 4, "col": 5, "type": "int"}
+      ],
       "outline": [
         {"file": "err_fix.den", "name": "main", "kind": "fn", "line": 1, "col": 1, "end_line": 6, "signature": "fn main()"}
       ]
@@ -976,56 +980,103 @@ const S1_RICH_EXPECTED_JSON: &str = r#"{
       "file": "rich.den",
       "line": 11,
       "col": 5,
+      "end_line": 11,
+      "end_col": 19,
       "kind": "assert",
       "proved": false,
       "known": ["x == y (line 10)"],
-      "missing": null
+      "missing": null,
+      "reason": "assert could fail",
+      "guard": null,
+      "held_until": null,
+      "raw_reachable": null
     },
     {
       "file": "rich.den",
       "line": 15,
       "col": 12,
+      "end_line": 15,
+      "end_col": 18,
       "kind": "bounds",
       "proved": true,
       "known": [],
-      "missing": null
+      "missing": null,
+      "reason": null,
+      "guard": null,
+      "held_until": null,
+      "raw_reachable": null
     },
     {
       "file": "rich.den",
       "line": 19,
       "col": 10,
+      "end_line": 19,
+      "end_col": 30,
       "kind": "assert",
       "proved": true,
       "known": [],
-      "missing": null
+      "missing": null,
+      "reason": null,
+      "guard": null,
+      "held_until": null,
+      "raw_reachable": null
     },
     {
       "file": "rich.den",
       "line": 19,
       "col": 10,
+      "end_line": 19,
+      "end_col": 30,
       "kind": "assert",
       "proved": true,
       "known": [],
-      "missing": null
+      "missing": null,
+      "reason": null,
+      "guard": null,
+      "held_until": null,
+      "raw_reachable": null
     },
     {
       "file": "rich.den",
       "line": 20,
       "col": 5,
+      "end_line": 22,
+      "end_col": 6,
       "kind": "overflow",
       "proved": true,
       "known": [],
-      "missing": null
+      "missing": null,
+      "reason": null,
+      "guard": null,
+      "held_until": null,
+      "raw_reachable": null
     },
     {
       "file": "rich.den",
       "line": 21,
       "col": 14,
+      "end_line": 21,
+      "end_col": 19,
       "kind": "bounds",
       "proved": true,
       "known": [],
-      "missing": null
+      "missing": null,
+      "reason": null,
+      "guard": null,
+      "held_until": null,
+      "raw_reachable": null
     }
+  ],
+  "bindings": [
+    {"line": 9, "col": 20, "type": "int"},
+    {"line": 10, "col": 5, "type": "int"},
+    {"line": 14, "col": 18, "type": "[]int"},
+    {"line": 14, "col": 28, "type": "int"},
+    {"line": 18, "col": 5, "type": "[3]int"},
+    {"line": 19, "col": 5, "type": "int"},
+    {"line": 20, "col": 9, "type": "int"},
+    {"line": 21, "col": 9, "type": "int"},
+    {"line": 23, "col": 5, "type": "int"}
   ],
   "outline": [
     {"file": "rich.den", "name": "LIMIT", "kind": "const", "line": 1, "col": 1, "end_line": 1, "signature": "const LIMIT = 10"},
@@ -1092,11 +1143,21 @@ fn s1_check_stdin_unsaved_standalone_and_package_and_fmt_stdin() {
           "file": "draft.den",
           "line": 2,
           "col": 12,
+          "end_line": 2,
+          "end_col": 17,
           "kind": "overflow",
           "proved": false,
           "known": [],
-          "missing": "a + b fits in int"
+          "missing": "a + b fits in int",
+          "reason": "could overflow int",
+          "guard": null,
+          "held_until": null,
+          "raw_reachable": null
         }
+      ],
+      "bindings": [
+        {"line": 1, "col": 8, "type": "int"},
+        {"line": 1, "col": 16, "type": "int"}
       ],
       "outline": [
         {"file": "draft.den", "name": "add", "kind": "fn", "line": 1, "col": 1, "end_line": 3, "signature": "fn add(a: int, b: int) -> int"},
@@ -1256,6 +1317,9 @@ fn main() {
         }
       ],
       "checks": [],
+      "bindings": [
+        {"line": 4, "col": 5, "type": "Result[proc.Output, proc.Error]"}
+      ],
       "outline": [
         {"file": "app/src/main.den", "name": "main", "kind": "fn", "line": 3, "col": 1, "end_line": 5, "signature": "fn main()"}
       ]
@@ -1298,6 +1362,7 @@ fn s4_check_json_sibling_broken_via_stdin_and_folder_target_snapshots() {
       "file": "app",
       "diagnostics": [],
       "checks": [],
+      "bindings": [],
       "outline": [
         {"file": "app/src/helper.den", "name": "helper", "kind": "fn", "line": 1, "col": 1, "end_line": 3, "signature": "fn helper() -> int"},
         {"file": "app/src/main.den", "name": "main", "kind": "fn", "line": 1, "col": 1, "end_line": 3, "signature": "fn main()"}
@@ -1336,6 +1401,9 @@ fn s4_check_json_sibling_broken_via_stdin_and_folder_target_snapshots() {
         }
       ],
       "checks": [],
+      "bindings": [
+        {"line": 1, "col": 11, "type": "int"}
+      ],
       "outline": [
         {"file": "app/src/helper.den", "name": "helper", "kind": "fn", "line": 1, "col": 1, "end_line": 3, "signature": "fn helper(x: int) -> int"},
         {"file": "app/src/main.den", "name": "main", "kind": "fn", "line": 1, "col": 1, "end_line": 3, "signature": "fn main()"}
@@ -1380,6 +1448,7 @@ fn s4_check_json_unused_use_delete_fix_snapshot() {
         }
       ],
       "checks": [],
+      "bindings": [],
       "outline": [
         {"file": "unused.den", "name": "main", "kind": "fn", "line": 3, "col": 1, "end_line": 3, "signature": "fn main()"}
       ]
@@ -1446,11 +1515,23 @@ fn main() {
           "file": "strict/src/main.den",
           "line": 3,
           "col": 12,
+          "end_line": 3,
+          "end_col": 18,
           "kind": "bounds",
           "proved": false,
           "known": ["a.len >= 0"],
-          "missing": "idx >= 0, and idx < a.len"
+          "missing": "idx >= 0, and idx < a.len",
+          "reason": "index could be negative, or past the end",
+          "guard": "idx >= 0 && idx < a.len",
+          "held_until": null,
+          "raw_reachable": null
         }
+      ],
+      "bindings": [
+        {"line": 1, "col": 8, "type": "[]int"},
+        {"line": 1, "col": 18, "type": "int"},
+        {"line": 7, "col": 5, "type": "[3]int"},
+        {"line": 8, "col": 5, "type": "int"}
       ],
       "outline": [
         {"file": "strict/src/main.den", "name": "get", "kind": "fn", "line": 1, "col": 1, "end_line": 4, "signature": "fn get(a: []int, idx: int) -> int"},
@@ -1553,6 +1634,15 @@ fn main() {
         }
       ],
       "checks": [],
+      "bindings": [
+        {"line": 1, "col": 20, "type": "int"},
+        {"line": 2, "col": 5, "type": "int"},
+        {"line": 7, "col": 12, "type": "[..]int"},
+        {"line": 8, "col": 5, "type": "int"},
+        {"line": 12, "col": 5, "type": "int"},
+        {"line": 13, "col": 5, "type": "[..]int"},
+        {"line": 15, "col": 5, "type": "int"}
+      ],
       "outline": [
         {"file": "both.den", "name": "check_later", "kind": "fn", "line": 1, "col": 1, "end_line": 5, "signature": "pub fn check_later(x: int) -> int"},
         {"file": "both.den", "name": "consume", "kind": "fn", "line": 7, "col": 1, "end_line": 9, "signature": "fn consume(own xs: [..]int)"},

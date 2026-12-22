@@ -7,13 +7,15 @@
 use std::fmt::Write as _;
 
 use denim_mir::{CheckKind, MirModule};
-use denim_prove::{CheckReportEntry, ProofSummary};
+use denim_prove::{CheckHistory, CheckReportEntry, ProofSummary};
+use denim_sema::hir::HirModule;
 use denim_syntax::ast::{Item, SourceFile};
 use denim_syntax::render::{
     ResolvedFix, ResolvedFixKind, byte_pos_to_line_col, format_label_with_line, resolve_diagnostic,
 };
 use denim_syntax::{DiagnosticKind, Span, SyntaxError};
 
+use crate::hover::file_binding_types;
 use crate::report;
 use crate::target::{LoadError, LoadedTarget, NO_PACKAGE_HEADLINE};
 
@@ -42,6 +44,7 @@ pub(crate) fn render_check_json(
     target: &LoadedTarget,
     diagnostics: &[SyntaxError],
     proved: Option<(&MirModule, &ProofSummary)>,
+    module: Option<&HirModule>,
 ) -> String {
     let file_name = target
         .target_file_label
@@ -59,6 +62,10 @@ pub(crate) fn render_check_json(
     out.push_str(",\n");
     write_checks_json(&mut out, target, proved);
     out.push_str(",\n");
+    if let Some(module) = module {
+        write_bindings_json(&mut out, target, module);
+        out.push_str(",\n");
+    }
     write_outline_json(&mut out, target);
     out.push_str("\n}\n");
     out
@@ -415,11 +422,12 @@ fn write_checks_json(
     }
     let combined = target.source_map.combined();
     out.push_str("  \"checks\": [\n");
-    for (idx, entry) in entries.iter().enumerate() {
+    let histories = report::check_histories(mir, &entries);
+    for (idx, (entry, history)) in entries.iter().zip(&histories).enumerate() {
         if idx > 0 {
             out.push_str(",\n");
         }
-        write_one_check(out, target, combined, mir, entry);
+        write_one_check(out, target, combined, mir, entry, history);
     }
     out.push_str("\n  ]");
 }
@@ -430,20 +438,23 @@ fn write_one_check(
     combined: &str,
     mir: &MirModule,
     entry: &CheckReportEntry,
+    history: &CheckHistory,
 ) {
     let file_entry = target.source_map.file_for_offset(entry.span.start);
     let file_src = target.source_map.slice_entry(file_entry);
     let local_start = entry.span.start.saturating_sub(file_entry.start);
     let (line, col) = byte_pos_to_line_col(file_src, local_start);
+    let (end_line, end_col) =
+        byte_pos_to_line_col(file_src, entry.span.end.saturating_sub(file_entry.start));
     let kind = check_kind_name(entry.kind);
 
-    let (known, missing) = if entry.proved {
-        (Vec::new(), None)
+    let (known, missing, reason, guard) = if entry.proved {
+        (Vec::new(), None, None, None)
     } else {
         let fmt = report::format_entry(mir, entry);
         let known = report::format_known_facts(mir, entry, &fmt.known);
         let missing = report::filter_missing_fact(combined, entry, fmt.missing.as_deref());
-        (known, missing)
+        (known, missing, fmt.full_reason.or(fmt.reason), fmt.guard)
     };
 
     out.push_str("    {\n");
@@ -452,6 +463,8 @@ fn write_one_check(
     out.push_str(",\n");
     let _ = writeln!(out, "      \"line\": {line},");
     let _ = writeln!(out, "      \"col\": {col},");
+    let _ = writeln!(out, "      \"end_line\": {end_line},");
+    let _ = writeln!(out, "      \"end_col\": {end_col},");
     let _ = writeln!(out, "      \"kind\": \"{kind}\",");
     let _ = writeln!(out, "      \"proved\": {},", entry.proved);
     out.push_str("      \"known\": ");
@@ -459,7 +472,37 @@ fn write_one_check(
     out.push_str(",\n");
     out.push_str("      \"missing\": ");
     push_opt_json_str(out, missing.as_deref());
+    out.push_str(",\n      \"reason\": ");
+    push_opt_json_str(out, reason.as_deref());
+    out.push_str(",\n      \"guard\": ");
+    push_opt_json_str(out, guard.as_deref());
+    out.push_str(",\n      \"held_until\": ");
+    match history.ended_by {
+        Some(span) => {
+            let start = span.start.saturating_sub(file_entry.start);
+            let _ = write!(out, "{}", byte_pos_to_line_col(file_src, start).0);
+        }
+        None => out.push_str("null"),
+    }
+    out.push_str(",\n      \"raw_reachable\": ");
+    push_opt_json_str(out, history.raw_reachable.as_deref());
     out.push_str("\n    }");
+}
+
+/// Types of the locals in the file under check, for the editor's inline type hints.
+fn write_bindings_json(out: &mut String, target: &LoadedTarget, module: &HirModule) {
+    out.push_str("  \"bindings\": [");
+    let types = file_binding_types(target, module);
+    for (idx, (span, ty)) in types.iter().enumerate() {
+        let file_entry = target.source_map.file_for_offset(span.start);
+        let file_src = target.source_map.slice_entry(file_entry);
+        let (line, col) = byte_pos_to_line_col(file_src, span.start - file_entry.start);
+        out.push_str(if idx > 0 { ",\n    " } else { "\n    " });
+        let _ = write!(out, "{{\"line\": {line}, \"col\": {col}, \"type\": ");
+        push_json_str(out, ty);
+        out.push('}');
+    }
+    out.push_str(if types.is_empty() { "]" } else { "\n  ]" });
 }
 
 const fn check_kind_name(kind: CheckKind) -> &'static str {

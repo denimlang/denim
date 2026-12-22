@@ -1,4 +1,5 @@
-//! Code actions for `denim check --json --actions <line>:<col>`: "claim `C` here" on a type.
+//! Code actions for `denim check --json --actions <line>:<col>`: "claim `C` here" on a type, and
+//! "guard with `if ...`" on an unproved check.
 
 use std::fmt::Write as _;
 use std::path::Path;
@@ -10,6 +11,7 @@ use denim_syntax::ast::{Claim, Item};
 use denim_syntax::render::byte_pos_to_line_col;
 
 use crate::definition::{exact_cursor_offset, find_entry_start};
+use crate::guard_action::guard_edit_at;
 use crate::hover::concepts_met;
 use crate::json_out::push_json_str;
 use crate::target::{load_target, load_target_with_stdin};
@@ -18,6 +20,8 @@ struct Action {
     title: String,
     line: usize,
     col: usize,
+    end_line: usize,
+    end_col: usize,
     new_text: String,
 }
 
@@ -64,12 +68,25 @@ fn resolve_actions(
         .source_map
         .slice_entry(target.source_map.file_for_offset(entry_start));
 
-    let found = target
+    let Some(found) = target
         .packages
         .iter()
         .flat_map(|p| &p.files)
         .flat_map(|f| &f.items)
-        .find_map(|item| type_under_cursor(item, cursor))?;
+        .find_map(|item| type_under_cursor(item, cursor))
+    else {
+        let edit = guard_edit_at(path, file_src, &target, cursor)?;
+        let (line, col) = byte_pos_to_line_col(file_src, edit.span.start);
+        let (end_line, end_col) = byte_pos_to_line_col(file_src, edit.span.end);
+        return Some(vec![Action {
+            title: format!("guard with `if {}`", edit.cond),
+            line,
+            col,
+            end_line,
+            end_col,
+            new_text: edit.new_text,
+        }]);
+    };
 
     let oom_error = target
         .manifest
@@ -104,6 +121,8 @@ fn resolve_actions(
             title: format!("claim `{name}` here"),
             line,
             col,
+            end_line: line,
+            end_col: col,
             new_text: format!("{prefix}{name}"),
         })
         .collect();
@@ -154,7 +173,7 @@ fn render_actions_json(actions: &[Action]) -> String {
         let _ = write!(
             out,
             ", \"kind\": \"quickfix\", \"edit\": {{\"line\": {}, \"col\": {}, \"end_line\": {}, \"end_col\": {}, \"new_text\": ",
-            a.line, a.col, a.line, a.col
+            a.line, a.col, a.end_line, a.end_col
         );
         push_json_str(&mut out, &a.new_text);
         out.push_str("}}");

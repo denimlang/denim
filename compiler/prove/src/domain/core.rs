@@ -4,8 +4,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use super::{ExprDef, FnEnv, Interval, Sym};
 
-/// Maximum number of new transitive difference edges per `CoreState` to guarantee
-/// linear-ish compile time even on huge synthetic functions.
+/// Number of difference bounds per `CoreState` past which `add_diff` stores only the new
+/// edges that start at its `x` or end at its `y`, to limit compile time on huge functions.
 /// Dropping transitive edges is always sound (enlarges the over-approximation).
 pub(super) const MAX_DIFFS: usize = 2048;
 
@@ -382,7 +382,10 @@ impl CoreState {
             let key = (u.clone(), v.clone());
             let should_insert = match self.diffs.get(&key) {
                 Some(&old) => w < old,
-                None => self.diffs.len() < MAX_DIFFS || (&u == x && &v == y),
+                // Past the limit, `x <= v` and `u <= y` are still kept: `i < t` with
+                // `t <= xs.len` must give `i < xs.len`, and a dropped edge never comes back
+                // once the temporary `t` is forgotten.
+                None => self.diffs.len() < MAX_DIFFS || &u == x || &v == y,
             };
             if should_insert {
                 if edge_l != 0 {
