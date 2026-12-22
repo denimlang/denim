@@ -203,6 +203,16 @@ impl<'a> KeyBuilder<'a> {
         self.h.write_bool(func.has_declared_return_rule);
         self.h.write_bool(func.is_closure);
         self.h.write_bool(func.is_own_closure);
+        // Raw pointers anywhere in the program change what may be proved here. Without
+        // any, nothing is written, so those keys do not change between edits.
+        if let Some((is_template, exposed)) = self.mir.exposure.key_parts(func) {
+            self.h.write_bool(is_template);
+            let exposed: Vec<usize> = exposed.collect();
+            self.h.write_usize(exposed.len());
+            for local in exposed {
+                self.h.write_usize(local);
+            }
+        }
         self.h.write_usize(func.params.len());
         for &p in &func.params {
             self.h.write_usize(p.0);

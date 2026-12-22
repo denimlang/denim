@@ -617,3 +617,50 @@ fn proof_store_key_distinguishes_int_width_modes() {
         "proof-store key must include package int width mode"
     );
 }
+
+#[test]
+fn proof_store_key_changes_when_a_raw_pointer_is_made_elsewhere() {
+    let dir = fresh_store_dir("exposure");
+    // `n.a` and `k` cannot overlap by their types, until a raw pointer is made.
+    let plain = "
+struct N {
+    a: int
+}
+
+fn pick(mut n: N, mut k: i32) {
+    xs := [10, 20, 30, 40]
+    n.a = 2
+    k = 7
+    print(xs[n.a])
+}
+
+fn main() {
+    mut n := N{a: 0}
+    mut k := i32(0)
+    pick(mut n, mut k)
+}
+";
+    let raw =
+        format!("{plain}\nfn poke(mut x: int) {{\n    unsafe {{ RawMutPtr(x).write(1) }}\n}}\n");
+
+    let prove = |src: &str| {
+        let mut store = ProofStore::in_dir(dir.clone(), DEFAULT_MAX_BYTES, "v1");
+        let mut mir = lower_src(src);
+        let (mut summary, cert) = prove_module_with_store(&mut mir, &mut store, false);
+        let rejected = denim_certify::certify_module(&mut mir, &cert).rejected_checks;
+        summary.sync_certified(&mir);
+        (summary.proved_checks, rejected)
+    };
+    let (plain_proved, _) = prove(plain);
+    let (raw_proved, rejected) = prove(&raw);
+    assert!(
+        raw_proved < plain_proved,
+        "the raw pointer must cost a proof"
+    );
+    assert_eq!(
+        rejected, 0,
+        "a proof made without the raw pointer was reused"
+    );
+
+    let _ = fs::remove_dir_all(&dir);
+}

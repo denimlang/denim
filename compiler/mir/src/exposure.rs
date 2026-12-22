@@ -20,8 +20,6 @@ pub struct MirExposure {
     any: bool,
     /// The exposed locals of each function, for the functions that have some.
     locals: BTreeMap<usize, BTreeSet<usize>>,
-    /// Functions that write elements through a slice made from a raw pointer.
-    raw_slices: BTreeSet<usize>,
     /// Generic templates. Their proofs are used by their copies, but only the copies get
     /// `Drop` statements, so a drop is hidden in the template.
     templates: BTreeSet<usize>,
@@ -34,25 +32,43 @@ impl MirExposure {
     #[must_use]
     pub fn forget_after(&self, func: &MirFn, stmt: &MirStmt) -> Option<&BTreeSet<usize>> {
         static NONE: BTreeSet<usize> = BTreeSet::new();
-        if !self.any || !self.may_write_elsewhere(func, stmt) {
+        if !self.any {
             return None;
         }
-        Some(self.locals.get(&func.id.0).unwrap_or(&NONE))
+        let exposed = self.locals.get(&func.id.0).unwrap_or(&NONE);
+        self.may_write_elsewhere(func, stmt, exposed)
+            .then_some(exposed)
     }
 
-    fn may_write_elsewhere(&self, func: &MirFn, stmt: &MirStmt) -> bool {
+    /// Everything [`Self::forget_after`] reads about `func`, for the proof cache key:
+    /// whether it is a template, and its exposed locals. `None` when the program makes
+    /// no raw pointer.
+    #[must_use]
+    pub fn key_parts(&self, func: &MirFn) -> Option<(bool, impl Iterator<Item = usize>)> {
+        self.any.then(|| {
+            let locals = self.locals.get(&func.id.0).into_iter().flatten().copied();
+            (self.templates.contains(&func.id.0), locals)
+        })
+    }
+
+    fn may_write_elsewhere(&self, func: &MirFn, stmt: &MirStmt, exposed: &BTreeSet<usize>) -> bool {
         if self.templates.contains(&func.id.0) && may_hide_drop(func, stmt) {
             return true;
         }
-        // An element write through a slice of raw memory is a raw write.
-        let raw_slices = self.raw_slices.contains(&func.id.0);
-        let through_slice = |place: &Place| {
-            raw_slices
-                && (matches!(place.base, PlaceBase::Deref(_))
-                    || place
-                        .projections
-                        .iter()
-                        .any(|p| matches!(p, Projection::Index { .. })))
+        // A raw pointer can make two references overlap whatever their types are, so
+        // a write through a reference or an element may land anywhere. A direct write
+        // to an exposed local changes what a reference into it reads.
+        let writes_shared = |place: &Place| {
+            matches!(place.base, PlaceBase::Deref(_))
+                || place.projections.iter().any(|p| {
+                    matches!(
+                        p,
+                        Projection::Index { .. }
+                            | Projection::RefDeref { .. }
+                            | Projection::PtrDeref { .. }
+                    )
+                })
+                || local_of(place).is_some_and(|local| exposed.contains(&local))
         };
         match stmt {
             MirStmt::Call { .. }
@@ -67,12 +83,13 @@ impl MirExposure {
             | MirStmt::LockSet { .. }
             | MirStmt::ContextPop { .. }
             | MirStmt::Print { .. } => true,
-            MirStmt::Assign { place, rvalue, .. } => through_slice(place) || !is_plain(rvalue),
-            MirStmt::Swap { a, b, .. } => through_slice(a) || through_slice(b),
+            MirStmt::Assign { place, rvalue, .. } => writes_shared(place) || !is_plain(rvalue),
+            MirStmt::Swap { a, b, .. } => writes_shared(a) || writes_shared(b),
+            // These write the list's length and may move its elements.
+            MirStmt::ListPush { place, .. }
+            | MirStmt::ListInsert { place, .. }
+            | MirStmt::ListReserve { place, .. } => writes_shared(place),
             MirStmt::Check { .. }
-            | MirStmt::ListPush { .. }
-            | MirStmt::ListInsert { .. }
-            | MirStmt::ListReserve { .. }
             | MirStmt::LoanStart { .. }
             | MirStmt::LoanEnd(_)
             | MirStmt::LiveEnd { .. }
@@ -154,7 +171,7 @@ fn pointer_makers(mir: &MirModule) -> HashSet<usize> {
                 && f.blocks
                     .iter()
                     .flat_map(|b| &b.stmts)
-                    .any(|s| runs_maker(s, &makers))
+                    .any(|s| runs_maker(mir, s, &makers))
             {
                 makers.insert(i);
             }
@@ -166,10 +183,10 @@ fn pointer_makers(mir: &MirModule) -> HashSet<usize> {
 }
 
 /// Whether `stmt` may run a function that makes raw pointers. What an indirect call, a
-/// concept call, a `drop` or a `clone` runs is not looked up, so it may.
+/// concept call or a `clone` runs is not looked up, so it may.
 ///
 /// `eq` and `format` must be pure, which rules out `unsafe`, so they make none.
-fn runs_maker(stmt: &MirStmt, makers: &HashSet<usize>) -> bool {
+fn runs_maker(mir: &MirModule, stmt: &MirStmt, makers: &HashSet<usize>) -> bool {
     match stmt {
         MirStmt::Call { callee, args, .. } => {
             makers.contains(&callee.0)
@@ -177,12 +194,12 @@ fn runs_maker(stmt: &MirStmt, makers: &HashSet<usize>) -> bool {
                     .iter()
                     .any(|a| matches!(a, Operand::FnRef(f) if makers.contains(&f.0)))
         }
-        MirStmt::CallIndirect { .. }
-        | MirStmt::ConceptCall { .. }
-        | MirStmt::Drop { .. }
-        | MirStmt::ListClear { .. }
-        | MirStmt::ListTruncate { .. }
-        | MirStmt::LockSet { .. } => true,
+        MirStmt::CallIndirect { .. } | MirStmt::ConceptCall { .. } => true,
+        // These drop the value, the removed elements or the old inner value.
+        MirStmt::Drop { ty, .. }
+        | MirStmt::ListClear { elem_ty: ty, .. }
+        | MirStmt::ListTruncate { elem_ty: ty, .. }
+        | MirStmt::LockSet { inner_ty: ty, .. } => drop_runs_maker(mir, ty, makers),
         MirStmt::Assign { rvalue, .. } => rvalue_runs_maker(rvalue, makers),
         // These only move bits or read values.
         MirStmt::Check { .. }
@@ -198,6 +215,63 @@ fn runs_maker(stmt: &MirStmt, makers: &HashSet<usize>) -> bool {
         | MirStmt::ContextPop { .. }
         | MirStmt::Print { .. }
         | MirStmt::RawWrite { .. } => false,
+    }
+}
+
+/// Whether dropping a `ty` may run a function that makes raw pointers.
+fn drop_runs_maker(mir: &MirModule, ty: &MirType, makers: &HashSet<usize>) -> bool {
+    if holds_hidden_code(mir, ty, &mut HashSet::new()) {
+        return true;
+    }
+    let mut drops = Vec::new();
+    mir.push_drop_fns_in_type(ty, &mut drops, &HashSet::new());
+    // A template does not show its drops, so what it runs is not known.
+    drops
+        .iter()
+        .any(|f| makers.contains(&f.0) || mir.functions[f.0].is_generic_template)
+}
+
+/// Whether a `ty` holds a value whose code its type does not name, like a closure and
+/// what it captured. `seen` stops at structs and enums that hold themselves.
+fn holds_hidden_code(mir: &MirModule, ty: &MirType, seen: &mut HashSet<(bool, usize)>) -> bool {
+    match ty {
+        MirType::Fn { .. } | MirType::Cap(_) | MirType::TypeParam { .. } => true,
+        MirType::Array { elem: inner, .. }
+        | MirType::View { elem: inner }
+        | MirType::List { elem: inner }
+        | MirType::Ref { inner }
+        | MirType::Weak { inner }
+        | MirType::Atomic { inner }
+        | MirType::Lock { inner }
+        | MirType::Option(inner)
+        | MirType::Ptr(inner)
+        | MirType::ViewPtr { inner, .. } => holds_hidden_code(mir, inner, seen),
+        MirType::Result { ok, err } => {
+            holds_hidden_code(mir, ok, seen) || holds_hidden_code(mir, err, seen)
+        }
+        MirType::Struct(id) => {
+            seen.insert((false, id.0))
+                && mir
+                    .structs
+                    .get(id.0)
+                    .is_some_and(|s| s.fields.iter().any(|f| holds_hidden_code(mir, &f.ty, seen)))
+        }
+        MirType::Enum(id) => {
+            seen.insert((true, id.0))
+                && mir.enums.get(id.0).is_some_and(|e| {
+                    e.variants
+                        .iter()
+                        .flat_map(|v| &v.fields)
+                        .any(|f| holds_hidden_code(mir, &f.ty, seen))
+                })
+        }
+        MirType::Int(_)
+        | MirType::Float(_)
+        | MirType::Bool
+        | MirType::String
+        | MirType::Void
+        | MirType::RawPtr(_)
+        | MirType::RawMutPtr(_) => false,
     }
 }
 
@@ -293,6 +367,7 @@ impl Groups {
 
 /// What the statements of one function say about its locals.
 struct Sharing<'a> {
+    mir: &'a MirModule,
     func: &'a MirFn,
     makers: &'a HashSet<usize>,
     groups: Groups,
@@ -344,7 +419,7 @@ impl Sharing<'_> {
         });
         if makes_pointer(rvalue) {
             self.given_out.extend(sources);
-        } else if runs_maker(stmt, self.makers) {
+        } else if runs_maker(self.mir, stmt, self.makers) {
             self.given_out.extend(sources);
             self.given_out.push(dest);
         }
@@ -374,7 +449,7 @@ impl Sharing<'_> {
         {
             self.groups.join(id, first);
         }
-        if runs_maker(stmt, self.makers) {
+        if runs_maker(self.mir, stmt, self.makers) {
             self.given_out.extend(dest.map(|(id, _)| id));
             self.given_out.extend(shared);
         }
@@ -392,11 +467,17 @@ impl Sharing<'_> {
             // The old value is dropped.
             MirStmt::LockSet { place, value, .. } => {
                 self.store(place, value);
-                self.given_out.extend(local_of(place));
+                if runs_maker(self.mir, stmt, self.makers) {
+                    self.given_out.extend(local_of(place));
+                }
             }
             MirStmt::Drop { place, .. }
             | MirStmt::ListClear { place, .. }
-            | MirStmt::ListTruncate { place, .. } => self.given_out.extend(local_of(place)),
+            | MirStmt::ListTruncate { place, .. } => {
+                if runs_maker(self.mir, stmt, self.makers) {
+                    self.given_out.extend(local_of(place));
+                }
+            }
             // Nothing is known about who reads raw memory.
             MirStmt::RawWrite { value, .. } => value.visit_locals(&mut |id| {
                 if self.holds(id.0) {
@@ -432,8 +513,9 @@ impl Sharing<'_> {
     }
 }
 
-fn exposed_locals(func: &MirFn, makers: &HashSet<usize>) -> BTreeSet<usize> {
+fn exposed_locals(mir: &MirModule, func: &MirFn, makers: &HashSet<usize>) -> BTreeSet<usize> {
     let mut sharing = Sharing {
+        mir,
         func,
         makers,
         groups: Groups((0..func.locals.len()).collect()),
@@ -471,14 +553,9 @@ pub fn analyze(mir: &MirModule) -> MirExposure {
         if func.is_generic_template {
             out.templates.insert(i);
         }
-        let locals = exposed_locals(func, &makers);
+        let locals = exposed_locals(mir, func, &makers);
         if !locals.is_empty() {
             out.locals.insert(i, locals);
-        }
-        if func.blocks.iter().flat_map(|b| &b.stmts).any(|s| {
-            matches!(s, MirStmt::Assign { rvalue, .. } if matches!(rvalue.as_ref(), Rvalue::RawSlice { .. }))
-        }) {
-            out.raw_slices.insert(i);
         }
     }
     out

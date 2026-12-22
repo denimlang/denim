@@ -605,6 +605,30 @@ fn raw_ptrs_made_by_drop_and_clone_are_not_assumed_away() {
             ),
         ),
         (
+            "maker_drop_nested_list",
+            program(
+                read_drops,
+                "",
+                &in_scope("        _v := [..]K{K{m: Ptr(i)}}\n"),
+            ),
+        ),
+        (
+            "maker_drop_nested_option",
+            program(
+                read_drops,
+                "",
+                &in_scope("        _v := Option[K](Some(K{m: Ptr(i)}))\n"),
+            ),
+        ),
+        (
+            "maker_drop_nested_in_all",
+            program(
+                read_drops,
+                outer,
+                &in_scope("        _v := [..]Option[O]{Some(O{k: K{m: Ptr(i)}})}\n"),
+            ),
+        ),
+        (
             "maker_drop_list_clear",
             program(
                 drops,
@@ -727,6 +751,65 @@ fn raw_ptrs_made_by_drop_and_clone_are_not_assumed_away() {
 fn a_drop_keeps_the_proofs_about_unexposed_locals() {
     let src = "struct K {\n    n: int\n\n    fn drop(mut self) {\n        print(self.n)\n    }\n}\n\nfn main() {\n    xs := [10, 20, 30, 40]\n    mut i := 0\n    mut j := 0\n    p := unsafe { RawMutPtr(j) }\n    i = 2\n    if i == 2 {\n        _k := K{n: 1}\n    }\n    print(xs[i])\n    unsafe { print(p.read()) }\n}\n";
     let out = run_denim("drop_keeps_proof", &["report", "--short"], src);
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(stdout.contains("0 run at runtime"), "{stdout}");
+}
+
+#[test]
+#[allow(clippy::too_many_lines)]
+fn references_a_raw_pointer_made_overlap_are_not_assumed_apart() {
+    if !clang_available() {
+        return;
+    }
+    // `cast` and pointer arithmetic make two references overlap whatever their types.
+    // Each program proves or checks an index, then writes 1000000 over it.
+    let cases = [
+        (
+            "element_of_slice",
+            "fn g(mut b: i32, mut i: int) {\n    xs := [10, 20, 30, 40]\n    i = 2\n    b = 1000000\n    print(xs[i])\n}\n\nfn main() {\n    mut i := 0\n    unsafe {\n        mut v := RawMutPtr(i).cast[i32]().slice(2)\n        g(mut v[0], mut i)\n    }\n}\n",
+        ),
+        (
+            "mut_ptr_param",
+            "struct M {\n    b: i32\n    c: i32\n}\n\nstruct N {\n    a: int\n}\n\nfn g(m: MutPtr[M], mut n: N) {\n    xs := [10, 20, 30, 40]\n    n.a = 2\n    m.b = 1000000\n    print(xs[n.a])\n}\n\nfn main() {\n    mut n := N{a: 0}\n    unsafe {\n        mut v := RawMutPtr(n).cast[M]().slice(1)\n        g(mut v[0], mut n)\n    }\n}\n",
+        ),
+        (
+            "no_cast",
+            "struct P {\n    b: i32\n    c: i32\n}\n\nstruct N {\n    a: int\n    p: P\n}\n\nfn g(mut p: P, mut a: int) {\n    xs := [10, 20, 30, 40]\n    a = 2\n    p.b = 1000000\n    print(xs[a])\n}\n\nfn main() {\n    mut n := N{a: 0, p: P{b: 0, c: 0}}\n    unsafe {\n        mut v := RawMutPtr(n.p).sub(1).slice(1)\n        g(mut v[0], mut n.a)\n    }\n}\n",
+        ),
+        (
+            "mut_ptr_local",
+            "struct M {\n    b: i32\n    c: i32\n}\n\nstruct N {\n    a: int\n}\n\nfn main() {\n    xs := [10, 20, 30, 40]\n    mut n := N{a: 0}\n    unsafe {\n        mut v := RawMutPtr(n).cast[M]().slice(1)\n        mut m := MutPtr(v[0])\n        n.a = 2\n        m.b = 1000000\n        print(xs[n.a])\n    }\n}\n",
+        ),
+        (
+            "holder",
+            "struct M {\n    b: i32\n    c: i32\n}\n\nstruct H {\n    m: MutPtr[M]\n}\n\nstruct N {\n    a: int\n}\n\nfn main() {\n    xs := [10, 20, 30, 40]\n    mut n := N{a: 0}\n    unsafe {\n        mut v := RawMutPtr(n).cast[M]().slice(1)\n        mut h := H{m: mut v[0]}\n        n.a = 2\n        h.m.b = 1000000\n        print(xs[n.a])\n    }\n}\n",
+        ),
+        (
+            "method_self",
+            "struct M {\n    b: i32\n    c: i32\n\n    fn set(mut self, mut i: int) {\n        xs := [10, 20, 30, 40]\n        i = 2\n        self.b = 1000000\n        print(xs[i])\n    }\n}\n\nfn main() {\n    mut i := 0\n    unsafe {\n        mut v := RawMutPtr(i).cast[M]().slice(1)\n        v[0].set(mut i)\n    }\n}\n",
+        ),
+        (
+            "direct_write_to_exposed",
+            "struct M {\n    b: i32\n    c: i32\n}\n\nstruct N {\n    a: int\n}\n\nfn main() {\n    xs := [10, 20, 30, 40]\n    mut n := N{a: 0}\n    unsafe {\n        mut v := RawMutPtr(n).cast[M]().slice(1)\n        m := MutPtr(v[0])\n        if m.b >= 0 && m.b < 4 {\n            n.a = 1000000\n            print(xs[m.b])\n        }\n    }\n}\n",
+        ),
+    ];
+    for (name, source) in cases {
+        for mode in ["--debug", "--release"] {
+            let out = run_denim(&format!("overlap_{name}{mode}"), &["run", mode], source);
+            let stderr = String::from_utf8_lossy(&out.stderr);
+            assert!(
+                stderr.contains("index 1000000 is out of bounds for length 4"),
+                "{name} {mode}: {stderr}"
+            );
+        }
+    }
+}
+
+/// A list no raw pointer reaches keeps its length, and dropping it exposes nothing.
+#[test]
+fn a_plain_list_keeps_its_length_beside_a_raw_pointer() {
+    let src = "fn sum(xs: []int) -> int {\n    mut t := 0\n    for x in xs {\n        t = x\n    }\n    return t\n}\n\nfn raw(mut x: int) {\n    unsafe { RawMutPtr(x).write(1) }\n}\n\nfn main() {\n    mut a := 0\n    raw(mut a)\n    ys := [..]int{1, 2, 3}\n    print(sum(ys))\n    print(ys[2])\n}\n";
+    let out = run_denim("list_keeps_length", &["report", "--short"], src);
     let stdout = String::from_utf8_lossy(&out.stdout);
     assert!(stdout.contains("0 run at runtime"), "{stdout}");
 }
