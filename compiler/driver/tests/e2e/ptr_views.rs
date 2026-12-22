@@ -611,7 +611,7 @@ fn main() {
     print(int(out2.data[0]))
     print(int(r2[1]))
 
-    hb := HeapBuf{xs: list(u8(71), u8(72))}
+    hb := HeapBuf{xs: [..]u8{71, 72}}
     mut out3 := Span{data: seed[0..1]}
     stash_list(hb, mut out3)
     print(int(out3.data[0]))
@@ -1179,7 +1179,7 @@ fn pass_through[T: BytesView](b: T) -> []u8 {
 
 fn main() {
     seed := [u8(0)]
-    h := HeapHolder{xs: list(u8(65), u8(66))}
+    h := HeapHolder{xs: [..]u8{65, 66}}
     mut out1 := SliceBox{s: seed[0..1]}
     forward_heap(h, mut out1)
     print(int(out1.s[0]))

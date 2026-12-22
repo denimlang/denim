@@ -255,7 +255,7 @@ fn raw_ptr_reject_rules() {
     );
     assert_check_fails(
         "raw_ptr_write_use_after_move_list",
-        "fn main() {\n    mut slot := [..]int{}\n    xs := list(1, 2)\n    unsafe {\n        RawMutPtr(slot).write(own xs)\n    }\n    _ := xs.len\n}\n",
+        "fn main() {\n    mut slot := [..]int{}\n    xs := [..]int{1, 2}\n    unsafe {\n        RawMutPtr(slot).write(own xs)\n    }\n    _ := xs.len\n}\n",
         "moved",
     );
     // 11. Binding a read-only RawPtr[T].slice(len) to mut and mutating through it

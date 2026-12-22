@@ -4,7 +4,7 @@ use super::{check_ok, check_single_error};
 use crate::{check, render_errors};
 
 const RESERVED_NAMES: &[&str] = &[
-    "print", "eprint", "panic", "assert", "list", "try_list", "Some", "None", "Ok", "Err", "target",
+    "print", "eprint", "panic", "assert", "Some", "None", "Ok", "Err", "target",
 ];
 
 #[test]

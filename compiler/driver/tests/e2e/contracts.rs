@@ -3876,9 +3876,7 @@ fn guarded_shrink_summary_proves_and_rejects_loop_termination() {
         ok_pkg.join("src/main.den"),
         r#"struct Stack {
     depth: int >= 0
-}
 
-impl Stack {
     fn pop(mut self) {
         if self.depth > 0 {
             self.depth -= 1
@@ -3926,8 +3924,7 @@ fn main() {
             "bad_cond_branch",
             r#"struct Stack {
     depth: int >= 0
-}
-impl Stack {
+
     fn pop(mut self, flag: bool) {
         if self.depth > 0 && flag {
             self.depth -= 1
@@ -3949,8 +3946,7 @@ fn main() {
             "bad_shrink_then_grow",
             r#"struct Stack {
     depth: int >= 0
-}
-impl Stack {
+
     fn pop(mut self) {
         if self.depth > 0 {
             self.depth -= 1
@@ -3974,8 +3970,7 @@ fn main() {
             r#"struct Stack {
     depth: int >= 0
     other: int >= 0
-}
-impl Stack {
+
     fn pop(mut self) {
         if self.depth > 0 && self.other > 0 {
             self.other -= 1
@@ -3997,8 +3992,7 @@ fn main() {
             "bad_guard_gt_one",
             r#"struct Stack {
     depth: int >= 0
-}
-impl Stack {
+
     fn pop(mut self) {
         if self.depth > 1 {
             self.depth -= 1
@@ -4100,9 +4094,7 @@ fn guarded_shrink_prioritises_loop_cond_field_past_four() {
     d: int
     e: int
     depth: int >= 0
-}
 
-impl Wide {
     fn pop(mut self) {
         self.a = 1
         self.b = 2

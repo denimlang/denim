@@ -825,7 +825,7 @@ fn main() {
     wcs := with_struct_closure(sb)
     wca := with_array_closure(a4)
 
-    hh := HeapHolder{xs: [..]int{11, 22, 33}}
+    hh := HeapHolder{xs: [..]u8{11, 22, 33}}
     mut out1 := SliceBox{s: s1}
     forward_heap_one_hop(hh, mut out1)
     mut out2 := SliceBox{s: s1}
@@ -1084,7 +1084,7 @@ fn via_read(h: Holder) -> []u8 {
     return x.bytes[0..2]
 }
 fn main() {
-    h := Holder{xs: [..]int{1}, bytes: [65, 66, 67, 68]}
+    h := Holder{xs: [..]u8{1}, bytes: [65, 66, 67, 68]}
     print(via_read(h)[0])
 }
 ",
@@ -1115,7 +1115,7 @@ fn via_for(xs: [..]Holder) -> Option[[]u8] {
     return None
 }
 fn main() {
-    hs := [..]Holder{Holder{xs: [..]int{1}, bytes: [65, 66, 67, 68]}}
+    hs := [..]Holder{Holder{xs: [..]u8{1}, bytes: [65, 66, 67, 68]}}
     if s := via_for(hs) { print(s[0]) }
 }
 ",

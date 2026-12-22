@@ -18,7 +18,7 @@ use super::expr::{hir_error, is_untyped_int_expr, needs_expected_type_hint};
 use super::lift::is_result_void;
 
 pub(super) const RESERVED_BUILTIN_NAMES: &[&str] = &[
-    "print", "eprint", "panic", "assert", "list", "try_list", "Some", "None", "Ok", "Err", "target",
+    "print", "eprint", "panic", "assert", "Some", "None", "Ok", "Err", "target",
 ];
 
 struct ResolvedCursor {
