@@ -3,7 +3,7 @@
 use std::collections::HashMap;
 
 use denim_syntax::Span;
-use denim_syntax::ast::{Expr, ExprKind, FieldInit, TypeExpr};
+use denim_syntax::ast::{Expr, ExprKind, FieldInit, TypeExpr, TypeKind};
 
 use crate::diagnostic::SemaError;
 use crate::hir::{HirExpr, HirExprKind, HirStruct};
@@ -477,8 +477,16 @@ impl<'a> Checker<'a> {
         _expected: Option<&Type>,
         ctx: &mut FnContext,
     ) -> HirExpr {
+        let errors_before = self.errors.len();
         let resolved_ty = self.resolve_type(ty_expr);
         if resolved_ty.is_error() {
+            // `Lock{}` as a value: the hint for a type position would not compile here.
+            if let TypeKind::Named(id) = &ty_expr.kind
+                && let Some(hint) = self.how_to_make_named(&id.name)
+                && let Some(err) = self.errors.get_mut(errors_before)
+            {
+                *err = err.clone().with_fix(hint);
+            }
             return hir_error(span);
         }
 
@@ -562,9 +570,12 @@ impl<'a> Checker<'a> {
             }
             _ => {
                 let name = self.type_name(&outer_ty);
+                let hint = self.how_to_make(&outer_ty).unwrap_or_else(|| {
+                    "use `T{...}` with a struct or `[N]T{}` for a zero-filled array".to_string()
+                });
                 self.errors.push(
                     SemaError::new(format!("cannot create `{name}` with `{{...}}`"), span)
-                        .with_fix("use `T{...}` with a struct or `[N]T{}` for a zero-filled array"),
+                        .with_fix(hint),
                 );
                 hir_error(span)
             }
@@ -737,6 +748,9 @@ impl<'a> Checker<'a> {
         let sdef = self.struct_defs[sid.0].clone();
         if sdef.pkg != self.active_pkg_prefix() {
             let sname = self.struct_names[sid.0].clone();
+            let hint = self
+                .how_to_make(&Type::Struct(sid))
+                .unwrap_or_else(|| "use a constructor function from the package".to_string());
             if let Some(priv_field) = sdef
                 .fields
                 .iter()
@@ -750,7 +764,7 @@ impl<'a> Checker<'a> {
                         ),
                         span,
                     )
-                    .with_fix("use a constructor function from the package"),
+                    .with_fix(hint.clone()),
                 );
                 return hir_error(span);
             }
@@ -762,7 +776,7 @@ impl<'a> Checker<'a> {
                         ),
                         span,
                     )
-                    .with_fix("use a constructor function from the package"),
+                    .with_fix(hint),
                 );
                 return hir_error(span);
             }

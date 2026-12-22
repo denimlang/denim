@@ -1,0 +1,6 @@
+// error-line: 5
+// error-contains: `Map` is a type, not a value
+// error-contains: write `Map[K, V].new()`
+fn main() {
+    _ := Map[5]{}
+}

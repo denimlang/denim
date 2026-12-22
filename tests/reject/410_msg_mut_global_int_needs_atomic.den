@@ -1,0 +1,4 @@
+// error-line: 3
+// error-contains: write `mut t := Atomic.new(5)` (or `Lock.new(5)`)
+mut t = 5
+fn main() {}

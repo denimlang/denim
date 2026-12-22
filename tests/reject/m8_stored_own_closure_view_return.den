@@ -1,0 +1,17 @@
+// error-line: 12
+// error-contains: borrows `h`
+
+// Which closure `h.f` holds is not known at the call, so the result borrows `h`.
+struct H {
+    f: fn() -> []u8
+}
+
+fn first_two() -> []u8 {
+    a := [u8(65), u8(66), u8(67), u8(68)]
+    h := H{f: own () -> []u8 => a[0..2]}
+    return h.f()
+}
+
+fn main() {
+    print(int(first_two()[0]))
+}

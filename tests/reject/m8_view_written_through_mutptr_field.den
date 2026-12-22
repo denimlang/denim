@@ -1,0 +1,18 @@
+// error-line: 16
+// error-contains: cannot mutate `l` while it is borrowed by `out`
+
+// The same through a `MutPtr` kept in a struct.
+struct S {
+    s: string
+}
+struct H {
+    p: MutPtr[S]
+}
+fn main() {
+    mut l := "65={1}"
+    mut out := S{s: "hi"}
+    mut h := H{p: MutPtr(out)}
+    h.p.s = l[0..2]
+    l = "x".clone()
+    print(out.s)
+}

@@ -1,0 +1,4 @@
+// error-line: 3
+// error-contains: write `mut t: Lock[[2]u8] = Lock.new([2]u8([1, 2]))`
+mut t: [2]u8 = [1, 2]
+fn main() {}

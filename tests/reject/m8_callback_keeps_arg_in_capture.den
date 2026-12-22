@@ -1,0 +1,19 @@
+// error-line: 17
+// error-contains: cannot mutate `x` while it is borrowed by `w`
+
+// The callback keeps its argument in a captured variable.
+struct V {
+    d: []u8
+}
+fn call(f: mut fn([]u8), s: []u8) {
+    f(s)
+}
+fn main() {
+    mut x := [..]u8{65, 66, 67}
+    mut w := V{d: []u8("xx")}
+    call((s: []u8) => {
+        w.d = s
+        }, x[0..2])
+    x.push(68)
+    print(int(w.d[0]))
+}

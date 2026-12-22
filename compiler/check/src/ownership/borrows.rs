@@ -1,15 +1,19 @@
 //! Works out which places each local borrows, and adds the loans that views and calls imply.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 use denim_mir::{
-    BlockId, CheckFact, CheckKind, IndexContainer, LoanKind, MirFn, MirLocalId, MirModule, MirStmt,
-    MirType, Operand, ParamMode, Place, PlaceBase, Projection, Rvalue, Span,
+    BlockId, CheckFact, CheckKind, FnId, IndexContainer, LoanKind, MirFn, MirLocalId, MirModule,
+    MirStmt, MirType, Operand, ParamMode, Place, PlaceBase, Projection, Rvalue, Span,
 };
 
+use crate::liveness::compute_view_holder_liveness;
 use crate::views::{
-    FlowInfo, FnEscapeSummary, Origin, OriginSource, collect_mut_loan_roots, owns_nothing,
-    place_may_own, place_traverses_view, root_local_of_place, type_always_owns_storage,
+    CallSubst, CallbackCall, ClosureEnv, ClosureRefInfo, FlowInfo, FnEscapeSummary, Origin,
+    OriginSource, arg_places, callee_env_place, collect_callback_writes, collect_mut_loan_roots,
+    collect_param_callback_writes, mut_arg_places, owns_nothing, place_may_own,
+    place_traverses_view, result_may_point_into_callee, root_local_of_place, strip_ptr,
+    type_always_owns_storage,
 };
 use crate::{CheckError, push_unique};
 
@@ -24,6 +28,16 @@ use super::{ActiveLoan, FlowState, MovePath, Pos};
 
 pub(super) type SyntheticLoanMap =
     HashMap<(BlockId, usize), Vec<(u32, MirLocalId, Place, Option<Place>, bool)>>;
+
+pub(super) struct ViewTracker<'a> {
+    mir: &'a MirModule,
+    func: &'a MirFn,
+    summaries: &'a [FnEscapeSummary],
+    flow_info: Option<&'a FlowInfo>,
+    place_borrows: &'a HashMap<MirLocalId, Vec<Place>>,
+    loan_roots: HashMap<MirLocalId, MirLocalId>,
+    live_before: Vec<Vec<HashSet<MirLocalId>>>,
+}
 
 fn is_element_place(place: &Place) -> bool {
     place
@@ -213,7 +227,7 @@ fn step_place_borrows_stmt(
                     rvalue_borrowed_places(mir, func, rvalue, &place.ty, flow_info, borrows);
                 changed |= join_borrows_into(dest_id, found, borrows);
                 let mut_found =
-                    rvalue_mut_borrowed_places(mir, rvalue, &place.ty, borrows, mut_borrows);
+                    rvalue_mut_borrowed_places(mir, func, rvalue, &place.ty, borrows, mut_borrows);
                 changed |= join_borrows_into(dest_id, mut_found, mut_borrows);
             }
             if let Rvalue::ListTryPush {
@@ -221,122 +235,528 @@ fn step_place_borrows_stmt(
             }
             | Rvalue::ListTryInsert {
                 place: lp, value, ..
+            }
+            | Rvalue::Replace {
+                place: lp, value, ..
             } = rvalue.as_ref()
                 && let Some(dest_id) = root_local_of_place(lp, loan_roots)
             {
                 let mut found = Vec::new();
-                collect_operand_existing_borrows(mir, value, borrows, &mut found);
-                changed |= join_borrows_into(dest_id, found, borrows);
-                let mut mfound = Vec::new();
-                collect_operand_existing_borrows(mir, value, mut_borrows, &mut mfound);
-                changed |= join_borrows_into(dest_id, mfound, mut_borrows);
+                collect_operand_existing_borrows(mir, value, mut_borrows, &mut found);
+                changed |= join_borrows_into(dest_id, found, mut_borrows);
             }
         }
-        MirStmt::ListPush { place, value, .. } | MirStmt::ListInsert { place, value, .. } => {
-            if let Some(dest_id) = root_local_of_place(place, loan_roots) {
-                let mut found = Vec::new();
-                collect_operand_existing_borrows(mir, value, borrows, &mut found);
-                changed |= join_borrows_into(dest_id, found, borrows);
-            }
-        }
-        MirStmt::Call {
-            dest, callee, args, ..
-        } => {
-            changed |= step_direct_call_borrows(
-                mir,
-                func,
-                dest.as_ref(),
-                callee.0,
-                args,
-                summaries,
-                flow_info,
-                loan_roots,
-                borrows,
-                mut_borrows,
-            );
-        }
-        MirStmt::CallIndirect {
-            dest,
-            args,
-            arg_modes,
-            ..
-        }
-        | MirStmt::ConceptCall {
-            dest,
-            args,
-            arg_modes,
-            ..
-        } => {
-            if let Some(d) = dest
-                && let Some(dest_id) = root_local_of_place(d, loan_roots)
-                && !owns_nothing(mir, &d.ty)
-            {
-                let found = indirect_call_dest_borrows(
-                    mir, func, &d.ty, args, arg_modes, flow_info, borrows,
-                );
-                changed |= join_borrows_into(dest_id, found, borrows);
+        MirStmt::Call { .. } | MirStmt::CallIndirect { .. } | MirStmt::ConceptCall { .. } => {
+            let writable = places_lent_for_writing(mir, stmt, mut_borrows);
+            for mut write in call_borrows(mir, func, stmt, summaries, flow_info, borrows) {
+                if write.is_call_arg {
+                    write
+                        .borrowed
+                        .retain(|p| writable.iter().any(|w| same_base(w.base, p.base)));
+                }
+                if write.may_store_mut_ptr(mir)
+                    && let Some(holder) = root_local_of_place(&write.place, loan_roots)
+                {
+                    changed |= join_borrows_into(holder, write.borrowed, mut_borrows);
+                }
             }
         }
         _ => {}
     }
+    for write in stmt_borrow_writes(mir, func, stmt, summaries, flow_info, borrows) {
+        for holder in write.holders(mir, func, flow_info, loan_roots) {
+            changed |= join_borrows_into(holder, write.borrowed.clone(), borrows);
+        }
+    }
     changed
 }
 
-#[allow(clippy::too_many_arguments)]
-fn step_direct_call_borrows(
+fn places_lent_for_writing(
+    mir: &MirModule,
+    stmt: &MirStmt,
+    mut_borrows: &HashMap<MirLocalId, Vec<Place>>,
+) -> Vec<Place> {
+    let (callee, args) = match stmt {
+        MirStmt::Call { args, .. } | MirStmt::ConceptCall { args, .. } => (None, args),
+        MirStmt::CallIndirect { callee, args, .. } => (Some(callee), args),
+        _ => return Vec::new(),
+    };
+    let mut writable = Vec::new();
+    for op in args.iter().chain(callee) {
+        collect_operand_existing_borrows(mir, op, mut_borrows, &mut writable);
+        if let Operand::AddrOf(p) = op {
+            push_unique_place(&mut writable, p.clone());
+        }
+    }
+    writable
+}
+
+struct BorrowWrite {
+    place: Place,
+    borrowed: Vec<Place>,
+    is_call_arg: bool,
+}
+
+impl BorrowWrite {
+    fn stored(place: &Place, borrowed: Vec<Place>) -> Self {
+        Self {
+            place: place.clone(),
+            borrowed,
+            is_call_arg: false,
+        }
+    }
+
+    fn call_arg(place: Place, borrowed: Vec<Place>) -> Self {
+        Self {
+            place,
+            borrowed,
+            is_call_arg: true,
+        }
+    }
+
+    fn may_store_mut_ptr(&self, mir: &MirModule) -> bool {
+        match strip_ptr(&self.place.ty) {
+            MirType::ViewPtr { inner, .. } if self.is_call_arg => mir.contains_mut_ptr(inner),
+            ty => mir.contains_mut_ptr(ty),
+        }
+    }
+
+    fn holders(
+        &self,
+        mir: &MirModule,
+        func: &MirFn,
+        flow_info: Option<&FlowInfo>,
+        loan_roots: &HashMap<MirLocalId, MirLocalId>,
+    ) -> Vec<MirLocalId> {
+        let mut holders: Vec<MirLocalId> = root_local_of_place(&self.place, loan_roots)
+            .into_iter()
+            .collect();
+        if let Some(info) = flow_info {
+            for id in info.pointees_written(mir, &self.place, self.is_call_arg) {
+                let ty = &func.locals[id.0].ty;
+                if mir.ty_may_borrow(ty) || mir.contains_mut_ptr(ty) {
+                    holders.push(id);
+                }
+            }
+        }
+        holders
+    }
+}
+
+fn stmt_borrow_writes(
     mir: &MirModule,
     func: &MirFn,
-    dest: Option<&Place>,
-    callee_idx: usize,
-    args: &[Operand],
+    stmt: &MirStmt,
     summaries: &[FnEscapeSummary],
     flow_info: Option<&FlowInfo>,
-    loan_roots: &HashMap<MirLocalId, MirLocalId>,
-    borrows: &mut HashMap<MirLocalId, Vec<Place>>,
-    mut_borrows: &mut HashMap<MirLocalId, Vec<Place>>,
-) -> bool {
-    let (Some(cf), Some(csum)) = (mir.functions.get(callee_idx), summaries.get(callee_idx)) else {
-        return false;
-    };
-    let mut changed = false;
-    if let Some(d) = dest
-        && let Some(dest_id) = root_local_of_place(d, loan_roots)
-        && !owns_nothing(mir, &d.ty)
-    {
-        let found = summary_origin_borrowed_places(
-            mir,
-            func,
-            &csum.ret_origin,
-            args,
-            &cf.param_modes,
-            flow_info,
-            borrows,
-        );
-        if mir.contains_mut_ptr(&d.ty) {
-            changed |= join_borrows_into(dest_id, found.clone(), mut_borrows);
+    borrows: &HashMap<MirLocalId, Vec<Place>>,
+) -> Vec<BorrowWrite> {
+    let mut out = Vec::new();
+    match stmt {
+        MirStmt::Assign { place, rvalue, .. } => {
+            let is_ptr_init = place.projections.is_empty()
+                && matches!(place.base, PlaceBase::Local(_))
+                && matches!(place.ty, MirType::Ptr(_));
+            if !is_ptr_init && !owns_nothing(mir, &place.ty) {
+                let found =
+                    rvalue_borrowed_places(mir, func, rvalue, &place.ty, flow_info, borrows);
+                out.push(BorrowWrite::stored(place, found));
+            }
+            if let Rvalue::ListTryPush {
+                place: lp, value, ..
+            }
+            | Rvalue::ListTryInsert {
+                place: lp, value, ..
+            }
+            | Rvalue::Replace {
+                place: lp, value, ..
+            } = rvalue.as_ref()
+            {
+                let mut found = Vec::new();
+                collect_operand_existing_borrows(mir, value, borrows, &mut found);
+                out.push(BorrowWrite::stored(lp, found));
+            }
         }
-        changed |= join_borrows_into(dest_id, found, borrows);
+        MirStmt::ListPush { place, value, .. } | MirStmt::ListInsert { place, value, .. } => {
+            let mut found = Vec::new();
+            collect_operand_existing_borrows(mir, value, borrows, &mut found);
+            out.push(BorrowWrite::stored(place, found));
+        }
+        _ => out = call_borrows(mir, func, stmt, summaries, flow_info, borrows),
     }
-    for (k, mo) in csum.mut_write_origins.iter().enumerate() {
-        if mo.sources.is_empty() {
-            continue;
-        }
-        if let Some(ap) = args.get(k).and_then(operand_place)
-            && let Some(dest_id) = root_local_of_place(ap, loan_roots)
-        {
-            let found = summary_origin_borrowed_places(
-                mir,
-                func,
-                mo,
+    out
+}
+
+fn call_borrows(
+    mir: &MirModule,
+    func: &MirFn,
+    stmt: &MirStmt,
+    summaries: &[FnEscapeSummary],
+    flow_info: Option<&FlowInfo>,
+    borrows: &HashMap<MirLocalId, Vec<Place>>,
+) -> Vec<BorrowWrite> {
+    let call = CallBorrows {
+        mir,
+        func,
+        summaries,
+        flow_info,
+        borrows,
+    };
+    match stmt {
+        MirStmt::Call {
+            dest, callee, args, ..
+        } => call.direct(dest.as_ref(), *callee, args),
+        MirStmt::CallIndirect {
+            dest,
+            callee,
+            args,
+            arg_modes,
+            ..
+        } => call.indirect(dest.as_ref(), callee, args, arg_modes),
+        MirStmt::ConceptCall {
+            dest,
+            args,
+            arg_modes,
+            ..
+        } => call.concept(dest.as_ref(), args, arg_modes),
+        _ => Vec::new(),
+    }
+}
+
+struct CallBorrows<'a> {
+    mir: &'a MirModule,
+    func: &'a MirFn,
+    summaries: &'a [FnEscapeSummary],
+    flow_info: Option<&'a FlowInfo>,
+    borrows: &'a HashMap<MirLocalId, Vec<Place>>,
+}
+
+impl CallBorrows<'_> {
+    fn direct(&self, dest: Option<&Place>, callee: FnId, args: &[Operand]) -> Vec<BorrowWrite> {
+        let (Some(cf), Some(csum)) = (
+            self.mir.functions.get(callee.0),
+            self.summaries.get(callee.0),
+        ) else {
+            return Vec::new();
+        };
+        let borrowed = |orig: &Origin| {
+            summary_origin_borrowed_places(
+                self.mir,
+                self.func,
+                orig,
                 args,
                 &cf.param_modes,
-                flow_info,
-                borrows,
+                self.flow_info,
+                self.borrows,
+            )
+        };
+        let mut found = Vec::new();
+        if let Some(d) = dest
+            && !owns_nothing(self.mir, &d.ty)
+        {
+            found.push(BorrowWrite::stored(d, borrowed(&csum.ret_origin)));
+        }
+        for (written, arg) in csum.mut_write_origins.iter().zip(args) {
+            if !written.sources.is_empty()
+                && let Some(place) = operand_place(arg)
+            {
+                found.push(BorrowWrite::call_arg(place.clone(), borrowed(written)));
+            }
+        }
+        let Some(info) = self.flow_info else {
+            return found;
+        };
+        let mut env = PlaceEnv::new(self, info);
+        let (values, borrows, slots) = env.args(args, &cf.param_modes);
+        let no_alloc = Origin::empty();
+        let subst = CallSubst::direct(&values, &borrows, &slots, &cf.param_modes, &no_alloc);
+        let mut_places = arg_places(args);
+        let call = CallbackCall {
+            operands: Some(args),
+            alloc: &no_alloc,
+            args: &values,
+            borrows: &borrows,
+            slot_borrows: &slots,
+            mut_places: &mut_places,
+        };
+        let mut writes = Vec::new();
+        collect_param_callback_writes(
+            self.mir,
+            self.summaries,
+            info,
+            callee,
+            None,
+            &subst,
+            &call,
+            &mut env,
+            &mut HashSet::new(),
+            &mut writes,
+        );
+        found.extend(env.borrowed_writes(writes));
+        found
+    }
+
+    fn indirect(
+        &self,
+        dest: Option<&Place>,
+        callee: &Operand,
+        args: &[Operand],
+        arg_modes: &[ParamMode],
+    ) -> Vec<BorrowWrite> {
+        let mut found = Vec::new();
+        if let Some(d) = dest
+            && !owns_nothing(self.mir, &d.ty)
+        {
+            let mut places = indirect_call_dest_borrows(
+                self.mir,
+                self.func,
+                &d.ty,
+                args,
+                arg_modes,
+                self.flow_info,
+                self.borrows,
             );
-            changed |= join_borrows_into(dest_id, found, borrows);
+            if let Some(info) = self.flow_info
+                && result_may_point_into_callee(callee, self.summaries, info)
+            {
+                collect_callee_env_places(self, info, callee, &d.ty, &mut places);
+            }
+            found.push(BorrowWrite::stored(d, places));
+        }
+        let Some(info) = self.flow_info else {
+            return found;
+        };
+        let mut env = PlaceEnv::new(self, info);
+        let (values, borrows, slots) = env.args(args, arg_modes);
+        let mut_places = mut_arg_places(self.mir, args, arg_modes);
+        let call = CallbackCall {
+            operands: Some(args),
+            alloc: &Origin::empty(),
+            args: &values,
+            borrows: &borrows,
+            slot_borrows: &slots,
+            mut_places: &mut_places,
+        };
+        let mut writes = Vec::new();
+        collect_callback_writes(
+            self.mir,
+            self.summaries,
+            info,
+            callee,
+            &call,
+            &mut env,
+            &mut HashSet::new(),
+            &mut writes,
+        );
+        found.extend(env.borrowed_writes(writes));
+        found
+    }
+
+    fn concept(
+        &self,
+        dest: Option<&Place>,
+        args: &[Operand],
+        arg_modes: &[ParamMode],
+    ) -> Vec<BorrowWrite> {
+        let mut found = Vec::new();
+        if let Some(d) = dest
+            && !owns_nothing(self.mir, &d.ty)
+        {
+            let places = indirect_call_dest_borrows(
+                self.mir,
+                self.func,
+                &d.ty,
+                args,
+                arg_modes,
+                self.flow_info,
+                self.borrows,
+            );
+            found.push(BorrowWrite::stored(d, places));
+        }
+        for (i, written) in mut_arg_places(self.mir, args, arg_modes)
+            .into_iter()
+            .enumerate()
+        {
+            for place in written {
+                if owns_nothing(self.mir, &place.ty) || !self.mir.ty_may_borrow(&place.ty) {
+                    continue;
+                }
+                let mut places = Vec::new();
+                for (j, (arg, &mode)) in args.iter().zip(arg_modes).enumerate() {
+                    let holds_nothing = operand_place(arg).is_some_and(|p| {
+                        owns_nothing(self.mir, &p.ty)
+                            && !type_always_owns_storage(self.mir, strip_ptr(&p.ty))
+                    });
+                    if j != i && !holds_nothing {
+                        let is_slot = operand_place(arg).is_some_and(|p| is_inline_storage(&p.ty));
+                        self.arg_borrows(arg, mode, is_slot, &mut places);
+                    }
+                }
+                found.push(BorrowWrite::call_arg(place, places));
+            }
+        }
+        found
+    }
+
+    fn arg_borrows(&self, arg: &Operand, mode: ParamMode, is_slot: bool, out: &mut Vec<Place>) {
+        if mode == ParamMode::Own {
+            collect_operand_existing_borrows(self.mir, arg, self.borrows, out);
+            return;
+        }
+        let is_only_views =
+            operand_place(arg).is_some_and(|p| self.mir.is_view_type(strip_ptr(&p.ty)));
+        let mode = if mode == ParamMode::Mut && is_only_views {
+            ParamMode::Read
+        } else {
+            mode
+        };
+        collect_arg_borrowed_places(
+            self.mir,
+            self.func,
+            arg,
+            mode,
+            is_slot,
+            self.flow_info,
+            self.borrows,
+            out,
+        );
+    }
+}
+
+fn collect_callee_env_places(
+    call: &CallBorrows<'_>,
+    info: &FlowInfo,
+    callee: &Operand,
+    written_ty: &MirType,
+    out: &mut Vec<Place>,
+) {
+    if let Some(p) = callee_env_place(call.mir, call.func, callee, written_ty, info) {
+        collect_place_existing_borrows(call.mir, p, call.borrows, out);
+        push_unique_place(out, p.clone());
+    }
+}
+
+struct PlaceEnv<'a> {
+    call: &'a CallBorrows<'a>,
+    info: &'a FlowInfo,
+    groups: Vec<Vec<Place>>,
+}
+
+impl<'a> PlaceEnv<'a> {
+    fn new(call: &'a CallBorrows<'a>, info: &'a FlowInfo) -> Self {
+        Self {
+            call,
+            info,
+            groups: Vec::new(),
         }
     }
-    changed
+
+    fn origin(&mut self, places: Vec<Place>) -> Origin {
+        let mut orig = Origin::empty();
+        if !places.is_empty() {
+            orig.sources.insert(OriginSource::Param(self.groups.len()));
+            self.groups.push(places);
+        }
+        orig
+    }
+
+    fn borrowed_writes(&self, writes: Vec<(Place, Origin)>) -> Vec<BorrowWrite> {
+        let mir = self.call.mir;
+        writes
+            .into_iter()
+            .filter(|(p, _)| {
+                mir.ty_may_borrow(&p.ty) || mir.contains_mut_ptr(&p.ty) || p.ty.contains_fn_or_cap()
+            })
+            .map(|(p, written)| {
+                let places = self.places(&written);
+                BorrowWrite::call_arg(p, places)
+            })
+            .collect()
+    }
+
+    fn places(&self, orig: &Origin) -> Vec<Place> {
+        let mut out = Vec::new();
+        for source in &orig.sources {
+            if let OriginSource::Param(group) = source {
+                for p in &self.groups[*group] {
+                    push_unique_place(&mut out, p.clone());
+                }
+            }
+        }
+        out
+    }
+
+    fn args(
+        &mut self,
+        args: &[Operand],
+        modes: &[ParamMode],
+    ) -> (Vec<Origin>, Vec<Origin>, Vec<Origin>) {
+        let mut values = Vec::new();
+        let mut borrows = Vec::new();
+        let mut slots = Vec::new();
+        for (k, arg) in args.iter().enumerate() {
+            let mode = modes.get(k).copied().unwrap_or(ParamMode::Read);
+            let mut found = Vec::new();
+            collect_operand_existing_borrows(self.call.mir, arg, self.call.borrows, &mut found);
+            values.push(self.origin(found));
+            let mut found = Vec::new();
+            self.call.arg_borrows(arg, mode, false, &mut found);
+            borrows.push(self.origin(found));
+            let mut found = Vec::new();
+            if let Some(p) = operand_place(arg) {
+                collect_place_existing_borrows(self.call.mir, p, self.call.borrows, &mut found);
+                push_unique_place(&mut found, p.clone());
+            }
+            slots.push(self.origin(found));
+        }
+        (values, borrows, slots)
+    }
+}
+
+impl ClosureEnv for PlaceEnv<'_> {
+    fn captures(
+        &mut self,
+        closure: &ClosureRefInfo,
+        callee_place: Option<&Place>,
+    ) -> (Vec<Origin>, Vec<Origin>) {
+        let mut values = Vec::new();
+        let mut borrows = Vec::new();
+        for captured in &closure.capture_places {
+            let mut found = Vec::new();
+            collect_place_existing_borrows(self.call.mir, captured, self.call.borrows, &mut found);
+            values.push(self.origin(found.clone()));
+            if closure.is_own {
+                if let Some(p) = callee_place {
+                    collect_place_existing_borrows(self.call.mir, p, self.call.borrows, &mut found);
+                    push_unique_place(&mut found, p.clone());
+                }
+            } else if place_may_own(self.call.mir, self.call.func, captured, self.info)
+                || is_inline_storage(&captured.ty)
+            {
+                push_unique_place(&mut found, captured.clone());
+            }
+            borrows.push(self.origin(found));
+        }
+        (values, borrows)
+    }
+
+    fn callee(&mut self, callee: &Operand, written_ty: &MirType) -> Origin {
+        let mut found = Vec::new();
+        collect_operand_existing_borrows(self.call.mir, callee, self.call.borrows, &mut found);
+        collect_callee_env_places(self.call, self.info, callee, written_ty, &mut found);
+        self.origin(found)
+    }
+
+    fn tracks_kept_args(&self) -> bool {
+        true
+    }
+}
+
+fn is_inline_storage(ty: &MirType) -> bool {
+    matches!(
+        strip_ptr(ty),
+        MirType::Struct(_) | MirType::Array { .. } | MirType::TypeParam { .. }
+    )
 }
 
 fn indirect_call_dest_borrows(
@@ -353,16 +773,7 @@ fn indirect_call_dest_borrows(
     for (idx, arg) in args.iter().enumerate() {
         let mode = arg_modes.get(idx).copied().unwrap_or(ParamMode::Read);
         if mode != ParamMode::Own && may_borrow_dest {
-            let is_slot = operand_place(arg).is_some_and(|p| {
-                let base_ty = match &p.ty {
-                    MirType::Ptr(inner) => inner.as_ref(),
-                    other => other,
-                };
-                matches!(
-                    base_ty,
-                    MirType::Struct(_) | MirType::Array { .. } | MirType::TypeParam { .. }
-                )
-            });
+            let is_slot = operand_place(arg).is_some_and(|p| is_inline_storage(&p.ty));
             collect_arg_borrowed_places(
                 mir, func, arg, mode, is_slot, flow_info, borrows, &mut found,
             );
@@ -400,6 +811,127 @@ fn summary_origin_borrowed_places(
         }
     }
     out
+}
+
+impl<'a> ViewTracker<'a> {
+    pub(super) fn new(
+        mir: &'a MirModule,
+        func: &'a MirFn,
+        summaries: &'a [FnEscapeSummary],
+        flow_info: Option<&'a FlowInfo>,
+        place_borrows: &'a HashMap<MirLocalId, Vec<Place>>,
+    ) -> Option<Self> {
+        let info = flow_info?;
+        let writes_through_ptr = func.blocks.iter().flat_map(|bb| &bb.stmts).any(|stmt| {
+            stmt_borrow_writes(mir, func, stmt, summaries, flow_info, place_borrows)
+                .iter()
+                .any(|w| {
+                    !info
+                        .pointees_written(mir, &w.place, w.is_call_arg)
+                        .is_empty()
+                })
+        });
+        if !writes_through_ptr {
+            return None;
+        }
+        let all_locals = (0..func.locals.len()).map(MirLocalId).collect();
+        Some(Self {
+            mir,
+            func,
+            summaries,
+            flow_info,
+            place_borrows,
+            loan_roots: collect_mut_loan_roots(func),
+            live_before: compute_view_holder_liveness(func, &all_locals),
+        })
+    }
+
+    fn views_made(
+        &self,
+        stmt: &MirStmt,
+        borrows: &HashMap<MirLocalId, Vec<Place>>,
+    ) -> Vec<(MirLocalId, MirLocalId)> {
+        let mut made = Vec::new();
+        if let MirStmt::LoanStart { holder, target, .. } = stmt {
+            made.extend(base_local(target).map(|viewed| (*holder, viewed)));
+        }
+        for write in stmt_borrow_writes(
+            self.mir,
+            self.func,
+            stmt,
+            self.summaries,
+            self.flow_info,
+            borrows,
+        ) {
+            for holder in write.holders(self.mir, self.func, self.flow_info, &self.loan_roots) {
+                let viewed = write.borrowed.iter().filter_map(base_local);
+                made.extend(viewed.map(|v| (holder, v)));
+            }
+        }
+        made
+    }
+
+    pub(super) fn record(&self, state: &mut FlowState, stmt: &MirStmt) {
+        let mut borrows_now: HashMap<MirLocalId, Vec<Place>> = HashMap::new();
+        for (holder, places) in self.place_borrows {
+            let held: Vec<Place> = places
+                .iter()
+                .filter(|p| base_local(p).is_none_or(|v| state.views.contains(&(*holder, v))))
+                .cloned()
+                .collect();
+            if !held.is_empty() {
+                borrows_now.insert(*holder, held);
+            }
+        }
+        state.views.extend(self.views_made(stmt, &borrows_now));
+    }
+
+    pub(super) fn forget_unreachable(&self, state: &mut FlowState, bb: BlockId, stmt_idx: usize) {
+        let mut reachable = self.live_before[bb.0][stmt_idx].clone();
+        reachable.extend(state.loans.values().map(|loan| loan.holder));
+        loop {
+            let before = reachable.len();
+            for (holder, viewed) in &state.views {
+                if reachable.contains(holder) {
+                    reachable.insert(*viewed);
+                }
+            }
+            if reachable.len() == before {
+                break;
+            }
+        }
+        state
+            .views
+            .retain(|(holder, viewed)| holder == viewed || reachable.contains(holder));
+    }
+}
+
+pub(super) fn views_never_tracked(
+    tracker: Option<&ViewTracker<'_>>,
+    func: &MirFn,
+    place_borrows: &HashMap<MirLocalId, Vec<Place>>,
+) -> BTreeSet<(MirLocalId, MirLocalId)> {
+    let mut untracked: BTreeSet<MirLocalId> = place_borrows
+        .values()
+        .flatten()
+        .filter_map(base_local)
+        .collect();
+    if let Some(tracker) = tracker {
+        let nothing_borrowed = HashMap::new();
+        for stmt in func.blocks.iter().flat_map(|bb| &bb.stmts) {
+            for (_, viewed) in tracker.views_made(stmt, &nothing_borrowed) {
+                untracked.remove(&viewed);
+            }
+        }
+    }
+    untracked.into_iter().map(|id| (id, id)).collect()
+}
+
+pub(super) fn base_local(place: &Place) -> Option<MirLocalId> {
+    match place.base {
+        PlaceBase::Local(id) | PlaceBase::Deref(id) => Some(id),
+        PlaceBase::Global(_) => None,
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -445,15 +977,12 @@ pub(super) fn collect_synthetic_view_loans(
 
     for (bb_idx, bb) in func.blocks.iter().enumerate() {
         for (stmt_idx, stmt) in bb.stmts.iter().enumerate() {
-            let pairs = stmt_synthetic_loan_pairs(
-                mir,
-                func,
-                stmt,
-                summaries,
-                flow_info,
-                &loan_roots,
-                borrows,
-            );
+            let mut pairs = Vec::new();
+            for write in stmt_borrow_writes(mir, func, stmt, summaries, flow_info, borrows) {
+                for holder in write.holders(mir, func, flow_info, &loan_roots) {
+                    pairs.extend(write.borrowed.iter().map(|p| (holder, p.clone())));
+                }
+            }
             let mut entries = Vec::new();
             for (holder, mut target) in pairs {
                 let is_mut = mut_borrows
@@ -494,132 +1023,6 @@ pub(super) fn collect_synthetic_view_loans(
         }
     }
     (map, extra_tracked)
-}
-
-fn push_operand_borrows_for_place(
-    mir: &MirModule,
-    place: &Place,
-    value: &Operand,
-    loan_roots: &HashMap<MirLocalId, MirLocalId>,
-    borrows: &HashMap<MirLocalId, Vec<Place>>,
-    out: &mut Vec<(MirLocalId, Place)>,
-) {
-    if let Some(holder) = root_local_of_place(place, loan_roots) {
-        let mut found = Vec::new();
-        collect_operand_existing_borrows(mir, value, borrows, &mut found);
-        for bp in found {
-            out.push((holder, bp));
-        }
-    }
-}
-
-#[allow(clippy::too_many_arguments)]
-fn stmt_synthetic_loan_pairs(
-    mir: &MirModule,
-    func: &MirFn,
-    stmt: &MirStmt,
-    summaries: &[FnEscapeSummary],
-    flow_info: Option<&FlowInfo>,
-    loan_roots: &HashMap<MirLocalId, MirLocalId>,
-    borrows: &HashMap<MirLocalId, Vec<Place>>,
-) -> Vec<(MirLocalId, Place)> {
-    let mut out = Vec::new();
-    match stmt {
-        MirStmt::Assign { place, rvalue, .. } => {
-            let is_ptr_init = place.projections.is_empty()
-                && matches!(place.base, PlaceBase::Local(_))
-                && matches!(place.ty, MirType::Ptr(_));
-            if !is_ptr_init
-                && let Some(holder) = root_local_of_place(place, loan_roots)
-                && !owns_nothing(mir, &place.ty)
-            {
-                for bp in rvalue_borrowed_places(mir, func, rvalue, &place.ty, flow_info, borrows) {
-                    out.push((holder, bp));
-                }
-            }
-            if let Rvalue::ListTryPush {
-                place: lp, value, ..
-            }
-            | Rvalue::ListTryInsert {
-                place: lp, value, ..
-            } = rvalue.as_ref()
-            {
-                push_operand_borrows_for_place(mir, lp, value, loan_roots, borrows, &mut out);
-            }
-        }
-        MirStmt::ListPush { place, value, .. } | MirStmt::ListInsert { place, value, .. } => {
-            push_operand_borrows_for_place(mir, place, value, loan_roots, borrows, &mut out);
-        }
-        MirStmt::Call {
-            dest, callee, args, ..
-        } => {
-            let (Some(cf), Some(csum)) = (mir.functions.get(callee.0), summaries.get(callee.0))
-            else {
-                return out;
-            };
-            if let Some(d) = dest
-                && let Some(holder) = root_local_of_place(d, loan_roots)
-                && !owns_nothing(mir, &d.ty)
-            {
-                for bp in summary_origin_borrowed_places(
-                    mir,
-                    func,
-                    &csum.ret_origin,
-                    args,
-                    &cf.param_modes,
-                    flow_info,
-                    borrows,
-                ) {
-                    out.push((holder, bp));
-                }
-            }
-            for (k, mo) in csum.mut_write_origins.iter().enumerate() {
-                if mo.sources.is_empty() {
-                    continue;
-                }
-                if let Some(ap) = args.get(k).and_then(operand_place)
-                    && let Some(holder) = root_local_of_place(ap, loan_roots)
-                {
-                    for bp in summary_origin_borrowed_places(
-                        mir,
-                        func,
-                        mo,
-                        args,
-                        &cf.param_modes,
-                        flow_info,
-                        borrows,
-                    ) {
-                        out.push((holder, bp));
-                    }
-                }
-            }
-        }
-        MirStmt::CallIndirect {
-            dest,
-            args,
-            arg_modes,
-            ..
-        }
-        | MirStmt::ConceptCall {
-            dest,
-            args,
-            arg_modes,
-            ..
-        } => {
-            if let Some(d) = dest
-                && let Some(holder) = root_local_of_place(d, loan_roots)
-                && !owns_nothing(mir, &d.ty)
-            {
-                for bp in indirect_call_dest_borrows(
-                    mir, func, &d.ty, args, arg_modes, flow_info, borrows,
-                ) {
-                    out.push((holder, bp));
-                }
-            }
-        }
-        _ => {}
-    }
-    out
 }
 
 fn is_mut_view_holder(func: &MirFn, holder: MirLocalId) -> bool {
@@ -954,8 +1357,18 @@ fn rvalue_borrowed_places(
     out
 }
 
+pub(super) fn write_reaches_borrowed(mir: &MirModule, func: &MirFn, place: &Place) -> bool {
+    place_traverses_view(func, place)
+        || matches!(
+            place.base,
+            PlaceBase::Local(id) | PlaceBase::Deref(id)
+                if mir.is_view_type(strip_ptr(&func.locals[id.0].ty))
+        )
+}
+
 fn rvalue_mut_borrowed_places(
     mir: &MirModule,
+    func: &MirFn,
     rv: &Rvalue,
     dest_ty: &MirType,
     borrows: &HashMap<MirLocalId, Vec<Place>>,
@@ -967,8 +1380,13 @@ fn rvalue_mut_borrowed_places(
             place,
             mutable: true,
         } => {
+            let writable = if write_reaches_borrowed(mir, func, place) {
+                borrows
+            } else {
+                mut_borrows
+            };
             if let PlaceBase::Local(id) | PlaceBase::Deref(id) = place.base
-                && let Some(sources) = borrows.get(&id)
+                && let Some(sources) = writable.get(&id)
             {
                 for s in sources {
                     push_unique_place(&mut out, s.clone());
@@ -1213,6 +1631,15 @@ fn collect_call_accesses(
                 let mut_targets = ctx.mut_borrowed_places.get(&id);
                 let view_write = is_write && is_view_or_opt_view(&p.ty);
                 for bp in borrowed {
+                    let starts_after_this_call =
+                        ctx.borrows_made_here
+                            .iter()
+                            .any(|(_, holder, target, rule_target, _)| {
+                                *holder == id && (target == bp || rule_target.as_ref() == Some(bp))
+                            });
+                    if starts_after_this_call {
+                        continue;
+                    }
                     let bp_is_write = view_write
                         || ((is_write || has_mut_ptr)
                             && mut_targets.is_some_and(|ms| ms.iter().any(|m| m == bp)));

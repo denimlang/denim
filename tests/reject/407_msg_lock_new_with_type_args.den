@@ -1,0 +1,5 @@
+// error-line: 4
+// error-contains: has no associated function `new`
+// error-contains: drop the type arguments: write `Lock.new([412][232]int{})`
+mut t := Lock[[412][232]int].new([412][232]int{})
+fn main() {}

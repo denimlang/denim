@@ -1,0 +1,6 @@
+// error-line: 5
+// error-contains: cannot construct `Map[int, int]` outside its package
+// error-contains: write `Map[int, int].new()`
+fn main() {
+    _ := Map[int, int]{}
+}

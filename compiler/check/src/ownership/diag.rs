@@ -10,7 +10,10 @@ use denim_mir::{
 use crate::liveness::{can_reach, find_last_use_line};
 use crate::{CheckError, effective_span, push_unique};
 
-use super::borrows::{Overlap, expand_place_borrows, operands_statically_equal, places_overlap};
+use super::borrows::{
+    Overlap, base_local, expand_place_borrows, operands_statically_equal, places_overlap,
+    write_reaches_borrowed,
+};
 use super::ranges::{
     RangeOverlap, SliceRange, compare_ranges, disjoint_ranges_check, push_unique_borrow_check,
     same_container_place, split_trailing_index,
@@ -267,6 +270,7 @@ pub(super) fn loan_conflict_fix(
 fn loan_effective_targets(
     mir: &MirModule,
     loan: &ActiveLoan,
+    state: &FlowState,
     place_borrows: &HashMap<MirLocalId, Vec<Place>>,
 ) -> Vec<Place> {
     let mut targets = Vec::new();
@@ -276,6 +280,7 @@ fn loan_effective_targets(
         {
             targets.push(loan.target.clone());
         }
+        targets.retain(|t| base_local(t).is_none_or(|id| state.is_viewed(id)));
     } else {
         targets.push(loan.target.clone());
     }
@@ -342,6 +347,9 @@ pub(super) fn check_loans_for_access(
     }
 
     for loan in ctx.state.loans.values() {
+        let is_loan_of_accessed = access_root.is_some_and(
+            |id| matches!(loan.target.base, PlaceBase::Local(t) | PlaceBase::Deref(t) if t == id),
+        );
         let is_ancestor = access_root.is_some_and(|id| {
             ctx.place_borrows.get(&id).is_some_and(|bps| {
                 bps.iter().any(|bp| {
@@ -354,12 +362,35 @@ pub(super) fn check_loans_for_access(
         });
         if access_root == Some(loan.holder)
             || ctx.skip_loan_holder == Some(loan.holder)
-            || is_ancestor
+            || (is_ancestor && !is_loan_of_accessed)
             || (!is_write && !loan.mutable)
         {
             continue;
         }
-        for target in loan_effective_targets(ctx.mir, loan, ctx.place_borrows) {
+        let target_root = match loan.target.base {
+            PlaceBase::Local(id) | PlaceBase::Deref(id) => Some(id),
+            PlaceBase::Global(_) => None,
+        };
+        let reaches_borrowed = write_reaches_borrowed(ctx.mir, ctx.func, &loan.target);
+        for target in loan_effective_targets(ctx.mir, loan, ctx.state, ctx.place_borrows) {
+            let is_read_only_through_target = loan.mutable
+                && target != loan.target
+                && !reaches_borrowed
+                && !target_root
+                    .and_then(|id| ctx.mut_borrowed_places.get(&id))
+                    .is_some_and(|places| places.contains(&target));
+            if is_read_only_through_target && !is_write {
+                continue;
+            }
+            let shared = ActiveLoan {
+                mutable: false,
+                ..loan.clone()
+            };
+            let loan = if is_read_only_through_target {
+                &shared
+            } else {
+                loan
+            };
             for access_place in &access_places {
                 if check_loan_ranged_access(
                     ctx.mir,
@@ -565,7 +596,7 @@ pub(super) fn find_conflicting_loan<'a>(
 ) -> Option<&'a ActiveLoan> {
     state.loans.values().find(|loan| {
         (is_write || loan.mutable)
-            && loan_effective_targets(mir, loan, place_borrows)
+            && loan_effective_targets(mir, loan, state, place_borrows)
                 .iter()
                 .any(|t| !matches!(places_overlap(func, t, place), Overlap::Disjoint))
     })

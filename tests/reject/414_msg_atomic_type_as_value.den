@@ -1,0 +1,6 @@
+// error-line: 5
+// error-contains: `Atomic[int]` is a type, not a value
+// error-contains: write `Atomic.new(0)`
+fn main() {
+    _ := Atomic[int]
+}

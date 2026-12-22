@@ -1,0 +1,23 @@
+// error-line: 18
+// error-contains: `w` cannot hold a borrow of inner local `x`
+
+// The same for a captured variable.
+struct V {
+    d: []u8
+}
+fn id(x: []u8) -> []u8 {
+    return x
+}
+fn call(f: mut fn([]u8), s: []u8) {
+    f(s)
+}
+fn main() {
+    mut w := V{d: []u8("xx")}
+    if true {
+        x := [..]u8{65, 66, 67}
+        call((s: []u8) => {
+            w.d = id(s)
+            }, x[0..2])
+    }
+    print(int(w.d[0]))
+}

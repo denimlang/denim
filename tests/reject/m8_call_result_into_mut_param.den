@@ -1,0 +1,21 @@
+// error-line: 18
+// error-contains: `w` cannot hold a borrow of inner local `x`
+
+// A call result written straight into a `mut` parameter is recorded like an assigned one.
+struct V {
+    d: []u8
+}
+fn id(x: []u8) -> []u8 {
+    return x
+}
+fn apply(x: []u8, mut v: V) {
+    v.d = id(x)
+}
+fn main() {
+    mut w := V{d: []u8("xx")}
+    if true {
+        x := [..]u8{65, 66, 67}
+        apply(x[0..2], mut w)
+    }
+    print(int(w.d[0]))
+}

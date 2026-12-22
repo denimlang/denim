@@ -1,0 +1,4 @@
+// error-line: 3
+// error-contains: expected end of line after declaration, found `{`
+mut t = 1 {}
+fn main() {}

@@ -1,0 +1,33 @@
+// error-line: 30
+// error-contains: cannot mutate `s` while it is borrowed by `mp`
+
+struct S {
+    s: string
+    t: string
+}
+
+struct H {
+    p: MutPtr[S]
+}
+
+fn put(p: MutPtr[S], v: string) {
+    p.s = v
+}
+
+fn got(p: MutPtr[S]) -> string {
+    return p.s
+}
+
+fn main() {
+    n := 42
+    mut s := "a{n}"
+    mut out := S{s: "hi", t: "yo"}
+    v := s[0..2]
+    print(v)
+    mp := MutPtr(out)
+    for i in 0..3 {
+        print(mp.s)
+        s = "z{i}"
+        mp.s = s[0..2]
+    }
+}

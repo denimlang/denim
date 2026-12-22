@@ -1,0 +1,13 @@
+// error-line: 8
+// error-contains: borrows `g`
+
+// An `own` closure holds a copy of `a`, freed with `g`, so a view of it cannot leave.
+fn first_two() -> []u8 {
+    a := [u8(65), u8(66), u8(67), u8(68)]
+    g := own () -> []u8 => a[0..2]
+    return g()
+}
+
+fn main() {
+    print(int(first_two()[0]))
+}

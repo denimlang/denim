@@ -1,0 +1,6 @@
+// error-line: 5
+// error-contains: `[412][232]int` is a type, not a value
+// error-contains: Lock.new([412][232]int{})
+fn main() {
+    _ := Lock.new([412][232]int)
+}

@@ -1,0 +1,19 @@
+// error-line: 16
+// error-contains: `out` cannot hold a borrow of inner local `l`
+
+// The same when a function value does the writing, and the viewed string dies.
+struct S {
+    s: string
+}
+fn put(p: MutPtr[S], v: string) {
+    p.s = v
+}
+fn main() {
+    mut out := S{s: "hi"}
+    if true {
+        l := "65={1}"
+        q := put
+        q(mut out, l[0..2])
+    }
+    print(out.s)
+}

@@ -1,0 +1,6 @@
+// error-line: 5
+// error-contains: `Ptr[int]` is a type, not a value
+// error-contains: write `Ptr(x)`, where `x` is a local variable
+fn main() {
+    _ := Ptr[int]
+}

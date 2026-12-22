@@ -321,10 +321,13 @@ impl<'a> Checker<'a> {
             self.mark_call_args_used(args, ctx);
             return hir_error(span);
         }
-        let Some(hasher_sid) = self
-            .core_exports()
-            .and_then(|c| c.structs.get("Hasher").copied())
-        else {
+        // Inside std.core there are no core exports yet, and `Hasher` is one of its own structs.
+        // Without it `Map` would hash nothing and put every key in one chain.
+        let hasher_sid = match self.core_exports() {
+            Some(core) => core.structs.get("Hasher").copied(),
+            None => self.struct_map.get("Hasher").copied(),
+        };
+        let Some(hasher_sid) = hasher_sid else {
             self.mark_call_args_used(args, ctx);
             return hir_error(span);
         };

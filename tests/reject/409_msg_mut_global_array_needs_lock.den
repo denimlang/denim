@@ -1,0 +1,5 @@
+// error-line: 4
+// error-contains: must be `Atomic[T]` or `Lock[T]`
+// error-contains: write `mut t := Lock.new([412][232]int{})`
+mut t := [412][232]int{}
+fn main() {}

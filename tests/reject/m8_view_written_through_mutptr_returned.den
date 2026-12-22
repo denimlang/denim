@@ -1,0 +1,17 @@
+// error-line: 13
+// error-contains: `out` borrows `l`, which is freed when `mk` returns
+
+// The same, and that variable is returned.
+struct S {
+    s: string
+}
+fn mk() -> S {
+    l := "65={1}"
+    mut out := S{s: "hi"}
+    p := MutPtr(out)
+    p.s = l[0..2]
+    return out
+}
+fn main() {
+    print(mk().s)
+}

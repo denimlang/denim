@@ -4,7 +4,7 @@
 struct G { f: fn(int) -> string }
 fn make() -> G {
     xs := [..]string{"a", "b", "c"}
-    name := "v{1}" .clone()
+    name := "v{1}".clone()
     return G{f: own (n: int) => "{name} {xs[0]} {xs.len}"}
 }
 fn pair() -> G {

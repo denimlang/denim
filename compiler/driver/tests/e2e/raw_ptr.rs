@@ -431,3 +431,73 @@ fn main() {
         "full report missing unsafe block:\n{full_out}"
     );
 }
+
+/// Calls that nothing writes out: an `unsafe fn` behind one would run from safe code.
+#[test]
+fn raw_ptr_reject_unsafe_fn_called_implicitly() {
+    assert_check_fails(
+        "raw_ptr_unsafe_behind_concept",
+        "struct S {\n    x: int\n\n    unsafe fn val(self) -> int {\n        return self.x\n    }\n}\nconcept V {\n    fn val(self) -> int\n}\nfn run[T: V](t: T) -> int {\n    return t.val()\n}\nfn main() {\n    print(run(S{x: 1}))\n}\n",
+        "`S` does not satisfy `V`: method `val` is `unsafe`",
+    );
+    assert_check_fails(
+        "raw_ptr_unsafe_next",
+        "struct C {\n    n: int\n\n    fn start(self) -> C {\n        return C{n: self.n}\n    }\n    unsafe fn next(mut self) -> Option[int] {\n        return None\n    }\n}\nfn main() {\n    c := C{n: 2}\n    for x in c {\n        print(x)\n    }\n}\n",
+        "`for` cannot call `unsafe fn next` of `C`",
+    );
+    assert_check_fails(
+        "raw_ptr_unsafe_drop",
+        "struct S {\n    x: int\n\n    unsafe fn drop(mut self) {\n        print(self.x)\n    }\n}\nfn main() {\n    s := S{x: 1}\n    print(s.x)\n}\n",
+        "`drop` on `S` cannot be `unsafe`",
+    );
+    assert_check_fails(
+        "raw_ptr_unsafe_clone",
+        "struct S {\n    x: int\n\n    unsafe fn clone(self) -> S {\n        return S{x: self.x}\n    }\n}\nfn main() {\n    xs := [..]S{S{x: 1}}\n    print(xs.clone().len)\n}\n",
+        "`clone` on `S` cannot be `unsafe`",
+    );
+    assert_check_fails(
+        "raw_ptr_no_drop_method",
+        "fn main() {\n    mut x := 1\n    unsafe {\n        RawMutPtr(x).drop()\n    }\n}\n",
+        "has no method `drop`",
+    );
+}
+
+#[test]
+fn size_of_without_brackets_and_parens_gets_the_right_call() {
+    let cases = [
+        ("size_of(int)", "size_of[int]()"),
+        ("size_of[int]", "size_of[int]()"),
+        ("sizeof(int)", "size_of[int]()"),
+        ("sizeof[int]()", "size_of[int]()"),
+        ("align_of(Pair)", "align_of[Pair]()"),
+        ("alignof(int)", "align_of[int]()"),
+        ("size_of(pair)", "size_of[Pair]()"),
+        ("size_of(Option[int])", "size_of[Option[int]]()"),
+        ("size_of([]u8)", "size_of[[]u8]()"),
+        ("size_of[16 * int]()", "size_of[[16]int]()"),
+        ("size_of(int * 16)", "size_of[[16]int]()"),
+        ("size_of()", "write `size_of[T]()`"),
+        ("size_of", "write `size_of[T]()`"),
+        ("size_of(1 + 2)", "write `size_of[T]()`"),
+        ("size_of(missing)", "write `size_of[T]()`"),
+    ];
+    let program = |call: &str| {
+        format!(
+            "struct Pair {{\n    a: int\n}}\n\nfn main() {{\n    pair := Pair{{a: 1}}\n    print(pair.a)\n    print({call})\n}}\n"
+        )
+    };
+    for (idx, (wrong, fix)) in cases.iter().enumerate() {
+        assert_check_fails(&format!("size_of_misuse_{idx}"), &program(wrong), fix);
+        if !fix.starts_with("write") {
+            let out = run_denim(&format!("size_of_fixed_{idx}"), &["check"], &program(fix));
+            assert!(out.status.success(), "the fix `{fix}` does not build");
+        }
+    }
+}
+
+#[test]
+fn a_users_own_size_of_function_is_called() {
+    let src = "fn size_of(n: int) -> int {\n    return n + 1\n}\n\nfn main() {\n    print(size_of(4))\n}\n";
+    let out = run_denim("own_size_of", &["run"], src);
+    assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "5");
+}

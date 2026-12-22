@@ -3,7 +3,8 @@
 
 use denim_syntax::Span;
 use denim_syntax::ast::{
-    BinaryOp, Block, CallArg, GenericCallExpr, Ident, ParamMode, StmtKind, TypeExpr,
+    BinaryOp, Block, CallArg, Expr, ExprKind, GenericCallExpr, Ident, Item, ParamMode, StmtKind,
+    TypeExpr,
 };
 
 use crate::diagnostic::SemaError;
@@ -15,6 +16,15 @@ use super::calls::is_named_place_for_own;
 use super::context::FnContext;
 use super::control_flow::block_always_returns;
 use super::expr::hir_error;
+
+/// The built-in a name stands for, including C's spellings `sizeof` and `alignof`.
+pub(super) fn layout_builtin_name(name: &str) -> Option<&'static str> {
+    match name {
+        "size_of" | "sizeof" => Some("size_of"),
+        "align_of" | "alignof" => Some("align_of"),
+        _ => None,
+    }
+}
 
 impl<'a> Checker<'a> {
     pub(super) fn require_unsafe(&mut self, op_desc: &str, span: Span, ctx: &FnContext) -> bool {
@@ -132,6 +142,92 @@ impl<'a> Checker<'a> {
             ty: Type::Int(IntKind::Int),
             span,
         }
+    }
+
+    /// Reports `size_of` or `align_of` written without `[T]()`, with the corrected call when the
+    /// type can be told from what was written.
+    pub(super) fn report_layout_builtin_misuse(
+        &mut self,
+        name: &str,
+        span: Span,
+        written: Option<&Expr>,
+        ctx: &mut FnContext,
+    ) {
+        let ty = written.and_then(|expr| self.type_meant_by(expr, ctx));
+        let mut err = SemaError::new(
+            format!("`{name}` takes a type in square brackets, then `()`"),
+            span,
+        );
+        if let Some(ty) = ty {
+            let already_called = self.source[span.end..].starts_with('(');
+            let call = if already_called { "" } else { "()" };
+            err = err.with_code_fix(span, format!("{name}[{ty}]{call}"));
+        } else {
+            err = err.with_fix(format!("write `{name}[T]()` with the type to measure"));
+        }
+        self.errors.push(err);
+        if let Some(expr) = written {
+            crate::hir_walk::walk_ast_expr_idents(expr, &mut |ident, ident_span| {
+                if let Some(local) = ctx.lookup(ident) {
+                    ctx.mark_used(local);
+                } else {
+                    let _ = ctx.capture_outer(ident, ident_span);
+                }
+            });
+        }
+    }
+
+    /// The type someone meant: the type of a local, `[16]int` for `16 * int`, or a type as written.
+    fn type_meant_by(&mut self, expr: &Expr, ctx: &FnContext) -> Option<String> {
+        if let ExprKind::Ident(ident) = &expr.kind
+            && let Some(local) = ctx.lookup(&ident.name)
+        {
+            return self.type_name_in_scope(&ctx.locals[local.0].ty);
+        }
+        if let ExprKind::Binary {
+            op: BinaryOp::Mul,
+            lhs,
+            rhs,
+        } = &expr.kind
+        {
+            let (count, elem) = match (&lhs.kind, &rhs.kind) {
+                (ExprKind::IntLit(n), _) => (n, rhs),
+                (_, ExprKind::IntLit(n)) => (n, lhs),
+                _ => return None,
+            };
+            let elem = self.type_as_written(elem.span)?;
+            return Some(format!("[{count}]{elem}"));
+        }
+        self.type_as_written(expr.span)
+    }
+
+    /// The source at `span` when it names a type that exists here.
+    fn type_as_written(&mut self, span: Span) -> Option<String> {
+        const DECL: &str = "type T = ";
+        let text = self.slice(span).to_string();
+        // The offset puts the parsed type at its place in the user's file.
+        let offset = span.start.checked_sub(DECL.len())?;
+        let parsed = denim_syntax::parse_with_offset(&format!("{DECL}{text}\n"), offset);
+        if !parsed.errors.is_empty() {
+            return None;
+        }
+        let [Item::Type(decl)] = parsed.file.items.as_slice() else {
+            return None;
+        };
+        let errors_before = self.errors.len();
+        let ty = self.resolve_type(&decl.ty);
+        let is_type = !ty.is_error() && self.errors.len() == errors_before;
+        self.errors.truncate(errors_before);
+        is_type.then_some(text)
+    }
+
+    /// Whether the user declared a local, constant or function called `name`.
+    pub(super) fn is_user_value(&self, name: &str, ctx: &FnContext) -> bool {
+        ctx.lookup(name).is_some()
+            || ctx.outer_locals.contains_key(name)
+            || self.const_map.contains_key(name)
+            || self.global_map.contains_key(name)
+            || self.fn_map.contains_key(name)
     }
 
     pub(super) fn check_raw_ptr_ctor_call(

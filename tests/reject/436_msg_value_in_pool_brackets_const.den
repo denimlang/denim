@@ -1,0 +1,5 @@
+// error-line: 4
+// error-contains: `Pool` is a type, not a value
+// error-contains: a `const` cannot hold this; make it `mut` and write `Lock.new(Pool[T].new())`
+const t = Pool[5]{}
+fn main() {}

@@ -7,12 +7,15 @@ use denim_mir::{
     ParamMode, Place, PlaceBase, Projection, Rvalue, Span, Terminator, compute_call_sccs,
 };
 
+use super::IndirectCall;
 use super::keeping::{KeepingFns, fns_used_as_values};
 use super::origin::{
     ClosureRefInfo, FlowInfo, FnTarget, LOCAL_ESCAPE, Origin, OriginSource, ScopeCause,
-    arg_borrow_origin, arg_slot_borrow_origin, cur_alloc_origin, extract_fn_targets, is_fn_type,
-    is_owned_slot_place, needs_slot_borrow, operand_origin, owns_nothing, place_borrow_origin,
-    place_origin, propagate_origins, root_local_of_place, rvalue_origin, strip_ptr,
+    arg_borrow_origin, arg_slot_borrow_origin, closure_env_borrow, concept_result_origin,
+    cur_alloc_origin, extract_fn_targets, indirect_result_origin, is_fn_type, is_owned_slot_place,
+    mut_arg_places, needs_slot_borrow, operand_origin, owns_nothing, passed_callback_origin,
+    place_borrow_origin, place_origin, propagate_origins, root_local_of_place, rvalue_origin,
+    strip_ptr,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -304,18 +307,18 @@ fn normalize_for_summary(orig: &Origin, callee_id: FnId, invoke_span: Span) -> O
     out
 }
 
-pub(super) struct CallSubst<'a> {
-    pub arg_vals: &'a [Origin],
-    pub arg_borrows: &'a [Origin],
-    pub arg_slot_borrows: &'a [Origin],
-    pub param_modes: &'a [ParamMode],
-    pub cap_vals: &'a [Origin],
-    pub cap_borrows: &'a [Origin],
-    pub ctx_alloc: &'a Origin,
+pub(crate) struct CallSubst<'a> {
+    pub(crate) arg_vals: &'a [Origin],
+    pub(crate) arg_borrows: &'a [Origin],
+    pub(crate) arg_slot_borrows: &'a [Origin],
+    pub(crate) param_modes: &'a [ParamMode],
+    pub(crate) cap_vals: &'a [Origin],
+    pub(crate) cap_borrows: &'a [Origin],
+    pub(crate) ctx_alloc: &'a Origin,
 }
 
 impl<'a> CallSubst<'a> {
-    pub(super) fn direct(
+    pub(crate) fn direct(
         arg_vals: &'a [Origin],
         arg_borrows: &'a [Origin],
         arg_slot_borrows: &'a [Origin],
@@ -547,6 +550,11 @@ fn bodyless_worst_case_summary(mir: &MirModule, func: &MirFn) -> FnEscapeSummary
     summary
 }
 
+struct CalledFn<'a> {
+    target: &'a FnTarget,
+    place: Option<&'a Place>,
+}
+
 struct SummaryCtx<'a> {
     mir: &'a MirModule,
     func: &'a MirFn,
@@ -768,8 +776,70 @@ impl SummaryCtx<'_> {
                 WriteTarget::Capture(_) => {}
             });
             let mut visited = HashSet::new();
-            self.apply_fn_invoke_operand(cb_arg, &sub_inv, span, &mut visited, out);
+            self.apply_fn_invoke_operand(cb_arg, &sub_inv, None, span, &mut visited, out);
         }
+    }
+
+    fn record_call_result(
+        &self,
+        dest: &Place,
+        orig: &Origin,
+        span: Span,
+        out: &mut FnEscapeSummary,
+    ) {
+        if !owns_nothing(self.mir, &dest.ty) {
+            self.record_place_write(dest, orig, span, out);
+        }
+    }
+
+    fn record_direct_call_result(
+        &self,
+        dest: &Place,
+        callee: FnId,
+        args: &[Operand],
+        cur_arena: Option<MirLocalId>,
+        span: Span,
+        out: &mut FnEscapeSummary,
+    ) {
+        let (Some(cf), Some(csum)) = (
+            self.mir.functions.get(callee.0),
+            self.summaries.get(callee.0),
+        ) else {
+            return;
+        };
+        let arg_origins = call_arg_origins(self.mir, self.func, args, self.info);
+        let ctx_alloc = cur_alloc_origin(self.func, cur_arena, span);
+        let subst = CallSubst::direct(
+            &arg_origins.vals,
+            &arg_origins.borrows,
+            &arg_origins.slot_borrows,
+            &cf.param_modes,
+            &ctx_alloc,
+        );
+        let result = substitute_origin(&csum.ret_origin, &subst);
+        self.record_call_result(dest, &result, span, out);
+    }
+
+    fn record_indirect_call_result(
+        &self,
+        call: &IndirectCall<'_>,
+        cur_arena: Option<MirLocalId>,
+        span: Span,
+        out: &mut FnEscapeSummary,
+    ) {
+        let Some(dest) = call.dest else { return };
+        let arg_origins = call_arg_origins(self.mir, self.func, call.args, self.info);
+        let ctx_alloc = cur_alloc_origin(self.func, cur_arena, span);
+        let result = indirect_result_origin(
+            self.mir,
+            self.func,
+            self.summaries,
+            call,
+            &arg_origins,
+            &ctx_alloc,
+            self.info,
+        );
+        self.record_call_result(dest, &result, span, out);
     }
 
     fn apply_indirect_call(
@@ -784,11 +854,12 @@ impl SummaryCtx<'_> {
         let arg_origins = call_arg_origins(self.mir, self.func, args, self.info);
         let alloc_orig = cur_alloc_origin(self.func, cur_arena, span);
         let mut mut_targets = vec![BTreeSet::new(); args.len()];
-        for (i, (arg, &mode)) in args.iter().zip(arg_modes).enumerate() {
-            if mode == ParamMode::Mut
-                && let Operand::AddrOf(ap) | Operand::Copy(ap) | Operand::Move(ap) = arg
-            {
-                self.insert_place_write_target(ap, &alloc_orig, &mut mut_targets[i]);
+        for (places, targets) in mut_arg_places(self.mir, args, arg_modes)
+            .iter()
+            .zip(&mut mut_targets)
+        {
+            for place in places {
+                self.insert_place_write_target(place, &alloc_orig, targets);
             }
         }
         let inv = FnInvokeSummary {
@@ -800,13 +871,14 @@ impl SummaryCtx<'_> {
             invoke_span: span,
         };
         let mut visited = HashSet::new();
-        self.apply_fn_invoke_operand(callee, &inv, span, &mut visited, out);
+        self.apply_fn_invoke_operand(callee, &inv, Some(args), span, &mut visited, out);
     }
 
     fn apply_fn_invoke_operand(
         &self,
         cb_op: &Operand,
         inv: &FnInvokeSummary,
+        args: Option<&[Operand]>,
         span: Span,
         visited: &mut HashSet<FnId>,
         out: &mut FnEscapeSummary,
@@ -830,85 +902,86 @@ impl SummaryCtx<'_> {
                         join_invoke_opt(slot, &Some(norm_inv.clone()));
                     }
                 }
-                FnTarget::DirectFn(cid) => {
-                    if visited.insert(*cid) {
-                        self.apply_concrete_fn_invoke(target, None, inv, span, visited, out);
-                        visited.remove(cid);
-                    }
-                }
-                FnTarget::Closure(cr) => {
-                    if visited.insert(cr.fn_id) {
-                        self.apply_concrete_fn_invoke(
+                FnTarget::DirectFn(fn_id) | FnTarget::Closure(ClosureRefInfo { fn_id, .. }) => {
+                    if visited.insert(*fn_id) {
+                        let callee = CalledFn {
                             target,
-                            callee_place,
-                            inv,
-                            span,
-                            visited,
-                            out,
-                        );
-                        visited.remove(&cr.fn_id);
+                            place: callee_place,
+                        };
+                        self.apply_concrete_fn_invoke(callee, inv, args, span, visited, out);
+                        visited.remove(fn_id);
                     }
                 }
             }
         }
 
         if is_opaque_stored || targets.is_empty() {
-            let mut worst_owned = inv.alloc_origin.clone();
-            for ao in &inv.arg_origins {
-                self.mark_view_forbidden(ao, out);
-                if !ao.is_view {
-                    worst_owned = worst_owned.join(ao);
+            let may_keep = self.keeping_fns.may_call(self.func, cb_op);
+            self.apply_unknown_fn_invoke(inv, may_keep, span, out, |ty| {
+                closure_env_borrow(self.mir, self.func, cb_op, ty, self.info)
+            });
+        }
+    }
+
+    fn apply_unknown_fn_invoke(
+        &self,
+        inv: &FnInvokeSummary,
+        may_keep: bool,
+        span: Span,
+        out: &mut FnEscapeSummary,
+        callee: impl Fn(&MirType) -> Origin,
+    ) {
+        let mut worst_owned = inv.alloc_origin.clone();
+        for ao in &inv.arg_origins {
+            self.mark_view_forbidden(ao, out);
+            if !ao.is_view {
+                worst_owned = worst_owned.join(ao);
+            }
+        }
+        let mut worst_slot = worst_owned.clone();
+        for asb in &inv.arg_slot_borrow_origins {
+            worst_slot = worst_slot.join(asb);
+        }
+        if may_keep {
+            self.record_write(WriteTarget::Shared, &worst_owned, span, out);
+        }
+        for &t in inv.mut_arg_targets.iter().flatten() {
+            match self.write_target_ty(t) {
+                Some(ty) if self.mir.ty_may_borrow(ty) => {
+                    self.record_write(t, &worst_slot.join(&callee(ty)), span, out);
                 }
-            }
-            let mut worst_slot = worst_owned.clone();
-            for asb in &inv.arg_slot_borrow_origins {
-                worst_slot = worst_slot.join(asb);
-            }
-            if self.keeping_fns.may_call(self.func, cb_op) {
-                self.record_write(WriteTarget::Shared, &worst_owned, span, out);
-            }
-            for tset in &inv.mut_arg_targets {
-                for &t in tset {
-                    let written = if self.write_target_may_borrow(t) {
-                        &worst_slot
-                    } else {
-                        &worst_owned
-                    };
-                    self.record_write(t, written, span, out);
-                }
+                _ => self.record_write(t, &worst_owned, span, out),
             }
         }
     }
 
-    fn write_target_may_borrow(&self, target: WriteTarget) -> bool {
+    fn write_target_ty(&self, target: WriteTarget) -> Option<&MirType> {
         match target {
-            WriteTarget::MutParam(k) => self.func.params.get(k).is_some_and(|&pid| {
-                self.mir
-                    .ty_may_borrow(strip_ptr(&self.func.locals[pid.0].ty))
-            }),
-            WriteTarget::Capture(a) => self
+            WriteTarget::MutParam(k) => self
                 .func
-                .closure_captures
-                .get(a)
-                .is_some_and(|c| self.mir.ty_may_borrow(strip_ptr(&c.ty))),
-            WriteTarget::Shared | WriteTarget::OwnedSlot | WriteTarget::CalleeOuter => false,
+                .params
+                .get(k)
+                .map(|&pid| strip_ptr(&self.func.locals[pid.0].ty)),
+            WriteTarget::Capture(a) => self.func.closure_captures.get(a).map(|c| strip_ptr(&c.ty)),
+            WriteTarget::Shared | WriteTarget::OwnedSlot | WriteTarget::CalleeOuter => None,
         }
     }
 
     fn apply_concrete_fn_invoke(
         &self,
-        target: &FnTarget,
-        callee_place: Option<&Place>,
+        callee: CalledFn<'_>,
         inv: &FnInvokeSummary,
+        args: Option<&[Operand]>,
         span: Span,
         visited: &mut HashSet<FnId>,
         out: &mut FnEscapeSummary,
     ) {
-        let (cid, cr) = match target {
+        let (cid, cr) = match callee.target {
             FnTarget::DirectFn(cid) => (*cid, None),
             FnTarget::Closure(cr) => (cr.fn_id, Some(cr)),
             FnTarget::Param(_) | FnTarget::ClosureParam(_) => return,
         };
+        let callee_place = cr.and(callee.place);
         let Some(cf) = self.mir.functions.get(cid.0) else {
             return;
         };
@@ -959,34 +1032,22 @@ impl SummaryCtx<'_> {
                 let Some(cap_place) = c.capture_places.get(a) else {
                     continue;
                 };
-                let sub = substitute_invoke(cap_inv, &subst, |t, alloc_orig, dst| match t {
-                    WriteTarget::Shared => {
-                        dst.insert(WriteTarget::Shared);
-                    }
-                    WriteTarget::OwnedSlot => {
-                        dst.insert(WriteTarget::OwnedSlot);
-                    }
-                    WriteTarget::CalleeOuter => {
-                        dst.insert(WriteTarget::CalleeOuter);
-                    }
-                    WriteTarget::MutParam(j) => {
-                        if let Some(caller_targets) = inv.mut_arg_targets.get(j) {
-                            dst.extend(caller_targets.iter().copied());
-                        }
-                    }
-                    WriteTarget::Capture(b) => {
-                        let place = if c.is_own {
-                            callee_place
-                        } else {
-                            c.capture_places.get(b)
-                        };
-                        if let Some(p) = place {
-                            self.insert_place_write_target(p, alloc_orig, dst);
-                        }
-                    }
-                });
+                let sub = self.substitute_nested_invoke(cap_inv, &subst, inv, cr, callee_place);
                 let cap_op = Operand::Copy(cap_place.clone());
-                self.apply_fn_invoke_operand(&cap_op, &sub, span, visited, out);
+                self.apply_fn_invoke_operand(&cap_op, &sub, None, span, visited, out);
+            }
+        }
+
+        for (k, param_inv) in csum.fn_invoke_origins.iter().enumerate() {
+            let Some(param_inv) = param_inv else { continue };
+            let sub = self.substitute_nested_invoke(param_inv, &subst, inv, cr, callee_place);
+            if let Some(args) = args {
+                if let Some(callback) = args.get(k) {
+                    self.apply_fn_invoke_operand(callback, &sub, None, span, visited, out);
+                }
+            } else {
+                let callback = passed_callback_origin(&inv.arg_origins, &inv.arg_borrow_origins, k);
+                self.apply_unknown_fn_invoke(&sub, true, span, out, |_| callback.clone());
             }
         }
 
@@ -1006,6 +1067,40 @@ impl SummaryCtx<'_> {
             let shared = substitute_origin(&csum.shared_write_origin, &subst);
             self.record_write(WriteTarget::Shared, &shared, span, out);
         }
+    }
+}
+
+impl SummaryCtx<'_> {
+    fn substitute_nested_invoke(
+        &self,
+        nested: &FnInvokeSummary,
+        subst: &CallSubst<'_>,
+        inv: &FnInvokeSummary,
+        closure: Option<&ClosureRefInfo>,
+        callee_place: Option<&Place>,
+    ) -> FnInvokeSummary {
+        substitute_invoke(nested, subst, |t, alloc_orig, dst| match t {
+            WriteTarget::Shared | WriteTarget::OwnedSlot | WriteTarget::CalleeOuter => {
+                dst.insert(t);
+            }
+            WriteTarget::MutParam(j) => {
+                if let Some(caller_targets) = inv.mut_arg_targets.get(j) {
+                    dst.extend(caller_targets.iter().copied());
+                }
+            }
+            WriteTarget::Capture(b) => {
+                let place = closure.and_then(|c| {
+                    if c.is_own {
+                        callee_place
+                    } else {
+                        c.capture_places.get(b)
+                    }
+                });
+                if let Some(p) = place {
+                    self.insert_place_write_target(p, alloc_orig, dst);
+                }
+            }
+        })
     }
 }
 
@@ -1235,16 +1330,36 @@ fn summarize_stmt(
             ctx.record_write(WriteTarget::Shared, &vo, *span, out);
         }
         MirStmt::Call {
-            callee, args, span, ..
-        } => ctx.apply_direct_call(*callee, args, cur_arena, *span, out),
+            dest,
+            callee,
+            args,
+            span,
+            ..
+        } => {
+            if let Some(dest) = dest {
+                ctx.record_direct_call_result(dest, *callee, args, cur_arena, *span, out);
+            }
+            ctx.apply_direct_call(*callee, args, cur_arena, *span, out);
+        }
         MirStmt::CallIndirect {
+            dest,
             callee,
             args,
             arg_modes,
             span,
             ..
-        } => ctx.apply_indirect_call(callee, args, arg_modes, cur_arena, *span, out),
+        } => {
+            let call = IndirectCall {
+                dest: dest.as_ref(),
+                callee,
+                args,
+                arg_modes,
+            };
+            ctx.record_indirect_call_result(&call, cur_arena, *span, out);
+            ctx.apply_indirect_call(callee, args, arg_modes, cur_arena, *span, out);
+        }
         MirStmt::ConceptCall {
+            dest,
             args,
             arg_modes,
             span,
@@ -1254,6 +1369,11 @@ fn summarize_stmt(
             let ctx_alloc = cur_alloc_origin(ctx.func, cur_arena, *span);
             let worst =
                 opaque_stored_worst_case(ctx.mir, &arg_origins.vals, &arg_origins.tys, &ctx_alloc);
+            if let Some(dest) = dest {
+                let result =
+                    concept_result_origin(ctx.mir, &dest.ty, &arg_origins, arg_modes, &worst);
+                ctx.record_call_result(dest, &result, *span, out);
+            }
             for (i, (arg, &mode)) in args.iter().zip(arg_modes).enumerate() {
                 if mode == ParamMode::Mut
                     && let Operand::AddrOf(ap) | Operand::Copy(ap) | Operand::Move(ap) = arg

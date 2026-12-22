@@ -1,0 +1,20 @@
+// error-line: 18
+// error-contains: cannot mutate `x` while it is borrowed by `w`
+
+// A callback copies a view from one `mut` argument to the other.
+struct V {
+    d: []u8
+}
+fn two(f: fn(mut V, mut V), mut a: V, mut b: V) {
+    f(mut a, mut b)
+}
+fn main() {
+    mut x := [..]u8{65, 66, 67}
+    mut w := V{d: []u8("xx")}
+    mut z := V{d: x[0..2]}
+    two((mut p: V, mut q: V) => {
+        p.d = q.d
+        }, mut w, mut z)
+    x.push(68)
+    print(int(w.d[0]))
+}

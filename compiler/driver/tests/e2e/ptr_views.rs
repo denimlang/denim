@@ -1293,3 +1293,861 @@ fn main() {
         expected
     );
 }
+
+/// Each way found to keep a view of what an `own` closure holds after it is freed, with the
+/// error each one gets.
+const OWN_CLOSURE_VIEW_ESCAPES: &[(&str, &str, &str)] = &[
+    (
+        "ret_field",
+        "borrows `h`",
+        r#"struct H {
+    f: fn() -> []u8
+}
+fn bad() -> []u8 {
+    a := [u8(65), u8(66), u8(67), u8(68)]
+    h := H{f: own () -> []u8 => a[0..2]}
+    return h.f()
+}
+fn main() {
+    print(int(bad()[0]))
+}
+"#,
+    ),
+    (
+        "ret_list_elem",
+        "borrows `fs`",
+        r#"fn bad() -> []u8 {
+    a := [u8(65), u8(66), u8(67), u8(68)]
+    fs := [..]fn() -> []u8{own () -> []u8 => a[0..2]}
+    return fs[0]()
+}
+fn main() {
+    print(int(bad()[0]))
+}
+"#,
+    ),
+    (
+        "ret_option_if",
+        "borrows `g`",
+        r#"fn bad() -> []u8 {
+    a := [u8(65), u8(66), u8(67), u8(68)]
+    o := Some(own () -> []u8 => a[0..2])
+    if g := o {
+        return g()
+    }
+    return []u8("x")
+}
+fn main() {
+    print(int(bad()[0]))
+}
+"#,
+    ),
+    (
+        "ret_result",
+        "borrows `g`",
+        r#"fn mk() -> Result[fn() -> []u8, int] {
+    a := [u8(65), u8(66), u8(67), u8(68)]
+    return Ok(own () -> []u8 => a[0..2])
+}
+fn bad() -> []u8 {
+    a := [u8(65), u8(66), u8(67), u8(68)]
+    r := mk()
+    switch r {
+        case Ok(g):
+            return g()
+        case Err(_):
+            return []u8("x")
+    }
+}
+fn main() {
+    print(int(bad()[0]))
+}
+"#,
+    ),
+    (
+        "ret_enum",
+        "borrows `g`",
+        r#"enum E {
+    F(g: fn() -> []u8)
+    N
+}
+fn bad() -> []u8 {
+    a := [u8(65), u8(66), u8(67), u8(68)]
+    e := E.F(own () -> []u8 => a[0..2])
+    switch e {
+        case .F(g):
+            return g()
+        case .N:
+            return []u8("x")
+    }
+}
+fn main() {
+    print(int(bad()[0]))
+}
+"#,
+    ),
+    (
+        "ret_nested_inner_own",
+        "borrows `g`",
+        r#"fn bad() -> []u8 {
+    a := [u8(65), u8(66), u8(67), u8(68)]
+    k := own () -> []u8 => {
+        g := own () -> []u8 => a[0..2]
+        return g()
+    }
+    return k()
+}
+fn main() {
+    print(int(bad()[0]))
+}
+"#,
+    ),
+    (
+        "ret_generic_box",
+        "borrows `b`",
+        r#"struct Box[T] {
+    v: T
+}
+fn bad() -> []u8 {
+    a := [u8(65), u8(66), u8(67), u8(68)]
+    b := Box[fn() -> []u8]{v: own () -> []u8 => a[0..2]}
+    return b.v()
+}
+fn main() {
+    print(int(bad()[0]))
+}
+"#,
+    ),
+    (
+        "ret_temp_closure",
+        "borrows a temporary value",
+        r#"fn make() -> fn() -> []u8 {
+    a := [u8(65), u8(66), u8(67), u8(68)]
+    return own () -> []u8 => a[0..2]
+}
+fn bad() -> []u8 {
+    a := [u8(65), u8(66), u8(67), u8(68)]
+    return make()()
+}
+fn main() {
+    print(int(bad()[0]))
+}
+"#,
+    ),
+    (
+        "ret_early",
+        "borrows `g`",
+        r#"fn bad() -> []u8 {
+    a := [u8(65), u8(66), u8(67), u8(68)]
+    g := own () -> []u8 => a[0..2]
+    if a[0] == 65 {
+        return g()
+    }
+    return []u8("x")
+}
+fn main() {
+    print(int(bad()[0]))
+}
+"#,
+    ),
+    (
+        "ret_opt_result",
+        "borrows `g`",
+        r#"fn bad() -> []u8 {
+    a := [u8(65), u8(66), u8(67), u8(68)]
+    g := own () -> Option[[]u8] => Some(a[0..2])
+    if s := g() {
+        return s
+    }
+    return []u8("x")
+}
+fn main() {
+    print(int(bad()[0]))
+}
+"#,
+    ),
+    (
+        "ret_struct_result",
+        "borrows `g`",
+        r#"struct V {
+    d: []u8
+}
+fn bad() -> []u8 {
+    a := [u8(65), u8(66), u8(67), u8(68)]
+    g := own () -> V => V{d: a[0..2]}
+    v := g()
+    return v.d
+}
+fn main() {
+    print(int(bad()[0]))
+}
+"#,
+    ),
+    (
+        "reassign_elem",
+        "cannot mutate `fs`",
+        r#"fn main() {
+    a := [u8(65), u8(66), u8(67), u8(68)]
+    mut fs := [..]fn() -> []u8{own () -> []u8 => a[0..2]}
+    s := fs[0]()
+    fs[0] = own () -> []u8 => a[1..3]
+    print(int(s[0]))
+}
+"#,
+    ),
+    (
+        "list_clear",
+        "cannot mutate `fs`",
+        r#"fn main() {
+    a := [u8(65), u8(66), u8(67), u8(68)]
+    mut fs := [..]fn() -> []u8{own () -> []u8 => a[0..2]}
+    s := fs[0]()
+    fs.clear()
+    print(int(s[0]))
+}
+"#,
+    ),
+    (
+        "loop_outer_var",
+        "cannot mutate `g`",
+        r#"struct V {
+    d: []u8
+}
+fn main() {
+    a := [u8(65), u8(66), u8(67), u8(68)]
+    mut s := V{d: []u8("xx")}
+    for i in 0..2 {
+        g := own () -> []u8 => a[0..2]
+        s.d = g()
+    }
+    print(int(s.d[0]))
+}
+"#,
+    ),
+    (
+        "loop_push_outer",
+        "cannot mutate `g`",
+        r#"fn main() {
+    a := [u8(65), u8(66), u8(67), u8(68)]
+    mut out := [..][]u8{}
+    for i in 0..2 {
+        g := own () -> []u8 => a[0..2]
+        out.push(g())
+    }
+    print(int(out[0][0]))
+}
+"#,
+    ),
+    (
+        "mw_stored",
+        "inner local `h`",
+        r#"struct V {
+    d: []u8
+}
+struct H {
+    f: fn(mut V)
+}
+fn main() {
+    a := [u8(65), u8(66), u8(67), u8(68)]
+    mut w := V{d: []u8("xx")}
+    if true {
+        h := H{f: own (mut x: V) => {
+            x.d = a[0..2]
+        }}
+        h.f(mut w)
+    }
+    print(int(w.d[0]))
+}
+"#,
+    ),
+    (
+        "mw_list",
+        "inner local `fs`",
+        r#"struct V {
+    d: []u8
+}
+fn main() {
+    a := [u8(65), u8(66), u8(67), u8(68)]
+    mut w := V{d: []u8("xx")}
+    if true {
+        fs := [..]fn(mut V){own (mut x: V) => {
+            x.d = a[0..2]
+        }}
+        fs[0](mut w)
+    }
+    print(int(w.d[0]))
+}
+"#,
+    ),
+    (
+        "mw_option",
+        "inner local `g`",
+        r#"struct V {
+    d: []u8
+}
+fn main() {
+    a := [u8(65), u8(66), u8(67), u8(68)]
+    mut w := V{d: []u8("xx")}
+    if true {
+        o := Some(own (mut x: V) => {
+            x.d = a[0..2]
+        })
+        if g := o {
+            g(mut w)
+        }
+    }
+    print(int(w.d[0]))
+}
+"#,
+    ),
+    (
+        "mw_enum",
+        "inner local `g`",
+        r#"struct V {
+    d: []u8
+}
+enum E {
+    F(g: fn(mut V))
+    N
+}
+fn main() {
+    a := [u8(65), u8(66), u8(67), u8(68)]
+    mut w := V{d: []u8("xx")}
+    if true {
+        e := E.F(own (mut x: V) => {
+            x.d = a[0..2]
+        })
+        switch e {
+            case .F(g):
+                g(mut w)
+            case .N:
+                print(1)
+        }
+    }
+    print(int(w.d[0]))
+}
+"#,
+    ),
+    (
+        "mw_generic_box",
+        "inner local `b`",
+        r#"struct V {
+    d: []u8
+}
+struct Box[T] {
+    v: T
+}
+fn main() {
+    a := [u8(65), u8(66), u8(67), u8(68)]
+    mut w := V{d: []u8("xx")}
+    if true {
+        b := Box[fn(mut V)]{v: own (mut x: V) => {
+            x.d = a[0..2]
+        }}
+        b.v(mut w)
+    }
+    print(int(w.d[0]))
+}
+"#,
+    ),
+    (
+        "mw_nested",
+        "inner local `g`",
+        r#"struct V {
+    d: []u8
+}
+fn main() {
+    a := [u8(65), u8(66), u8(67), u8(68)]
+    mut w := V{d: []u8("xx")}
+    if true {
+        g := own (mut x: V) => {
+            x.d = a[0..2]
+        }
+        k := own (mut y: V) => {
+            g(mut y)
+        }
+        k(mut w)
+    }
+    print(int(w.d[0]))
+}
+"#,
+    ),
+    (
+        "mw_call_stored",
+        "inner local `h`",
+        r#"struct V {
+    d: []u8
+}
+struct H {
+    f: fn(mut V)
+}
+fn call(f: fn(mut V), mut v: V) {
+    f(mut v)
+}
+fn main() {
+    a := [u8(65), u8(66), u8(67), u8(68)]
+    mut w := V{d: []u8("xx")}
+    if true {
+        h := H{f: own (mut x: V) => {
+            x.d = a[0..2]
+        }}
+        call(h.f, mut w)
+    }
+    print(int(w.d[0]))
+}
+"#,
+    ),
+    (
+        "mw_early_return",
+        "view of local `h`",
+        r#"struct V {
+    d: []u8
+}
+struct H {
+    f: fn(mut V)
+}
+fn put(mut w: V, n: int) {
+    a := [u8(65), u8(66), u8(67), u8(68)]
+    h := H{f: own (mut x: V) => {
+            x.d = a[0..2]
+        }}
+    if n > 0 {
+        h.f(mut w)
+        return
+    }
+}
+fn main() {
+    mut w := V{d: []u8("xx")}
+    put(mut w, 1)
+    print(int(w.d[0]))
+}
+"#,
+    ),
+    (
+        "mw_from_make",
+        "inner local `f`",
+        r#"struct V {
+    d: []u8
+}
+fn make() -> fn(mut V) {
+    a := [u8(65), u8(66), u8(67), u8(68)]
+    return own (mut x: V) => {
+            x.d = a[0..2]
+        }
+}
+fn main() {
+    a := [u8(65), u8(66), u8(67), u8(68)]
+    mut w := V{d: []u8("xx")}
+    if true {
+        f := make()
+        f(mut w)
+    }
+    print(int(w.d[0]))
+}
+"#,
+    ),
+    (
+        "mw_re_local",
+        "cannot mutate `g`",
+        r#"struct V {
+    d: []u8
+}
+fn main() {
+    a := [u8(65), u8(66), u8(67), u8(68)]
+    mut w := V{d: []u8("xx")}
+    mut g := own (mut x: V) => {
+        x.d = a[0..2]
+    }
+    g(mut w)
+    g = own (mut x: V) => {
+        x.d = a[1..3]
+    }
+    print(int(w.d[0]))
+}
+"#,
+    ),
+    (
+        "mw_re_field",
+        "cannot mutate `h.f`",
+        r#"struct V {
+    d: []u8
+}
+struct H {
+    f: fn(mut V)
+}
+fn main() {
+    a := [u8(65), u8(66), u8(67), u8(68)]
+    mut w := V{d: []u8("xx")}
+    mut h := H{f: own (mut x: V) => {
+            x.d = a[0..2]
+        }}
+    h.f(mut w)
+    h.f = own (mut x: V) => {
+        x.d = a[1..3]
+    }
+    print(int(w.d[0]))
+}
+"#,
+    ),
+    (
+        "mw_re_elem",
+        "cannot mutate `fs`",
+        r#"struct V {
+    d: []u8
+}
+fn main() {
+    a := [u8(65), u8(66), u8(67), u8(68)]
+    mut w := V{d: []u8("xx")}
+    mut fs := [..]fn(mut V){own (mut x: V) => {
+            x.d = a[0..2]
+        }}
+    fs[0](mut w)
+    fs[0] = own (mut x: V) => {
+        x.d = a[1..3]
+    }
+    print(int(w.d[0]))
+}
+"#,
+    ),
+    (
+        "mw_re_clear",
+        "cannot mutate `fs`",
+        r#"struct V {
+    d: []u8
+}
+fn main() {
+    a := [u8(65), u8(66), u8(67), u8(68)]
+    mut w := V{d: []u8("xx")}
+    mut fs := [..]fn(mut V){own (mut x: V) => {
+            x.d = a[0..2]
+        }}
+    fs[0](mut w)
+    fs.clear()
+    print(int(w.d[0]))
+}
+"#,
+    ),
+    (
+        "q_field_dest",
+        "inner local `h`",
+        r#"struct V {
+    d: []u8
+}
+struct H {
+    f: fn() -> []u8
+}
+fn main() {
+    a := [u8(65), u8(66), u8(67), u8(68)]
+    mut w := V{d: []u8("xx")}
+    if true {
+        h := H{f: own () -> []u8 => a[0..2]}
+        w.d = h.f()
+    }
+    print(int(w.d[0]))
+}
+"#,
+    ),
+    (
+        "q_put_field",
+        "view of local `h`",
+        r#"struct V {
+    d: []u8
+}
+struct H {
+    f: fn() -> []u8
+}
+fn put(mut w: V) {
+    a := [u8(65), u8(66), u8(67), u8(68)]
+    h := H{f: own () -> []u8 => a[0..2]}
+    w.d = h.f()
+}
+fn main() {
+    mut w := V{d: []u8("xx")}
+    put(mut w)
+    print(int(w.d[0]))
+}
+"#,
+    ),
+    (
+        "q_relay_mut",
+        "inner local `h`",
+        r#"struct V {
+    d: []u8
+}
+struct H {
+    f: fn(mut V)
+}
+fn main() {
+    a := [u8(65), u8(66), u8(67), u8(68)]
+    mut w := V{d: []u8("xx")}
+    if true {
+        h := H{f: own (mut x: V) => {
+            x.d = a[0..2]
+        }}
+        mut t := V{d: []u8("yy")}
+        h.f(mut t)
+        w.d = t.d
+    }
+    print(int(w.d[0]))
+}
+"#,
+    ),
+    (
+        "q_put_relay",
+        "view of local `h`",
+        r#"struct V {
+    d: []u8
+}
+struct H {
+    f: fn(mut V)
+}
+fn put(mut w: V) {
+    a := [u8(65), u8(66), u8(67), u8(68)]
+    h := H{f: own (mut x: V) => {
+            x.d = a[0..2]
+        }}
+    mut t := V{d: []u8("yy")}
+    h.f(mut t)
+    w.d = t.d
+}
+fn main() {
+    mut w := V{d: []u8("xx")}
+    put(mut w)
+    print(int(w.d[0]))
+}
+"#,
+    ),
+];
+
+#[test]
+fn view_of_own_closure_capture_rejects_every_way_out() {
+    for (name, expected, source) in OWN_CLOSURE_VIEW_ESCAPES {
+        let out = run_strict(name, &["check", "--short"], source);
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(!out.status.success(), "{name} was accepted:\n{source}");
+        assert!(
+            stderr.contains(expected),
+            "{name}: expected `{expected}`:\n{stderr}"
+        );
+    }
+}
+
+const OWN_CLOSURE_VIEW_SRC: &str = r#"struct V {
+    d: []u8
+}
+
+struct H {
+    f: fn() -> []u8
+    w: fn(mut V)
+}
+
+struct Box[T] {
+    v: T
+}
+
+enum E {
+    F(g: fn() -> []u8)
+    N
+}
+
+fn apply(f: fn() -> []u8) -> int {
+    return f().len
+}
+
+fn call(f: fn(mut V), mut v: V) {
+    f(mut v)
+}
+
+fn make() -> fn() -> []u8 {
+    a := [u8(65), u8(66), u8(67), u8(68)]
+    return own () -> []u8 => a[0..2]
+}
+
+fn local(a: [4]u8) -> int {
+    g := own () -> []u8 => a[0..2]
+    if a[0] == 65 {
+        s := g()
+        return int(s[0])
+    }
+    return 0
+}
+
+fn built(n: int) -> string {
+    h := H{f: own () -> []u8 => []u8("x"), w: own (mut x: V) => {
+        x.d = []u8("yz")
+    }}
+    g := own () -> string => "n={n}"
+    print(h.f().len)
+    return g()
+}
+
+fn main() {
+    a := [u8(65), u8(66), u8(67), u8(68)]
+    mut h := H{f: own () -> []u8 => a[0..2], w: own (mut x: V) => {
+        x.d = a[1..3]
+    }}
+    if true {
+        s := h.f()
+        print("field {s[0]}")
+        mut v := V{d: []u8("q")}
+        h.w(mut v)
+        call(h.w, mut v)
+        print("field write {v.d[0]}")
+    }
+    h.f = own () -> []u8 => a[1..3]
+    print("reassigned {h.f()[0]}")
+
+    mut fs := [..]fn() -> []u8{own () -> []u8 => a[2..4]}
+    if true {
+        s := fs[0]()
+        print("elem {s[0]}")
+    }
+    fs.clear()
+    print("cleared {fs.len}")
+
+    o := Some(own () -> []u8 => a[0..2])
+    if g := o {
+        print("option {g()[0]}")
+    }
+
+    e := E.F(own () -> []u8 => a[0..2])
+    switch e {
+        case .F(g):
+            print("enum {g()[0]}")
+        case .N:
+            print("none")
+    }
+
+    g := own () -> []u8 => a[0..2]
+    k := () -> []u8 => g()
+    print("nested {k()[0]}")
+    print("fn value {apply(g)}")
+    p := apply
+    print("through value {p(g)}")
+
+    b := Box[fn() -> []u8]{v: own () -> []u8 => a[0..2]}
+    print("generic {b.v()[0]}")
+
+    made := make()
+    print("returned closure {made()[0]}")
+
+    mut total := 0
+    for i in 0..3 {
+        each := own () -> []u8 => a[0..2]
+        s := each()
+        total += int(s[0]) + i - i
+    }
+    print("loop {total}")
+    print("early {local(a)}")
+    print(built(7))
+
+    mut c := own () -> []u8 => a[0..2]
+    if true {
+        s := c()
+        print("before {s[0]}")
+    }
+    c = own () -> []u8 => a[1..3]
+    print("after {c()[0]}")
+}
+"#;
+
+#[test]
+fn view_of_own_closure_capture_runs_while_the_closure_lives_debug_and_release() {
+    if !clang_available() {
+        return;
+    }
+    let expected = [
+        "field 65",
+        "field write 66",
+        "reassigned 66",
+        "elem 67",
+        "cleared 0",
+        "option 65",
+        "enum 65",
+        "nested 65",
+        "fn value 2",
+        "through value 2",
+        "generic 65",
+        "returned closure 65",
+        "loop 195",
+        "early 65",
+        "1",
+        "n=7",
+        "before 65",
+        "after 66",
+    ]
+    .join("\n");
+    assert_prints_in_debug_release_and_san("own_closure_view", OWN_CLOSURE_VIEW_SRC, &expected);
+}
+
+#[test]
+fn views_written_through_calls_and_pointers_run_debug_and_release() {
+    if !clang_available() {
+        return;
+    }
+    for (name, source) in [
+        (
+            "callback_view_writes",
+            include_str!("../../../../tests/run/m8_callback_view_writes.den"),
+        ),
+        (
+            "view_through_mutptr",
+            include_str!("../../../../tests/run/m8_view_written_through_mutptr.den"),
+        ),
+    ] {
+        let expected: Vec<&str> = source
+            .lines()
+            .filter_map(|l| l.strip_prefix("// expect: "))
+            .collect();
+        assert_prints_in_debug_release_and_san(name, source, &expected.join("\n"));
+    }
+}
+
+fn assert_prints_in_debug_release_and_san(name: &str, source: &str, expected: &str) {
+    let dir = temp_dir(name);
+    let src_path = dir.path().join("main.den");
+    fs::write(&src_path, source).expect("write source");
+    let (_, run, san) = build_emit_and_run_san(&src_path, dir.path(), "debug");
+    for out in [run, san] {
+        assert!(out.status.success(), "{name} debug failed: {out:?}");
+        assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), expected);
+    }
+    let c_out = dir.path().join("release.c");
+    let bin = dir.path().join("release");
+    let san_bin = dir.path().join("release_san");
+    let build = denim_cmd()
+        .args([
+            "build",
+            "--release",
+            src_path.to_str().unwrap(),
+            "--emit-c",
+            c_out.to_str().unwrap(),
+            "-o",
+            bin.to_str().unwrap(),
+        ])
+        .output()
+        .expect("denim build --release");
+    assert!(
+        build.status.success(),
+        "release build failed:\n{}",
+        String::from_utf8_lossy(&build.stderr)
+    );
+    let cc = Command::new("clang")
+        .args(CLANG_SAN_FLAGS)
+        .arg("-O2")
+        .arg(&c_out)
+        .arg("-o")
+        .arg(&san_bin)
+        .output()
+        .expect("clang san");
+    assert!(
+        cc.status.success(),
+        "clang san failed:\n{}",
+        String::from_utf8_lossy(&cc.stderr)
+    );
+    for exe in [bin, san_bin] {
+        let out = Command::new(exe).output().expect("run release");
+        assert!(out.status.success(), "{name} release failed: {out:?}");
+        assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), expected);
+    }
+}

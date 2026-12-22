@@ -1,0 +1,20 @@
+// error-line: 18
+// error-contains: cannot mutate `l` while it is borrowed by `out`
+
+// A call result written through a `MutPtr` parameter reaches the caller's variable.
+struct S {
+    s: string
+}
+fn id(x: string) -> string {
+    return x
+}
+fn ap(p: MutPtr[S], v: string) {
+    p.s = id(v)
+}
+fn main() {
+    mut l := "65={1}"
+    mut out := S{s: "hi"}
+    ap(mut out, l[0..2])
+    l = "x".clone()
+    print(out.s)
+}

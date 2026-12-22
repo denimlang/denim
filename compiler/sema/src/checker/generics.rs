@@ -630,6 +630,21 @@ impl<'a> Checker<'a> {
         for req in &concept.methods {
             if let Some(found_fn) = self.find_concept_method_impl(arg, &req.name) {
                 let sig = self.fn_sigs[found_fn.0].clone();
+                // Generic code calls the method with no `unsafe` of its own.
+                if sig.is_unsafe {
+                    self.errors.push(
+                        SemaError::new(
+                            format!(
+                                "`{arg_name}` does not satisfy `{}`: method `{}` is `unsafe`",
+                                concept.name, req.name
+                            ),
+                            span,
+                        )
+                        .with_secondary(sig.span, "method defined here")
+                        .with_fix("make it a safe `fn` with an `unsafe` block inside"),
+                    );
+                    return false;
+                }
                 if let Some(reason) = self.concept_method_sig_mismatch(req, &sig) {
                     self.errors.push(
                         SemaError::new(

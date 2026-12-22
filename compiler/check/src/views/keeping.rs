@@ -1,3 +1,5 @@
+//! Finds which functions used as values may keep what they are given, so a call through a `fn` value can be checked.
+
 use std::collections::BTreeSet;
 
 use denim_mir::{

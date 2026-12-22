@@ -1,0 +1,22 @@
+// error-line: 18
+// error-contains: borrowed
+
+// As for a local closure: replacing `h.f` frees what it wrote into `w`.
+struct V {
+    d: []u8
+}
+struct H {
+    f: fn(mut V)
+}
+fn main() {
+    a := [u8(65), u8(66), u8(67), u8(68)]
+    mut w := V{d: []u8("xx")}
+    mut h := H{f: own (mut x: V) => {
+        x.d = a[0..2]
+    }}
+    h.f(mut w)
+    h.f = own (mut x: V) => {
+        x.d = a[1..3]
+    }
+    print(int(w.d[0]))
+}

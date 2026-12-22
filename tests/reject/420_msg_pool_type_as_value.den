@@ -1,0 +1,6 @@
+// error-line: 5
+// error-contains: `Pool[int]` is a type, not a value
+// error-contains: write `Pool[int].new()`
+fn main() {
+    _ := Pool[int]
+}

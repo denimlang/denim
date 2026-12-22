@@ -1,0 +1,6 @@
+// error-line: 5
+// error-contains: write `mut t: Lock[Color] = Lock.new(Color.Red)`
+enum Color { Red
+ Green }
+mut t: Color = .Red
+fn main() {}

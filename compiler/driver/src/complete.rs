@@ -1081,6 +1081,9 @@ fn resolve_index_or_slice_type(base_ty: &Type, is_slice: bool) -> Option<Type> {
 }
 
 fn find_method_return_type(hir: &HirModule, ty: &Type, method_name: &str) -> Option<Type> {
+    if let Some(ptr) = raw_ptr_method_return(ty.peel_alias(), method_name) {
+        return Some(ptr);
+    }
     match ty.peel_alias() {
         Type::Struct(id) => find_owner_method_return(hir, TypeOwner::Struct(*id), method_name),
         Type::Enum(id) => find_owner_method_return(hir, TypeOwner::Enum(*id), method_name),
@@ -1147,6 +1150,27 @@ fn find_method_return_type(hir: &HirModule, ty: &Type, method_name: &str) -> Opt
             _ => None,
         },
         Type::Result { .. } if matches!(method_name, "is_ok" | "is_err") => Some(Type::Bool),
+        _ => None,
+    }
+}
+
+/// Result type of raw pointer methods and of `as_ptr` / `as_mut_ptr`.
+fn raw_ptr_method_return(ty: &Type, method_name: &str) -> Option<Type> {
+    let u8_ty = Type::Int(denim_sema::IntKind::U8);
+    match (ty, method_name) {
+        (Type::List(el) | Type::View(el) | Type::Array { elem: el, .. }, "as_ptr") => {
+            Some(Type::RawPtr(el.clone()))
+        }
+        (Type::List(el) | Type::View(el) | Type::Array { elem: el, .. }, "as_mut_ptr") => {
+            Some(Type::RawMutPtr(el.clone()))
+        }
+        (Type::String, "as_ptr") => Some(Type::RawPtr(Box::new(u8_ty))),
+        (Type::RawPtr(el) | Type::RawMutPtr(el), "read") => Some((**el).clone()),
+        (Type::RawPtr(el) | Type::RawMutPtr(el), "slice") => Some(Type::View(el.clone())),
+        (Type::RawPtr(_) | Type::RawMutPtr(_), "add" | "sub" | "offset") => Some(ty.clone()),
+        (Type::RawPtr(_) | Type::RawMutPtr(_), "addr") => Some(Type::Int(denim_sema::IntKind::U64)),
+        (Type::RawPtr(el), "as_mut") => Some(Type::RawMutPtr(el.clone())),
+        (Type::RawMutPtr(el), "as_const") => Some(Type::RawPtr(el.clone())),
         _ => None,
     }
 }
@@ -1456,6 +1480,7 @@ fn add_string_members(prefix: &str, items: &mut Vec<CompletionItem>) {
     add_static_list(
         &[
             ("len", "field", "int"),
+            ("as_ptr", "method", "fn as_ptr(self) -> RawPtr[u8]"),
             ("clone", "method", "fn clone(self) -> string"),
             (
                 "try_clone",
@@ -1544,6 +1569,16 @@ fn add_seq_members(
 ) {
     let elem_s = elem.display(&names.structs, &names.enums, &names.distincts);
     add_static_list(&[("len", "field", "int")], prefix, items);
+    let ptr_entries = [
+        ("as_ptr", format!("fn as_ptr(self) -> RawPtr[{elem_s}]")),
+        (
+            "as_mut_ptr",
+            format!("fn as_mut_ptr(mut self) -> RawMutPtr[{elem_s}]"),
+        ),
+    ];
+    for (label, detail) in &ptr_entries {
+        add_static_list(&[(label, "method", detail.as_str())], prefix, items);
+    }
     if matches!(kind, SeqKind::List | SeqKind::View) {
         add_static_list(
             &[("swap", "method", "fn swap(mut self, i: int, j: int)")],
@@ -2042,6 +2077,8 @@ const META_BUILTIN_TYPES: &[&str] = &[
     "Result",
     "Ptr",
     "MutPtr",
+    "RawPtr",
+    "RawMutPtr",
     "ref",
     "weak",
     "Atomic",
@@ -2067,6 +2104,10 @@ const META_BUILTIN_FNS: &[(&str, &str, &str)] = &[
     ("assert", "fn", "assert(cond: bool)"),
     ("Ptr", "fn", "Ptr(value: T) -> Ptr[T]"),
     ("MutPtr", "fn", "MutPtr(mut value: T) -> MutPtr[T]"),
+    ("RawPtr", "fn", "RawPtr(value: T) -> RawPtr[T]"),
+    ("RawMutPtr", "fn", "RawMutPtr(mut value: T) -> RawMutPtr[T]"),
+    ("size_of", "fn", "size_of[T]() -> int"),
+    ("align_of", "fn", "align_of[T]() -> int"),
     ("Some", "fn", "Some(value: T) -> Option[T]"),
     ("None", "enum_member", "Option[T]"),
     ("Ok", "fn", "Ok(value: T) -> Result[T, E]"),
@@ -2076,7 +2117,7 @@ const META_BUILTIN_FNS: &[(&str, &str, &str)] = &[
 const META_KEYWORDS: &[&str] = &[
     "fn", "struct", "enum", "concept", "const", "type", "use", "pub", "mut", "own", "if", "then",
     "else", "for", "in", "switch", "case", "default", "or", "return", "break", "continue", "with",
-    "defer", "test", "true", "false", "self", "unsafe",
+    "defer", "test", "true", "false", "self", "unsafe", "distinct",
 ];
 
 fn add_std_core_prelude_items(prefix: &str, items: &mut Vec<CompletionItem>) {
@@ -2101,7 +2142,9 @@ pub fn run_meta_json() -> String {
     let mut builtin_fns: Vec<String> = META_BUILTIN_FNS
         .iter()
         .filter(|(label, kind, _)| {
-            *kind == "fn" && !matches!(*label, "Some" | "Ok" | "Err" | "Ptr" | "MutPtr")
+            *kind == "fn"
+                && !matches!(*label, "Some" | "Ok" | "Err")
+                && !META_BUILTIN_TYPES.contains(label)
         })
         .map(|(label, _, _)| (*label).to_string())
         .collect();

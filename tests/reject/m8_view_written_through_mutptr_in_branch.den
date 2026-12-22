@@ -1,0 +1,14 @@
+// error-line: 12
+// error-contains: cannot mutate `s` while it is borrowed by `mp`
+
+fn main() {
+    n := 42
+    mut s := "a{n}"
+    mut out := "hi"
+    mp := MutPtr(out)
+    if n > 3 {
+        *mp = s[0..2]
+    }
+    s = "bcd{n}"
+    print(*mp)
+}

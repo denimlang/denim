@@ -1,0 +1,21 @@
+// error-line: 19
+// error-contains: cannot mutate `l` while it is borrowed by `out`
+
+// The same when a callback does the writing.
+struct S {
+    s: string
+}
+fn put(p: MutPtr[S], v: string) {
+    p.s = v
+}
+fn call(f: fn(MutPtr[S], string), mut p: MutPtr[S], v: string) {
+    f(mut p, v)
+}
+fn main() {
+    mut l := "65={1}"
+    mut out := S{s: "hi"}
+    mut z := MutPtr(out)
+    call(put, mut z, l[0..2])
+    l = "x".clone()
+    print(out.s)
+}

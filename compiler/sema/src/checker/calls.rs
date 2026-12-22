@@ -2,7 +2,8 @@
 
 use denim_syntax::Span;
 use denim_syntax::ast::{
-    BinaryOp, CallArg, Expr, ExprKind, GenericCallExpr, ParamMode, TypeExpr, TypeKind, UnaryOp,
+    BinaryOp, CallArg, Expr, ExprKind, GenericCallExpr, GenericType, ParamMode, TypeExpr, TypeKind,
+    UnaryOp,
 };
 
 use crate::diagnostic::SemaError;
@@ -14,7 +15,8 @@ use crate::types::{FloatKind, IntKind, StdIntrinsic, Type};
 use super::Checker;
 use super::context::{FnContext, ParamSig};
 use super::expr::{hir_error, is_untyped_float_expr, is_untyped_int_expr};
-use super::lift::{peel_for_ok, peel_lift_target};
+use super::lift::{expr_has_top_level_wrapper, peel_for_ok, peel_lift_target};
+use super::raw_ptr::layout_builtin_name;
 use super::types::contains_capability;
 
 const HIDDEN_BUILTIN_CALLABLES: &[&str] = &["Err", "Ok", "Some", "print", "eprint", "panic"];
@@ -264,6 +266,16 @@ impl<'a> Checker<'a> {
                 )
                 .with_fix(hint),
             );
+            return Some(hir_error(span));
+        }
+        if let Some(name) = layout_builtin_name(&ident.name) {
+            self.report_layout_builtin_misuse(name, span, args.first().map(|a| &a.value), ctx);
+            return Some(hir_error(span));
+        }
+        if self.names_a_type(&ident.name, ctx)
+            && let Some(hint) = self.how_to_call(&ident.name, None, args)
+        {
+            self.report_type_called(&ident.name, ident.span, hint);
             return Some(hir_error(span));
         }
         self.errors.push(
@@ -719,6 +731,33 @@ impl<'a> Checker<'a> {
             );
         }
         self.mark_call_args_used(&gc.args, ctx);
+        if let Some(name) = layout_builtin_name(&gc.callee.name) {
+            self.errors.push(
+                SemaError::new(
+                    format!("the built-in is `{name}`, not `{}`", gc.callee.name),
+                    gc.callee.span,
+                )
+                .with_code_fix(gc.callee.span, name),
+            );
+            return hir_error(span);
+        }
+        let name = &gc.callee.name;
+        if self.names_a_type(name, ctx) {
+            let ty_expr = TypeExpr {
+                kind: TypeKind::Generic(Box::new(GenericType {
+                    name: gc.callee.clone(),
+                    args: gc.type_args.clone(),
+                })),
+                span: gc.callee.span,
+            };
+            let ty = self.resolve_type(&ty_expr);
+            if !ty.is_error()
+                && let Some(hint) = self.how_to_call(name, Some(&ty), &gc.args)
+            {
+                self.report_type_called(name, gc.callee.span, hint);
+            }
+            return hir_error(span);
+        }
         self.errors.push(
             SemaError::new(
                 format!("unknown generic function `{}`", gc.callee.name),
@@ -1304,12 +1343,15 @@ impl<'a> Checker<'a> {
         let err_before = self.errors.len();
         if args.len() != 1 {
             self.mark_call_args_used(args, ctx);
+            let hint = self
+                .how_to_construct(&target_ty, args)
+                .unwrap_or_else(|| format!("write `{target_name}(value)`"));
             self.errors.push(
                 SemaError::new(
                     format!("`{target_name}` takes 1 argument, but got {}", args.len()),
                     span,
                 )
-                .with_fix(format!("write `{target_name}(value)`")),
+                .with_fix(hint),
             );
             return hir_error(span);
         }
@@ -1327,7 +1369,23 @@ impl<'a> Checker<'a> {
             );
         }
         let target_repr = self.peel_distinct(&target_ty).clone();
+        let hints_before = self.hints.len();
         let hir_arg = self.check_expr(&arg.value, Some(&target_repr), ctx);
+        if ["Some", "Ok"]
+            .iter()
+            .any(|w| expr_has_top_level_wrapper(&arg.value, w))
+        {
+            // A conversion does not add `Some` or `Ok`, so one written here is needed.
+            let mut wrapper = &arg.value;
+            while let ExprKind::Group(inner) = &wrapper.kind {
+                wrapper = inner;
+            }
+            let mut i = 0;
+            self.hints.retain(|h| {
+                i += 1;
+                i <= hints_before || h.span != wrapper.span
+            });
+        }
         if hir_arg.ty.is_error() {
             return hir_error(span);
         }
@@ -1354,6 +1412,7 @@ impl<'a> Checker<'a> {
                 && !matches!(target_ty, Type::Alias { .. } | Type::Distinct(_))
                 && self.checking_std_pkg.is_none()
                 && self.errors.len() == err_before
+                && has_type_without_context(&arg.value)
             {
                 self.emit_same_type_conversion_hint(target_name, &arg.value, span, ctx);
             }
@@ -1413,6 +1472,8 @@ impl<'a> Checker<'a> {
             ) {
             let arg_text = self.slice(arg.value.span);
             format!("take a read-only view with `{arg_text}[..]`")
+        } else if let Some(hint) = self.how_to_construct(target_repr, std::slice::from_ref(arg)) {
+            hint
         } else {
             format!(
                 "`{target_name}` expects a value with underlying type `{}`",
@@ -2222,7 +2283,10 @@ impl<'a> Checker<'a> {
                     format!("`Atomic.new` only supports integer types and `bool`, got `{name}`"),
                     args[0].span,
                 )
-                .with_fix("use `Lock.new(...)` for non-scalar shared state"),
+                .with_fix(format!(
+                    "use `Lock.new({})` for non-scalar shared state",
+                    self.argument_text(&args[0].value)
+                )),
             );
             return hir_error(span);
         }
@@ -2403,6 +2467,25 @@ pub(super) fn is_named_place_for_own(expr: &HirExpr) -> bool {
             object,
             field: HirField::StructField(_),
         } => is_named_place_for_own(object),
+        _ => false,
+    }
+}
+
+/// Whether `e` keeps its type wherever it is written. `[1, 2]` or `Some(1)` takes its type
+/// from the conversion around it, so calling that conversion redundant would be wrong.
+fn has_type_without_context(e: &Expr) -> bool {
+    match &e.kind {
+        ExprKind::Group(inner) => has_type_without_context(inner),
+        ExprKind::Ident(id) => id.name != "None",
+        ExprKind::SelfExpr
+        | ExprKind::StringLit(_)
+        | ExprKind::StringInterp(_)
+        | ExprKind::MethodCall { .. }
+        | ExprKind::Field { .. }
+        | ExprKind::Index { .. }
+        | ExprKind::ListLit(_)
+        | ExprKind::StructLit { .. }
+        | ExprKind::TypeConv(_) => true,
         _ => false,
     }
 }

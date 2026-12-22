@@ -1,0 +1,23 @@
+// error-line: 13
+// error-contains: cannot mutate `self.b` while it is borrowed by `f`
+
+// The same with a view of `self`.
+struct V {
+    d: []u8
+}
+struct B {
+    b: [..]u8
+
+    fn each(mut self, f: mut fn([]u8)) {
+        f(self.b[0..2])
+        self.b.push(1)
+    }
+}
+fn main() {
+    mut b := B{b: [..]u8{65, 66}}
+    mut w := V{d: []u8("xx")}
+    b.each((s: []u8) => {
+        w.d = s
+    })
+    print(int(w.d[0]))
+}

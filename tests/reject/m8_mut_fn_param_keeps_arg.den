@@ -1,0 +1,19 @@
+// error-line: 10
+// error-contains: cannot mutate `x` while it is borrowed by `f`
+
+// A `mut fn` parameter may keep its argument, so the list cannot grow after the call.
+struct V {
+    d: []u8
+}
+fn ap(f: mut fn([]u8), mut x: [..]u8) {
+    f(x[0..2])
+    x.push(1)
+}
+fn main() {
+    mut x := [..]u8{65, 66, 67}
+    mut w := V{d: []u8("xx")}
+    ap((s: []u8) => {
+        w.d = s
+        }, mut x)
+    print(int(w.d[0]))
+}

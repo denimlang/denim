@@ -367,6 +367,19 @@ const fn can_start_type(kind: &TokenKind) -> bool {
     )
 }
 
+/// Whether a value may end right before `kind`, so a type there was written as a value.
+const fn ends_value(kind: &TokenKind) -> bool {
+    matches!(
+        kind,
+        TokenKind::Newline
+            | TokenKind::Eof
+            | TokenKind::Comma
+            | TokenKind::RParen
+            | TokenKind::RBracket
+            | TokenKind::RBrace
+    )
+}
+
 const fn can_start_expr(kind: &TokenKind) -> bool {
     matches!(
         kind,

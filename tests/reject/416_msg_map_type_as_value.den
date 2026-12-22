@@ -1,0 +1,5 @@
+// error-line: 4
+// error-contains: `Map[int, int]` is a type, not a value
+// error-contains: write `Lock.new(Map[int, int].new())`
+mut t = Map[int, int]
+fn main() {}

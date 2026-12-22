@@ -1,0 +1,22 @@
+// error-line: 19
+// error-contains: `w` cannot hold a borrow of inner local `g`
+
+// `call` is held in a variable and the closure dies first.
+struct V {
+    d: []u8
+}
+fn call(f: fn(mut V), mut v: V) {
+    f(mut v)
+}
+fn main() {
+    a := [u8(65), u8(66), u8(67), u8(68)]
+    mut w := V{d: []u8("xx")}
+    if true {
+        g := own (mut x: V) => {
+            x.d = a[0..2]
+        }
+        p := call
+        p(g, mut w)
+    }
+    print(int(w.d[0]))
+}

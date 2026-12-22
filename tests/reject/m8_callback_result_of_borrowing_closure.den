@@ -1,0 +1,19 @@
+// error-line: 16
+// error-contains: `w` cannot hold a borrow of inner local `g`
+
+// The result of a callback views what the closure borrows.
+struct V {
+    d: []u8
+}
+fn apply(f: fn() -> []u8, mut v: V) {
+    v.d = f()
+}
+fn main() {
+    mut w := V{d: []u8("xx")}
+    if true {
+        x := [..]u8{65, 66, 67}
+        g := () -> []u8 => x[0..2]
+        apply(g, mut w)
+    }
+    print(int(w.d[0]))
+}

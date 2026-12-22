@@ -7,7 +7,7 @@ use crate::ast::{
 use crate::span::{Span, SyntaxError};
 use crate::token::{TokenKind, is_builtin_type_name};
 
-use super::{MAX_NESTING_DEPTH, Parser, can_start_expr};
+use super::{MAX_NESTING_DEPTH, Parser, can_start_expr, ends_value};
 
 const PREFIX_BP: u8 = 24;
 const RANGE_LEFT_BP: u8 = 2;
@@ -946,7 +946,16 @@ impl Parser<'_> {
                 }
                 _ => false,
             };
-            if is_type_path && self.at(&TokenKind::Dot) {
+            // Two or more type arguments cannot be an index, so this is a type written
+            // as a value.
+            let takes_many = match &gen_ty.kind {
+                TypeKind::Generic(g) => g.args.len() > 1,
+                TypeKind::Qualified(q) => q.args.len() > 1,
+                _ => false,
+            };
+            if is_type_path
+                && (self.at(&TokenKind::Dot) || (takes_many && ends_value(self.peek_kind())))
+            {
                 let span = gen_ty.span;
                 return Some(Expr {
                     kind: ExprKind::GenericTypeRef(Box::new(gen_ty)),

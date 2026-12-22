@@ -1,0 +1,10 @@
+// expect: 2 2 2 o = Some(3)
+// The conversion decides these types, so no hint may call it redundant.
+mut SHARED: Lock[[2]u8] = Lock.new([2]u8([1, 2]))
+
+fn main() {
+    s := Some([2]u8([1, 2])) or { return }
+    a := [2]u8([1, 2])
+    o := Option[u8](Some(3))
+    print("{SHARED.get()[1]} {s[1]} {a[1]} {o=}")
+}

@@ -1,0 +1,12 @@
+// error-line: 10
+// error-contains: cannot mutate `l` while it is borrowed by `o`
+
+// A view pushed through a `MutPtr` to a list.
+fn main() {
+    mut l := "65={1}"
+    mut o := [..]string{"a"}
+    p := MutPtr(o)
+    p.push(l[0..2])
+    l = "x".clone()
+    print(o[1])
+}

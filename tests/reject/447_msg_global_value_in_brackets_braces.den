@@ -1,0 +1,4 @@
+// error-line: 3
+// error-contains: write `Lock.new(Some(5))`
+mut t = Option[5]{}
+fn main() {}

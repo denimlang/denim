@@ -1,0 +1,18 @@
+// error-line: 16
+// error-contains: cannot mutate `l` while it is borrowed by `o1`
+
+// The pointer is pointed elsewhere before the string changes.
+struct S {
+    s: string
+}
+fn main() {
+    mut l := "65={1}"
+    mut o1 := S{s: "hi"}
+    mut o2 := S{s: "hi"}
+    mut p := MutPtr(o1)
+    p.s = l[0..2]
+    p = MutPtr(o2)
+    p.s = "q"
+    l = "x".clone()
+    print(o1.s)
+}

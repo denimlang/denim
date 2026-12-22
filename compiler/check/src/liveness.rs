@@ -3,9 +3,11 @@
 use std::collections::{HashMap, HashSet};
 
 use denim_mir::{
-    BlockId, CheckFact, LoanKind, MirFn, MirLocalId, MirPrintPart, MirStmt, Operand, ParamMode,
-    Place, PlaceBase, Rvalue, Terminator,
+    BlockId, CheckFact, LoanKind, MirFn, MirLocalId, MirPrintPart, MirStmt, MirType, Operand,
+    ParamMode, Place, PlaceBase, Rvalue, Terminator,
 };
+
+use crate::views::strip_ptr;
 
 pub(crate) fn block_successors(term: &Terminator) -> Vec<BlockId> {
     match term {
@@ -162,10 +164,20 @@ fn add_term_uses(
                 collect_operand_locals(op, &mut reads);
             }
             for (k, &pid) in func.params.iter().enumerate() {
-                if func.param_modes.get(k) == Some(&ParamMode::Mut) {
+                let is_mut_fn = matches!(
+                    strip_ptr(&func.locals[pid.0].ty),
+                    MirType::Fn { is_mut: true, .. }
+                );
+                if func.param_modes.get(k) == Some(&ParamMode::Mut) || is_mut_fn {
                     reads.insert(pid);
                 }
             }
+            reads.extend(
+                func.closure_captures
+                    .iter()
+                    .filter(|c| c.mutable)
+                    .map(|c| c.local),
+            );
         }
         Terminator::Goto(_) | Terminator::Unreachable => {}
     }

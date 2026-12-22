@@ -1,7 +1,7 @@
 // error-line: 4
 // error-contains: .chars()
 fn main() {
-    for c in "abc" .split("") {
+    for c in "abc".split("") {
         print(c)
     }
 }

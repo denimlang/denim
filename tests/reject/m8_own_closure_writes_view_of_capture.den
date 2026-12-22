@@ -1,0 +1,23 @@
+// error-line: 16
+// error-contains: inner local `g`
+
+// The closure stores a view of its own copy into `w`, which outlives the closure.
+struct W {
+    d: []u8
+}
+
+fn show(base: []u8) {
+    mut w := W{d: base}
+    if true {
+        a := [u8(65), u8(66), u8(67), u8(68)]
+        g := own (mut x: W) => {
+            x.d = a[0..2]
+        }
+        g(mut w)
+    }
+    print(int(w.d[0]))
+}
+
+fn main() {
+    show([u8(1), u8(2)])
+}

@@ -1,0 +1,17 @@
+// error-line: 12
+// error-contains: borrows `g`
+
+// As for a view: the pointer is into the closure's own copy of `p`.
+struct P {
+    a: int
+}
+
+fn pointer() -> Ptr[int] {
+    p := P{a: 65}
+    g := own () -> Ptr[int] => Ptr(p.a)
+    return g()
+}
+
+fn main() {
+    print(*pointer())
+}

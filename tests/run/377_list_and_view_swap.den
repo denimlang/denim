@@ -20,7 +20,7 @@ fn main() {
     nums.swap(1, 1)
     print("same={nums[0]},{nums[1]},{nums[2]}")
 
-    mut words := [..]string{"c" .clone(), "a" .clone(), "b" .clone()}
+    mut words := [..]string{"c".clone(), "a".clone(), "b".clone()}
     swap_ends(mut words)
     words.swap(0, 1)
     print("owned={words[0]},{words[1]},{words[2]}")

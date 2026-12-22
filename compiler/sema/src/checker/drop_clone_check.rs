@@ -236,6 +236,16 @@ impl<'a> Checker<'a> {
                 continue;
             };
             let owner_name = self.owner_display_for_special(owner);
+            // A drop or a clone of a containing value runs these with nothing written.
+            if sig.is_unsafe && matches!(sig.name.as_str(), "drop" | "clone" | "try_clone") {
+                self.errors.push(
+                    SemaError::new(
+                        format!("`{}` on `{owner_name}` cannot be `unsafe`", sig.name),
+                        f.span,
+                    )
+                    .with_fix("make it a safe `fn` with an `unsafe` block inside"),
+                );
+            }
             match sig.name.as_str() {
                 "drop" if !self.is_drop_fn_sig(sig) => {
                     let msg = if matches!(owner, TypeOwner::Distinct(_)) {

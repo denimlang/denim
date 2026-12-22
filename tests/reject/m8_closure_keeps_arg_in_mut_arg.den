@@ -1,0 +1,17 @@
+// error-line: 15
+// error-contains: cannot mutate `x` while it is borrowed by `w`
+
+// A closure writes one argument into another, then the first one grows.
+struct V {
+    d: []u8
+}
+fn main() {
+    mut x := [..]u8{65, 66, 67}
+    mut w := V{d: []u8("xx")}
+    f := (s: []u8, mut v: V) => {
+        v.d = s
+    }
+    f(x[0..2], mut w)
+    x.push(68)
+    print(int(w.d[0]))
+}

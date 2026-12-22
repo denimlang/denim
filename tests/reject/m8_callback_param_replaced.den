@@ -1,0 +1,29 @@
+// error-line: 19
+// error-contains: cannot mutate `g` while it is borrowed by `w`
+
+// A closure parameter is replaced after its view was written.
+struct V {
+    d: []u8
+}
+fn call(f: fn(mut V), mut v: V) {
+    f(mut v)
+}
+fn mk() -> fn(mut V) {
+    b := [u8(90), u8(91), u8(92)]
+    return own (mut x: V) => {
+        x.d = b[0..2]
+    }
+}
+fn bad(mut g: fn(mut V), mut w: V) {
+    call(g, mut w)
+    g = mk()
+}
+fn main() {
+    a := [u8(65), u8(66), u8(67), u8(68)]
+    mut w := V{d: []u8("xx")}
+    mut g := own (mut x: V) => {
+        x.d = a[0..2]
+    }
+    bad(mut g, mut w)
+    print(int(w.d[0]))
+}

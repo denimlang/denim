@@ -11,6 +11,7 @@ mod claims;
 mod closure;
 mod coerce;
 mod const_eval;
+mod constructors;
 mod context;
 mod contracts;
 mod control_flow;
@@ -194,6 +195,9 @@ struct Checker<'a> {
     hints: Vec<SemaError>,
     /// Set while checking arguments whose types decide a type parameter, so none is called redundant.
     suppress_lit_conv_hint: bool,
+    /// The value of the top-level `const` or `mut` global being checked, and whether it is a
+    /// `const`, so a hint there can show how to hold the value in a global.
+    global_value: Option<(Span, bool)>,
 
     // Collected declarations
     concept_map: HashMap<String, ConceptId>,
@@ -295,6 +299,7 @@ impl<'a> Checker<'a> {
             pkg_exports: HashMap::new(),
             checking_std_pkg: None,
             loading_core: false,
+            global_value: None,
             active_int_width: crate::types::IntWidth::Portable32Or64,
             current_pkg,
             current_pkg_display: None,

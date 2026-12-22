@@ -318,6 +318,11 @@ fn needs_space_between(
                 | TokenKind::RBrace
                 | TokenKind::SelfKw
                 | TokenKind::Question
+                | TokenKind::StringLit(_)
+                | TokenKind::InterpEnd(_)
+                | TokenKind::CharLit(_)
+                | TokenKind::IntLit(_)
+                | TokenKind::FloatLit(_)
         );
     }
     if cur.kind == TokenKind::LParen {

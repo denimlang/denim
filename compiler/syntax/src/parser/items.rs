@@ -28,7 +28,12 @@ impl Parser<'_> {
             if let Some(item) = self.parse_item() {
                 items.push(item);
                 if !self.depth_exceeded {
-                    self.expect_item_end();
+                    let global_is_const = match items.last() {
+                        Some(Item::Const(_)) => Some(true),
+                        Some(Item::Global(_)) => Some(false),
+                        _ => None,
+                    };
+                    self.expect_item_end(global_is_const);
                 }
             } else {
                 if self.pos == before {
@@ -46,21 +51,26 @@ impl Parser<'_> {
         }
     }
 
-    fn expect_item_end(&mut self) {
+    fn expect_item_end(&mut self, global_is_const: Option<bool>) {
         if self.at(&TokenKind::Newline) || self.at_eof() {
             self.skip_newlines();
         } else {
-            let cur = self.current().clone();
-            self.push_error(
-                SyntaxError::new(
+            if !self.report_brace_after_type(global_is_const) {
+                let cur = self.current().clone();
+                let mut err = SyntaxError::new(
                     format!(
                         "expected end of line after declaration, found {}",
                         describe_token(&cur.kind)
                     ),
                     cur.span,
-                )
-                .with_fix("put each declaration on its own line"),
-            );
+                );
+                // Only say so when a second declaration could begin here.
+                if self.at_item_start() || matches!(cur.kind, TokenKind::Mut | TokenKind::Ident(_))
+                {
+                    err = err.with_fix("put each declaration on its own line");
+                }
+                self.push_error(err);
+            }
             self.sync_to_statement_end();
             self.skip_newlines();
         }

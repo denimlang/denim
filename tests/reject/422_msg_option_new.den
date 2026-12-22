@@ -1,0 +1,6 @@
+// error-line: 5
+// error-contains: has no associated function `new`
+// error-contains: write `Some(1)`
+fn main() {
+    _ := Option[int].new(1)
+}

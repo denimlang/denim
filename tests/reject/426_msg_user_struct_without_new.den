@@ -1,0 +1,7 @@
+// error-line: 6
+// error-contains: `Plain` has no function named `new`
+// error-contains: write `Plain{}`
+struct Plain { n: int }
+fn main() {
+    _ := Plain.new()
+}

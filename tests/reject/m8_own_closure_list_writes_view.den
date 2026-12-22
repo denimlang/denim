@@ -1,0 +1,18 @@
+// error-line: 15
+// error-contains: inner local `fs`
+
+// The closure in the list is freed with the list, and `w.d` points into its copy of `a`.
+struct V {
+    d: []u8
+}
+fn main() {
+    a := [u8(65), u8(66), u8(67), u8(68)]
+    mut w := V{d: []u8("xx")}
+    if true {
+        fs := [..]fn(mut V){own (mut x: V) => {
+            x.d = a[0..2]
+        }}
+        fs[0](mut w)
+    }
+    print(int(w.d[0]))
+}

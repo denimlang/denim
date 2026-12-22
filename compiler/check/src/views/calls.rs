@@ -7,9 +7,10 @@ use denim_mir::{
 };
 
 use super::origin::{
-    ClosureRefInfo, FnTarget, Origin, ScopeCause, cur_alloc_origin, extract_fn_targets, is_fn_type,
-    is_owned_slot_place, needs_slot_borrow, operand_origin, owns_nothing, root_local_of_place,
-    strip_ptr, write_dest_depth,
+    ClosureRefInfo, FnTarget, Origin, ScopeCause, closure_env_borrow, concept_result_origin,
+    cur_alloc_origin, extract_fn_targets, indirect_result_origin, is_fn_type, is_owned_slot_place,
+    mut_arg_places, needs_slot_borrow, operand_origin, owns_nothing, passed_callback_origin,
+    root_local_of_place, strip_ptr, write_dest_depth_with_origins,
 };
 use super::summary::{
     CallSubst, FnEscapeSummary, FnInvokeSummary, WriteTarget, call_arg_origins,
@@ -254,27 +255,7 @@ fn check_concept_call_summary(
         && !is_unprojected_temp(ctx.func, d)
         && !owns_nothing(ctx.mir, &d.ty)
     {
-        let mut ret_orig = worst.clone();
-        if matches!(d.ty, MirType::TypeParam { .. }) {
-            ret_orig.is_view = false;
-        } else {
-            for ((ab, (asb, aty)), &mode) in arg_origins
-                .borrows
-                .iter()
-                .zip(arg_origins.slot_borrows.iter().zip(&arg_origins.tys))
-                .zip(arg_modes)
-            {
-                if mode != ParamMode::Own {
-                    ret_orig = ret_orig.join(ab);
-                    if needs_slot_borrow(ctx.mir, &d.ty, aty) {
-                        ret_orig = ret_orig.join(asb);
-                    }
-                }
-            }
-            if ctx.mir.is_view_type(&d.ty) || matches!(d.ty, MirType::Cap(_)) {
-                ret_orig.is_view = true;
-            }
-        }
+        let ret_orig = concept_result_origin(ctx.mir, &d.ty, &arg_origins, arg_modes, &worst);
         check_call_dest_write(ctx, d, &ret_orig, span, line);
     }
     for (i, (arg, &mode)) in args.iter().zip(arg_modes).enumerate() {
@@ -299,7 +280,7 @@ fn check_concept_call_summary(
                     }
                 }
             }
-            let dest_depth = write_dest_depth(ctx.func, ap, &ctx.info.loan_roots);
+            let dest_depth = arg_write_depth(ctx, ap);
             if dest_depth < mw.max_scope {
                 report_call_origin_escape(
                     ctx,
@@ -422,8 +403,26 @@ fn check_direct_call_summary(
             WriteTarget::Capture(_) => {}
         });
         let mut visited = HashSet::new();
-        check_fn_invoke_escapes(ctx, cb_arg, &caller_inv, &mut visited);
+        check_fn_invoke_escapes(ctx, cb_arg, &caller_inv, None, &mut visited);
     }
+}
+
+fn arg_write_depth(ctx: &ViewCheckCtx<'_>, ap: &Place) -> u32 {
+    let mut dest_depth =
+        write_dest_depth_with_origins(ctx.func, ap, &ctx.info.loan_roots, &ctx.info.origins);
+    if ctx.mir.contains_mut_ptr(strip_ptr(&ap.ty)) {
+        let base_sink = match ap.base {
+            PlaceBase::Local(id) | PlaceBase::Deref(id) => ctx
+                .info
+                .origins
+                .get(&id)
+                .and_then(|o| o.min_sink)
+                .unwrap_or(0),
+            PlaceBase::Global(_) => 0,
+        };
+        dest_depth = dest_depth.min(base_sink);
+    }
+    dest_depth
 }
 
 fn check_direct_call_mut_and_shared(
@@ -445,24 +444,7 @@ fn check_direct_call_mut_and_shared(
         if written.is_view && is_owned_slot_place(ctx.func, ap, &ctx.info.owned_slot_locals) {
             report_view_in_owned_slot(ctx, span, line);
         }
-        let mut dest_depth = super::origin::write_dest_depth_with_origins(
-            ctx.func,
-            ap,
-            &ctx.info.loan_roots,
-            &ctx.info.origins,
-        );
-        if ctx.mir.contains_mut_ptr(strip_ptr(&ap.ty)) {
-            let base_sink = match ap.base {
-                PlaceBase::Local(id) | PlaceBase::Deref(id) => ctx
-                    .info
-                    .origins
-                    .get(&id)
-                    .and_then(|o| o.min_sink)
-                    .unwrap_or(0),
-                PlaceBase::Global(_) => 0,
-            };
-            dest_depth = dest_depth.min(base_sink);
-        }
+        let dest_depth = arg_write_depth(ctx, ap);
         if dest_depth < written.max_scope {
             report_call_origin_escape(
                 ctx,
@@ -481,41 +463,6 @@ fn check_direct_call_mut_and_shared(
             report_call_origin_escape(ctx, CallEscapeKind::SharedLock, &shared, 0, span, line);
         }
     }
-}
-
-fn opaque_indirect_return_origin(
-    ctx: &ViewCheckCtx<'_>,
-    call: &IndirectCall<'_>,
-    dest: &Place,
-    arg_origins: &super::summary::CallArgOrigins,
-    ctx_alloc: &Origin,
-) -> Origin {
-    let mut worst =
-        opaque_stored_worst_case(ctx.mir, &arg_origins.vals, &arg_origins.tys, ctx_alloc);
-    worst = worst.join(&operand_origin(ctx.mir, ctx.func, call.callee, ctx.info));
-    if !owns_nothing(ctx.mir, &dest.ty) {
-        if ctx.mir.holds_type_param_without_view(&dest.ty) {
-            worst.is_view = false;
-        } else {
-            for ((ab, (asb, aty)), &mode) in arg_origins
-                .borrows
-                .iter()
-                .zip(arg_origins.slot_borrows.iter().zip(&arg_origins.tys))
-                .zip(call.arg_modes)
-            {
-                if mode != ParamMode::Own {
-                    worst = worst.join(ab);
-                    if needs_slot_borrow(ctx.mir, &dest.ty, aty) {
-                        worst = worst.join(asb);
-                    }
-                }
-            }
-            if ctx.mir.is_view_type(&dest.ty) || matches!(dest.ty, MirType::Cap(_)) {
-                worst.is_view = true;
-            }
-        }
-    }
-    worst
 }
 
 fn check_generic_closure_param_mut_args(
@@ -549,7 +496,7 @@ fn check_generic_closure_param_mut_args(
                     }
                 }
             }
-            let dest_depth = write_dest_depth(ctx.func, ap, &ctx.info.loan_roots);
+            let dest_depth = arg_write_depth(ctx, ap);
             if dest_depth < mw.max_scope {
                 report_call_origin_escape(
                     ctx,
@@ -581,59 +528,19 @@ fn check_indirect_call_summary(
             }
         }
     }
-    let callee_place = match call.callee {
-        Operand::Copy(p) | Operand::Move(p) | Operand::AddrOf(p) => Some(p),
-        _ => None,
-    };
-
     if let Some(d) = call.dest
         && !is_unprojected_temp(ctx.func, d)
         && !owns_nothing(ctx.mir, &d.ty)
     {
-        let mut ret_acc = Origin::empty();
-        let mut needs_fallback = is_opaque_stored || targets.is_empty();
-        for target in &targets {
-            match target {
-                FnTarget::DirectFn(cid) => {
-                    if let (Some(cf), Some(csum)) =
-                        (ctx.mir.functions.get(cid.0), ctx.summaries.get(cid.0))
-                    {
-                        let subst = CallSubst::direct(
-                            &arg_origins.vals,
-                            &arg_origins.borrows,
-                            &arg_origins.slot_borrows,
-                            &cf.param_modes,
-                            &ctx_alloc,
-                        );
-                        ret_acc = ret_acc.join(&substitute_origin(&csum.ret_origin, &subst));
-                    }
-                }
-                FnTarget::Closure(cr) => {
-                    if let (Some(cf), Some(csum)) = (
-                        ctx.mir.functions.get(cr.fn_id.0),
-                        ctx.summaries.get(cr.fn_id.0),
-                    ) {
-                        let (cap_vals, cap_borrows) =
-                            closure_capture_origins(ctx.mir, ctx.func, cr, callee_place, ctx.info);
-                        let subst = CallSubst {
-                            arg_vals: &arg_origins.vals,
-                            arg_borrows: &arg_origins.borrows,
-                            arg_slot_borrows: &arg_origins.slot_borrows,
-                            param_modes: &cf.param_modes,
-                            cap_vals: &cap_vals,
-                            cap_borrows: &cap_borrows,
-                            ctx_alloc: &ctx_alloc,
-                        };
-                        ret_acc = ret_acc.join(&substitute_origin(&csum.ret_origin, &subst));
-                    }
-                }
-                FnTarget::Param(_) | FnTarget::ClosureParam(_) => needs_fallback = true,
-            }
-        }
-        if needs_fallback {
-            let worst = opaque_indirect_return_origin(ctx, call, d, &arg_origins, &ctx_alloc);
-            ret_acc = ret_acc.join(&worst);
-        }
+        let ret_acc = indirect_result_origin(
+            ctx.mir,
+            ctx.func,
+            ctx.summaries,
+            call,
+            &arg_origins,
+            &ctx_alloc,
+            ctx.info,
+        );
         check_call_dest_write(ctx, d, &ret_acc, span, line);
     }
 
@@ -645,14 +552,10 @@ fn check_indirect_call_summary(
         check_generic_closure_param_mut_args(ctx, call, &arg_origins, &ctx_alloc, span, line);
     }
 
-    let mut mut_targets = vec![Vec::new(); call.args.len()];
-    for (i, (arg, &mode)) in call.args.iter().zip(call.arg_modes).enumerate() {
-        if mode == ParamMode::Mut
-            && let Operand::AddrOf(ap) | Operand::Copy(ap) | Operand::Move(ap) = arg
-        {
-            mut_targets[i].push(CallerMutTarget::Place(ap.clone()));
-        }
-    }
+    let mut_targets = mut_arg_places(ctx.mir, call.args, call.arg_modes)
+        .into_iter()
+        .map(|places| places.into_iter().map(CallerMutTarget::Place).collect())
+        .collect();
     let caller_inv = CallerInvoke {
         alloc_origin: ctx_alloc,
         arg_origins: arg_origins.vals,
@@ -663,13 +566,14 @@ fn check_indirect_call_summary(
         line,
     };
     let mut visited = HashSet::new();
-    check_fn_invoke_escapes(ctx, call.callee, &caller_inv, &mut visited);
+    check_fn_invoke_escapes(ctx, call.callee, &caller_inv, Some(call.args), &mut visited);
 }
 
 fn check_fn_invoke_escapes(
     ctx: &mut ViewCheckCtx<'_>,
     cb_op: &Operand,
     inv: &CallerInvoke,
+    args: Option<&[Operand]>,
     visited: &mut HashSet<FnId>,
 ) {
     let (targets, is_opaque_stored) = extract_fn_targets(cb_op, ctx.info);
@@ -682,13 +586,21 @@ fn check_fn_invoke_escapes(
         match target {
             FnTarget::DirectFn(cid) => {
                 if visited.insert(*cid) {
-                    check_concrete_fn_invoke(ctx, *cid, None, None, inv, visited);
+                    check_concrete_fn_invoke(ctx, *cid, None, None, inv, args, visited);
                     visited.remove(cid);
                 }
             }
             FnTarget::Closure(cr) => {
                 if visited.insert(cr.fn_id) {
-                    check_concrete_fn_invoke(ctx, cr.fn_id, Some(cr), callee_place, inv, visited);
+                    check_concrete_fn_invoke(
+                        ctx,
+                        cr.fn_id,
+                        Some(cr),
+                        callee_place,
+                        inv,
+                        args,
+                        visited,
+                    );
                     visited.remove(&cr.fn_id);
                 }
             }
@@ -697,37 +609,49 @@ fn check_fn_invoke_escapes(
     }
 
     if is_opaque_stored || targets.is_empty() {
-        let mut worst_owned = inv.alloc_origin.clone();
-        let mut worst_all = inv.alloc_origin.clone();
-        for ao in &inv.arg_origins {
-            worst_all = worst_all.join(ao);
-            if !ao.is_view {
-                worst_owned = worst_owned.join(ao);
+        let may_keep = ctx.keeping_fns.may_call(ctx.func, cb_op);
+        let (mir, func, info) = (ctx.mir, ctx.func, ctx.info);
+        check_unknown_fn_invoke(ctx, inv, may_keep, |ty| {
+            closure_env_borrow(mir, func, cb_op, ty, info)
+        });
+    }
+}
+
+fn check_unknown_fn_invoke(
+    ctx: &mut ViewCheckCtx<'_>,
+    inv: &CallerInvoke,
+    may_keep: bool,
+    callee: impl Fn(&MirType) -> Origin,
+) {
+    let mut worst_owned = inv.alloc_origin.clone();
+    let mut worst_slot = inv.alloc_origin.clone();
+    for ao in &inv.arg_origins {
+        worst_slot = worst_slot.join(ao);
+        if !ao.is_view {
+            worst_owned = worst_owned.join(ao);
+        }
+    }
+    for asb in &inv.arg_slot_borrow_origins {
+        worst_slot = worst_slot.join(asb);
+    }
+    if worst_owned.max_scope > 0 && may_keep {
+        report_call_origin_escape(
+            ctx,
+            CallEscapeKind::OpaqueFn,
+            &worst_owned,
+            0,
+            inv.span,
+            inv.line,
+        );
+    }
+    for t in inv.mut_targets.iter().flatten() {
+        let written = match t {
+            CallerMutTarget::Place(ap) if ctx.mir.ty_may_borrow(&ap.ty) => {
+                worst_slot.join(&callee(&ap.ty))
             }
-        }
-        let mut worst_slot = worst_all.clone();
-        for asb in &inv.arg_slot_borrow_origins {
-            worst_slot = worst_slot.join(asb);
-        }
-        if worst_owned.max_scope > 0 && ctx.keeping_fns.may_call(ctx.func, cb_op) {
-            report_call_origin_escape(
-                ctx,
-                CallEscapeKind::OpaqueFn,
-                &worst_owned,
-                0,
-                inv.span,
-                inv.line,
-            );
-        }
-        for targets_for_arg in &inv.mut_targets {
-            for t in targets_for_arg {
-                let written = match t {
-                    CallerMutTarget::Place(ap) if ctx.mir.ty_may_borrow(&ap.ty) => &worst_slot,
-                    _ => &worst_owned,
-                };
-                check_caller_mut_targets(ctx, std::slice::from_ref(t), written, inv.span, inv.line);
-            }
-        }
+            _ => worst_owned.clone(),
+        };
+        check_caller_mut_targets(ctx, std::slice::from_ref(t), &written, inv.span, inv.line);
     }
 }
 
@@ -737,6 +661,7 @@ fn check_concrete_fn_invoke(
     cr: Option<&ClosureRefInfo>,
     callee_place: Option<&Place>,
     inv: &CallerInvoke,
+    args: Option<&[Operand]>,
     visited: &mut HashSet<FnId>,
 ) {
     let (Some(cf), Some(csum)) = (ctx.mir.functions.get(cid.0), ctx.summaries.get(cid.0)) else {
@@ -767,6 +692,19 @@ fn check_concrete_fn_invoke(
 
     if let Some(c) = cr {
         check_closure_capture_writes_and_invokes(ctx, c, callee_place, csum, &subst, inv, visited);
+    }
+
+    for (k, param_inv) in csum.fn_invoke_origins.iter().enumerate() {
+        let Some(param_inv) = param_inv else { continue };
+        let next_inv = build_nested_invoke(param_inv, &subst, inv, cr, callee_place);
+        if let Some(args) = args {
+            if let Some(callback) = args.get(k) {
+                check_fn_invoke_escapes(ctx, callback, &next_inv, None, visited);
+            }
+        } else {
+            let callback = passed_callback_origin(&inv.arg_origins, &inv.arg_borrow_origins, k);
+            check_unknown_fn_invoke(ctx, &next_inv, true, |_| callback.clone());
+        }
     }
 
     for (m, mo) in csum.mut_write_origins.iter().enumerate() {
@@ -837,28 +775,9 @@ fn check_closure_capture_writes_and_invokes(
         let Some(cap_place) = c.capture_places.get(a) else {
             continue;
         };
-        let next_inv = build_caller_invoke(cap_inv, subst, inv.span, inv.line, |t, out| match t {
-            WriteTarget::Shared => out.push(CallerMutTarget::Shared),
-            WriteTarget::OwnedSlot => out.push(CallerMutTarget::OwnedSlot),
-            WriteTarget::CalleeOuter => out.push(CallerMutTarget::CalleeOuter),
-            WriteTarget::MutParam(j) => {
-                if let Some(caller_targets) = inv.mut_targets.get(j) {
-                    out.extend(caller_targets.iter().cloned());
-                }
-            }
-            WriteTarget::Capture(b) => {
-                let place = if c.is_own {
-                    callee_place
-                } else {
-                    c.capture_places.get(b)
-                };
-                if let Some(p) = place {
-                    out.push(CallerMutTarget::Place(p.clone()));
-                }
-            }
-        });
+        let next_inv = build_nested_invoke(cap_inv, subst, inv, Some(c), callee_place);
         let cap_op = Operand::Copy(cap_place.clone());
-        check_fn_invoke_escapes(ctx, &cap_op, &next_inv, visited);
+        check_fn_invoke_escapes(ctx, &cap_op, &next_inv, None, visited);
     }
 }
 
@@ -876,7 +795,7 @@ fn check_caller_mut_targets(
                 {
                     report_view_in_owned_slot(ctx, span, line);
                 }
-                let dest_depth = write_dest_depth(ctx.func, ap, &ctx.info.loan_roots);
+                let dest_depth = arg_write_depth(ctx, ap);
                 if dest_depth < written.max_scope {
                     report_call_origin_escape(
                         ctx,
@@ -922,6 +841,37 @@ fn check_caller_mut_targets(
             }
         }
     }
+}
+
+fn build_nested_invoke(
+    nested: &FnInvokeSummary,
+    subst: &CallSubst<'_>,
+    inv: &CallerInvoke,
+    closure: Option<&ClosureRefInfo>,
+    callee_place: Option<&Place>,
+) -> CallerInvoke {
+    build_caller_invoke(nested, subst, inv.span, inv.line, |t, out| match t {
+        WriteTarget::Shared => out.push(CallerMutTarget::Shared),
+        WriteTarget::OwnedSlot => out.push(CallerMutTarget::OwnedSlot),
+        WriteTarget::CalleeOuter => out.push(CallerMutTarget::CalleeOuter),
+        WriteTarget::MutParam(j) => {
+            if let Some(caller_targets) = inv.mut_targets.get(j) {
+                out.extend(caller_targets.iter().cloned());
+            }
+        }
+        WriteTarget::Capture(b) => {
+            let place = closure.and_then(|c| {
+                if c.is_own {
+                    callee_place
+                } else {
+                    c.capture_places.get(b)
+                }
+            });
+            if let Some(p) = place {
+                out.push(CallerMutTarget::Place(p.clone()));
+            }
+        }
+    })
 }
 
 fn build_caller_invoke(
@@ -976,7 +926,8 @@ fn check_call_dest_write(
             );
         }
     }
-    let dest_depth = write_dest_depth(ctx.func, dest, &ctx.info.loan_roots);
+    let dest_depth =
+        write_dest_depth_with_origins(ctx.func, dest, &ctx.info.loan_roots, &ctx.info.origins);
     if dest_depth < ret_orig.max_scope {
         report_call_origin_escape(
             ctx,

@@ -1,0 +1,5 @@
+// error-line: 4
+// error-contains: cannot create `Lock[[412][232]int]` with `{...}`
+// error-contains: write `Lock.new([412][232]int{})`
+mut t := Lock[[412][232]int]{}
+fn main() {}

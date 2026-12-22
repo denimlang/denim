@@ -1,0 +1,16 @@
+// error-line: 9
+// error-contains: borrows `g`
+
+// `g` is a borrowed name for the closure inside `o`, and the copy of `a` goes with `o`.
+fn first_two() -> []u8 {
+    a := [u8(65), u8(66), u8(67), u8(68)]
+    o := Some(own () -> []u8 => a[0..2])
+    if g := o {
+        return g()
+    }
+    return []u8("x")
+}
+
+fn main() {
+    print(int(first_two()[0]))
+}

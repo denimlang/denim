@@ -1,0 +1,18 @@
+// error-line: 15
+// error-contains: `w` cannot hold a borrow of inner local `x`
+
+// The same for an element of a `mut` list.
+fn id(x: []u8) -> []u8 {
+    return x
+}
+fn ap(x: []u8, mut v: [..][]u8) {
+    v[0] = id(x)
+}
+fn main() {
+    mut w := [..][]u8{[]u8("xx")}
+    if true {
+        x := [..]u8{65, 66, 67}
+        ap(x[0..2], mut w)
+    }
+    print(int(w[0][0]))
+}

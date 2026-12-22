@@ -1,0 +1,15 @@
+// error-line: 13
+// error-contains: cannot mutate `l` while it is borrowed by `out`
+
+// A view written through a `MutPtr` is held by the variable it points to.
+struct S {
+    s: string
+}
+fn main() {
+    mut l := "65={1}"
+    mut out := S{s: "hi"}
+    p := MutPtr(out)
+    p.s = l[0..2]
+    l = "x".clone()
+    print(out.s)
+}

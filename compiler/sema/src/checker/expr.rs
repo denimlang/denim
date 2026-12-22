@@ -12,8 +12,10 @@ use crate::hir::{HirExpr, HirExprKind, HirIfExpr, HirIfExprBranch, HirStringPart
 use crate::types::{FloatKind, FnParamType, IntKind, Type};
 
 use super::Checker;
+use super::constructors::expr_to_type_expr;
 use super::context::FnContext;
 use super::lift::{ArmErrorFlags, peel_for_none, peel_lift_target};
+use super::raw_ptr::layout_builtin_name;
 use super::types::{contains_capability, is_builtin_type_name};
 
 impl<'a> Checker<'a> {
@@ -147,10 +149,7 @@ impl<'a> Checker<'a> {
         if let Some(index_expr) = self.try_reparse_generic_type_ref_as_index(ty_expr, ctx) {
             return self.check_expr(&index_expr, expected, ctx);
         }
-        self.errors.push(
-            SemaError::new("type expression cannot be used as a value", span)
-                .with_fix("construct a value with `{...}` or call a method with `.name(...)`"),
-        );
+        self.report_type_as_value(ty_expr, span);
         hir_error(span)
     }
 
@@ -200,6 +199,17 @@ impl<'a> Checker<'a> {
         }
 
         match &pb.kind {
+            // A `const` cannot hold a list, so adding `{}` there would not be enough.
+            PrefixBracketKind::List if matches!(self.global_value, Some((value, true)) if value == span) =>
+            {
+                let expr = Expr {
+                    kind: ExprKind::PrefixBracket(Box::new(pb.clone())),
+                    span,
+                };
+                if let Some(ty_expr) = expr_to_type_expr(&expr) {
+                    self.report_type_as_value(&ty_expr, span);
+                }
+            }
             PrefixBracketKind::List => {
                 self.errors.push(
                     SemaError::new(format!("expected `{{` after `[..]{name}`"), span)
@@ -212,12 +222,14 @@ impl<'a> Checker<'a> {
                     span,
                 ));
             }
-            PrefixBracketKind::Array(idx) => {
-                let idx_text = self.slice(idx.span);
-                self.errors.push(
-                    SemaError::new(format!("expected `{{` after `[{idx_text}]{name}`"), span)
-                        .with_code_fix(span, format!("[{idx_text}]{name}{{}}")),
-                );
+            PrefixBracketKind::Array(_) => {
+                let expr = Expr {
+                    kind: ExprKind::PrefixBracket(Box::new(pb.clone())),
+                    span,
+                };
+                if let Some(ty_expr) = expr_to_type_expr(&expr) {
+                    self.report_type_as_value(&ty_expr, span);
+                }
             }
         }
         hir_error(span)
@@ -1061,7 +1073,7 @@ impl<'a> Checker<'a> {
                 return self.check_fn_ref_ident(fid, ident.span);
             }
         }
-        self.report_non_value_ident(ident)
+        self.report_non_value_ident(ident, ctx)
     }
 
     fn check_fn_ref_ident(&mut self, fid: crate::types::FnId, span: Span) -> HirExpr {
@@ -1098,7 +1110,7 @@ impl<'a> Checker<'a> {
         }
     }
 
-    fn report_non_value_ident(&mut self, ident: &Ident) -> HirExpr {
+    fn report_non_value_ident(&mut self, ident: &Ident, ctx: &mut FnContext) -> HirExpr {
         if let Some((kind, decl_span)) = self.hidden_builtin_type_decl(&ident.name) {
             let err = if kind == "enum" {
                 SemaError::new(
@@ -1112,7 +1124,8 @@ impl<'a> Checker<'a> {
                 {
                     format!("convert a value with `{}(...)`", ident.name)
                 } else {
-                    format!("create a value with `{}{{...}}`", ident.name)
+                    self.how_to_make_named(&ident.name)
+                        .unwrap_or_else(|| format!("create a value with `{}{{...}}`", ident.name))
                 };
                 SemaError::new(
                     format!("`{}` is a type, not a value", ident.name),
@@ -1165,11 +1178,12 @@ impl<'a> Checker<'a> {
             );
             return hir_error(ident.span);
         }
-        if is_builtin_type_name(&ident.name) {
+        if is_builtin_type_name(&ident.name) || self.names_a_type(&ident.name, ctx) {
             let fix = if IntKind::from_name(&ident.name).is_some() {
                 format!("convert a value with `{}(...)`", ident.name)
             } else {
-                format!("create a value with `{}{{...}}`", ident.name)
+                self.how_to_make_named(&ident.name)
+                    .unwrap_or_else(|| format!("create a value with `{}{{...}}`", ident.name))
             };
             self.errors.push(
                 SemaError::new(
@@ -1181,6 +1195,10 @@ impl<'a> Checker<'a> {
             return hir_error(ident.span);
         }
 
+        if let Some(name) = layout_builtin_name(&ident.name) {
+            self.report_layout_builtin_misuse(name, ident.span, None, ctx);
+            return hir_error(ident.span);
+        }
         self.errors.push(
             SemaError::new(format!("unknown variable `{}`", ident.name), ident.span).with_fix(
                 format!(

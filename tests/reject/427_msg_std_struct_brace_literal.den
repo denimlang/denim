@@ -1,0 +1,7 @@
+// error-line: 6
+// error-contains: cannot construct `mem.Arena`
+// error-contains: write `mem.Arena.new(cap)`
+use std.mem
+fn main() {
+    _ := mem.Arena{}
+}

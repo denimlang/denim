@@ -6,7 +6,7 @@ mod ranges;
 mod rule_lend;
 mod verify;
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use denim_mir::{
     BlockId, LoanKind, MirFn, MirLocalId, MirModule, MirStmt, Operand, Place, PlaceBase,
@@ -18,8 +18,9 @@ use crate::views::{FlowInfo, FnEscapeSummary};
 use crate::{CheckError, effective_span, line_of_offset, span_of_line};
 
 use borrows::{
-    SyntheticLoanMap, collect_closure_mut_captures, collect_mut_borrowed_places,
+    SyntheticLoanMap, ViewTracker, collect_closure_mut_captures, collect_mut_borrowed_places,
     collect_place_borrows, collect_synthetic_view_loans, insert_synthetic_loans,
+    views_never_tracked,
 };
 use diag::{exact_stmt_span, stmt_line};
 use ranges::{SliceOrigin, SliceRange, collect_slice_origins, holder_slice_range_for_target};
@@ -116,6 +117,7 @@ impl MovePath {
 pub(super) struct FlowState {
     pub moved: BTreeMap<MovePath, MoveInfo>,
     pub loans: BTreeMap<u32, ActiveLoan>,
+    pub views: BTreeSet<(MirLocalId, MirLocalId)>,
 }
 
 impl FlowState {
@@ -133,7 +135,14 @@ impl FlowState {
                 changed = true;
             }
         }
+        for &view in &other.views {
+            changed |= self.views.insert(view);
+        }
         changed
+    }
+
+    pub(super) fn is_viewed(&self, id: MirLocalId) -> bool {
+        self.views.iter().any(|&(_, viewed)| viewed == id)
     }
 }
 
@@ -169,6 +178,21 @@ pub(crate) fn check_fn_ownership(
         &place_borrows,
         &mut_borrowed_places,
     );
+    let view_tracker = ViewTracker::new(
+        mir,
+        &mir.functions[fn_idx],
+        summaries,
+        flow_info,
+        &place_borrows,
+    );
+    let first_state = FlowState {
+        views: views_never_tracked(
+            view_tracker.as_ref(),
+            &mir.functions[fn_idx],
+            &place_borrows,
+        ),
+        ..FlowState::default()
+    };
     let view_live_before = compute_view_holder_liveness(&mir.functions[fn_idx], &extra_tracked);
     let in_states = compute_block_entry_states(
         source,
@@ -176,6 +200,8 @@ pub(crate) fn check_fn_ownership(
         &mir.functions[fn_idx],
         &view_live_before,
         &synthetic_loans,
+        view_tracker.as_ref(),
+        first_state,
         &slice_origins,
     );
     let closure_mut_captures = collect_closure_mut_captures(&mir.functions[fn_idx]);
@@ -192,6 +218,7 @@ pub(crate) fn check_fn_ownership(
         &place_borrows,
         &mut_borrowed_places,
         &synthetic_loans,
+        view_tracker.as_ref(),
         &slice_origins,
         &write_counts,
         errors,
@@ -205,16 +232,19 @@ pub(crate) fn check_fn_ownership(
     apply_pending_edits(mir, fn_idx, pending_checks, rules_to_apply);
 }
 
+#[allow(clippy::too_many_arguments)]
 fn compute_block_entry_states(
     source: &str,
     mir: &MirModule,
     func: &MirFn,
     view_live_before: &[Vec<HashSet<MirLocalId>>],
     synthetic_loans: &SyntheticLoanMap,
+    view_tracker: Option<&ViewTracker<'_>>,
+    first_state: FlowState,
     slice_origins: &HashMap<MirLocalId, Vec<SliceOrigin>>,
 ) -> Vec<Option<FlowState>> {
     let mut in_states: Vec<Option<FlowState>> = vec![None; func.blocks.len()];
-    in_states[0] = Some(FlowState::default());
+    in_states[0] = Some(first_state);
 
     let mut worklist = vec![BlockId(0)];
     while let Some(bb_id) = worklist.pop() {
@@ -224,6 +254,9 @@ fn compute_block_entry_states(
         let mut cur_line = line_of_offset(source, func.span.start);
         for (stmt_idx, stmt) in func.blocks[bb_id.0].stmts.iter().enumerate() {
             expire_dead_view_loans(&mut state, &view_live_before[bb_id.0][stmt_idx]);
+            if let Some(tracker) = view_tracker {
+                tracker.forget_unreachable(&mut state, bb_id, stmt_idx);
+            }
             let pos = Pos {
                 bb: bb_id,
                 stmt_idx,
@@ -248,6 +281,9 @@ fn compute_block_entry_states(
                 cur_line,
                 &mut state,
             );
+            if let Some(tracker) = view_tracker {
+                tracker.record(&mut state, stmt);
+            }
         }
         if let Some(term_live) = view_live_before[bb_id.0].last() {
             expire_dead_view_loans(&mut state, term_live);
@@ -281,6 +317,7 @@ fn verify_all_blocks(
     place_borrows: &HashMap<MirLocalId, Vec<Place>>,
     mut_borrowed_places: &HashMap<MirLocalId, Vec<Place>>,
     synthetic_loans: &SyntheticLoanMap,
+    view_tracker: Option<&ViewTracker<'_>>,
     slice_origins: &HashMap<MirLocalId, Vec<SliceOrigin>>,
     write_counts: &[usize],
     errors: &mut Vec<CheckError>,
@@ -306,6 +343,7 @@ fn verify_all_blocks(
             place_borrows,
             mut_borrowed_places,
             synthetic_loans,
+            view_tracker,
             slice_origins,
             write_counts,
             &mut state,
@@ -343,6 +381,13 @@ fn verify_all_blocks(
             }
         }
 
+        if let Some(tracker) = view_tracker {
+            tracker.forget_unreachable(
+                &mut state,
+                BlockId(bb_idx),
+                func.blocks[bb_idx].stmts.len(),
+            );
+        }
         verify_terminator(
             source,
             mir,
@@ -376,6 +421,7 @@ fn verify_block_stmts(
     place_borrows: &HashMap<MirLocalId, Vec<Place>>,
     mut_borrowed_places: &HashMap<MirLocalId, Vec<Place>>,
     synthetic_loans: &SyntheticLoanMap,
+    view_tracker: Option<&ViewTracker<'_>>,
     slice_origins: &HashMap<MirLocalId, Vec<SliceOrigin>>,
     write_counts: &[usize],
     state: &mut FlowState,
@@ -392,6 +438,9 @@ fn verify_block_stmts(
 
     for (stmt_idx, stmt) in func.blocks[bb_idx].stmts.iter().enumerate() {
         let expired = expire_dead_view_loans(state, &block_live_before[stmt_idx]);
+        if let Some(tracker) = view_tracker {
+            tracker.forget_unreachable(state, bb_id, stmt_idx);
+        }
         let l = stmt_line(stmt);
         if l > 0 {
             cur_line = l;
@@ -442,6 +491,9 @@ fn verify_block_stmts(
             place_borrows,
             mut_borrowed_places,
             slice_origins,
+            borrows_made_here: synthetic_loans
+                .get(&(bb_id, stmt_idx))
+                .map_or(&[], Vec::as_slice),
             write_counts,
             state,
             moved_in_stmt: HashSet::new(),
@@ -466,6 +518,9 @@ fn verify_block_stmts(
             cur_line,
             state,
         );
+        if let Some(tracker) = view_tracker {
+            tracker.record(state, stmt);
+        }
         if l > 0 {
             prev_line = l;
             prev_span = span;
@@ -552,6 +607,7 @@ fn verify_terminator(
         place_borrows,
         mut_borrowed_places,
         slice_origins,
+        borrows_made_here: &[],
         write_counts,
         state,
         moved_in_stmt: HashSet::new(),

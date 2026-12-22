@@ -1,0 +1,19 @@
+// error-line: 15
+// error-contains: borrowed
+
+// `w.d` points into the copy of `a` that `g` holds, and assigning `g` frees it.
+struct V {
+    d: []u8
+}
+fn main() {
+    a := [u8(65), u8(66), u8(67), u8(68)]
+    mut w := V{d: []u8("xx")}
+    mut g := own (mut x: V) => {
+        x.d = a[0..2]
+    }
+    g(mut w)
+    g = own (mut x: V) => {
+        x.d = a[1..3]
+    }
+    print(int(w.d[0]))
+}

@@ -1,0 +1,22 @@
+// error-line: 13
+// error-contains: cannot mutate `x` while it is borrowed by `f`
+
+// The same when another function makes the call.
+struct V {
+    d: []u8
+}
+fn call(f: mut fn([]u8), s: []u8) {
+    f(s)
+}
+fn ap(f: mut fn([]u8), mut x: [..]u8) {
+    call(f, x[0..2])
+    x.push(1)
+}
+fn main() {
+    mut x := [..]u8{65, 66, 67}
+    mut w := V{d: []u8("xx")}
+    ap((s: []u8) => {
+        w.d = s
+        }, mut x)
+    print(int(w.d[0]))
+}

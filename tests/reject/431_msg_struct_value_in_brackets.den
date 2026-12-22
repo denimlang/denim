@@ -1,0 +1,6 @@
+// error-line: 5
+// error-contains: write `Lock.new(Grid{})`
+struct Grid { n: int }
+fn main() {
+    _ := Lock[Grid{}]
+}

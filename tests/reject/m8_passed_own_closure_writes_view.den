@@ -1,0 +1,24 @@
+// error-line: 21
+// error-contains: inner local `h`
+
+// Passed on to `call`, the stored closure still writes a view of its own copy into `w`.
+struct V {
+    d: []u8
+}
+struct H {
+    f: fn(mut V)
+}
+fn call(f: fn(mut V), mut v: V) {
+    f(mut v)
+}
+fn main() {
+    a := [u8(65), u8(66), u8(67), u8(68)]
+    mut w := V{d: []u8("xx")}
+    if true {
+        h := H{f: own (mut x: V) => {
+            x.d = a[0..2]
+        }}
+        call(h.f, mut w)
+    }
+    print(int(w.d[0]))
+}

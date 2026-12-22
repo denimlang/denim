@@ -1,0 +1,4 @@
+// error-line: 3
+// error-contains: a `const` cannot hold this; make it `mut` and write `Lock.new(5)`
+const t = Lock[5]{}
+fn main() {}

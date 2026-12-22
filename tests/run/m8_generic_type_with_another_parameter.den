@@ -47,7 +47,7 @@ fn main() {
     mut s := Stack[int].new()
     s.push(1)
     s.push(2)
-    t := s.map(n => "{n}!" .clone())
+    t := s.map(n => "{n}!".clone())
     print("{t.items[0]} {t.items[1]}")
     m := Maybe[int].just(3).swap_for("text")
     print("{m.is_just()} {s.map(n => n + 5).items[1]}")

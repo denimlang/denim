@@ -36,6 +36,7 @@ pub(super) struct VerifyCtx<'a> {
     pub place_borrows: &'a HashMap<MirLocalId, Vec<Place>>,
     pub mut_borrowed_places: &'a HashMap<MirLocalId, Vec<Place>>,
     pub slice_origins: &'a HashMap<MirLocalId, Vec<SliceOrigin>>,
+    pub borrows_made_here: &'a [(u32, MirLocalId, Place, Option<Place>, bool)],
     pub write_counts: &'a [usize],
     pub state: &'a mut FlowState,
     pub moved_in_stmt: HashSet<MovePath>,

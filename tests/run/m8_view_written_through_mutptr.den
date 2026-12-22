@@ -1,0 +1,117 @@
+// expect: local 65
+// expect: call 65
+// expect: value 65
+// expect: field 65
+// expect: list 65
+// expect: read 4
+// expect: made 65
+// expect: changed first 65
+// expect: branch 65
+// expect: seen a4
+// expect: viewed before 65
+// expect: loop 65
+// expect: loop 65
+
+// A view written through a `MutPtr` is held by the variable it points to; the viewed string
+// can be read meanwhile, and changed once that variable is done.
+
+struct S {
+    s: string
+}
+
+struct H {
+    p: MutPtr[S]
+}
+
+fn put(p: MutPtr[S], v: string) {
+    p.s = v
+}
+
+fn put_in(mut h: H, v: string) {
+    h.p.s = v
+}
+
+fn made(v: string) -> S {
+    mut out := S{s: "hi"}
+    p := MutPtr(out)
+    p.s = v
+    return out
+}
+
+fn main() {
+    mut l := "65={1}"
+    if true {
+        mut out := S{s: "hi"}
+        p := MutPtr(out)
+        p.s = l[0..2]
+        print("local {out.s}")
+    }
+    l = "65={2}"
+    if true {
+        mut out := S{s: "hi"}
+        put(mut out, l[0..2])
+        print("call {out.s}")
+        q := put
+        mut next := S{s: "hi"}
+        q(mut next, l[0..2])
+        print("value {next.s}")
+    }
+    l = "65={3}"
+    if true {
+        mut out := S{s: "hi"}
+        mut h := H{p: MutPtr(out)}
+        put_in(mut h, l[0..2])
+        print("field {out.s}")
+        mut names := [..]string{"a"}
+        p := MutPtr(names)
+        p.push(l[0..2])
+        print("list {names[1]}")
+    }
+    l = "65={4}"
+    mut out := S{s: l[0..2]}
+    p := MutPtr(out)
+    n := l.len
+    p.s = "q"
+    print("read {n}")
+    print("made {made(l[0..2]).s}")
+    if true {
+        mut t := "a{n}"
+        mut named := "hi"
+        q := MutPtr(named)
+        t = "65{n}"
+        *q = t[0..2]
+        print("changed first {named}")
+    }
+    if true {
+        mut t := "a{n}"
+        mut named := "hi"
+        q := MutPtr(named)
+        if n > 3 {
+            t = "65{n}"
+            *q = t[0..2]
+        } else {
+            t = "b{n}"
+        }
+        print("branch {named}")
+    }
+    if true {
+        mut t := "a{n}"
+        first := t[0..1]
+        print("seen {first}4")
+        mut named := S{s: "hi"}
+        q := MutPtr(named)
+        t = "65{n}"
+        q.s = t[0..2]
+        print("viewed before {named.s}")
+    }
+    for i in 0..2 {
+        mut t := "a{i}"
+        first := t[0..1]
+        _ := first.len
+        mut named := S{s: "hi"}
+        q := MutPtr(named)
+        t = "65{i}"
+        q.s = t[0..2]
+        print("loop {named.s}")
+    }
+}

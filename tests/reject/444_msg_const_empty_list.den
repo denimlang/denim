@@ -1,0 +1,4 @@
+// error-line: 3
+// error-contains: write `mut t := Lock.new([..]int{})`
+const t = [..]int{}
+fn main() {}

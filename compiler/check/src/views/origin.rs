@@ -7,6 +7,8 @@ use denim_mir::{
     MirType, Operand, ParamMode, Place, PlaceBase, Projection, Rvalue, Span, StdIntrinsic,
 };
 
+use crate::liveness::{collect_operand_locals, collect_rvalue_locals};
+
 use super::IndirectCall;
 use super::summary::{
     CallArgOrigins, CallSubst, FnEscapeSummary, WriteTarget, call_arg_origins,
@@ -61,7 +63,7 @@ pub(crate) struct Origin {
 }
 
 impl Origin {
-    pub(super) fn empty() -> Self {
+    pub(crate) fn empty() -> Self {
         Self {
             sources: BTreeSet::new(),
             max_scope: 0,
@@ -118,12 +120,12 @@ fn pick_better_cause(a: Option<ScopeCause>, b: Option<ScopeCause>) -> Option<Sco
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) struct ClosureRefInfo {
-    pub fn_id: FnId,
-    pub is_own: bool,
-    pub owner_depth: u32,
-    pub capture_depths: Vec<u32>,
-    pub capture_places: Vec<Place>,
+pub(crate) struct ClosureRefInfo {
+    pub(crate) fn_id: FnId,
+    pub(crate) is_own: bool,
+    pub(super) owner_depth: u32,
+    pub(super) capture_depths: Vec<u32>,
+    pub(crate) capture_places: Vec<Place>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -140,6 +142,120 @@ pub(crate) struct FlowInfo {
     pub(super) owned_slot_locals: HashSet<MirLocalId>,
     pub(super) fn_targets: HashMap<MirLocalId, Vec<FnTarget>>,
     pub(super) opaque_stored_fns: HashSet<MirLocalId>,
+    pub(crate) ptr_targets: HashMap<MirLocalId, BTreeSet<MirLocalId>>,
+}
+
+fn collect_mut_ptr_targets(
+    mir: &MirModule,
+    func: &MirFn,
+    loan_roots: &HashMap<MirLocalId, MirLocalId>,
+) -> HashMap<MirLocalId, BTreeSet<MirLocalId>> {
+    let mut targets: HashMap<MirLocalId, BTreeSet<MirLocalId>> = HashMap::new();
+    loop {
+        let mut changed = false;
+        for stmt in func.blocks.iter().flat_map(|bb| &bb.stmts) {
+            changed |= step_mut_ptr_targets(mir, stmt, loan_roots, &mut targets);
+        }
+        if !changed {
+            return targets;
+        }
+    }
+}
+
+fn step_mut_ptr_targets(
+    mir: &MirModule,
+    stmt: &MirStmt,
+    loan_roots: &HashMap<MirLocalId, MirLocalId>,
+    targets: &mut HashMap<MirLocalId, BTreeSet<MirLocalId>>,
+) -> bool {
+    let mut read = HashSet::new();
+    let mut pointed = BTreeSet::new();
+    let mut written: Vec<&Place> = Vec::new();
+    match stmt {
+        MirStmt::Assign { place, rvalue, .. } => {
+            written.push(place);
+            collect_rvalue_locals(rvalue, &mut read);
+            if let Rvalue::ViewAddrOf {
+                place: target,
+                mutable: true,
+            } = rvalue.as_ref()
+            {
+                pointed.extend(root_local_of_place(target, loan_roots));
+            }
+            if let Rvalue::ListTryPush { place, .. }
+            | Rvalue::ListTryInsert { place, .. }
+            | Rvalue::Replace { place, .. } = rvalue.as_ref()
+            {
+                written.push(place);
+            }
+        }
+        MirStmt::ListPush { place, value, .. } | MirStmt::ListInsert { place, value, .. } => {
+            written.push(place);
+            collect_operand_locals(value, &mut read);
+        }
+        MirStmt::Call { dest, args, .. } | MirStmt::ConceptCall { dest, args, .. } => {
+            written.extend(dest);
+            written.extend(args.iter().filter_map(operand_place));
+            for arg in args {
+                collect_operand_locals(arg, &mut read);
+            }
+        }
+        MirStmt::CallIndirect {
+            dest, callee, args, ..
+        } => {
+            written.extend(dest);
+            written.extend(args.iter().filter_map(operand_place));
+            collect_operand_locals(callee, &mut read);
+            for arg in args {
+                collect_operand_locals(arg, &mut read);
+            }
+        }
+        _ => {}
+    }
+    for id in read {
+        if let Some(reached) = targets.get(&id) {
+            pointed.extend(reached);
+        }
+    }
+    let mut changed = false;
+    for place in written {
+        if mir.contains_mut_ptr(&place.ty)
+            && let Some(holder) = root_local_of_place(place, loan_roots)
+        {
+            let known = targets.entry(holder).or_default();
+            for &target in &pointed {
+                changed |= target != holder && known.insert(target);
+            }
+        }
+    }
+    changed
+}
+
+fn operand_place(op: &Operand) -> Option<&Place> {
+    match op {
+        Operand::Copy(p) | Operand::Move(p) | Operand::AddrOf(p) => Some(p),
+        _ => None,
+    }
+}
+
+impl FlowInfo {
+    pub(crate) fn pointees_written(
+        &self,
+        mir: &MirModule,
+        place: &Place,
+        is_call_arg: bool,
+    ) -> Vec<MirLocalId> {
+        let through_ptr = place
+            .projections
+            .iter()
+            .any(|p| matches!(p, Projection::PtrDeref { .. }));
+        if !through_ptr && !(is_call_arg && mir.contains_mut_ptr(&place.ty)) {
+            return Vec::new();
+        }
+        root_local_of_place(place, &self.loan_roots)
+            .and_then(|root| self.ptr_targets.get(&root))
+            .map_or_else(Vec::new, |targets| targets.iter().copied().collect())
+    }
 }
 
 pub(super) fn collect_owned_slot_locals(func: &MirFn) -> HashSet<MirLocalId> {
@@ -282,12 +398,51 @@ struct OriginCtx<'a> {
     summaries: &'a [FnEscapeSummary],
 }
 
-struct ClosureInvokeArgs<'a> {
-    alloc: &'a Origin,
-    args: &'a [Origin],
-    borrows: &'a [Origin],
-    slot_borrows: &'a [Origin],
-    mut_places: &'a [Vec<Place>],
+pub(crate) struct CallbackCall<'a> {
+    pub(crate) operands: Option<&'a [Operand]>,
+    pub(crate) alloc: &'a Origin,
+    pub(crate) args: &'a [Origin],
+    pub(crate) borrows: &'a [Origin],
+    pub(crate) slot_borrows: &'a [Origin],
+    pub(crate) mut_places: &'a [Vec<Place>],
+}
+
+pub(crate) trait ClosureEnv {
+    fn captures(
+        &mut self,
+        closure: &ClosureRefInfo,
+        callee_place: Option<&Place>,
+    ) -> (Vec<Origin>, Vec<Origin>);
+
+    fn callee(&mut self, callee: &Operand, written_ty: &MirType) -> Origin;
+
+    fn tracks_kept_args(&self) -> bool;
+}
+
+struct FlowEnv<'a> {
+    mir: &'a MirModule,
+    func: &'a MirFn,
+    info: &'a FlowInfo,
+}
+
+impl ClosureEnv for FlowEnv<'_> {
+    fn captures(
+        &mut self,
+        closure: &ClosureRefInfo,
+        callee_place: Option<&Place>,
+    ) -> (Vec<Origin>, Vec<Origin>) {
+        closure_capture_origins(self.mir, self.func, closure, callee_place, self.info)
+    }
+
+    fn callee(&mut self, callee: &Operand, written_ty: &MirType) -> Origin {
+        operand_origin(self.mir, self.func, callee, self.info).join(&closure_env_borrow(
+            self.mir, self.func, callee, written_ty, self.info,
+        ))
+    }
+
+    fn tracks_kept_args(&self) -> bool {
+        false
+    }
 }
 
 pub(super) fn propagate_origins(
@@ -396,12 +551,15 @@ fn seed_origins(mir: &MirModule, func: &MirFn) -> FlowInfo {
         }
     }
 
+    let loan_roots = collect_mut_loan_roots(func);
+    let ptr_targets = collect_mut_ptr_targets(mir, func, &loan_roots);
     FlowInfo {
         origins,
-        loan_roots: collect_mut_loan_roots(func),
+        loan_roots,
         owned_slot_locals: collect_owned_slot_locals(func),
         fn_targets,
         opaque_stored_fns: HashSet::new(),
+        ptr_targets,
     }
 }
 
@@ -505,6 +663,27 @@ fn join_place_write_origin(
     orig: &Origin,
     info: &mut FlowInfo,
 ) -> bool {
+    join_write_origin(mir, func, place, orig, false, info)
+}
+
+fn join_arg_write_origin(
+    mir: &MirModule,
+    func: &MirFn,
+    place: &Place,
+    orig: &Origin,
+    info: &mut FlowInfo,
+) -> bool {
+    join_write_origin(mir, func, place, orig, true, info)
+}
+
+fn join_write_origin(
+    mir: &MirModule,
+    func: &MirFn,
+    place: &Place,
+    orig: &Origin,
+    is_call_arg: bool,
+    info: &mut FlowInfo,
+) -> bool {
     let through_ptr = place
         .projections
         .iter()
@@ -535,6 +714,15 @@ fn join_place_write_origin(
             }
         }
         PlaceBase::Global(_) => {}
+    }
+    let written = Origin {
+        min_sink: None,
+        ..orig.clone()
+    };
+    for target in info.pointees_written(mir, place, is_call_arg) {
+        if !owns_nothing(mir, &func.locals[target.0].ty) {
+            changed |= update_origin(func, target, &written, &mut info.origins);
+        }
     }
     changed
 }
@@ -584,41 +772,63 @@ fn step_direct_call_origin(
         }
         let written = substitute_origin(mo, &subst);
         if let Some(Operand::AddrOf(ap) | Operand::Copy(ap) | Operand::Move(ap)) = args.get(k) {
-            changed |= join_place_write_origin(ctx.mir, ctx.func, ap, &written, info);
+            changed |= join_arg_write_origin(ctx.mir, ctx.func, ap, &written, info);
         }
     }
 
-    for (k, inv_opt) in csum.fn_invoke_origins.iter().enumerate() {
-        let Some(inv) = inv_opt else { continue };
-        let Some(cb_arg) = args.get(k) else { continue };
-        let sub_inv = substitute_invoke(inv, &subst, |_, _, _| {});
-        let mut_places: Vec<Vec<Place>> = inv
-            .mut_arg_targets
-            .iter()
-            .map(|tset| {
-                tset.iter()
-                    .filter_map(|t| match t {
-                        WriteTarget::MutParam(j) => match args.get(*j) {
-                            Some(Operand::AddrOf(ap) | Operand::Copy(ap) | Operand::Move(ap)) => {
-                                Some(ap.clone())
-                            }
-                            _ => None,
-                        },
-                        _ => None,
-                    })
-                    .collect()
-            })
-            .collect();
-        let inv_args = ClosureInvokeArgs {
-            alloc: &sub_inv.alloc_origin,
-            args: &sub_inv.arg_origins,
-            borrows: &sub_inv.arg_borrow_origins,
-            slot_borrows: &sub_inv.arg_slot_borrow_origins,
-            mut_places: &mut_places,
-        };
-        changed |= propagate_closure_invoke_writes(ctx, cb_arg, &inv_args, info);
+    let mut_places = arg_places(args);
+    let call = CallbackCall {
+        operands: Some(args),
+        alloc: &ctx_alloc,
+        args: &arg_origins.vals,
+        borrows: &arg_origins.borrows,
+        slot_borrows: &arg_origins.slot_borrows,
+        mut_places: &mut_places,
+    };
+    let mut writes = Vec::new();
+    collect_param_callback_writes(
+        ctx.mir,
+        ctx.summaries,
+        info,
+        callee,
+        None,
+        &subst,
+        &call,
+        &mut FlowEnv {
+            mir: ctx.mir,
+            func: ctx.func,
+            info,
+        },
+        &mut HashSet::new(),
+        &mut writes,
+    );
+    for (p, o) in writes {
+        changed |= join_arg_write_origin(ctx.mir, ctx.func, &p, &o, info);
     }
     changed
+}
+
+pub(crate) fn arg_places(args: &[Operand]) -> Vec<Vec<Place>> {
+    args.iter()
+        .map(|arg| match arg {
+            Operand::AddrOf(p) | Operand::Copy(p) | Operand::Move(p) => vec![p.clone()],
+            _ => Vec::new(),
+        })
+        .collect()
+}
+
+pub(crate) fn mut_arg_places(
+    mir: &MirModule,
+    args: &[Operand],
+    arg_modes: &[ParamMode],
+) -> Vec<Vec<Place>> {
+    let mut places = arg_places(args);
+    for (k, slot) in places.iter_mut().enumerate() {
+        slot.retain(|p| {
+            arg_modes.get(k) == Some(&ParamMode::Mut) || mir.contains_mut_ptr(strip_ptr(&p.ty))
+        });
+    }
+    places
 }
 
 fn step_indirect_call_origin(
@@ -630,9 +840,6 @@ fn step_indirect_call_origin(
 ) -> bool {
     let arg_origins = call_arg_origins(ctx.mir, ctx.func, call.args, info);
     let ctx_alloc = cur_alloc_origin(ctx.func, cur_arena, span);
-    let (ret_acc, mut_acc) =
-        collect_indirect_call_effects(ctx, call, &arg_origins, &ctx_alloc, info);
-
     let mut changed = false;
     if let Some(d) = call.dest {
         if d.projections.is_empty()
@@ -642,158 +849,231 @@ fn step_indirect_call_origin(
             changed |= info.opaque_stored_fns.insert(dest_id);
         }
         if !owns_nothing(ctx.mir, &d.ty) {
-            changed |= join_place_write_origin(ctx.mir, ctx.func, d, &ret_acc, info);
+            let result = indirect_result_origin(
+                ctx.mir,
+                ctx.func,
+                ctx.summaries,
+                call,
+                &arg_origins,
+                &ctx_alloc,
+                info,
+            );
+            changed |= join_place_write_origin(ctx.mir, ctx.func, d, &result, info);
         }
     }
 
-    for (arg, written) in call.args.iter().zip(&mut_acc) {
-        if *written != Origin::empty()
-            && let Operand::AddrOf(ap) | Operand::Copy(ap) | Operand::Move(ap) = arg
-        {
-            changed |= join_place_write_origin(ctx.mir, ctx.func, ap, written, info);
-        }
-    }
-
-    let mut_places: Vec<Vec<Place>> = call
-        .args
-        .iter()
-        .zip(call.arg_modes)
-        .map(|(arg, &mode)| {
-            if mode == ParamMode::Mut
-                && let Operand::AddrOf(ap) | Operand::Copy(ap) | Operand::Move(ap) = arg
-            {
-                vec![ap.clone()]
-            } else {
-                Vec::new()
-            }
-        })
-        .collect();
-    let inv_args = ClosureInvokeArgs {
+    let mut_places = mut_arg_places(ctx.mir, call.args, call.arg_modes);
+    let callback = CallbackCall {
+        operands: Some(call.args),
         alloc: &ctx_alloc,
         args: &arg_origins.vals,
         borrows: &arg_origins.borrows,
         slot_borrows: &arg_origins.slot_borrows,
         mut_places: &mut_places,
     };
-    changed |= propagate_closure_invoke_writes(ctx, call.callee, &inv_args, info);
+    let mut writes = Vec::new();
+    collect_callback_writes(
+        ctx.mir,
+        ctx.summaries,
+        info,
+        call.callee,
+        &callback,
+        &mut FlowEnv {
+            mir: ctx.mir,
+            func: ctx.func,
+            info,
+        },
+        &mut HashSet::new(),
+        &mut writes,
+    );
+    for (p, o) in writes {
+        changed |= join_arg_write_origin(ctx.mir, ctx.func, &p, &o, info);
+    }
     changed
 }
 
-fn collect_indirect_call_effects(
-    ctx: &OriginCtx<'_>,
+pub(super) fn indirect_result_origin(
+    mir: &MirModule,
+    func: &MirFn,
+    summaries: &[FnEscapeSummary],
     call: &IndirectCall<'_>,
     arg_origins: &CallArgOrigins,
     ctx_alloc: &Origin,
     info: &FlowInfo,
-) -> (Origin, Vec<Origin>) {
+) -> Origin {
+    let Some(d) = call.dest else {
+        return Origin::empty();
+    };
     let (targets, is_opaque_stored) = extract_fn_targets(call.callee, info);
     let callee_place = match call.callee {
         Operand::Copy(p) | Operand::Move(p) | Operand::AddrOf(p) => Some(p),
         _ => None,
     };
-    let mut ret_acc = Origin::empty();
-    let mut mut_acc = vec![Origin::empty(); call.args.len()];
+    let mut result = Origin::empty();
     let mut needs_opaque_fallback = is_opaque_stored || targets.is_empty();
 
     for target in &targets {
-        match target {
-            FnTarget::DirectFn(cid) => {
-                if let (Some(cf), Some(csum)) =
-                    (ctx.mir.functions.get(cid.0), ctx.summaries.get(cid.0))
-                {
-                    let subst = CallSubst::direct(
-                        &arg_origins.vals,
-                        &arg_origins.borrows,
-                        &arg_origins.slot_borrows,
-                        &cf.param_modes,
-                        ctx_alloc,
-                    );
-                    join_target_call_effects(csum, &subst, &mut ret_acc, &mut mut_acc);
-                }
-            }
-            FnTarget::Closure(cr) => {
-                if let (Some(cf), Some(csum)) = (
-                    ctx.mir.functions.get(cr.fn_id.0),
-                    ctx.summaries.get(cr.fn_id.0),
-                ) {
-                    let (cap_vals, cap_borrows) =
-                        closure_capture_origins(ctx.mir, ctx.func, cr, callee_place, info);
-                    let subst = CallSubst {
-                        arg_vals: &arg_origins.vals,
-                        arg_borrows: &arg_origins.borrows,
-                        arg_slot_borrows: &arg_origins.slot_borrows,
-                        param_modes: &cf.param_modes,
-                        cap_vals: &cap_vals,
-                        cap_borrows: &cap_borrows,
-                        ctx_alloc,
-                    };
-                    join_target_call_effects(csum, &subst, &mut ret_acc, &mut mut_acc);
-                }
-            }
+        let (fn_id, closure) = match target {
+            FnTarget::DirectFn(fn_id) => (*fn_id, None),
+            FnTarget::Closure(cr) => (cr.fn_id, Some(cr)),
             FnTarget::Param(_) | FnTarget::ClosureParam(_) => {
                 needs_opaque_fallback = true;
+                continue;
             }
-        }
+        };
+        let (Some(cf), Some(csum)) = (mir.functions.get(fn_id.0), summaries.get(fn_id.0)) else {
+            continue;
+        };
+        let (cap_vals, cap_borrows) = match closure {
+            Some(cr) => closure_capture_origins(mir, func, cr, callee_place, info),
+            None => (Vec::new(), Vec::new()),
+        };
+        let subst = CallSubst {
+            arg_vals: &arg_origins.vals,
+            arg_borrows: &arg_origins.borrows,
+            arg_slot_borrows: &arg_origins.slot_borrows,
+            param_modes: &cf.param_modes,
+            cap_vals: &cap_vals,
+            cap_borrows: &cap_borrows,
+            ctx_alloc,
+        };
+        result = result.join(&substitute_origin(&csum.ret_origin, &subst));
     }
 
     if needs_opaque_fallback {
-        let mut worst =
-            opaque_stored_worst_case(ctx.mir, &arg_origins.vals, &arg_origins.tys, ctx_alloc);
-        worst = worst.join(&operand_origin(ctx.mir, ctx.func, call.callee, info));
-        ret_acc = ret_acc.join(&worst);
-        if let Some(d) = call.dest
-            && !owns_nothing(ctx.mir, &d.ty)
+        result = result
+            .join(&opaque_stored_worst_case(
+                mir,
+                &arg_origins.vals,
+                &arg_origins.tys,
+                ctx_alloc,
+            ))
+            .join(&operand_origin(mir, func, call.callee, info))
+            .join(&closure_env_borrow(mir, func, call.callee, &d.ty, info));
+        if owns_nothing(mir, &d.ty) {
+            return result;
+        }
+        if mir.holds_type_param_without_view(&d.ty) {
+            result.is_view = false;
+            return result;
+        }
+        for ((ab, (asb, aty)), &mode) in arg_origins
+            .borrows
+            .iter()
+            .zip(arg_origins.slot_borrows.iter().zip(&arg_origins.tys))
+            .zip(call.arg_modes)
         {
-            if ctx.mir.holds_type_param_without_view(&d.ty) {
-                ret_acc.is_view = false;
-            } else {
-                for ((ab, (asb, aty)), &mode) in arg_origins
-                    .borrows
-                    .iter()
-                    .zip(arg_origins.slot_borrows.iter().zip(&arg_origins.tys))
-                    .zip(call.arg_modes)
-                {
-                    if mode != ParamMode::Own {
-                        ret_acc = ret_acc.join(ab);
-                        if needs_slot_borrow(ctx.mir, &d.ty, aty) {
-                            ret_acc = ret_acc.join(asb);
-                        }
-                    }
-                }
-                if ctx.mir.is_view_type(&d.ty) || matches!(d.ty, MirType::Cap(_)) {
-                    ret_acc.is_view = true;
+            if mode != ParamMode::Own {
+                result = result.join(ab);
+                if needs_slot_borrow(mir, &d.ty, aty) {
+                    result = result.join(asb);
                 }
             }
         }
-        for (i, (slot, (arg, &mode))) in mut_acc
-            .iter_mut()
-            .zip(call.args.iter().zip(call.arg_modes))
-            .enumerate()
-        {
-            if mode == ParamMode::Mut
-                && let Operand::AddrOf(ap) = arg
-                && !owns_nothing(ctx.mir, &ap.ty)
-            {
-                let mut mw = worst.clone();
-                for (j, ((ab, (asb, aty)), &amode)) in arg_origins
-                    .borrows
+        if mir.is_view_type(&d.ty) || matches!(d.ty, MirType::Cap(_)) {
+            result.is_view = true;
+        }
+    }
+    result
+}
+
+pub(crate) fn callee_env_place<'a>(
+    mir: &MirModule,
+    func: &MirFn,
+    callee: &'a Operand,
+    result_ty: &MirType,
+    info: &FlowInfo,
+) -> Option<&'a Place> {
+    let (Operand::Copy(p) | Operand::Move(p) | Operand::AddrOf(p)) = callee else {
+        return None;
+    };
+    let holds_env = place_may_own(mir, func, p, info) || place_origin(mir, p, info).may_own;
+    (holds_env && mir.ty_may_borrow(result_ty)).then_some(p)
+}
+
+pub(crate) fn result_may_point_into_callee(
+    callee: &Operand,
+    summaries: &[FnEscapeSummary],
+    info: &FlowInfo,
+) -> bool {
+    let (targets, is_opaque_stored) = extract_fn_targets(callee, info);
+    is_opaque_stored
+        || targets.is_empty()
+        || targets.iter().any(|target| match target {
+            FnTarget::DirectFn(_) => false,
+            FnTarget::Closure(cr) => summaries.get(cr.fn_id.0).is_none_or(|s| {
+                s.ret_origin
+                    .sources
                     .iter()
-                    .zip(arg_origins.slot_borrows.iter().zip(&arg_origins.tys))
-                    .zip(call.arg_modes)
-                    .enumerate()
-                {
-                    if j != i && amode != ParamMode::Own {
-                        mw = mw.join(ab);
-                        if needs_slot_borrow(ctx.mir, &ap.ty, aty) {
-                            mw = mw.join(asb);
-                        }
-                    }
-                }
-                *slot = slot.join(&mw);
+                    .any(|source| matches!(source, OriginSource::ClosureParam(_)))
+            }),
+            FnTarget::Param(_) | FnTarget::ClosureParam(_) => true,
+        })
+}
+
+pub(super) fn closure_env_borrow(
+    mir: &MirModule,
+    func: &MirFn,
+    callee: &Operand,
+    result_ty: &MirType,
+    info: &FlowInfo,
+) -> Origin {
+    let Some(p) = callee_env_place(mir, func, callee, result_ty, info) else {
+        return Origin::empty();
+    };
+    let orig = place_borrow_origin(mir, func, p, info);
+    let PlaceBase::Local(id) = p.base else {
+        return orig;
+    };
+    let local = &func.locals[id.0];
+    if !local.is_borrowed || local.is_param || local.decl_depth == 0 {
+        return orig;
+    }
+    orig.join(&Origin {
+        sources: BTreeSet::new(),
+        max_scope: local.decl_depth,
+        cause: Some(ScopeCause::Borrow {
+            local: id,
+            span: local.decl_span,
+            is_closure: false,
+            copy: BorrowCopy::None,
+            read_string_span: None,
+        }),
+        is_view: true,
+        may_own: false,
+        min_sink: None,
+    })
+}
+
+pub(super) fn concept_result_origin(
+    mir: &MirModule,
+    result_ty: &MirType,
+    arg_origins: &CallArgOrigins,
+    arg_modes: &[ParamMode],
+    worst: &Origin,
+) -> Origin {
+    let mut result = worst.clone();
+    if matches!(result_ty, MirType::TypeParam { .. }) {
+        result.is_view = false;
+        return result;
+    }
+    for ((ab, (asb, aty)), &mode) in arg_origins
+        .borrows
+        .iter()
+        .zip(arg_origins.slot_borrows.iter().zip(&arg_origins.tys))
+        .zip(arg_modes)
+    {
+        if mode != ParamMode::Own {
+            result = result.join(ab);
+            if needs_slot_borrow(mir, result_ty, aty) {
+                result = result.join(asb);
             }
         }
     }
-    (ret_acc, mut_acc)
+    if mir.is_view_type(result_ty) || matches!(result_ty, MirType::Cap(_)) {
+        result.is_view = true;
+    }
+    result
 }
 
 fn step_concept_call_origin(
@@ -812,27 +1092,7 @@ fn step_concept_call_origin(
     if let Some(d) = dest
         && !owns_nothing(ctx.mir, &d.ty)
     {
-        let mut ret_orig = worst.clone();
-        if matches!(d.ty, MirType::TypeParam { .. }) {
-            ret_orig.is_view = false;
-        } else {
-            for ((ab, (asb, aty)), &mode) in arg_origins
-                .borrows
-                .iter()
-                .zip(arg_origins.slot_borrows.iter().zip(&arg_origins.tys))
-                .zip(arg_modes)
-            {
-                if mode != ParamMode::Own {
-                    ret_orig = ret_orig.join(ab);
-                    if needs_slot_borrow(ctx.mir, &d.ty, aty) {
-                        ret_orig = ret_orig.join(asb);
-                    }
-                }
-            }
-            if ctx.mir.is_view_type(&d.ty) || matches!(d.ty, MirType::Cap(_)) {
-                ret_orig.is_view = true;
-            }
-        }
+        let ret_orig = concept_result_origin(ctx.mir, &d.ty, &arg_origins, arg_modes, &worst);
         changed |= join_place_write_origin(ctx.mir, ctx.func, d, &ret_orig, info);
     }
     for (i, (arg, &mode)) in args.iter().zip(arg_modes).enumerate() {
@@ -855,159 +1115,303 @@ fn step_concept_call_origin(
                     }
                 }
             }
-            changed |= join_place_write_origin(ctx.mir, ctx.func, ap, &mw, info);
+            changed |= join_arg_write_origin(ctx.mir, ctx.func, ap, &mw, info);
         }
     }
     changed
 }
 
-fn join_target_call_effects(
-    csum: &FnEscapeSummary,
-    subst: &CallSubst<'_>,
-    ret_acc: &mut Origin,
-    mut_acc: &mut [Origin],
-) {
-    *ret_acc = ret_acc.join(&substitute_origin(&csum.ret_origin, subst));
-    for (k, mo) in csum.mut_write_origins.iter().enumerate() {
-        if let Some(slot) = mut_acc.get_mut(k) {
-            *slot = slot.join(&substitute_origin(mo, subst));
-        }
-    }
-}
-
-fn propagate_closure_invoke_writes(
-    ctx: &OriginCtx<'_>,
-    cb_op: &Operand,
-    inv: &ClosureInvokeArgs<'_>,
-    info: &mut FlowInfo,
-) -> bool {
-    let mut pending: Vec<(Place, Origin)> = Vec::new();
-    let mut visited = HashSet::new();
-    collect_closure_invoke_writes(ctx, cb_op, inv, info, &mut visited, &mut pending);
-    let mut changed = false;
-    for (p, o) in pending {
-        changed |= join_place_write_origin(ctx.mir, ctx.func, &p, &o, info);
-    }
-    changed
-}
-
-fn collect_closure_invoke_writes(
-    ctx: &OriginCtx<'_>,
-    cb_op: &Operand,
-    inv: &ClosureInvokeArgs<'_>,
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn collect_callback_writes(
+    mir: &MirModule,
+    summaries: &[FnEscapeSummary],
     info: &FlowInfo,
+    callback: &Operand,
+    call: &CallbackCall<'_>,
+    env: &mut dyn ClosureEnv,
     visited: &mut HashSet<FnId>,
-    pending: &mut Vec<(Place, Origin)>,
+    writes: &mut Vec<(Place, Origin)>,
 ) {
-    let (targets, _) = extract_fn_targets(cb_op, info);
-    let callee_place = match cb_op {
+    let (targets, is_opaque_stored) = extract_fn_targets(callback, info);
+    let callee_place = match callback {
         Operand::Copy(p) | Operand::Move(p) | Operand::AddrOf(p) => Some(p),
         _ => None,
     };
+    let mut is_unknown = is_opaque_stored || targets.is_empty();
     for target in &targets {
-        let (cid, cr) = match target {
-            FnTarget::DirectFn(cid) => (*cid, None),
+        let (fn_id, closure) = match target {
+            FnTarget::DirectFn(fn_id) => (*fn_id, None),
             FnTarget::Closure(cr) => (cr.fn_id, Some(cr)),
-            FnTarget::Param(_) | FnTarget::ClosureParam(_) => continue,
+            FnTarget::Param(_) | FnTarget::ClosureParam(_) => {
+                is_unknown = true;
+                continue;
+            }
         };
-        if !visited.insert(cid) {
-            continue;
+        if visited.insert(fn_id) {
+            collect_known_callback_writes(
+                mir,
+                summaries,
+                info,
+                fn_id,
+                closure.map(|cr| (cr, callee_place)),
+                call,
+                env,
+                visited,
+                writes,
+            );
+            visited.remove(&fn_id);
         }
-        if let (Some(cf), Some(csum)) = (ctx.mir.functions.get(cid.0), ctx.summaries.get(cid.0)) {
-            let (cap_vals, cap_borrows) = match cr {
-                Some(c) => closure_capture_origins(ctx.mir, ctx.func, c, callee_place, info),
-                None => (Vec::new(), Vec::new()),
-            };
-            let subst = CallSubst {
-                arg_vals: inv.args,
-                arg_borrows: inv.borrows,
-                arg_slot_borrows: inv.slot_borrows,
-                param_modes: &cf.param_modes,
-                cap_vals: &cap_vals,
-                cap_borrows: &cap_borrows,
-                ctx_alloc: inv.alloc,
-            };
-            for (m, mo) in csum.mut_write_origins.iter().enumerate() {
-                if *mo == Origin::empty() {
-                    continue;
-                }
-                let written = substitute_origin(mo, &subst);
-                if let Some(places) = inv.mut_places.get(m) {
-                    for p in places {
-                        pending.push((p.clone(), written.clone()));
-                    }
-                }
-            }
-            if let Some(c) = cr {
-                for (a, co) in csum.capture_write_origins.iter().enumerate() {
-                    if *co == Origin::empty() {
-                        continue;
-                    }
-                    let written = substitute_origin(co, &subst);
-                    if c.is_own {
-                        if let Some(cp) = callee_place {
-                            pending.push((cp.clone(), written));
-                        }
-                    } else if let Some(cap_place) = c.capture_places.get(a) {
-                        pending.push((cap_place.clone(), written));
-                    }
-                }
-                for (a, cap_inv_opt) in csum.capture_fn_invoke_origins.iter().enumerate() {
-                    let Some(cap_inv) = cap_inv_opt else { continue };
-                    let Some(cap_place) = c.capture_places.get(a) else {
-                        continue;
-                    };
-                    let sub = substitute_invoke(cap_inv, &subst, |_, _, _| {});
-                    let next_mut_places =
-                        map_capture_invoke_mut_places(cap_inv, c, callee_place, inv.mut_places);
-                    let cap_op = Operand::Copy(cap_place.clone());
-                    let next_inv = ClosureInvokeArgs {
-                        alloc: &sub.alloc_origin,
-                        args: &sub.arg_origins,
-                        borrows: &sub.arg_borrow_origins,
-                        slot_borrows: &sub.arg_slot_borrow_origins,
-                        mut_places: &next_mut_places,
-                    };
-                    collect_closure_invoke_writes(ctx, &cap_op, &next_inv, info, visited, pending);
-                }
-            }
+    }
+    if is_unknown && let Some(p) = callee_place {
+        collect_unknown_callback_writes(mir, &p.ty, call, writes, |ty| env.callee(callback, ty));
+        if env.tracks_kept_args()
+            && let Some(kept) = args_a_mut_fn_may_keep(mir, &p.ty, call)
+        {
+            writes.push((p.clone(), kept));
         }
-        visited.remove(&cid);
     }
 }
 
-fn map_capture_invoke_mut_places(
-    cap_inv: &super::summary::FnInvokeSummary,
-    c: &ClosureRefInfo,
-    callee_place: Option<&Place>,
+#[allow(clippy::too_many_arguments)]
+fn collect_known_callback_writes(
+    mir: &MirModule,
+    summaries: &[FnEscapeSummary],
+    info: &FlowInfo,
+    fn_id: FnId,
+    closure: Option<(&ClosureRefInfo, Option<&Place>)>,
+    call: &CallbackCall<'_>,
+    env: &mut dyn ClosureEnv,
+    visited: &mut HashSet<FnId>,
+    writes: &mut Vec<(Place, Origin)>,
+) {
+    let (Some(cf), Some(csum)) = (mir.functions.get(fn_id.0), summaries.get(fn_id.0)) else {
+        return;
+    };
+    let (cap_vals, cap_borrows) = match closure {
+        Some((cr, callee_place)) => env.captures(cr, callee_place),
+        None => (Vec::new(), Vec::new()),
+    };
+    let subst = CallSubst {
+        arg_vals: call.args,
+        arg_borrows: call.borrows,
+        arg_slot_borrows: call.slot_borrows,
+        param_modes: &cf.param_modes,
+        cap_vals: &cap_vals,
+        cap_borrows: &cap_borrows,
+        ctx_alloc: call.alloc,
+    };
+    for (written, places) in csum.mut_write_origins.iter().zip(call.mut_places) {
+        if *written != Origin::empty() {
+            let written = substitute_origin(written, &subst);
+            writes.extend(places.iter().map(|p| (p.clone(), written.clone())));
+        }
+    }
+    if let Some((cr, callee_place)) = closure {
+        for (a, written) in csum.capture_write_origins.iter().enumerate() {
+            if *written != Origin::empty()
+                && let Some(p) = capture_write_place(cr, callee_place, a)
+            {
+                writes.push((p.clone(), substitute_origin(written, &subst)));
+            }
+        }
+        for (invoke, captured) in csum
+            .capture_fn_invoke_origins
+            .iter()
+            .zip(&cr.capture_places)
+        {
+            let Some(invoke) = invoke else { continue };
+            let inner = substitute_invoke(invoke, &subst, |_, _, _| {});
+            let mut_places = invoke_mut_places(invoke, closure, call.mut_places);
+            let inner_call = CallbackCall {
+                operands: None,
+                alloc: &inner.alloc_origin,
+                args: &inner.arg_origins,
+                borrows: &inner.arg_borrow_origins,
+                slot_borrows: &inner.arg_slot_borrow_origins,
+                mut_places: &mut_places,
+            };
+            collect_callback_writes(
+                mir,
+                summaries,
+                info,
+                &Operand::Copy(captured.clone()),
+                &inner_call,
+                env,
+                visited,
+                writes,
+            );
+        }
+    }
+    collect_param_callback_writes(
+        mir, summaries, info, fn_id, closure, &subst, call, env, visited, writes,
+    );
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn collect_param_callback_writes(
+    mir: &MirModule,
+    summaries: &[FnEscapeSummary],
+    info: &FlowInfo,
+    fn_id: FnId,
+    closure: Option<(&ClosureRefInfo, Option<&Place>)>,
+    subst: &CallSubst<'_>,
+    call: &CallbackCall<'_>,
+    env: &mut dyn ClosureEnv,
+    visited: &mut HashSet<FnId>,
+    writes: &mut Vec<(Place, Origin)>,
+) {
+    let (Some(cf), Some(csum)) = (mir.functions.get(fn_id.0), summaries.get(fn_id.0)) else {
+        return;
+    };
+    for (k, invoke) in csum.fn_invoke_origins.iter().enumerate() {
+        let Some(invoke) = invoke else { continue };
+        let inner = substitute_invoke(invoke, subst, |_, _, _| {});
+        let mut_places = invoke_mut_places(invoke, closure, call.mut_places);
+        let inner_call = CallbackCall {
+            operands: None,
+            alloc: &inner.alloc_origin,
+            args: &inner.arg_origins,
+            borrows: &inner.arg_borrow_origins,
+            slot_borrows: &inner.arg_slot_borrow_origins,
+            mut_places: &mut_places,
+        };
+        if let Some(operands) = call.operands {
+            if let Some(callback) = operands.get(k) {
+                collect_callback_writes(
+                    mir,
+                    summaries,
+                    info,
+                    callback,
+                    &inner_call,
+                    env,
+                    visited,
+                    writes,
+                );
+            }
+        } else if let Some(param) = cf.params.get(k) {
+            let callback_origin = passed_callback_origin(call.args, call.borrows, k);
+            collect_unknown_callback_writes(
+                mir,
+                &cf.locals[param.0].ty,
+                &inner_call,
+                writes,
+                |_| callback_origin.clone(),
+            );
+        }
+    }
+}
+
+pub(super) fn passed_callback_origin(args: &[Origin], borrows: &[Origin], k: usize) -> Origin {
+    let value = args.get(k).cloned().unwrap_or_else(Origin::empty);
+    borrows.get(k).map_or(value.clone(), |b| value.join(b))
+}
+
+fn collect_unknown_callback_writes(
+    mir: &MirModule,
+    fn_ty: &MirType,
+    call: &CallbackCall<'_>,
+    writes: &mut Vec<(Place, Origin)>,
+    mut callee: impl FnMut(&MirType) -> Origin,
+) {
+    let MirType::Fn { params, .. } = strip_ptr(fn_ty) else {
+        return;
+    };
+    let arg_tys: Vec<MirType> = params.iter().map(|p| p.ty.clone()).collect();
+    let owned = opaque_stored_worst_case(mir, call.args, &arg_tys, call.alloc);
+    for (i, places) in call.mut_places.iter().enumerate() {
+        for place in places {
+            if owns_nothing(mir, &place.ty) {
+                continue;
+            }
+            let mut written = owned.join(&callee(&place.ty));
+            for (j, param) in params.iter().enumerate() {
+                if j == i || param.mode == ParamMode::Own {
+                    continue;
+                }
+                if (!owns_nothing(mir, &param.ty) || type_always_owns_storage(mir, &param.ty))
+                    && let Some(borrow) = call.borrows.get(j)
+                {
+                    written = written.join(borrow);
+                }
+                if needs_slot_borrow(mir, &place.ty, &param.ty)
+                    && let Some(borrow) = call.slot_borrows.get(j)
+                {
+                    written = written.join(borrow);
+                }
+            }
+            writes.push((place.clone(), written));
+        }
+    }
+}
+
+fn args_a_mut_fn_may_keep(
+    mir: &MirModule,
+    fn_ty: &MirType,
+    call: &CallbackCall<'_>,
+) -> Option<Origin> {
+    let MirType::Fn {
+        is_mut: true,
+        params,
+        ..
+    } = strip_ptr(fn_ty)
+    else {
+        return None;
+    };
+    let mut kept = Origin::empty();
+    for (j, param) in params.iter().enumerate() {
+        if owns_nothing(mir, &param.ty) && !type_always_owns_storage(mir, &param.ty) {
+            continue;
+        }
+        let borrows = if param.mode == ParamMode::Own {
+            call.args.get(j)
+        } else {
+            call.borrows.get(j)
+        };
+        if let Some(borrow) = borrows {
+            kept = kept.join(borrow);
+        }
+    }
+    Some(kept)
+}
+
+fn capture_write_place<'a>(
+    closure: &'a ClosureRefInfo,
+    callee_place: Option<&'a Place>,
+    capture: usize,
+) -> Option<&'a Place> {
+    if closure.is_own {
+        callee_place
+    } else {
+        closure.capture_places.get(capture)
+    }
+}
+
+fn invoke_mut_places(
+    invoke: &super::summary::FnInvokeSummary,
+    closure: Option<(&ClosureRefInfo, Option<&Place>)>,
     mut_places: &[Vec<Place>],
 ) -> Vec<Vec<Place>> {
-    cap_inv
+    invoke
         .mut_arg_targets
         .iter()
-        .map(|tset| {
-            let mut out = Vec::new();
-            for &t in tset {
-                match t {
+        .map(|targets| {
+            let mut places = Vec::new();
+            for target in targets {
+                match *target {
                     WriteTarget::MutParam(j) => {
-                        if let Some(ps) = mut_places.get(j) {
-                            out.extend(ps.iter().cloned());
-                        }
+                        places.extend(mut_places.get(j).into_iter().flatten().cloned());
                     }
-                    WriteTarget::Capture(b) => {
-                        let place = if c.is_own {
-                            callee_place
-                        } else {
-                            c.capture_places.get(b)
-                        };
-                        if let Some(p) = place {
-                            out.push(p.clone());
-                        }
+                    WriteTarget::Capture(a) => {
+                        places.extend(
+                            closure
+                                .and_then(|(cr, callee)| capture_write_place(cr, callee, a))
+                                .cloned(),
+                        );
                     }
                     WriteTarget::Shared | WriteTarget::OwnedSlot | WriteTarget::CalleeOuter => {}
                 }
             }
-            out
+            places
         })
         .collect()
 }
@@ -1159,7 +1563,7 @@ fn update_origin(
     }
 }
 
-pub(super) fn strip_ptr(ty: &MirType) -> &MirType {
+pub(crate) fn strip_ptr(ty: &MirType) -> &MirType {
     match ty {
         MirType::Ptr(inner) => inner,
         other => other,
@@ -2113,6 +2517,9 @@ fn view_addr_of_origin(
     let mut orig = place_origin(mir, place, info);
     orig.is_view = true;
     orig.may_own = false;
+    if let Some(src) = own_capture_source(func, place, info) {
+        orig.sources.insert(src);
+    }
     if let Some(root_id) = root_local_of_place(place, &info.loan_roots) {
         let loc = &func.locals[root_id.0];
         let d = loc.decl_depth;
@@ -2179,6 +2586,17 @@ fn local_param_source(func: &MirFn, id: MirLocalId) -> Option<OriginSource> {
     None
 }
 
+fn own_capture_source(func: &MirFn, place: &Place, info: &FlowInfo) -> Option<OriginSource> {
+    if place_traverses_view(func, place) || place_derefs_heap(place) {
+        return None;
+    }
+    let root = root_local_of_place(place, &info.loan_roots)?;
+    func.closure_captures
+        .iter()
+        .position(|c| c.local == root && c.by_move)
+        .map(OriginSource::ClosureParam)
+}
+
 fn is_own_drop_param(mir: &MirModule, func: &MirFn, id: MirLocalId) -> bool {
     let Some(k) = func.params.iter().position(|&pid| pid == id) else {
         return false;
@@ -2225,6 +2643,9 @@ pub(super) fn place_borrow_origin(
     let mut orig = place_origin(mir, place, info);
     orig.is_view = true;
     orig.may_own = false;
+    if let Some(src) = own_capture_source(func, place, info) {
+        orig.sources.insert(src);
+    }
     if !place_may_own(mir, func, place, info) {
         if let Some(root_id) = root_local_of_place(place, &info.loan_roots)
             && func.locals[root_id.0].decl_depth == 0

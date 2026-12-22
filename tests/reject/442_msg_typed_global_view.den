@@ -1,0 +1,4 @@
+// error-line: 3
+// error-contains: a global cannot hold a view
+mut t: []u8 = "a"
+fn main() {}

@@ -799,7 +799,9 @@ impl<'a> Checker<'a> {
     pub(super) fn check_global_decl(&mut self, gid: GlobalId, decl: &GlobalDecl) -> HirGlobal {
         let declared_ty = decl.ty.as_ref().map(|t| self.resolve_type(t));
         let mut ctx = FnContext::new(None, None, Type::Void);
+        let outer = self.global_value.replace((decl.value.span, false));
         let raw_val = self.check_expr(&decl.value, declared_ty.as_ref(), &mut ctx);
+        self.global_value = outer;
         let val = if let Some(ref dt) = declared_ty {
             self.coerce_or_error(raw_val, dt)
         } else {
@@ -826,6 +828,8 @@ impl<'a> Checker<'a> {
                 );
             } else if !matches!(final_ty, Type::Atomic(_) | Type::Lock(_)) {
                 let ty_name = self.type_name(&final_ty);
+                let hint =
+                    self.mut_global_hint(&decl.name.name, decl.ty.as_ref(), &final_ty, &decl.value);
                 self.errors.push(
                     SemaError::new(
                         format!(
@@ -834,9 +838,7 @@ impl<'a> Checker<'a> {
                         ),
                         decl.span,
                     )
-                    .with_fix(format!(
-                        "wrap it in `Atomic[{ty_name}]` or `Lock[{ty_name}]`, or use `const` if it does not change"
-                    )),
+                    .with_fix(hint),
                 );
             }
         }

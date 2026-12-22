@@ -1,0 +1,19 @@
+// error-line: 17
+// error-contains: cannot move `x` while it is borrowed by `w`
+
+// The viewed list is moved away.
+struct V {
+    d: []u8
+}
+fn eat(own x: [..]u8) {
+}
+fn main() {
+    x := [..]u8{65, 66, 67}
+    mut w := V{d: []u8("xx")}
+    f := (s: []u8, mut v: V) => {
+        v.d = s
+    }
+    f(x[0..2], mut w)
+    eat(own x)
+    print(int(w.d[0]))
+}

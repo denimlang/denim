@@ -1,0 +1,17 @@
+// error-line: 12
+// error-contains: borrows `g`
+
+// The copy lives in the closure that `make` returned, and is freed with it.
+fn make() -> fn() -> []u8 {
+    a := [u8(65), u8(66), u8(67), u8(68)]
+    return own () -> []u8 => a[0..2]
+}
+
+fn first_two() -> []u8 {
+    g := make()
+    return g()
+}
+
+fn main() {
+    print(int(first_two()[0]))
+}

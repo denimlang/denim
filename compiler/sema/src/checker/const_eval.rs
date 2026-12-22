@@ -352,7 +352,10 @@ impl<'a> Checker<'a> {
     ) -> HirConst {
         let errors_before = self.errors.len();
         let mut ctx = FnContext::new(None, None, Type::Void);
+        // Restored, not cleared: checking a value can load a package with constants of its own.
+        let outer = self.global_value.replace((decl.value.span, true));
         let value = self.check_expr(&decl.value, declared_ty.as_ref(), &mut ctx);
+        self.global_value = outer;
         let final_ty = match declared_ty.clone() {
             Some(dt) if !dt.is_error() => {
                 if !value.ty.is_error() && value.ty != dt {
@@ -476,8 +479,13 @@ impl<'a> Checker<'a> {
                 } else {
                     format!("`{outer_name}` owns memory and cannot be stored in a `const`")
                 };
-                SemaError::new(msg, decl.name.span)
-                    .with_fix(format!("use a fixed array `{arr_ty}`"))
+                // A fixed array only stands in for a list that has elements of its own.
+                let hint = if inferred_len.is_some_and(|n| n > 0) {
+                    format!("use a fixed array `{arr_ty}`")
+                } else {
+                    self.mut_global_hint(&decl.name.name, decl.ty.as_ref(), outer_ty, &decl.value)
+                };
+                SemaError::new(msg, decl.name.span).with_fix(hint)
             }
             ConstTypeReject::Fn => {
                 let msg = if is_nested {
@@ -521,7 +529,7 @@ impl<'a> Checker<'a> {
         false
     }
 
-    fn find_bad_const_type(
+    pub(super) fn find_bad_const_type(
         &self,
         ty: &Type,
         value: Option<&HirExpr>,
@@ -1442,7 +1450,7 @@ enum ConstTypeReject {
     NonValue,
 }
 
-struct BadConstType {
+pub(super) struct BadConstType {
     leaf_ty: Type,
     kind: ConstTypeReject,
     field_path: Vec<String>,

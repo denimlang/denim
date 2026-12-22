@@ -241,3 +241,30 @@ fn fmt_keeps_the_space_in_a_builtin_view_declaration() {
     let src = "builtin []u8 {\n    fn f(self) {}\n}\n";
     assert_eq!(crate::format_source(src).expect("formats"), src);
 }
+
+#[test]
+fn fmt_puts_no_space_before_a_dot_after_a_literal() {
+    let src = r#"fn main() {
+    n := 1
+    a := "x" .clone()
+    b := "v{n}" .clone()
+    c := "abc" .len
+    d := 5 .max(n)
+    e := ("x").clone()
+    if a == .None { f(1, .Two) }
+}
+"#;
+    let want = r#"fn main() {
+    n := 1
+    a := "x".clone()
+    b := "v{n}".clone()
+    c := "abc".len
+    d := 5.max(n)
+    e := ("x").clone()
+    if a == .None { f(1, .Two) }
+}
+"#;
+    let once = crate::format_source(src).expect("formats");
+    assert_eq!(once, want);
+    assert_eq!(crate::format_source(&once).expect("formats again"), want);
+}

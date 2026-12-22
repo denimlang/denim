@@ -1,0 +1,31 @@
+// error-line: 29
+// error-contains: cannot mutate `s` while it is borrowed by `out`
+
+struct S {
+    s: string
+    t: string
+}
+
+struct H {
+    p: MutPtr[S]
+}
+
+fn put(p: MutPtr[S], v: string) {
+    p.s = v
+}
+
+fn got(p: MutPtr[S]) -> string {
+    return p.s
+}
+
+fn main() {
+    n := 42
+    mut s := "a{n}"
+    mut out := S{s: "hi", t: "yo"}
+    v := s[0..2]
+    print(v)
+    fp := MutPtr(out.s)
+    *fp = s[0..2]
+    s = "bcd{n}"
+    print(out.s)
+}

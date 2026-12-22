@@ -1,0 +1,19 @@
+// error-line: 16
+// error-contains: cannot mutate `x` while it is borrowed by `w`
+
+// A closure writes a view of one capture into another, then grows the first.
+struct V {
+    d: []u8
+}
+fn run(f: mut fn()) {
+    f()
+}
+fn main() {
+    mut x := [..]u8{65, 66, 67}
+    mut w := V{d: []u8("xx")}
+    run(() => {
+        w.d = x[0..2]
+        x.push(1)
+    })
+    print(int(w.d[0]))
+}

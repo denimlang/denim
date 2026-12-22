@@ -1,0 +1,6 @@
+// error-line: 5
+// error-contains: `AddPool` is a type, not a function
+// error-contains: write `AddPool[T].new()`, with real types inside `[...]`
+fn main() {
+    _ := AddPool()
+}

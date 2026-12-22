@@ -1212,3 +1212,41 @@ fn main() {
         "must not emit broken conversion hints on deciding/explicit w64 accumulators:\n{conv_err}"
     );
 }
+
+/// `denim fix` used to turn `Lock.new([2]u8([1, 2]))` into `Lock.new([1, 2])`, a `[2]int`.
+#[test]
+fn conversion_that_types_a_literal_is_not_redundant() {
+    let src = include_str!("../../../../tests/run/m8_conversion_gives_literal_its_type.den");
+    let dir = temp_dir("conversion_types_literal");
+    let file = dir.join("a.den");
+    std::fs::write(&file, src).unwrap();
+    let check = crate::common::denim_cmd()
+        .args(["check", file.to_str().unwrap()])
+        .output()
+        .unwrap();
+    let err = String::from_utf8_lossy(&check.stderr);
+    assert!(
+        check.status.success()
+            && !err.contains("already has type")
+            && !err.contains("not needed here"),
+        "{err}"
+    );
+    let fix = crate::common::denim_cmd()
+        .args(["fix", file.to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert!(fix.status.success());
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), src);
+
+    std::fs::write(
+        &file,
+        "fn main() {\n    a := [2]u8([1, 2])\n    b := [2]u8(a)\n    print(\"{b[0]}\")\n}\n",
+    )
+    .unwrap();
+    let real = crate::common::denim_cmd()
+        .args(["check", file.to_str().unwrap()])
+        .output()
+        .unwrap();
+    let err = String::from_utf8_lossy(&real.stderr);
+    assert!(err.contains("`a` already has type `[2]u8`"), "{err}");
+}

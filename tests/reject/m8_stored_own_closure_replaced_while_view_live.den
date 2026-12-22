@@ -1,0 +1,21 @@
+// error-line: 19
+// error-contains: borrowed
+
+// As for a local closure: replacing `h.f` frees what `s` points into.
+struct H {
+    f: fn() -> []u8
+}
+
+fn put(mut h: H) {
+    a := [u8(65), u8(66), u8(67), u8(68)]
+    h.f = own () -> []u8 => a[0..2]
+}
+
+fn main() {
+    a := [u8(65), u8(66), u8(67), u8(68)]
+    mut h := H{f: own () -> []u8 => a[0..2]}
+    put(mut h)
+    s := h.f()
+    put(mut h)
+    print(int(s[0]))
+}

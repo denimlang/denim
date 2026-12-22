@@ -1,0 +1,4 @@
+// error-line: 3
+// error-contains: write `mut t: Atomic[u8] = Atomic.new(u8(5))`
+mut t: u8 = 5
+fn main() {}

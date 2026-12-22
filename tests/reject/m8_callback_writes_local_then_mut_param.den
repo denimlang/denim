@@ -1,0 +1,27 @@
+// error-line: 23
+// error-contains: cannot mutate `g` while it is borrowed by `w`
+
+// The view passes through a local on its way out.
+struct V {
+    d: []u8
+}
+fn call(f: fn(mut V), mut v: V) {
+    f(mut v)
+}
+fn put(f: fn(mut V), mut w: V) {
+    mut t := V{d: []u8("q")}
+    call(f, mut t)
+    w.d = t.d
+}
+fn main() {
+    a := [u8(65), u8(66), u8(67), u8(68)]
+    mut w := V{d: []u8("xx")}
+    mut g := own (mut x: V) => {
+        x.d = a[0..2]
+    }
+    put(g, mut w)
+    g = own (mut x: V) => {
+        x.d = a[1..3]
+    }
+    print(int(w.d[0]))
+}

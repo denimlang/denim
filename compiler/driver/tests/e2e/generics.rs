@@ -3511,3 +3511,169 @@ fn main() {
         String::from_utf8_lossy(&out.stderr)
     );
 }
+
+/// A `Map` that hashes nothing still gives right answers, only one long chain slower, so no
+/// output can show it: the emitted C is read for the writes into each key's `Hasher`.
+#[test]
+fn map_and_set_feed_every_key_into_its_hash() {
+    let dir = temp_dir("m8_map_hashes_keys");
+    let (c_src, out) = run_san(
+        &dir,
+        "map_hashes",
+        r#"struct P {
+    x: int
+}
+
+fn main() {
+    mut a := Map[int, int].new()
+    a.set(1, 2)
+    mut b := Map[string, int].new()
+    b.set("one", 2)
+    mut c := Set[P].new()
+    _ := c.add(P{x: 1})
+    print("{a.contains(1)} {b.contains("one")} {c.contains(P{x: 1})}")
+}
+"#,
+    );
+    assert_eq!(out.trim(), "true true true");
+    let mut hashes = 0;
+    for body in c_src.split("\n}\n") {
+        let Some(start) = body.find("\nstatic uint64_t denim_fn_std_core_") else {
+            continue;
+        };
+        let body = &body[start..];
+        let header = body.trim_start().lines().next().unwrap_or("");
+        if header.contains("_8key_hash(") && header.ends_with('{') {
+            hashes += 1;
+            assert!(body.contains("_9write_u64("), "key not hashed:\n{body}");
+        }
+    }
+    assert_eq!(
+        hashes, 3,
+        "expected one key_hash for each key type:\n{c_src}"
+    );
+}
+
+#[test]
+fn map_and_set_oom_error() {
+    let dir = temp_dir("map_oom_error");
+    let manifest =
+        "[package]\nname = \"map_oom\"\nversion = \"0.1.0\"\n\n[checks]\noom = \"error\"\n";
+
+    // 1. `[checks] oom = "error"` rejects `Map.set`, `Set.add` and both `reserve`s.
+    let reject_pkg = dir.join("map_oom_reject");
+    fs::create_dir_all(reject_pkg.join("src")).expect("mkdir map_oom_reject");
+    fs::write(reject_pkg.join("package.toml"), manifest).expect("write reject package.toml");
+    fs::write(
+        reject_pkg.join("src/main.den"),
+        r#"fn main() {
+    mut m := Map[int, int].new()
+    m.set(1, 2)
+    m.reserve(8)
+    mut s := Set[int].new()
+    _ := s.add(3)
+    s.reserve(8)
+}
+"#,
+    )
+    .expect("write reject main.den");
+    let rej_out = denim_cmd()
+        .args(["check", reject_pkg.to_str().unwrap()])
+        .output()
+        .expect("denim check map oom reject");
+    assert!(!rej_out.status.success(), "expected oom = \"error\" errors");
+    let rej_err = String::from_utf8_lossy(&rej_out.stderr);
+    for call in ["m.set(1, 2)", "m.reserve(8)", "s.add(3)", "s.reserve(8)"] {
+        assert!(
+            rej_err.contains(call),
+            "expected `{call}` reported:\n{rej_err}"
+        );
+    }
+
+    // 2. The `try_` forms and everything that only reads or removes are accepted, and running
+    //    out under `mem.Limit` returns `Err` and keeps what was already there, leak free.
+    let src = r#"use std.mem
+
+fn fill() -> Result[int, AllocError] {
+    mut res := 0
+    lim := mem.Limit.new(2048)
+    with Alloc = lim {
+        mut m := Map[int, string].new()
+        m.try_reserve(2)?
+        base := "a value long enough to be worth owning"
+        m.try_set(1, base.try_clone()?)?
+        mut hit_oom := false
+        for i in 2..200 {
+            v := base.try_clone() or _ {
+                hit_oom = true
+                break
+            }
+            switch m.try_set(i, own v) {
+                case Ok:
+                    res += 0
+                case Err(_):
+                    hit_oom = true
+                    break
+            }
+        }
+        if !hit_oom {
+            return 0
+        }
+        with Alloc = mem.none {
+            _ := m.update(1, (mut v: string) => {
+                v = ""
+            })
+            if m.contains(1) && m.get(1) != None {
+                res += 1
+            }
+            mut walked := 0
+            for _ in m {
+                walked += 1
+            }
+            if walked == m.len() {
+                res += 10
+            }
+            _ := m.remove(1)
+            if !m.contains(1) {
+                res += 100
+            }
+        }
+    }
+
+    lim2 := mem.Limit.new(1024)
+    with Alloc = lim2 {
+        mut s := Set[int].new()
+        s.try_reserve(4)?
+        _ := s.try_add(7)?
+        if s.contains(7) && s.remove(7) {
+            res += 1000
+        }
+    }
+    return res
+}
+
+fn main() {
+    switch fill() {
+        case Ok(v):
+            print("{v}")
+        case Err(_):
+            print("err")
+    }
+}
+"#;
+    let ok_pkg = dir.join("map_oom_ok");
+    fs::create_dir_all(ok_pkg.join("src")).expect("mkdir map_oom_ok");
+    fs::write(ok_pkg.join("package.toml"), manifest).expect("write ok package.toml");
+    fs::write(ok_pkg.join("src/main.den"), src).expect("write ok main.den");
+    let ok_check = denim_cmd()
+        .args(["check", ok_pkg.to_str().unwrap()])
+        .output()
+        .expect("denim check map oom ok");
+    assert!(
+        ok_check.status.success(),
+        "expected the try_ forms to pass oom = \"error\", stderr:\n{}",
+        String::from_utf8_lossy(&ok_check.stderr)
+    );
+    let (_, san_out) = run_san(&dir, "map_oom_san", src);
+    assert_eq!(san_out.trim(), "1111");
+}

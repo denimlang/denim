@@ -53,13 +53,13 @@ fn check_chars_loops(bad: string) -> bool {
     mut broken_other := 0
     mut broken_rep := 0
 
-    for c in "aé中😀" .chars() {
+    for c in "aé中😀".chars() {
         valid_count += 1
         if c == "é" {
             saw_e = true
         }
     }
-    for _ in "" .chars() {
+    for _ in "".chars() {
         empty_count += 1
     }
     for c in bad.chars() {
@@ -73,12 +73,12 @@ fn check_chars_loops(bad: string) -> bool {
 }
 
 fn check_list(bad: string) -> bool {
-    vl := "aé中😀" .chars().list()
+    vl := "aé中😀".chars().list()
     mut ok_vl := false
     if vl.len == 4 {
         ok_vl = vl[0] == "a" && vl[1] == "é" && vl[2] == "中" && vl[3] == "😀"
     }
-    el := "" .chars().list()
+    el := "".chars().list()
     bl := bad.chars().list()
     mut ok_bl := false
     if bl.len == 8 {
@@ -88,12 +88,12 @@ fn check_list(bad: string) -> bool {
 }
 
 fn check_try_list(bad: string) -> Result[bool, AllocError] {
-    vtl := "aé中😀" .chars().try_list()?
+    vtl := "aé中😀".chars().try_list()?
     mut ok_vtl := false
     if vtl.len == 4 {
         ok_vtl = vtl[0] == "a" && vtl[1] == "é" && vtl[2] == "中" && vtl[3] == "😀"
     }
-    etl := "" .chars().try_list()?
+    etl := "".chars().try_list()?
     btl := bad.chars().try_list()?
     mut ok_btl := false
     if btl.len == 8 {

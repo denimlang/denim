@@ -1,0 +1,6 @@
+// error-line: 5
+// error-contains: `Atomic` is a type, not a function
+// error-contains: write `Atomic.new(false)`
+fn main() {
+    _ := Atomic(false)
+}

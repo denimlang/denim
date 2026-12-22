@@ -8,7 +8,7 @@ use crate::ast::{
 use crate::span::{Span, SyntaxError};
 use crate::token::TokenKind;
 
-use super::{Parser, can_start_expr, can_start_type};
+use super::{Parser, can_start_expr, can_start_type, ends_value};
 
 impl Parser<'_> {
     pub(super) fn parse_string_interp(&mut self) -> Option<Expr> {
@@ -401,6 +401,17 @@ impl Parser<'_> {
             let saved_depth_exceeded = self.depth_exceeded;
             let saved_aborted = self.aborted_by_unclosed;
             if let Some(elem_ty) = self.parse_type() {
+                if self.errors.len() == saved_err_len
+                    && !matches!(elem_ty.kind, TypeKind::Named(_))
+                    && ends_value(self.peek_kind())
+                {
+                    let span = Span::new(lbracket.start, elem_ty.span.end);
+                    let elem = Box::new(elem_ty);
+                    return Some(type_as_value(TypeExpr {
+                        kind: TypeKind::View { elem },
+                        span,
+                    }));
+                }
                 if self.at(&TokenKind::LParen) {
                     let ty_span = Span::new(lbracket.start, elem_ty.span.end);
                     let view_ty = TypeExpr {
@@ -535,6 +546,9 @@ impl Parser<'_> {
             },
             span: ty_span,
         };
+        if ends_value(self.peek_kind()) {
+            return Some(type_as_value(list_ty));
+        }
         let lbrace = self.expect(&TokenKind::LBrace, "`{`")?;
         if !self.enter_nesting(lbrace) {
             return None;
@@ -753,8 +767,13 @@ impl Parser<'_> {
             let saved_err_len = self.errors.len();
             let saved_depth_exceeded = self.depth_exceeded;
             let saved_aborted = self.aborted_by_unclosed;
+            // `[4][5]int` alone cannot parse as anything else. The checker reports it.
             if let Some(elem_ty) = self.parse_type()
-                && (self.at(&TokenKind::LBrace) || self.at(&TokenKind::LParen))
+                && (self.at(&TokenKind::LBrace)
+                    || self.at(&TokenKind::LParen)
+                    || (self.errors.len() == saved_err_len
+                        && !matches!(elem_ty.kind, TypeKind::Named(_))
+                        && ends_value(self.peek_kind())))
             {
                 let ty_span = Span::new(lbracket.start, elem_ty.span.end);
                 let arr_ty = TypeExpr {
@@ -766,6 +785,9 @@ impl Parser<'_> {
                 };
                 if self.at(&TokenKind::LParen) {
                     return self.parse_type_conv(arr_ty);
+                }
+                if !self.at(&TokenKind::LBrace) {
+                    return Some(type_as_value(arr_ty));
                 }
                 return self.parse_array_zero_lit_body(arr_ty);
             }
@@ -1108,4 +1130,12 @@ fn parse_format_spec_parts(raw: &str, spec_span: Span) -> Result<FormatSpec, Box
         radix,
         span: spec_span,
     })
+}
+
+fn type_as_value(ty: TypeExpr) -> Expr {
+    let span = ty.span;
+    Expr {
+        kind: ExprKind::GenericTypeRef(Box::new(ty)),
+        span,
+    }
 }

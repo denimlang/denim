@@ -1977,6 +1977,20 @@ impl<'a> Checker<'a> {
         let &next_fn = self.method_map.get(&(next_owner, "next".to_string()))?;
         let next_sig = self.fn_sigs[next_fn.0].clone();
 
+        // The loop calls both with no `unsafe` written at the call.
+        for (name, sig) in [("start", &start_sig), ("next", &next_sig)] {
+            if sig.is_unsafe {
+                let ty_name = self.type_name(iter_ty);
+                self.errors.push(
+                    SemaError::new(
+                        format!("`for` cannot call `unsafe fn {name}` of `{ty_name}`"),
+                        iter_span,
+                    )
+                    .with_fix("make it a safe `fn` with an `unsafe` block inside"),
+                );
+            }
+        }
+
         if start_sig.receiver.is_some_and(|r| r.mutable) {
             let ty_name = self.type_name(iter_ty);
             self.errors.push(

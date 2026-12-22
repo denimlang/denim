@@ -1,0 +1,5 @@
+// error-line: 4
+// error-contains: `Set[int]` is a type, not a value
+// error-contains: make it `mut` and write `Lock.new(Set[int].new())`
+const t = Set[int]
+fn main() {}

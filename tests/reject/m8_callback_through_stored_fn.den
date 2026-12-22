@@ -1,0 +1,23 @@
+// error-line: 19
+// error-contains: cannot mutate `g` while it is borrowed by `w`
+
+// `call` is an element of an array.
+struct V {
+    d: []u8
+}
+fn call(f: fn(mut V), mut v: V) {
+    f(mut v)
+}
+fn main() {
+    a := [u8(65), u8(66), u8(67), u8(68)]
+    mut w := V{d: []u8("xx")}
+    mut g := own (mut x: V) => {
+        x.d = a[0..2]
+    }
+    ps := [call]
+    ps[0](g, mut w)
+    g = own (mut x: V) => {
+        x.d = a[1..3]
+    }
+    print(int(w.d[0]))
+}

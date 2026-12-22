@@ -1,0 +1,22 @@
+// error-line: 20
+// error-contains: cannot mutate `z` while it is borrowed by `w`
+
+// The view points into an array stored inside the argument.
+struct V {
+    d: []u8
+}
+struct A {
+    b: [4]u8
+    d: []u8
+}
+fn cp(mut a: V, mut b: A) {
+    a.d = b.b[0..2]
+}
+fn main() {
+    mut w := V{d: []u8("xx")}
+    mut z := A{b: [65, 66, 67, 68], d: []u8("q")}
+    f := cp
+    f(mut w, mut z)
+    z.b = [1, 2, 3, 4]
+    print(int(w.d[0]))
+}

@@ -1,0 +1,10 @@
+// error-line: 9
+// error-contains: `Box[int]` is a type, not a value
+// error-contains: write `Box[int].new()`
+struct Box[T] {
+    items: [..]T
+    pub fn new() -> Box[T] { return Box[T]{items: [..]T{}} }
+}
+fn main() {
+    _ := Box[int]
+}

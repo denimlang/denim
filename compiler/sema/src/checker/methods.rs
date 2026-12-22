@@ -1018,6 +1018,15 @@ impl<'a> Checker<'a> {
             .method_map
             .get(&(TypeOwner::Struct(sid), method.name.clone()))
         else {
+            let define = format!(
+                "define `fn {}(...)` inside `struct {}`",
+                method.name, type_ident.name
+            );
+            let hint = if method.name == "new" {
+                self.how_to_make(&Type::Struct(sid)).unwrap_or(define)
+            } else {
+                define
+            };
             self.errors.push(
                 SemaError::new(
                     format!(
@@ -1026,10 +1035,7 @@ impl<'a> Checker<'a> {
                     ),
                     method.span,
                 )
-                .with_fix(format!(
-                    "define `fn {}(...)` inside `impl {}`",
-                    method.name, type_ident.name
-                )),
+                .with_fix(hint),
             );
             self.mark_call_args_used(args, ctx);
             return hir_error(span);
@@ -1106,10 +1112,24 @@ impl<'a> Checker<'a> {
             _ => {}
         }
         self.mark_call_args_used(args, ctx);
-        self.errors.push(SemaError::new(
+        let mut err = SemaError::new(
             format!("`{type_name}` has no associated function `{}`", method.name),
             method.span,
-        ));
+        );
+        if method.name == "new" {
+            let head = type_name.split('[').next().unwrap_or_default();
+            if matches!(resolved, Type::Lock(_) | Type::Atomic(_))
+                && let [arg] = args
+            {
+                let text = self.argument_text(&arg.value);
+                err = err.with_fix(format!(
+                    "drop the type arguments: write `{head}.new({text})`"
+                ));
+            } else if let Some(hint) = self.how_to_call(head, Some(&resolved), args) {
+                err = err.with_fix(hint);
+            }
+        }
+        self.errors.push(err);
         hir_error(span)
     }
 

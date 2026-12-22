@@ -9,8 +9,10 @@ use crate::std_lib::StdPkg;
 use crate::types::{EnumId, FloatKind, IntKind, StructId, Type, TypeOwner};
 
 use super::Checker;
+use super::constructors::expr_to_type_expr;
 use super::context::{FnContext, LocalOrigin};
 use super::expr::hir_error;
+use super::raw_ptr::layout_builtin_name;
 
 impl<'a> Checker<'a> {
     pub(super) fn check_field_expr(
@@ -806,6 +808,32 @@ impl<'a> Checker<'a> {
         span: Span,
         ctx: &mut FnContext,
     ) -> HirExpr {
+        if let ExprKind::Ident(ident) = &object.kind
+            && let Some(name) = layout_builtin_name(&ident.name)
+            && !self.is_user_value(&ident.name, ctx)
+        {
+            self.report_layout_builtin_misuse(name, span, Some(index), ctx);
+            return hir_error(span);
+        }
+        if let ExprKind::Ident(ident) = &object.kind
+            && ident.name.starts_with(|c: char| c.is_ascii_uppercase())
+            && self.names_a_type(&ident.name, ctx)
+        {
+            let whole = Expr {
+                kind: ExprKind::Index {
+                    object: Box::new(object.clone()),
+                    index: Box::new(index.clone()),
+                },
+                span,
+            };
+            let index_is_value =
+                matches!(&index.kind, ExprKind::Ident(id) if self.is_value_ident(&id.name, ctx));
+            match expr_to_type_expr(&whole) {
+                Some(ty_expr) if !index_is_value => self.report_type_as_value(&ty_expr, span),
+                _ => self.report_value_in_brackets(ident, index, span, ctx),
+            }
+            return hir_error(span);
+        }
         self.emit_redundant_deref_hint(object);
         let hir_obj = self.check_expr(object, None, ctx);
         if hir_obj.ty.is_error() {

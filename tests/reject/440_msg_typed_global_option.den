@@ -1,0 +1,4 @@
+// error-line: 3
+// error-contains: write `mut t: Lock[Option[u8]] = Lock.new(Option[u8](Some(1)))`
+mut t: Option[u8] = 1
+fn main() {}

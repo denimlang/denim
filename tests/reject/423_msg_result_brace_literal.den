@@ -1,0 +1,5 @@
+// error-line: 4
+// error-contains: write `Ok(value)` or `Err(error)` where a `Result` is expected
+fn main() {
+    _ := Result[int, string]{}
+}

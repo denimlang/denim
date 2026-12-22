@@ -1999,6 +1999,72 @@ fn check_json_complete_details_use_package_names_never_paths() {
     );
 }
 
+/// Editors build their highlighting from `--meta`, so every keyword and built-in type the
+/// lexer knows must be listed there.
+#[test]
+fn check_json_meta_lists_every_keyword_and_builtin() {
+    let dir = temp_dir("meta_lists_builtins");
+    let out = run_denim_with_stdin(&dir, &["check", "--json", "--meta"], "");
+    assert!(out.status.success());
+    let meta = String::from_utf8_lossy(&out.stdout).into_owned();
+
+    let token_rs = include_str!("../../../syntax/src/token.rs");
+    let quoted_in = |start: &str| -> Vec<&str> {
+        let body = token_rs.split(start).nth(1).expect(start);
+        let body = body.split("\n    }\n").next().unwrap();
+        body.split('"').skip(1).step_by(2).collect()
+    };
+    let mut names = quoted_in("fn keyword_from_str(");
+    let types = quoted_in("fn is_builtin_type_name(");
+    assert!(
+        names.len() >= 27 && types.len() >= 34,
+        "{names:?} {types:?}"
+    );
+    names.extend(types);
+    names.extend(["concept", "distinct", "test", "ref", "weak", "never"]);
+    names.extend(["size_of", "align_of", "assert", "panic"]);
+    for name in names {
+        assert!(
+            meta.contains(&format!("\"{name}\"")),
+            "`{name}` is missing from --meta (META_* lists in complete.rs):\n{meta}"
+        );
+    }
+}
+
+#[test]
+fn check_json_complete_raw_pointers() {
+    let dir = temp_dir("complete_raw_pointers");
+    let labels = |line: &str| -> String {
+        let src = format!(
+            "fn main() {{\n    mut xs := [1, 2]\n    s := \"hi\"\n    unsafe {{\n{line}\n    }}\n}}\n"
+        );
+        let pos = format!("5:{}", line.len() + 1);
+        let out = run_denim_with_stdin(
+            &dir,
+            &["check", "--json", "--complete", &pos, "--stdin", "a.den"],
+            &src,
+        );
+        assert!(out.status.success());
+        String::from_utf8_lossy(&out.stdout).into_owned()
+    };
+    for (line, want) in [
+        ("p := RawM", "RawMutPtr"),
+        ("n := size_", "size_of"),
+        ("n := align_", "align_of"),
+        ("xs.as_", "as_mut_ptr"),
+        ("s.as_", "as_ptr"),
+        ("xs.as_mut_ptr().wr", "write"),
+        ("xs.as_ptr().add(1).re", "read"),
+    ] {
+        let json = labels(line);
+        assert!(
+            json.contains(&format!("\"label\":\"{want}\"")),
+            "missing {want} after `{line}`:\n{json}"
+        );
+    }
+    assert!(!labels("s.as_").contains("as_mut_ptr"));
+}
+
 #[test]
 fn check_json_complete_all_receivers_and_option_result_snippets() {
     let dir = temp_dir("complete_all_receivers");

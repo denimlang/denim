@@ -1,0 +1,4 @@
+// error-line: 3
+// error-contains: write `mut t := Lock.new(Map[int, int].new())`
+const t = Map[int, int].new()
+fn main() {}

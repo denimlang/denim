@@ -1,0 +1,5 @@
+// error-line: 4
+// error-contains: `Lock` is a type, not a value
+// error-contains: write `Lock.new(5)`
+mut t = Lock[5]
+fn main() {}

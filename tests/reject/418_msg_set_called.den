@@ -1,0 +1,6 @@
+// error-line: 5
+// error-contains: `Set` is a type, not a function
+// error-contains: write `Set[int].new()`
+fn main() {
+    _ := Set[int]()
+}

@@ -1,0 +1,16 @@
+// error-line: 14
+// error-contains: cannot mutate `z.b` while it is borrowed by `y`
+
+// Two values view each other; writing to one is still refused.
+struct A {
+    b: [4]u8
+    d: []u8
+}
+fn main() {
+    mut z := A{b: [65, 66, 67, 68], d: []u8("q")}
+    mut y := A{b: [70, 71, 72, 73], d: []u8("q")}
+    z.d = y.b[0..2]
+    y.d = z.b[0..2]
+    z.b = [1, 2, 3, 4]
+    print(int(y.d[0]))
+}

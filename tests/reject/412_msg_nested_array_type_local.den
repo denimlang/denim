@@ -1,0 +1,6 @@
+// error-line: 5
+// error-contains: `[123][321]int` is a type, not a value
+// error-contains: [123][321]int{}
+fn main() {
+    mut t := [123][321]int
+}

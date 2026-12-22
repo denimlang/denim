@@ -1,0 +1,5 @@
+// error-line: 4
+// error-contains: `Lock` is a type, not a value
+// error-contains: write `Lock.new([412][232]int{})`
+mut t = Lock[[412][232]int{}]
+fn main() {}
