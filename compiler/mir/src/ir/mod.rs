@@ -18,9 +18,9 @@ pub use stmt::{
     Rvalue, Terminator,
 };
 pub use types::{
-    BasicBlock, BlockId, MirClosureCapture, MirConst, MirConstInit, MirDistinct, MirElemBoundSpec,
-    MirElemRule, MirElemRuleSpec, MirEnum, MirEnumVariant, MirField, MirFn, MirFnParamType,
-    MirGlobal, MirInstantiation, MirLocal, MirLocalId, MirModule, MirRuleBound, MirRuleCmpOp,
-    MirSourceFile, MirStruct, MirStructBound, MirStructRule, MirTest, MirType, MirUnsafeSite,
-    MirUnsafeSiteKind,
+    BasicBlock, BlockId, MirCBindings, MirCCall, MirClosureCapture, MirConst, MirConstInit,
+    MirDistinct, MirElemBoundSpec, MirElemRule, MirElemRuleSpec, MirEnum, MirEnumVariant,
+    MirExtern, MirField, MirFn, MirFnParamType, MirGlobal, MirInstantiation, MirLocal, MirLocalId,
+    MirModule, MirRuleBound, MirRuleCmpOp, MirSourceFile, MirStruct, MirStructBound, MirStructRule,
+    MirTest, MirType, MirUnsafeSite, MirUnsafeSiteKind,
 };

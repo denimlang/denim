@@ -2073,6 +2073,13 @@ const META_PRIMITIVE_TYPES: &[&str] = &[
 ];
 
 const META_BUILTIN_TYPES: &[&str] = &[
+    "c_char",
+    "c_int",
+    "c_uint",
+    "c_long",
+    "c_ulong",
+    "c_size",
+    "c_ssize",
     "Option",
     "Result",
     "Ptr",

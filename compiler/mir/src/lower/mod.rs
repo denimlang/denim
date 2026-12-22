@@ -25,9 +25,9 @@ use denim_sema::hir::{
 use denim_sema::{FnId, LocalId, ParamMode, Span, Type};
 
 use crate::ir::{
-    BlockId, MirConst, MirDistinct, MirEnum, MirEnumVariant, MirField, MirFn, MirFnParamType,
-    MirGlobal, MirLocalId, MirModule, MirStruct, MirTest, MirType, MirUnsafeSite,
-    MirUnsafeSiteKind,
+    BlockId, MirCBindings, MirCCall, MirConst, MirDistinct, MirEnum, MirEnumVariant, MirExtern,
+    MirField, MirFn, MirFnParamType, MirGlobal, MirLocalId, MirModule, MirStruct, MirTest, MirType,
+    MirUnsafeSite, MirUnsafeSiteKind,
 };
 
 use self::builder::{DeferScope, FnBuilder, LoopTargets, ScopeCleanup};
@@ -137,6 +137,8 @@ pub fn lower_single_fn_with_probe(
         test_harness: false,
         pin_64_bit: hir.pin_64_bit,
         unsafe_sites: Vec::new(),
+        c_bindings: MirCBindings::default(),
+        exposure: crate::MirExposure::default(),
     };
     SingleFnLower {
         module,
@@ -288,6 +290,11 @@ pub fn lower_with_options(
         &mut next_loan_id,
     );
     functions.extend(extra_fns);
+    // A C function has parameters and no body. Without blocks, the prover and the
+    // certifier know nothing about what it returns or writes.
+    for c in &hir.c_externs {
+        functions[c.fn_id.0].blocks.clear();
+    }
 
     let tests = hir
         .tests
@@ -299,7 +306,7 @@ pub fn lower_with_options(
         })
         .collect();
 
-    MirModule {
+    let mut module = MirModule {
         file_name,
         source: source.to_string(),
         source_files: Vec::new(),
@@ -314,6 +321,35 @@ pub fn lower_with_options(
         test_harness: false,
         pin_64_bit: hir.pin_64_bit,
         unsafe_sites: lower_unsafe_sites(hir, &line_index),
+        c_bindings: lower_c_bindings(hir),
+        exposure: crate::MirExposure::default(),
+    };
+    module.exposure = crate::exposure::analyze(&module);
+    module
+}
+
+fn lower_c_bindings(hir: &HirModule) -> MirCBindings {
+    MirCBindings {
+        externs: hir
+            .c_externs
+            .iter()
+            .map(|c| MirExtern {
+                fn_id: c.fn_id,
+                pkg: c.pkg.clone(),
+                shown: c.shown.clone(),
+                c_name: c.c_name.clone(),
+                caps: c.caps.clone(),
+                span: c.span,
+            })
+            .collect(),
+        calls: hir
+            .c_calls
+            .iter()
+            .map(|c| MirCCall {
+                name: c.name.clone(),
+                span: c.span,
+            })
+            .collect(),
     }
 }
 

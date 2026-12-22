@@ -220,6 +220,15 @@ impl<'a> Checker<'a> {
     }
 
     pub(super) fn check_fn_body(&mut self, fid: FnId, decl: &FnDecl) -> HirFn {
+        match decl.c_extern.as_deref() {
+            Some(denim_syntax::ast::CExtern::Function { .. }) => {
+                return self.check_c_function(fid, decl);
+            }
+            Some(denim_syntax::ast::CExtern::Wrapper) => {
+                self.c_wrappers.insert(fid);
+            }
+            None => {}
+        }
         let sig = self.fn_sigs[fid.0].clone();
         let mut owner_tps = Vec::new();
         if let Some(owner) = sig.owner {

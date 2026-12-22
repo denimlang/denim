@@ -321,10 +321,14 @@ impl Parser<'_> {
             return_type,
             body,
             span,
+            c_extern: None,
         })
     }
 
-    fn parse_param_list(&mut self, allow_receiver: bool) -> (Option<Receiver>, Vec<Param>, bool) {
+    pub(super) fn parse_param_list(
+        &mut self,
+        allow_receiver: bool,
+    ) -> (Option<Receiver>, Vec<Param>, bool) {
         let mut receiver = None;
         let mut params = Vec::new();
         let mut first = true;

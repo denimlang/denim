@@ -1,6 +1,8 @@
 //! The `denim` command: checks, builds, runs, and reports proofs for Denim source files.
 
 mod actions;
+mod c_build;
+mod c_pkg;
 mod complete;
 mod definition;
 mod help;
@@ -474,6 +476,8 @@ struct CompiledC {
     c_source: String,
     counts: ProofCounts,
     unsafe_count: usize,
+    c_call_count: usize,
+    native: c_build::NativeBuild,
     hints: Option<String>,
     lower_dur: std::time::Duration,
 }
@@ -506,6 +510,8 @@ fn compile_target_to_c(
         c_source,
         counts: proved.counts,
         unsafe_count: proved.mir.unsafe_sites.len(),
+        c_call_count: proved.mir.c_bindings.calls.len(),
+        native: c_build::plan(&proved.mir, target),
         hints,
         lower_dur,
     })
@@ -959,7 +965,10 @@ fn cmd_check(args: &[String]) -> ExitCode {
     let closing = format!(
         "checked {}: {}",
         target.display_name,
-        report::format_counts_with_unsafe(proved.counts, proved.mir.unsafe_sites.len())
+        report::with_c_calls(
+            report::format_counts_with_unsafe(proved.counts, proved.mir.unsafe_sites.len()),
+            proved.mir.c_bindings.calls.len(),
+        )
     );
     verbose::print_closing_stdout(&closing, parsed.verbose);
     ExitCode::SUCCESS
@@ -1189,6 +1198,7 @@ fn cmd_report(args: &[String]) -> ExitCode {
                 &unproved,
                 &outcome.hints,
                 parsed.verbose,
+                &target.c.sources,
             )
         });
         stages.record_listed(unproved.len(), collect_dur + fmt_dur);
@@ -1251,13 +1261,23 @@ fn emit_full_report(
                 .iter()
                 .map(report::unsafe_site_to_diagnostic),
         );
+        diags.extend(report::c_call_diagnostics(&proved.mir));
         let summary_line = format!(
             "{}: {}",
             target.display_name,
-            report::format_counts_with_unsafe(proved.counts, proved.mir.unsafe_sites.len())
+            report::with_c_calls(
+                report::format_counts_with_unsafe(proved.counts, proved.mir.unsafe_sites.len()),
+                proved.mir.c_bindings.calls.len(),
+            )
         );
-        if !diags.is_empty() {
-            let rendered = render_report_diags(target, &diags);
+        let assumed = report::assumed_section(&proved.mir, &target.source_map, &target.c.sources);
+        if !diags.is_empty() || !assumed.is_empty() {
+            let mut rendered = if diags.is_empty() {
+                String::new()
+            } else {
+                render_report_diags(target, &diags)
+            };
+            rendered.push_str(&assumed);
             let closing =
                 verbose::format_closing_line_stdout(&summary_line, verbose, help::stdout_color());
             let wrapped = help::wrap_message_output(&rendered, false, Some(&closing));
@@ -1426,6 +1446,15 @@ fn cmd_build(args: &[String]) -> ExitCode {
             eprintln!("denim build: cannot write `{}`: {e}", emit_c.display());
             return ExitCode::from(1);
         }
+        for shim in &compiled.native.shims {
+            let path = c_build::shim_path(emit_c, &shim.pkg);
+            let source = format!("{}{}", target::EMIT_C_MARKER, shim.source);
+            if let Err(e) = fs::write(&path, source) {
+                stages.print_only();
+                eprintln!("denim build: cannot write `{}`: {e}", path.display());
+                return ExitCode::from(1);
+            }
+        }
         stages.record_wrote_extra(emit_c);
     }
     let (write_res, write_dur) =
@@ -1439,12 +1468,26 @@ fn cmd_build(args: &[String]) -> ExitCode {
         return ExitCode::from(1);
     }
     stages.record_wrote(&build_paths.c_path, compiled.lower_dur + write_dur);
+    let link = match c_build::compile(
+        "denim build",
+        parsed.mode,
+        &build_paths.c_path,
+        &compiled.native,
+        &target,
+    ) {
+        Ok(link) => link,
+        Err(code) => {
+            stages.print_only();
+            return code;
+        }
+    };
     match compile_c_with_clang(
         "denim build",
         parsed.mode,
         &build_paths.c_path,
         &build_paths.obj_path,
         &build_paths.out_path,
+        &link,
     ) {
         Ok(cmds) => stages.record_compiled_all(cmds),
         Err(code) => {
@@ -1455,7 +1498,10 @@ fn cmd_build(args: &[String]) -> ExitCode {
     stages.print_before_closing();
     let closing = format!(
         "built {file_name}: {}",
-        report::format_counts_with_unsafe(compiled.counts, compiled.unsafe_count)
+        report::with_c_calls(
+            report::format_counts_with_unsafe(compiled.counts, compiled.unsafe_count),
+            compiled.c_call_count,
+        )
     );
     verbose::print_closing_stdout(&closing, parsed.verbose);
     ExitCode::SUCCESS
@@ -1547,14 +1593,9 @@ fn cmd_run(args: &[std::ffi::OsString]) -> ExitCode {
                 return ExitCode::from(1);
             }
         };
-        if let Err(code) = build_into_run_cache(
-            &cache,
-            parsed.mode,
-            &compiled.c_source,
-            compiled.lower_dur,
-            compiled.hints.as_deref(),
-            &mut stages,
-        ) {
+        if let Err(code) =
+            build_into_run_cache(&cache, parsed.mode, &compiled, &target, &mut stages)
+        {
             stages.print_only();
             return code;
         }
@@ -1760,22 +1801,29 @@ fn signal_name(sig: i32) -> &'static str {
 fn build_into_run_cache(
     cache: &run_cache::RunCacheEntry,
     mode: BuildMode,
-    c_source: &str,
-    lower_dur: std::time::Duration,
-    hints: Option<&str>,
+    compiled: &CompiledC,
+    target: &LoadedTarget,
     stages: &mut verbose::StageLog,
 ) -> Result<(), ExitCode> {
     let c_path = cache.c_path();
     let obj_path = cache.obj_path();
-    let (write_res, write_dur) = verbose::measure(|| fs::write(&c_path, c_source));
+    let (write_res, write_dur) = verbose::measure(|| fs::write(&c_path, &compiled.c_source));
     if let Err(e) = write_res {
         eprintln!("denim run: cannot write `{}`: {e}", c_path.display());
         return Err(ExitCode::from(1));
     }
-    stages.record_wrote(&c_path, lower_dur + write_dur);
-    let cmds = compile_c_with_clang("denim run", mode, &c_path, &obj_path, &cache.bin_path)?;
+    stages.record_wrote(&c_path, compiled.lower_dur + write_dur);
+    let link = c_build::compile("denim run", mode, &c_path, &compiled.native, target)?;
+    let cmds = compile_c_with_clang(
+        "denim run",
+        mode,
+        &c_path,
+        &obj_path,
+        &cache.bin_path,
+        &link,
+    )?;
     stages.record_compiled_all(cmds);
-    if let Err(e) = cache.write_stamp(hints) {
+    if let Err(e) = cache.write_stamp(compiled.hints.as_deref()) {
         eprintln!("denim run: cannot update cached binary: {e}");
         return Err(ExitCode::from(1));
     }
@@ -2415,9 +2463,10 @@ pub(crate) fn compile_c_with_clang(
     c_path: &Path,
     obj_path: &Path,
     bin_path: &Path,
+    link: &c_build::NativeLink,
 ) -> Result<Vec<(String, std::time::Duration)>, ExitCode> {
     if cfg!(target_os = "macos") {
-        return compile_c_with_clang_macos_repro(cmd_name, mode, c_path, obj_path, bin_path);
+        return compile_c_with_clang_macos_repro(cmd_name, mode, c_path, obj_path, bin_path, link);
     }
     let c_arg = target::normalize_display_path(c_path);
     let bin_arg = target::normalize_display_path(bin_path);
@@ -2426,14 +2475,21 @@ pub(crate) fn compile_c_with_clang(
         .iter()
         .map(|s| (*s).to_string())
         .collect();
+    if link.lto {
+        args.push("-flto".to_string());
+    }
     args.push(c_arg);
+    args.extend(link.objects.iter().map(|o| o.display().to_string()));
     args.push("-o".to_string());
     args.push(bin_arg);
+    args.extend(link.libs.iter().cloned());
     let cmd_str = verbose::format_shell_cmd("clang", &args);
 
     let (compile_out, dur) = verbose::measure(|| Command::new("clang").args(&args).output());
     check_clang_output(cmd_name, c_path, compile_out)?;
-    Ok(vec![(cmd_str, dur)])
+    let mut commands = link.commands.clone();
+    commands.push((cmd_str, dur));
+    Ok(commands)
 }
 
 fn push_unique_prefix_map(args: &mut Vec<String>, dir: &Path) {
@@ -2449,6 +2505,7 @@ fn compile_c_with_clang_macos_repro(
     c_path: &Path,
     obj_path: &Path,
     bin_path: &Path,
+    link: &c_build::NativeLink,
 ) -> Result<Vec<(String, std::time::Duration)>, ExitCode> {
     let c_arg = target::normalize_display_path(c_path);
     let obj_arg = target::normalize_display_path(obj_path);
@@ -2476,20 +2533,32 @@ fn compile_c_with_clang_macos_repro(
     }
     push_unique_prefix_map(&mut cc_args, &canon_c_dir);
     push_unique_prefix_map(&mut cc_args, &canon_obj_dir);
+    if link.lto {
+        cc_args.push("-flto".to_string());
+    }
     cc_args.extend(["-c".to_string(), c_arg, "-o".to_string(), obj_arg.clone()]);
 
     let (cc_out, cc_dur) = verbose::measure(|| Command::new("clang").args(&cc_args).output());
     check_clang_output(cmd_name, c_path, cc_out)?;
 
-    let link_args = vec![
+    let mut link_args = vec![
         mode.opt_flag().to_string(),
         "-g".to_string(),
         "-Wl,-reproducible".to_string(),
         format!("-Wl,-oso_prefix,{}/", canon_obj_dir.display()),
         obj_arg,
-        "-o".to_string(),
-        bin_arg,
     ];
+    link_args.extend(link.objects.iter().map(|o| o.display().to_string()));
+    link_args.extend(["-o".to_string(), bin_arg]);
+    link_args.extend(link.libs.iter().cloned());
+    if link.lto {
+        // Keeps the object LTO makes, which `dsymutil` reads the debug info from.
+        link_args.push("-flto".to_string());
+        link_args.push(format!(
+            "-Wl,-object_path_lto,{}",
+            canon_obj_dir.join("lto.o").display()
+        ));
+    }
     let (link_out, link_dur) = verbose::measure(|| {
         let output = Command::new("clang").args(&link_args).output();
         if output.as_ref().is_ok_and(|o| o.status.success()) {
@@ -2509,10 +2578,10 @@ fn compile_c_with_clang_macos_repro(
     });
     check_clang_output(cmd_name, c_path, link_out)?;
 
-    Ok(vec![
-        (verbose::format_shell_cmd("clang", &cc_args), cc_dur),
-        (verbose::format_shell_cmd("clang", &link_args), link_dur),
-    ])
+    let mut commands = link.commands.clone();
+    commands.push((verbose::format_shell_cmd("clang", &cc_args), cc_dur));
+    commands.push((verbose::format_shell_cmd("clang", &link_args), link_dur));
+    Ok(commands)
 }
 
 fn format_clang_output_error(

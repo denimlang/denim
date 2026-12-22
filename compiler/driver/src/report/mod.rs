@@ -4,6 +4,7 @@
 //! all human-readable sentences, known/missing lines, and fix suggestions live here.
 
 mod arena_fix;
+mod c_ffi;
 mod ghosts;
 mod render_check;
 
@@ -374,6 +375,8 @@ pub(crate) fn format_counts(counts: ProofCounts) -> String {
     )
 }
 
+pub(crate) use c_ffi::{assumed_section, c_call_diagnostics, short_calls_section, with_c_calls};
+
 pub(crate) fn format_counts_with_unsafe(counts: ProofCounts, unsafe_count: usize) -> String {
     let base = format_counts(counts);
     if unsafe_count == 0 {
@@ -406,14 +409,19 @@ pub(crate) fn format_short_report(
     unproved: &[(&CheckReportEntry, u32, u32)],
     hints: &[SyntaxError],
     verbose: bool,
+    c_sources: &[crate::c_pkg::CSource],
 ) -> String {
     use std::fmt::Write as _;
     let mut out = String::new();
     let source = source_map.combined();
     let summary_line = format!(
         "{display_name}: {}",
-        format_counts_with_unsafe(counts, mir.unsafe_sites.len())
+        with_c_calls(
+            format_counts_with_unsafe(counts, mir.unsafe_sites.len()),
+            mir.c_bindings.calls.len(),
+        )
     );
+    let c_assumed = assumed_section(mir, source_map, c_sources);
     let _ = writeln!(
         out,
         "{}",
@@ -423,7 +431,12 @@ pub(crate) fn format_short_report(
             crate::help::stdout_color()
         )
     );
-    if unproved.is_empty() && hints.is_empty() && mir.unsafe_sites.is_empty() {
+    if unproved.is_empty()
+        && hints.is_empty()
+        && mir.unsafe_sites.is_empty()
+        && mir.c_bindings.calls.is_empty()
+        && c_assumed.is_empty()
+    {
         return out;
     }
     type LocatedCheck<'a> = (
@@ -494,6 +507,8 @@ pub(crate) fn format_short_report(
     if !mir.unsafe_sites.is_empty() {
         write_short_unsafe_sites(&mut out, source_map, multi_file, &mir.unsafe_sites);
     }
+    out.push_str(&short_calls_section(mir, source_map, multi_file));
+    out.push_str(&c_assumed);
     if !hints.is_empty() {
         write_short_hints(&mut out, source_map, multi_file, hints);
     }

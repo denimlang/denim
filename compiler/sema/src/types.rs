@@ -74,6 +74,13 @@ pub enum IntKind {
     W16,
     W32,
     W64,
+    // The C types whose size differs between targets (`c_int` and `c_uint` are `i32`/`u32`).
+    // Portable code is proved for the smallest size; a value may be as wide as the largest.
+    CChar,
+    CLong,
+    CULong,
+    CSize,
+    CSSize,
 }
 
 /// Width mode for `int` in a package (`spec/types.md`, `spec/checks.md`).
@@ -107,16 +114,21 @@ impl IntKind {
             "int" => Some(Self::Int),
             "i8" => Some(Self::I8),
             "i16" => Some(Self::I16),
-            "i32" => Some(Self::I32),
+            "i32" | "c_int" => Some(Self::I32),
             "i64" => Some(Self::I64),
             "u8" => Some(Self::U8),
             "u16" => Some(Self::U16),
-            "u32" => Some(Self::U32),
+            "u32" | "c_uint" => Some(Self::U32),
             "u64" => Some(Self::U64),
             "w8" => Some(Self::W8),
             "w16" => Some(Self::W16),
             "w32" => Some(Self::W32),
             "w64" => Some(Self::W64),
+            "c_char" => Some(Self::CChar),
+            "c_long" => Some(Self::CLong),
+            "c_ulong" => Some(Self::CULong),
+            "c_size" => Some(Self::CSize),
+            "c_ssize" => Some(Self::CSSize),
             _ => None,
         }
     }
@@ -138,6 +150,11 @@ impl IntKind {
             Self::W16 => "w16",
             Self::W32 => "w32",
             Self::W64 => "w64",
+            Self::CChar => "c_char",
+            Self::CLong => "c_long",
+            Self::CULong => "c_ulong",
+            Self::CSize => "c_size",
+            Self::CSSize => "c_ssize",
         }
     }
 
@@ -162,6 +179,11 @@ impl IntKind {
             10 => Some(Self::W16),
             11 => Some(Self::W32),
             12 => Some(Self::W64),
+            13 => Some(Self::CChar),
+            14 => Some(Self::CLong),
+            15 => Some(Self::CULong),
+            16 => Some(Self::CSize),
+            17 => Some(Self::CSSize),
             _ => None,
         }
     }
@@ -170,13 +192,33 @@ impl IntKind {
     pub const fn is_signed(self) -> bool {
         matches!(
             self,
-            Self::Int | Self::I8 | Self::I16 | Self::I32 | Self::I64
+            Self::Int
+                | Self::I8
+                | Self::I16
+                | Self::I32
+                | Self::I64
+                | Self::CChar
+                | Self::CLong
+                | Self::CSSize
         )
     }
 
     #[must_use]
     pub const fn is_unsigned(self) -> bool {
-        matches!(self, Self::U8 | Self::U16 | Self::U32 | Self::U64)
+        matches!(
+            self,
+            Self::U8 | Self::U16 | Self::U32 | Self::U64 | Self::CULong | Self::CSize
+        )
+    }
+
+    /// A C type whose size differs between targets. They carry values to and from C
+    /// and have no arithmetic of their own.
+    #[must_use]
+    pub const fn is_c_type(self) -> bool {
+        matches!(
+            self,
+            Self::CChar | Self::CLong | Self::CULong | Self::CSize | Self::CSSize
+        )
     }
 
     #[must_use]
@@ -204,6 +246,11 @@ impl IntKind {
                 | (Self::W16, Self::W16)
                 | (Self::W32, Self::W32)
                 | (Self::W64, Self::W64)
+                | (Self::CChar, Self::CChar)
+                | (Self::CLong, Self::CLong)
+                | (Self::CULong, Self::CULong)
+                | (Self::CSize, Self::CSize)
+                | (Self::CSSize, Self::CSSize)
         ) {
             return true;
         }
@@ -228,6 +275,12 @@ impl IntKind {
                 | (Self::U16, Self::W16 | Self::W32 | Self::W64)
                 | (Self::U32, Self::W32 | Self::W64)
                 | (Self::U64, Self::W64)
+                // C types whose size differs: only where no target can change a value.
+                | (Self::I8 | Self::I16 | Self::I32 | Self::U8 | Self::U16, Self::CLong | Self::CSSize)
+                | (Self::U8 | Self::U16 | Self::U32, Self::CULong | Self::CSize)
+                | (Self::CChar, Self::I16 | Self::I32 | Self::I64 | Self::Int | Self::CLong | Self::CSSize)
+                | (Self::CLong | Self::CSSize, Self::I64)
+                | (Self::CULong | Self::CSize, Self::U64)
                 // Wrapping -> larger wrapping
                 | (Self::W8, Self::W16 | Self::W32 | Self::W64)
                 | (Self::W16, Self::W32 | Self::W64)
@@ -251,9 +304,16 @@ impl IntKind {
     #[must_use]
     pub const fn bit_width(self) -> u32 {
         match self {
-            Self::I8 | Self::U8 | Self::W8 => 8,
+            Self::I8 | Self::U8 | Self::W8 | Self::CChar => 8,
             Self::I16 | Self::U16 | Self::W16 => 16,
-            Self::I32 | Self::U32 | Self::W32 | Self::Int => 32,
+            Self::I32
+            | Self::U32
+            | Self::W32
+            | Self::Int
+            | Self::CLong
+            | Self::CULong
+            | Self::CSize
+            | Self::CSSize => 32,
             Self::I64 | Self::U64 | Self::W64 => 64,
         }
     }
@@ -264,9 +324,13 @@ impl IntKind {
         match self {
             Self::I8 => i8::MIN as i128,
             Self::I16 => i16::MIN as i128,
-            Self::I32 | Self::Int => i32::MIN as i128,
+            Self::I32 | Self::Int | Self::CLong | Self::CSSize => i32::MIN as i128,
             Self::I64 => i64::MIN as i128,
-            Self::U8
+            // `char` is signed on some targets and unsigned on others.
+            Self::CChar
+            | Self::CULong
+            | Self::CSize
+            | Self::U8
             | Self::U16
             | Self::U32
             | Self::U64
@@ -283,8 +347,10 @@ impl IntKind {
         match self {
             Self::I8 => i8::MAX as i128,
             Self::I16 => i16::MAX as i128,
-            Self::I32 | Self::Int => i32::MAX as i128,
+            Self::I32 | Self::Int | Self::CLong | Self::CSSize => i32::MAX as i128,
             Self::I64 => i64::MAX as i128,
+            Self::CChar => i8::MAX as i128,
+            Self::CULong | Self::CSize => u32::MAX as i128,
             Self::U8 | Self::W8 => u8::MAX as i128,
             Self::U16 | Self::W16 => u16::MAX as i128,
             Self::U32 | Self::W32 => u32::MAX as i128,
@@ -296,7 +362,8 @@ impl IntKind {
     #[must_use]
     pub const fn possible_min_value(self) -> i128 {
         match self {
-            Self::Int => i64::MIN as i128,
+            Self::Int | Self::CLong | Self::CSSize => i64::MIN as i128,
+            Self::CChar => i8::MIN as i128,
             other => other.min_value(),
         }
     }
@@ -305,7 +372,9 @@ impl IntKind {
     #[must_use]
     pub const fn possible_max_value(self) -> i128 {
         match self {
-            Self::Int => i64::MAX as i128,
+            Self::Int | Self::CLong | Self::CSSize => i64::MAX as i128,
+            Self::CULong | Self::CSize => u64::MAX as i128,
+            Self::CChar => u8::MAX as i128,
             other => other.max_value(),
         }
     }
@@ -328,6 +397,11 @@ impl IntKind {
                 | (Self::W16, Self::W16)
                 | (Self::W32, Self::W32)
                 | (Self::W64, Self::W64)
+                | (Self::CChar, Self::CChar)
+                | (Self::CLong, Self::CLong)
+                | (Self::CULong, Self::CULong)
+                | (Self::CSize, Self::CSize)
+                | (Self::CSSize, Self::CSSize)
         ) || dst.is_wrapping()
         {
             return false;
@@ -359,8 +433,10 @@ impl IntKind {
         match self {
             Self::I8 => value <= i8::MAX as u128,
             Self::I16 => value <= i16::MAX as u128,
-            Self::I32 | Self::Int => value <= i32::MAX as u128,
+            Self::I32 | Self::Int | Self::CLong | Self::CSSize => value <= i32::MAX as u128,
             Self::I64 => value <= i64::MAX as u128,
+            Self::CChar => value <= i8::MAX as u128,
+            Self::CULong | Self::CSize => value <= u32::MAX as u128,
             Self::U8 | Self::W8 => value <= u8::MAX as u128,
             Self::U16 | Self::W16 => value <= u16::MAX as u128,
             Self::U32 | Self::W32 => value <= u32::MAX as u128,
@@ -374,7 +450,9 @@ impl IntKind {
         match self {
             Self::I8 => mag <= (i8::MIN.unsigned_abs() as u128),
             Self::I16 => mag <= (i16::MIN.unsigned_abs() as u128),
-            Self::I32 | Self::Int => mag <= (i32::MIN.unsigned_abs() as u128),
+            Self::I32 | Self::Int | Self::CLong | Self::CSSize => {
+                mag <= (i32::MIN.unsigned_abs() as u128)
+            }
             Self::I64 => mag <= (i64::MIN.unsigned_abs() as u128),
             Self::U8
             | Self::U16
@@ -383,7 +461,10 @@ impl IntKind {
             | Self::W8
             | Self::W16
             | Self::W32
-            | Self::W64 => false,
+            | Self::W64
+            | Self::CChar
+            | Self::CULong
+            | Self::CSize => false,
         }
     }
 
@@ -393,7 +474,9 @@ impl IntKind {
         match self {
             Self::I8 => "-128..=127",
             Self::I16 => "-32768..=32767",
-            Self::I32 | Self::Int => "-2147483648..=2147483647",
+            Self::I32 | Self::Int | Self::CLong | Self::CSSize => "-2147483648..=2147483647",
+            Self::CChar => "0..=127",
+            Self::CULong | Self::CSize => "0..=4294967295",
             Self::I64 => "-9223372036854775808..=9223372036854775807",
             Self::U8 | Self::W8 => "0..=255",
             Self::U16 | Self::W16 => "0..=65535",

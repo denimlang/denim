@@ -6,6 +6,7 @@
 mod common;
 
 mod alloc;
+mod c_ffi;
 mod cli;
 mod contracts;
 mod diagnostics;

@@ -13,7 +13,9 @@ pub mod token;
 
 pub use fmt::format_source;
 pub use lexer::{LexResult, lex};
-pub use parser::{MAX_NESTING_DEPTH, ParseResult, parse, parse_with_offset};
+pub use parser::{
+    MAX_NESTING_DEPTH, ParseResult, parse, parse_facts_with_offset, parse_with_offset,
+};
 pub use render::{
     ansi, diff_fix_parts, render_error, render_error_colored, render_error_short,
     render_error_short_colored, render_errors, render_errors_colored, render_errors_short,

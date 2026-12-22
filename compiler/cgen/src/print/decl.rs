@@ -9,7 +9,7 @@ use crate::c_ast::{CFn, CFnProto, CGlobal, CType, CTypedef, CTypedefKind};
 use super::expr::print_init;
 use super::stmt::print_stmt;
 
-pub(super) fn c_int_type(k: IntKind) -> &'static str {
+pub(crate) fn c_int_type(k: IntKind) -> &'static str {
     match k {
         IntKind::Int => "intptr_t",
         IntKind::I32 => "int32_t",
@@ -20,12 +20,20 @@ pub(super) fn c_int_type(k: IntKind) -> &'static str {
         IntKind::U16 | IntKind::W16 => "uint16_t",
         IntKind::U32 | IntKind::W32 => "uint32_t",
         IntKind::U64 | IntKind::W64 => "uint64_t",
+        IntKind::CChar => "char",
+        IntKind::CLong => "long",
+        IntKind::CULong => "unsigned long",
+        IntKind::CSize => "size_t",
+        IntKind::CSSize => "ptrdiff_t",
     }
 }
 
 pub(super) fn c_unsigned_for(k: IntKind) -> &'static str {
     if k == IntKind::Int {
         return "uintptr_t";
+    }
+    if k.is_c_type() {
+        return c_int_type(k);
     }
     match k.bit_width() {
         8 => "uint8_t",
@@ -50,6 +58,9 @@ pub(super) fn c_type_suffix(k: IntKind) -> &'static str {
         IntKind::W16 => "w16",
         IntKind::W32 => "w32",
         IntKind::W64 => "w64",
+        IntKind::CChar | IntKind::CLong | IntKind::CULong | IntKind::CSize | IntKind::CSSize => {
+            k.name()
+        }
     }
 }
 

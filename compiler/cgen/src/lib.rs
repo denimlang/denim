@@ -7,7 +7,10 @@ pub mod print;
 use denim_mir::MirModule;
 
 pub use c_ast::CFile;
-pub use emit::build_c_file;
+pub use emit::{
+    SHIM_RESULT_DROPPED, SHIM_VOID_POINTER, SHIM_WRONG_RESULT, ShimFile, ShimHeaders, build_c_file,
+    build_shim_files,
+};
 pub use print::print_c_file;
 
 /// Exit status used by `denim_rt_trap` for every trap, `panic`, and plain out-of-memory stop.

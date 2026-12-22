@@ -163,6 +163,20 @@ pub struct FnDecl {
     pub return_type: Option<TypeExpr>,
     pub body: Block,
     pub span: Span,
+    /// Set on the two declarations made from one `extern fn` line of a facts file.
+    pub c_extern: Option<Box<CExtern>>,
+}
+
+/// What an `extern fn` of a facts file adds to an ordinary function.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CExtern {
+    /// The function Denim code calls: the `assert` lines of the facts file, then the call.
+    Wrapper,
+    /// The C function itself, which has no body. `caps` is the `caps [..]` line, if any.
+    Function {
+        c_name: String,
+        caps: Option<Vec<Ident>>,
+    },
 }
 
 /// A method receiver (`self`, `mut self`, or `own self`).

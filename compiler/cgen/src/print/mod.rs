@@ -1,6 +1,7 @@
 //! Pretty-printer for the safe C11 AST (`CFile`).
 
 mod decl;
+pub(crate) use decl::c_int_type;
 mod expr;
 mod runtime_float;
 mod runtime_fmt;
@@ -17,8 +18,8 @@ use denim_sema::IntKind;
 use crate::c_ast::{CFile, RuntimeHelper, StdRuntimeHelper};
 
 use self::decl::{
-    c_int_type, c_type_suffix, c_unsigned_for, print_decl, print_fn, print_global, print_proto,
-    print_typedef, print_zero_init,
+    c_type_suffix, c_unsigned_for, print_decl, print_fn, print_global, print_proto, print_typedef,
+    print_zero_init,
 };
 use self::expr::print_int_lit;
 
@@ -762,7 +763,20 @@ fn print_convert_fits_helper(out: &mut String, from: IntKind, to: IntKind) {
 /// Conditions that are false exactly when `v` of type `from` lies outside `to`'s range.
 fn convert_range_conditions(from: IntKind, to: IntKind) -> Vec<String> {
     let mut conditions = Vec::new();
-    if from == IntKind::Int {
+    if from.is_c_type() {
+        // How wide `v` is depends on the target, so ask C whether it fits instead of
+        // comparing it with a constant that can never be reached on some of them.
+        let fits = |c_type: &str| format!("__builtin_add_overflow(v, 0, &({c_type}){{0}})");
+        match to {
+            IntKind::CChar => {
+                conditions.push(fits("int8_t"));
+                conditions.push(fits("uint8_t"));
+            }
+            IntKind::CLong | IntKind::CSSize => conditions.push(fits("int32_t")),
+            IntKind::CULong | IntKind::CSize => conditions.push(fits("uint32_t")),
+            _ => conditions.push(fits(c_int_type(to))),
+        }
+    } else if from == IntKind::Int {
         if to.is_unsigned() {
             conditions.push("v < 0".to_string());
         } else if to.min_value() > i64::MIN as i128 {
@@ -812,16 +826,21 @@ pub(crate) fn int_max_expr(k: IntKind) -> &'static str {
         IntKind::U16 | IntKind::W16 => "UINT16_MAX",
         IntKind::U32 | IntKind::W32 => "UINT32_MAX",
         IntKind::U64 | IntKind::W64 => "UINT64_MAX",
+        // The largest value that fits on every target.
+        IntKind::CChar => "INT8_MAX",
+        IntKind::CLong | IntKind::CSSize => "INT32_MAX",
+        IntKind::CULong | IntKind::CSize => "UINT32_MAX",
     }
 }
 
 pub(crate) fn signed_min_expr(k: IntKind) -> Option<&'static str> {
     match k {
-        IntKind::I8 => Some("INT8_MIN"),
+        IntKind::I8 | IntKind::CChar => Some("INT8_MIN"),
         IntKind::I16 => Some("INT16_MIN"),
         IntKind::I32 => Some("INT32_MIN"),
         IntKind::Int => Some("INTPTR_MIN"),
         IntKind::I64 => Some("INT64_MIN"),
+        IntKind::CLong | IntKind::CSSize => Some("INT32_MIN"),
         _ => None,
     }
 }

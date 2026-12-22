@@ -192,6 +192,9 @@ pub fn step_stmt(
             forget_all_addr_taken(bank, func, addr_taken, mir);
         }
     }
+    if let Some(exposed) = mir.exposure.forget_after(func, stmt) {
+        forget_all_addr_taken(bank, func, exposed, mir);
+    }
 }
 
 #[must_use]

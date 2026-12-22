@@ -11,6 +11,8 @@ use denim_sema::{AllowedCaps, IntWidth, PackageInput, StdPkg};
 use denim_syntax::ast::SourceFile;
 use denim_syntax::{SourceMap, Span, SyntaxError};
 
+use crate::c_pkg::{self, CInputs, CPackage, CSource, RawC};
+
 /// Metadata collected per package for generating `package.lock`.
 #[derive(Debug, Clone)]
 pub(crate) struct LockPkgMeta {
@@ -140,6 +142,8 @@ pub(crate) struct LoadedTarget {
     pub lock_meta: Vec<LockPkgMeta>,
     pub expected_lock_pkgs: Vec<ExpectedLockPkg>,
     pub parse_errors: Vec<SyntaxError>,
+    /// The C headers, libraries and files the program is built with.
+    pub c: CInputs,
 }
 
 fn append_std_files(source_map: &mut SourceMap) -> Vec<(StdPkg, usize)> {
@@ -482,6 +486,7 @@ fn load_single_file_from_source(path: &Path, file_label: String, source: String)
         lock_meta: Vec::new(),
         expected_lock_pkgs: Vec::new(),
         parse_errors: parsed.errors,
+        c: CInputs::default(),
     }
 }
 
@@ -512,6 +517,9 @@ struct RawPackage {
     test_deps: HashMap<String, String>,
     file_range: (usize, usize),
     content_hash: String,
+    c: RawC,
+    /// Where each C package's facts file is in `all_files`, in the order of `c.libs`.
+    facts_files: Vec<usize>,
 }
 
 #[derive(Default)]
@@ -701,11 +709,26 @@ impl WorkspaceLoader {
         let rel_files = collect_package_files(dir, override_ref, &mut self.all_files)?;
         let file_end = self.all_files.len();
 
-        let content_hash = hash_pkg_files(
-            &manifest_raw,
-            &rel_files,
-            &self.all_files[file_start..file_end],
-        );
+        let c = c_pkg::read_c_inputs(dir, &manifest)?;
+        let mut facts_files = Vec::with_capacity(c.libs.len());
+        for lib in &c.libs {
+            facts_files.push(self.all_files.len());
+            self.all_files
+                .push((lib.facts_label.clone(), lib.facts.clone()));
+        }
+
+        let mut hashed_names = rel_files.clone();
+        let mut hashed_files = self.all_files[file_start..file_end].to_vec();
+        for (name, content) in c
+            .libs
+            .iter()
+            .map(|l| (format!("facts/{}.facts", l.lib), &l.facts))
+            .chain(c.c_files.iter().map(|(n, c)| (n.clone(), c)))
+        {
+            hashed_names.push(name.clone());
+            hashed_files.push((name, content.clone()));
+        }
+        let content_hash = hash_pkg_files(&manifest_raw, &hashed_names, &hashed_files);
 
         let lock_rel_path = if is_root {
             None
@@ -743,6 +766,8 @@ impl WorkspaceLoader {
             test_deps: loaded_deps.test_deps,
             file_range: (file_start, file_end),
             content_hash,
+            c,
+            facts_files,
         });
         Ok(pkg_name)
     }
@@ -955,15 +980,72 @@ fn load_workspace_from_dir(
     let mut ast_files: Vec<SourceFile> = Vec::with_capacity(user_file_count);
     let mut parse_errors = Vec::new();
     for entry in source_map.entries() {
-        let parsed = denim_syntax::parse_with_offset(source_map.slice_entry(entry), entry.start);
+        let parse = if entry.name.ends_with(".facts") {
+            denim_syntax::parse_facts_with_offset
+        } else {
+            denim_syntax::parse_with_offset
+        };
+        let parsed = parse(source_map.slice_entry(entry), entry.start);
         ast_files.push(parsed.file);
         parse_errors.extend(parsed.errors);
     }
 
+    let owners: Vec<(&str, &RawC)> = loader
+        .raw_pkgs
+        .iter()
+        .map(|rp| (rp.name.as_str(), &rp.c))
+        .collect();
+    let c_names = c_pkg::c_package_names(&owners);
+    let loader_c_files: Vec<(String, String)> = loader
+        .raw_pkgs
+        .iter()
+        .flat_map(|rp| rp.c.c_files.iter().cloned())
+        .collect();
+    let mut c = CInputs::default();
     let mut packages = Vec::with_capacity(loader.raw_pkgs.len());
     let mut lock_meta = Vec::with_capacity(loader.raw_pkgs.len());
     for rp in loader.raw_pkgs {
         let files = ast_files[rp.file_range.0..rp.file_range.1].to_vec();
+        let int_width = if rp.pin_64_bit {
+            IntWidth::Pin64
+        } else {
+            IntWidth::Portable32Or64
+        };
+        // A C package is checked like a dependency of its owner, so it comes first.
+        let mut deps = rp.deps;
+        for (lib, &file) in rp.c.libs.iter().zip(&rp.facts_files) {
+            let names = &c_names[&(rp.name.clone(), lib.lib.clone())];
+            let name = names.unique.clone();
+            deps.insert(lib.lib.clone(), name.clone());
+            packages.push(PackageInput {
+                name: Some(name.clone()),
+                is_root: false,
+                int_width,
+                // Its functions' capabilities are charged to whoever calls them.
+                allowed: AllowedCaps::all(),
+                dep_alias: Some(names.shown.clone()),
+                dep_path: None,
+                manifest_path: None,
+                dep_line: None,
+                deps: HashMap::new(),
+                test_deps: HashMap::new(),
+                files: vec![ast_files[file].clone()],
+            });
+            c.packages.push(CPackage {
+                name,
+                shown: names.shown.clone(),
+                headers: lib.headers.clone(),
+                libs: lib.libs.clone(),
+                facts_label: lib.facts_label.clone(),
+                include_dir: rp.c.include_dir.clone(),
+            });
+        }
+        if let Some(include_dir) = &rp.c.include_dir {
+            c.sources.extend(rp.c.sources.iter().map(|path| CSource {
+                path: path.clone(),
+                include_dir: include_dir.clone(),
+            }));
+        }
         lock_meta.push(LockPkgMeta {
             name: rp.name.clone(),
             version: rp.version,
@@ -973,17 +1055,13 @@ fn load_workspace_from_dir(
         packages.push(PackageInput {
             name: Some(rp.name),
             is_root: rp.is_root,
-            int_width: if rp.pin_64_bit {
-                IntWidth::Pin64
-            } else {
-                IntWidth::Portable32Or64
-            },
+            int_width,
             allowed: rp.allowed,
             dep_alias: rp.dep_alias,
             dep_path: rp.dep_path,
             manifest_path: rp.manifest_path,
             dep_line: rp.dep_line,
-            deps: rp.deps,
+            deps,
             test_deps: rp.test_deps,
             files,
         });
@@ -1012,6 +1090,12 @@ fn load_workspace_from_dir(
         fingerprint.push('\0');
     }
     fingerprint.push_str(source_map.combined());
+    for (name, content) in loader_c_files {
+        fingerprint.push('\0');
+        fingerprint.push_str(&name);
+        fingerprint.push('\0');
+        fingerprint.push_str(&content);
+    }
     let std_offsets = append_std_files(&mut source_map);
 
     Ok(LoadedTarget {
@@ -1027,10 +1111,13 @@ fn load_workspace_from_dir(
         lock_meta,
         expected_lock_pkgs,
         parse_errors,
+        c,
     })
 }
 
-fn sorted_dir_entries(dir: &Path) -> Result<Vec<(String, PathBuf, fs::FileType)>, LoadError> {
+pub(crate) fn sorted_dir_entries(
+    dir: &Path,
+) -> Result<Vec<(String, PathBuf, fs::FileType)>, LoadError> {
     let dir_label = normalize_display_path(dir);
     let entries = fs::read_dir(dir).map_err(|e| {
         LoadError::msg_in_file(
@@ -1059,7 +1146,7 @@ fn sorted_dir_entries(dir: &Path) -> Result<Vec<(String, PathBuf, fs::FileType)>
     Ok(items)
 }
 
-fn is_skipped_subfolder(name: &str, path: &Path, ft: fs::FileType) -> bool {
+pub(crate) fn is_skipped_subfolder(name: &str, path: &Path, ft: fs::FileType) -> bool {
     if ft.is_symlink() {
         return path.is_dir();
     }

@@ -501,3 +501,232 @@ fn a_users_own_size_of_function_is_called() {
     let out = run_denim("own_size_of", &["run"], src);
     assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "5");
 }
+
+/// A raw pointer can be written through without being an argument of anything.
+#[test]
+fn raw_ptr_writes_without_arguments_are_not_assumed_away() {
+    if !clang_available() {
+        return;
+    }
+    for (name, source) in [
+        (
+            "raw_closure_write",
+            "fn main() {\n    xs := [10, 20, 30, 40]\n    mut i := 0\n    p := unsafe { RawMutPtr(i) }\n    f := () => unsafe { p.write(1000000) }\n    i = 2\n    f()\n    print(xs[i])\n}\n",
+        ),
+        (
+            "raw_slice_write",
+            "fn main() {\n    xs := [10, 20, 30, 40]\n    mut i := 0\n    unsafe {\n        mut v := RawMutPtr(i).slice(1)\n        i = 2\n        v[0] = 1000000\n    }\n    print(xs[i])\n}\n",
+        ),
+        (
+            "raw_global_write",
+            "mut g: Lock[Option[RawMutPtr[int]]] = Lock.new(Option[RawMutPtr[int]](None))\n\nfn poke() {\n    q := g.get() or { return }\n    unsafe { q.write(1000000) }\n}\n\nfn main() {\n    xs := [10, 20, 30, 40]\n    mut i := 0\n    g.set(unsafe { RawMutPtr(i) })\n    i = 2\n    poke()\n    print(xs[i])\n}\n",
+        ),
+        (
+            "raw_user_clone_write",
+            r#"struct K {
+    p: RawMutPtr[int]
+
+    fn clone(self) -> K {
+        unsafe { self.p.write(1000000) }
+        return K{p: self.p}
+    }
+}
+
+fn main() {
+    xs := [10, 20, 30, 40]
+    mut i := 0
+    ks := [..]K{K{p: unsafe { RawMutPtr(i) }}}
+    i = 2
+    cs := ks.clone()
+    print("{xs[i]} {cs.len}")
+}
+"#,
+        ),
+        (
+            "raw_sort_callback_write",
+            r#"fn main() {
+    xs := [10, 20, 30, 40]
+    mut i := 0
+    mut ys := [..]int{3, 1, 2}
+    p := unsafe { RawMutPtr(i) }
+    i = 2
+    sort_by(mut ys, (a, b) => {
+        unsafe { p.write(1000000) }
+        return a < b
+    })
+    print("{xs[i]} {ys[0]}")
+}
+"#,
+        ),
+    ] {
+        let out = run_denim(name, &["run"], source);
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            stderr.contains("index 1000000 is out of bounds for length 4"),
+            "{name}: {stderr}"
+        );
+    }
+}
+
+/// A custom `drop` or `clone` can make a raw pointer from a safe one it was handed, and
+/// they run from statements that name no function.
+#[test]
+fn raw_ptrs_made_by_drop_and_clone_are_not_assumed_away() {
+    if !clang_available() {
+        return;
+    }
+    // Each program ends by writing 1000000 into `i` through the pointer that was kept.
+    let program = |method: &str, decls: &str, body: &str| {
+        format!(
+            "mut g: Lock[Option[RawMutPtr[int]]] = Lock.new(Option[RawMutPtr[int]](None))\n\nfn poke() {{\n    q := g.get() or {{ return }}\n    unsafe {{ q.write(1000000) }}\n}}\n\nstruct K {{\n{method}}}\n\n{decls}fn main() {{\n    xs := [10, 20, 30, 40]\n    mut i := 0\n{body}    i = 2\n    poke()\n    print(xs[i])\n}}\n"
+        )
+    };
+    let drops = "    m: MutPtr[int]\n\n    fn drop(mut self) {\n        unsafe { g.set(RawMutPtr(self.m)) }\n    }\n";
+    let clones = "    m: Ptr[int]\n\n    fn clone(self) -> K {\n        unsafe { g.set(RawPtr(self.m).as_mut()) }\n        return K{m: self.m}\n    }\n";
+    let read_drops = "    m: Ptr[int]\n\n    fn drop(mut self) {\n        unsafe { g.set(RawPtr(self.m).as_mut()) }\n    }\n";
+    let outer = "struct O {\n    k: K\n}\n\n";
+    let in_scope = |lines: &str| format!("    if i == 0 {{\n{lines}    }}\n");
+
+    let mut cases = vec![
+        (
+            "maker_drop_named",
+            program(drops, "", &in_scope("        _k := K{m: MutPtr(i)}\n")),
+        ),
+        (
+            "maker_drop_scope",
+            program(drops, "", &in_scope("        _ := K{m: mut i}\n")),
+        ),
+        (
+            "maker_drop_in_struct",
+            program(
+                drops,
+                outer,
+                &in_scope("        o := O{k: K{m: mut i}}\n        _ := o\n"),
+            ),
+        ),
+        (
+            "maker_drop_list_clear",
+            program(
+                drops,
+                "",
+                &in_scope("        mut ks := [..]K{K{m: mut i}}\n        ks.clear()\n"),
+            ),
+        ),
+        (
+            "maker_drop_in_callee",
+            program(
+                drops,
+                "fn eat(mut i: int) {\n    _ := K{m: mut i}\n}\n\n",
+                "    eat(mut i)\n",
+            ),
+        ),
+        (
+            "maker_drop_of_own_param",
+            program(
+                drops,
+                "fn eat(own k: K) {\n    _ := k\n}\n\n",
+                "    eat(K{m: mut i})\n",
+            ),
+        ),
+        (
+            "maker_drop_after_list_insert",
+            program(
+                read_drops,
+                "",
+                &in_scope("        mut ks := [..]K{}\n        ks.insert(0, K{m: Ptr(i)})\n"),
+            ),
+        ),
+        (
+            "maker_drop_after_move_in_callee",
+            program(
+                read_drops,
+                "fn put(mut ks: [..]K, own k: K) {\n    ks.push(own k)\n}\n\n",
+                &in_scope(
+                    "        mut ks := [..]K{}\n        k := K{m: Ptr(i)}\n        put(mut ks, own k)\n",
+                ),
+            ),
+        ),
+        (
+            "maker_clone_direct",
+            program(
+                clones,
+                "",
+                &in_scope(
+                    "        k := K{m: i}\n        c := k.clone()\n        assert(c.m == 0)\n",
+                ),
+            ),
+        ),
+        (
+            "maker_clone_nested",
+            program(
+                clones,
+                outer,
+                &in_scope(
+                    "        o := O{k: K{m: i}}\n        c := o.clone()\n        assert(c.k.m == 0)\n",
+                ),
+            ),
+        ),
+        (
+            "maker_clone_list",
+            program(
+                clones,
+                "",
+                &in_scope(
+                    "        o := [..]K{K{m: i}}\n        c := o.clone()\n        print(c.len)\n",
+                ),
+            ),
+        ),
+        (
+            "maker_clone_in_callee",
+            program(
+                clones,
+                "fn dup(i: Ptr[int]) {\n    k := K{m: i}\n    c := k.clone()\n    assert(c.m == 0)\n}\n\n",
+                "    dup(i)\n",
+            ),
+        ),
+    ];
+    // A generic template has no `Drop` statements, but its proofs are used by its copies.
+    for (name, bound) in [
+        ("maker_drop_in_generic", "T"),
+        ("maker_drop_in_int_generic", "T: Int"),
+    ] {
+        cases.push((
+            name,
+            program(
+                read_drops,
+                &format!(
+                    "fn run[{bound}](v: T) {{\n    xs := [10, 20, 30, 40]\n    mut i := 0\n    if i == 0 {{\n        _k := K{{m: Ptr(i)}}\n    }}\n    i = 2\n    poke()\n    print(xs[i])\n}}\n\n"
+                ),
+                "    run(1)\n",
+            ),
+        ));
+    }
+    cases.push((
+        "maker_drop_overwrite_in_generic",
+        "mut g: Lock[Option[RawMutPtr[int]]] = Lock.new(Option[RawMutPtr[int]](None))\n\nstruct K {\n    n: int\n\n    fn drop(mut self) {\n        q := g.get() or { return }\n        unsafe { q.write(1000000) }\n    }\n}\n\nfn run[T](own v: T, own w: T) {\n    xs := [10, 20, 30, 40]\n    mut i := 0\n    mut _a := own v\n    g.set(unsafe { RawMutPtr(i) })\n    i = 2\n    _a = own w\n    print(xs[i])\n}\n\nfn main() {\n    run(K{n: 1}, K{n: 2})\n}\n".to_string(),
+    ));
+    cases.push((
+        "raw_slice_swap",
+        "struct P {\n    a: int\n    b: int\n}\n\nfn main() {\n    xs := [10, 20, 30, 40]\n    mut s := P{a: 0, b: 0}\n    unsafe {\n        mut v := RawMutPtr(s.a).slice(2)\n        s.b = 1000000\n        s.a = 2\n        v.swap(0, 1)\n    }\n    print(xs[s.a])\n}\n".to_string(),
+    ));
+
+    for (name, source) in &cases {
+        for mode in ["--debug", "--release"] {
+            let out = run_denim(&format!("{name}{mode}"), &["run", mode], source);
+            let stderr = String::from_utf8_lossy(&out.stderr);
+            assert!(
+                stderr.contains("index 1000000 is out of bounds for length 4"),
+                "{name} {mode}: {stderr}"
+            );
+        }
+    }
+}
+
+/// Only what a pointer can reach is forgotten when a `drop` runs.
+#[test]
+fn a_drop_keeps_the_proofs_about_unexposed_locals() {
+    let src = "struct K {\n    n: int\n\n    fn drop(mut self) {\n        print(self.n)\n    }\n}\n\nfn main() {\n    xs := [10, 20, 30, 40]\n    mut i := 0\n    mut j := 0\n    p := unsafe { RawMutPtr(j) }\n    i = 2\n    if i == 2 {\n        _k := K{n: 1}\n    }\n    print(xs[i])\n    unsafe { print(p.read()) }\n}\n";
+    let out = run_denim("drop_keeps_proof", &["report", "--short"], src);
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(stdout.contains("0 run at runtime"), "{stdout}");
+}

@@ -356,7 +356,12 @@ impl Emitter<'_> {
         match ty {
             MirType::Void => CType::Void,
             MirType::Bool => CType::Bool,
-            MirType::Int(k) => CType::Int(*k),
+            MirType::Int(k) => {
+                if matches!(k, IntKind::CSize | IntKind::CSSize) {
+                    self.needs_stddef_h = true;
+                }
+                CType::Int(*k)
+            }
             MirType::Float(fk) => CType::Float(*fk),
             MirType::String => {
                 self.ensure_str_type();

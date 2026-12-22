@@ -720,7 +720,19 @@ impl FactBank {
     }
 
     pub fn add_int_kind_bounds(&mut self, var: Var, kind: IntKind) {
-        for bound in int_kind_bounds_ineqs(&Affine::var(var), kind) {
+        let value = Affine::var(var);
+        let bounds = if kind.is_c_type() {
+            [
+                Affine::constant(kind.possible_min_value()).le(&value),
+                value.le(&Affine::constant(kind.possible_max_value())),
+            ]
+            .into_iter()
+            .flatten()
+            .collect()
+        } else {
+            int_kind_bounds_ineqs(&value, kind)
+        };
+        for bound in bounds {
             self.add_ineq(bound);
         }
     }

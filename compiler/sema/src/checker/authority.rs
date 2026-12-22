@@ -6,7 +6,7 @@ use denim_syntax::Span;
 use denim_syntax::ast::Visibility;
 
 use crate::diagnostic::SemaError;
-use crate::hir::{HirExprKind, HirFn, HirMethod};
+use crate::hir::{HirExprKind, HirExtern, HirFn, HirMethod};
 use crate::hir_walk::{HirNode, walk_block_nodes};
 use crate::types::{FnId, StdIntrinsic, TypeOwner};
 
@@ -67,6 +67,19 @@ impl InferredCaps {
             out.push("vars");
         }
         out
+    }
+}
+
+/// What a C function may touch: its `caps [..]` line, or everything when it has none,
+/// because the compiler cannot see what C does.
+fn c_function_caps(declared: Option<&[String]>) -> InferredCaps {
+    let has = |cap: &str| declared.is_none_or(|list| list.iter().any(|c| c == cap));
+    InferredCaps {
+        fs_read: has("fs"),
+        fs_write: has("fs"),
+        net: has("net"),
+        proc: has("proc"),
+        vars: has("vars"),
     }
 }
 
@@ -137,7 +150,7 @@ impl<'a> Checker<'a> {
         hir_fns: &[HirFn],
         allocating_fns: &HashSet<FnId>,
     ) -> HashMap<String, PackageReport> {
-        let fn_caps = infer_fn_caps(hir_fns);
+        let fn_caps = infer_fn_caps(hir_fns, &self.c_externs);
         self.check_string_interp_purity(hir_fns, &fn_caps);
         let mut reports: HashMap<String, PackageReport> = HashMap::new();
 
@@ -369,12 +382,17 @@ fn join_backtick_list(items: &[&str]) -> String {
     }
 }
 
-fn infer_fn_caps(hir_fns: &[HirFn]) -> HashMap<FnId, InferredCaps> {
+fn infer_fn_caps(hir_fns: &[HirFn], c_externs: &[HirExtern]) -> HashMap<FnId, InferredCaps> {
     let mut fn_caps: HashMap<FnId, InferredCaps> = HashMap::new();
     let mut call_edges: HashMap<FnId, Vec<FnId>> = HashMap::new();
 
     for f in hir_fns {
-        let mut direct = InferredCaps::default();
+        let mut direct = c_externs
+            .iter()
+            .find(|c| c.fn_id == f.id)
+            .map_or_else(InferredCaps::default, |c| {
+                c_function_caps(c.caps.as_deref())
+            });
         let mut callees = Vec::new();
         walk_block_nodes(&f.body, &mut |node| match node {
             HirNode::Stmt(stmt) => {

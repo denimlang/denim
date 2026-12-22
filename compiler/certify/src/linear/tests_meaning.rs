@@ -35,6 +35,8 @@ fn empty_mir() -> MirModule {
         test_harness: false,
         pin_64_bit: false,
         unsafe_sites: Vec::new(),
+        c_bindings: Default::default(),
+        exposure: Default::default(),
     }
 }
 

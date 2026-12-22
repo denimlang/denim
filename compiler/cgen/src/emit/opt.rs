@@ -113,6 +113,8 @@ pub(super) fn approx_type_bytes(mir: &MirModule, ty: &MirType, depth: usize) -> 
             IntKind::I16 | IntKind::U16 | IntKind::W16 => 2,
             IntKind::I32 | IntKind::U32 | IntKind::W32 => 4,
             IntKind::I64 | IntKind::U64 | IntKind::W64 | IntKind::Int => 8,
+            IntKind::CChar => 1,
+            IntKind::CLong | IntKind::CULong | IntKind::CSize | IntKind::CSSize => 8,
         },
         MirType::Float(denim_sema::FloatKind::F32) => 4,
         MirType::Float(denim_sema::FloatKind::F64) => 8,

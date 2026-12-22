@@ -76,6 +76,8 @@ Lowers typed HIR into Mid-level IR (MIR): a control-flow graph of basic blocks, 
 - Lowering (`src/lower/`): translates expressions, loops, switch patterns, closures, and contract checks (`src/lower/contracts/`).
 - Backend boundary: MIR intentionally contains zero C-specific details so another backend (such as LLVM IR) can consume the same MIR later.
 
+- Exposed locals (`src/exposure.rs`): finds the locals whose address was given out as a raw pointer. `prove` and `certify` both forget them after every statement that can run other code. `certify` relies on it, so it is reviewed like the trusted core.
+
 ### 4. `compiler/check` (`denim-check`)
 
 Part of the trusted core. Runs directly on MIR to enforce memory and contract soundness before any optimization or proof runs.
@@ -118,12 +120,15 @@ Lowers MIR to a safe C11 syntax tree (`src/c_ast.rs`) and pretty-prints strict I
   - `denim_fn_` for user functions and length-prefixed methods
   - `denim_ty_` for user structs and enums
   - `denim_c_` for top-level constants
+  - `denim_ext_<lib>_<fn>` for the shims of `extern fn`
+- C calls (`src/emit/shims.rs`): every `extern fn` is a small C function in a separate `.c` file per C package, which includes the real header and asserts the exact result type. The program only declares it, so another backend can reuse the shim files.
 
 ### 9. `compiler/pkg` (`denim-pkg`)
 
 Handles multi-file packages and dependencies:
 
 - `src/manifest.rs`: parses and validates `package.toml` (dependencies, `allow` capability grants, `[checks]` policy).
+- `src/c_libs.rs`: parses and validates the `[c.name]` sections.
 - `src/lockfile.rs`: generates, parses, and diffs `package.lock` (including capability diffs).
 
 ### 10. `compiler/driver` (`denim-driver`)
@@ -134,6 +139,7 @@ The user-facing `denim` executable:
 - Build/run cache (`src/run_cache.rs`), test runner (`src/test_runner.rs`), and trap symbolization (`src/trap.rs`).
 - Diagnostics and proof reports (`src/report/`): turns structured errors from `check` and unproved checks from `prove` into plain-English messages, source excerpts, and fix suggestions.
 - Editor support (`src/json_out.rs`, `src/complete.rs`, `src/hover.rs`, `src/definition.rs`): powers `denim check --json` for the LSP.
+- C (`src/c_pkg.rs`, `src/c_build.rs`): reads `facts/` and `c/`, makes each `[c.name]` a package of its own, compiles the shims (`-Wconversion -Werror`) and hand-written files, and turns a C error on a shim into a message at the facts line. Release builds with C use LTO so shims inline.
 - Observability (`src/verbose.rs`, `src/profile.rs`): powers `-v` / `--verbose` and `--profile` stage timing.
 
 ## The trusted core

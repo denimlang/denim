@@ -3,6 +3,7 @@
 mod bitwise;
 mod errors;
 mod expr;
+mod facts;
 mod items;
 mod literals;
 mod patterns;
@@ -49,6 +50,27 @@ pub fn parse_with_offset(source: &str, base_offset: usize) -> ParseResult {
     }
     let mut parser = Parser::new(source, base_offset, lexed.tokens, lexed.errors);
     let file = parser.parse_source_file();
+    parser.errors.sort_by_key(|e| (e.span.start, e.span.end));
+    ParseResult {
+        file,
+        errors: parser.errors,
+    }
+}
+
+/// Parses a facts file (`facts/*.facts`): `extern fn` lines and nothing else.
+#[must_use]
+pub fn parse_facts_with_offset(source: &str, base_offset: usize) -> ParseResult {
+    let mut lexed = lex(source);
+    if base_offset > 0 {
+        for tok in &mut lexed.tokens {
+            tok.span = Span::new(tok.span.start + base_offset, tok.span.end + base_offset);
+        }
+        for err in &mut lexed.errors {
+            shift_error_spans(err, base_offset);
+        }
+    }
+    let mut parser = Parser::new(source, base_offset, lexed.tokens, lexed.errors);
+    let file = parser.parse_facts_file();
     parser.errors.sort_by_key(|e| (e.span.start, e.span.end));
     ParseResult {
         file,

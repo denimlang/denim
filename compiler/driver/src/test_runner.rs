@@ -150,12 +150,22 @@ pub(crate) fn cmd_test(args: &[String]) -> ExitCode {
         return ExitCode::from(1);
     }
     stages.record_wrote(&build.c_path, lower_dur + write_dur);
+    let native = crate::c_build::plan(&proved.mir, &target);
+    let link =
+        match crate::c_build::compile("denim test", parsed.mode, &build.c_path, &native, &target) {
+            Ok(link) => link,
+            Err(code) => {
+                stages.print_only();
+                return code;
+            }
+        };
     match compile_c_with_clang(
         "denim test",
         parsed.mode,
         &build.c_path,
         &build.obj_path,
         &build.bin_path,
+        &link,
     ) {
         Ok(cmds) => stages.record_compiled_all(cmds),
         Err(code) => {

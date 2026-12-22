@@ -1224,6 +1224,21 @@ fn push_int_fmt_part(
     fmt_parts: &mut Vec<CFmtPart>,
     args: &mut Vec<CExpr>,
 ) {
+    // The C types differ in size between targets, so they print through 64 bits.
+    if k.is_c_type() {
+        let (macro_name, to) = if k.is_unsigned() {
+            ("PRIu64", IntKind::U64)
+        } else {
+            ("PRId64", IntKind::I64)
+        };
+        fmt_parts.push(CFmtPart::Literal("%".to_string()));
+        fmt_parts.push(CFmtPart::Macro(macro_name));
+        args.push(CExpr::IntCast {
+            expr: Box::new(expr),
+            to,
+        });
+        return;
+    }
     match k {
         IntKind::I8 | IntKind::I16 => {
             fmt_parts.push(CFmtPart::Literal("%".to_string()));
@@ -1265,6 +1280,9 @@ fn push_int_fmt_part(
             fmt_parts.push(CFmtPart::Literal("%".to_string()));
             fmt_parts.push(CFmtPart::Macro("PRIu64"));
             args.push(cast_int_lit(expr, IntKind::U64));
+        }
+        IntKind::CChar | IntKind::CLong | IntKind::CULong | IntKind::CSize | IntKind::CSSize => {
+            unreachable!("C types are handled above")
         }
     }
 }

@@ -6,6 +6,7 @@ mod authority;
 mod binary;
 mod bind_else;
 mod builtin_methods;
+mod c_extern;
 mod calls;
 mod claims;
 mod closure;
@@ -108,6 +109,8 @@ pub fn check_with_options(source: &str, options: WorkspaceOptions) -> CheckResul
                 entry_fn: None,
                 pin_64_bit: false,
                 unsafe_sites: Vec::new(),
+                c_externs: Vec::new(),
+                c_calls: Vec::new(),
             },
             errors,
             hints: Vec::new(),
@@ -254,6 +257,12 @@ struct Checker<'a> {
     file_used_pkgs: Vec<HashSet<String>>,
     interp_part_spans: HashSet<Span>,
     definitions: Vec<(Span, Span)>,
+    /// The C functions declared in facts files.
+    c_externs: Vec<crate::hir::HirExtern>,
+    /// The name each package is shown as, where that differs from its own (C packages).
+    shown_pkgs: HashMap<String, String>,
+    /// The `unsafe fn`s made for them, which source code calls.
+    c_wrappers: HashSet<FnId>,
 }
 
 impl<'a> Checker<'a> {
@@ -311,6 +320,9 @@ impl<'a> Checker<'a> {
             interp_part_spans: HashSet::new(),
             definitions: Vec::new(),
             suppress_lit_conv_hint: false,
+            c_externs: Vec::new(),
+            shown_pkgs: HashMap::new(),
+            c_wrappers: HashSet::new(),
         }
     }
 

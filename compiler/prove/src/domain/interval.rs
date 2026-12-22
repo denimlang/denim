@@ -58,7 +58,7 @@ impl Interval {
     pub const fn from_int_kind(k: IntKind) -> Self {
         match k {
             IntKind::Int => Self::TOP,
-            other => Self::range(other.min_value(), other.max_value()),
+            other => Self::range(other.possible_min_value(), other.possible_max_value()),
         }
     }
 

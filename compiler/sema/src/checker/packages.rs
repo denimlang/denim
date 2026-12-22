@@ -163,7 +163,10 @@ impl<'a> Checker<'a> {
         let pkg_reports =
             self.check_authority_and_build_reports(packages, &all_functions, &allocating_fns);
 
+        self.check_c_type_uses(&all_functions);
+        let c_calls = self.collect_c_calls(&all_functions);
         let unsafe_sites = self.collect_unsafe_sites(&all_functions);
+        let c_externs = std::mem::take(&mut self.c_externs);
         (
             HirModule {
                 concepts: self.concept_defs.clone(),
@@ -182,6 +185,8 @@ impl<'a> Checker<'a> {
                     .iter()
                     .any(|p| p.int_width == crate::types::IntWidth::Pin64),
                 unsafe_sites,
+                c_externs,
+                c_calls,
             },
             pkg_reports,
         )
@@ -190,7 +195,11 @@ impl<'a> Checker<'a> {
     fn collect_unsafe_sites(&self, functions: &[HirFn]) -> Vec<crate::hir::HirUnsafeSite> {
         let mut sites = Vec::new();
         for f in functions {
-            if f.instantiated_from.is_some() {
+            // The declarations made from facts files are listed as C calls instead.
+            if f.instantiated_from.is_some() || self.c_wrappers.contains(&f.id) {
+                continue;
+            }
+            if self.c_externs.iter().any(|c| c.fn_id == f.id) {
                 continue;
             }
             let fn_name = match f.owner {
@@ -409,6 +418,9 @@ impl<'a> Checker<'a> {
         self.pkg_exports.clear();
         self.current_pkg = pkg.name.as_deref().map(sanitize_pkg_c_prefix);
         self.current_pkg_display = pkg.name.clone();
+        if let (Some(own), Some(shown)) = (&self.current_pkg, &pkg.dep_alias) {
+            self.shown_pkgs.insert(own.clone(), shown.clone());
+        }
         self.current_pkg_is_root = pkg.is_root;
         self.current_pkg_deps = pkg.deps.clone();
         self.current_pkg_test_deps = pkg.test_deps.clone();
@@ -740,6 +752,7 @@ impl<'a> Checker<'a> {
             params: Vec::new(),
             return_type: None,
             body: t.body.clone(),
+            c_extern: None,
             span: t.span,
         };
         self.finalize_inferred_error_fn(&dummy_decl, &info);

@@ -13,6 +13,7 @@ mod liveness;
 mod opt;
 mod rc_sync;
 mod rvalue;
+mod shims;
 mod std_rt;
 mod stmt;
 mod types;
@@ -30,6 +31,22 @@ use crate::c_ast::{
 };
 
 use self::liveness::{collect_live_locals, collect_reachable_fns};
+
+pub use shims::{SHIM_RESULT_DROPPED, SHIM_VOID_POINTER, SHIM_WRONG_RESULT, ShimFile, ShimHeaders};
+
+/// The shim files for the `extern fn`s that the C file of `mir` calls.
+#[must_use]
+pub fn build_shim_files(mir: &MirModule, packages: &[ShimHeaders]) -> Vec<ShimFile> {
+    let reachable = if mir.test_harness {
+        let roots: Vec<FnId> = mir.tests.iter().map(|t| t.fn_id).collect();
+        Some(liveness::collect_reachable_fns(mir, &roots))
+    } else {
+        mir.entry_fn
+            .map(|entry| liveness::collect_reachable_fns(mir, &[entry]))
+    };
+    let used = |id: FnId| reachable.as_ref().is_none_or(|r| r.contains(&id));
+    shims::emit_shim_files(mir, &used, packages)
+}
 
 /// Builds a safe C11 AST (`CFile`) from a `MirModule`.
 #[must_use]
@@ -68,6 +85,8 @@ pub(super) struct Emitter<'a> {
     pub(super) eq_helpers: Vec<CFn>,
     pub(super) declared_rt_helpers: HashSet<String>,
     pub(super) fn_c_names: Vec<String>,
+    /// The functions that a shim file defines.
+    shim_names: HashMap<FnId, String>,
     pub(super) const_ptr_params: Vec<Vec<bool>>,
     pub(super) const_c_names: Vec<String>,
     pub(super) global_c_names: Vec<String>,
@@ -128,7 +147,11 @@ impl<'a> Emitter<'a> {
     }
 
     fn new(mir: &'a MirModule) -> Self {
-        let fn_c_names = Self::build_fn_c_names(mir);
+        let shim_names = shims::shim_names(mir);
+        let mut fn_c_names = Self::build_fn_c_names(mir);
+        for (fid, name) in &shim_names {
+            fn_c_names[fid.0].clone_from(name);
+        }
         let const_c_names = mir
             .consts
             .iter()
@@ -177,6 +200,7 @@ impl<'a> Emitter<'a> {
             eq_helpers: Vec::new(),
             declared_rt_helpers: HashSet::new(),
             fn_c_names,
+            shim_names,
             const_ptr_params,
             const_c_names,
             global_c_names,
@@ -227,7 +251,7 @@ impl<'a> Emitter<'a> {
         // Emit reachable user functions.
         let mut functions = Vec::with_capacity(prototypes.len() + 1);
         for f in &self.mir.functions {
-            if f.is_generic_template {
+            if f.is_generic_template || self.shim_names.contains_key(&f.id) {
                 continue;
             }
             if let Some(ref reachable) = reachable_fns
@@ -349,7 +373,8 @@ impl<'a> Emitter<'a> {
             }
             let ret = self.lower_type(&f.return_type);
             prototypes.push(CFnProto {
-                is_static: true,
+                // A C function is defined in a shim file and only declared here.
+                is_static: !self.shim_names.contains_key(&f.id),
                 is_inline: f.is_rule_check_fn(),
                 name: self.fn_c_names[f.id.0].clone(),
                 params,

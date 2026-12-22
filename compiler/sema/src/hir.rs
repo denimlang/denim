@@ -65,6 +65,30 @@ pub struct HirUnsafeSite {
     pub span: Span,
 }
 
+/// A C function declared by an `extern fn` line of a facts file.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HirExtern {
+    /// The function without a body that stands for the C one.
+    pub fn_id: FnId,
+    /// The C package whose facts file declares it.
+    pub pkg: String,
+    /// The package's name in messages.
+    pub shown: String,
+    /// Its name in C.
+    pub c_name: String,
+    /// The `caps [..]` line, sorted; `None` means it may use any capability.
+    pub caps: Option<Vec<String>>,
+    pub span: Span,
+}
+
+/// One call of a C function, recorded for `denim report`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HirCCall {
+    /// As source code writes it, such as `zlib.crc32`.
+    pub name: String,
+    pub span: Span,
+}
+
 /// A concept that a type meets.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HirTypeConcept {
@@ -96,6 +120,10 @@ pub struct HirModule {
     pub pin_64_bit: bool,
     /// Every `unsafe fn` and `unsafe { ... }` block in the module.
     pub unsafe_sites: Vec<HirUnsafeSite>,
+    /// Every C function declared in a facts file.
+    pub c_externs: Vec<HirExtern>,
+    /// Every call of one of them written in the program.
+    pub c_calls: Vec<HirCCall>,
 }
 
 /// A resolved `type Name = distinct T [rule]` declaration.

@@ -8,6 +8,7 @@
 //!
 //! Unknown sections, unknown keys, invalid package names, and unknown capabilities are refused.
 
+use crate::c_libs::{CLib, parse_c_sections};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::fs;
@@ -98,6 +99,8 @@ pub struct Manifest {
     pub deps: BTreeMap<String, DepSpec>,
     pub test_deps: BTreeMap<String, DepSpec>,
     pub checks: ChecksConfig,
+    /// The `[c.name]` sections.
+    pub c_libs: BTreeMap<String, CLib>,
 }
 
 /// An error while reading or validating `package.toml`, with byte span and optional code fix.
@@ -111,7 +114,7 @@ pub struct ManifestError {
 }
 
 impl ManifestError {
-    fn new(path: &str, message: impl Into<String>, span: (usize, usize)) -> Self {
+    pub(crate) fn new(path: &str, message: impl Into<String>, span: (usize, usize)) -> Self {
         Self {
             path: path.to_string(),
             message: message.into(),
@@ -179,7 +182,10 @@ pub fn parse_manifest(path: &str, source: &str) -> Result<Manifest, ManifestErro
     })?;
 
     for key in table.keys() {
-        if !matches!(key.as_str(), "package" | "deps" | "test-deps" | "checks") {
+        if !matches!(
+            key.as_str(),
+            "package" | "deps" | "test-deps" | "checks" | "c"
+        ) {
             let hit = find_key_in_section(source, None, key);
             let span = hit.map_or((0, 0), |h| h.key_span);
             return Err(ManifestError::new(
@@ -187,7 +193,9 @@ pub fn parse_manifest(path: &str, source: &str) -> Result<Manifest, ManifestErro
                 format!("unknown key `{key}` in `package.toml`"),
                 span,
             )
-            .with_hint("valid sections are `[package]`, `[deps]`, `[test-deps]`, and `[checks]`"));
+            .with_hint(
+                "valid sections are `[package]`, `[deps]`, `[test-deps]`, `[checks]` and `[c.name]`",
+            ));
         }
     }
 
@@ -195,12 +203,14 @@ pub fn parse_manifest(path: &str, source: &str) -> Result<Manifest, ManifestErro
     let deps = parse_deps_section(path, source, &table, "deps")?;
     let test_deps = parse_deps_section(path, source, &table, "test-deps")?;
     let checks = parse_checks_section(path, source, &table)?;
+    let c_libs = parse_c_sections(path, source, &table)?;
 
     Ok(Manifest {
         package,
         deps,
         test_deps,
         checks,
+        c_libs,
     })
 }
 
@@ -715,13 +725,13 @@ fn parse_checks_section(
 }
 
 #[derive(Debug, Clone, Copy)]
-struct LineHit {
-    key_span: (usize, usize),
+pub(crate) struct LineHit {
+    pub(crate) key_span: (usize, usize),
     line_span: (usize, usize),
     line_no: usize,
 }
 
-fn find_section_header(source: &str, section: &str) -> Option<LineHit> {
+pub(crate) fn find_section_header(source: &str, section: &str) -> Option<LineHit> {
     let target = format!("[{section}]");
     let mut offset = 0usize;
     for (idx, raw_line) in source.split('\n').enumerate() {

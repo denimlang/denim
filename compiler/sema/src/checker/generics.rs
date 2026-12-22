@@ -607,7 +607,7 @@ impl<'a> Checker<'a> {
     }
 
     fn check_int_bound(&mut self, arg: &Type, span: Span) -> bool {
-        if matches!(arg.peel_alias(), Type::Int(k) if !k.is_wrapping()) {
+        if matches!(arg.peel_alias(), Type::Int(k) if !k.is_wrapping() && !k.is_c_type()) {
             return true;
         }
         let name = self.type_name(arg);

@@ -90,6 +90,32 @@ pub fn transfer_stmt(
     env: &FnEnv<'_>,
     summaries: &BTreeMap<usize, FnSummary>,
 ) {
+    transfer_stmt_effects(state, stmt, env, summaries);
+    forget_exposed(state, stmt, env);
+}
+
+/// What a raw pointer kept by C or Denim code may have written during `stmt`.
+fn forget_exposed(state: &mut AbsState, stmt: &MirStmt, env: &FnEnv<'_>) {
+    let Some(exposed) = env.module.exposure.forget_after(env.func, stmt) else {
+        return;
+    };
+    for &id in exposed {
+        if let Some(pk) = PlaceKey::from_place(&Place::local(MirLocalId(id), MirType::Void)) {
+            invalidate_place_key(state, &pk, env);
+        }
+    }
+    state.forget_matching(|s| {
+        s.place_key()
+            .is_some_and(|pk| matches!(pk.base, PlaceBaseKey::Deref(_)))
+    });
+}
+
+fn transfer_stmt_effects(
+    state: &mut AbsState,
+    stmt: &MirStmt,
+    env: &FnEnv<'_>,
+    summaries: &BTreeMap<usize, FnSummary>,
+) {
     if state.is_bottom() {
         return;
     }

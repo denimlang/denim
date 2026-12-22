@@ -220,7 +220,7 @@ impl<'a> Checker<'a> {
                 return Some(self.check_generic_free_call(fid, &[], args, span, ctx));
             }
             if sig.is_unsafe {
-                self.require_unsafe(&format!("calling `unsafe fn {}`", sig.name), span, ctx);
+                self.require_unsafe_call(fid, span, ctx);
             }
             let hir_args = self.check_call_args(&sig.name, &sig.params, args, span, ctx);
             return Some(HirExpr {

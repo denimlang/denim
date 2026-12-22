@@ -50,6 +50,58 @@ pub struct MirModule {
     pub pin_64_bit: bool,
     /// Every `unsafe fn` and `unsafe { ... }` block in the module.
     pub unsafe_sites: Vec<MirUnsafeSite>,
+    /// The C functions of facts files and the calls of them.
+    pub c_bindings: MirCBindings,
+    /// The locals a raw pointer may be writing to.
+    pub exposure: crate::MirExposure,
+}
+
+/// The C functions a program declares and calls.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct MirCBindings {
+    pub externs: Vec<MirExtern>,
+    pub calls: Vec<MirCCall>,
+}
+
+/// One `extern fn`: the `MirFn` at `fn_id` has a signature and no blocks.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MirExtern {
+    pub fn_id: FnId,
+    /// The C package whose facts file declares it.
+    pub pkg: String,
+    /// The package's name in messages.
+    pub shown: String,
+    pub c_name: String,
+    /// The `caps [..]` line; `None` means it may use any capability.
+    pub caps: Option<Vec<String>>,
+    pub span: Span,
+}
+
+/// One call of a C function.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MirCCall {
+    pub name: String,
+    pub span: Span,
+}
+
+impl MirModule {
+    /// The line of an `extern fn` in its facts file, once `source_files` is set.
+    #[must_use]
+    pub fn extern_line(&self, ext: &MirExtern) -> u32 {
+        let start = ext.span.start;
+        let lines_before = |end: usize| {
+            self.source.as_bytes()[..end.min(self.source.len())]
+                .iter()
+                .filter(|&&b| b == b'\n')
+                .count()
+        };
+        let file_start = self
+            .source_files
+            .iter()
+            .find(|f| f.start <= start && start <= f.end)
+            .map_or(0, |f| f.start);
+        u32::try_from(lines_before(start) - lines_before(file_start)).map_or(0, |n| n + 1)
+    }
 }
 
 /// Whether a recorded unsafe site is an `unsafe fn` or an `unsafe { ... }` block.

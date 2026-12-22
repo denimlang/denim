@@ -7,9 +7,11 @@
 //! - `out/` for generated artifacts (`out/<pkg>` binaries, `out/.cache/` run cache, and
 //!   `out/.gitignore` created on build).
 
+pub mod c_libs;
 pub mod lockfile;
 pub mod manifest;
 
+pub use c_libs::CLib;
 pub use lockfile::{
     LockedPackage, Lockfile, LockfileParseError, diff_dependency_caps, format_lockfile,
     hash_package_content, parse_lockfile, read_lockfile,

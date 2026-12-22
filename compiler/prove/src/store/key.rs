@@ -374,6 +374,11 @@ impl<'a> KeyBuilder<'a> {
             IntKind::W16 => 10,
             IntKind::W32 => 11,
             IntKind::W64 => 12,
+            IntKind::CChar
+            | IntKind::CLong
+            | IntKind::CULong
+            | IntKind::CSize
+            | IntKind::CSSize => k.to_tag(),
         };
         self.h.write_u8(tag);
     }

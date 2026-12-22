@@ -26,6 +26,7 @@ pub struct LowerOptions {
 
 /// Inserts `MirStmt::Drop` for `LiveEnd`, overwrites, and discarded call returns.
 /// Keeps `LoanStart` / `LoanEnd` markers intact so `denim-check` can verify drops.
+/// Drops can run user code, so `mir.exposure` is found again afterwards.
 pub fn insert_drops(mir: &mut MirModule) {
     let mut functions = std::mem::take(&mut mir.functions);
     let fn_ret_types: Vec<MirType> = functions.iter().map(|f| f.return_type.clone()).collect();
@@ -38,6 +39,7 @@ pub fn insert_drops(mir: &mut MirModule) {
     }
 
     mir.functions = functions;
+    mir.exposure = denim_mir::exposure::analyze(mir);
 }
 
 /// Lowers a `MirModule` in place before C code generation:

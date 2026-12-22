@@ -2259,7 +2259,8 @@ fn int_fmt_macro(k: IntKind) -> &'static str {
         IntKind::U8 | IntKind::W8 => "PRIu8",
         IntKind::U16 | IntKind::W16 => "PRIu16",
         IntKind::U32 | IntKind::W32 => "PRIu32",
-        IntKind::U64 | IntKind::W64 => "PRIu64",
+        IntKind::U64 | IntKind::W64 | IntKind::CULong | IntKind::CSize => "PRIu64",
+        IntKind::CChar | IntKind::CLong | IntKind::CSSize => "PRId64",
     }
 }
 
