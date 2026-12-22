@@ -115,3 +115,11 @@ cargo build --release
 ```
 
 Status: early. Milestones M1–M3 are done (syntax, types, enums, the memory model, the first prover); see [plan.md](https://github.com/Lauel09/denim-notes/blob/main/plan.md).
+
+## License
+
+Licensed under either of [MIT](LICENSE-MIT) or [Apache License 2.0](LICENSE-APACHE), at your option.
+
+Unless you say otherwise, any contribution you submit for inclusion is licensed under both, with no extra terms.
+
+Code from other projects keeps its own license, named in the file: Ryu and Wuffs in `compiler/cgen/src/print/`, and the C originals and their ports under `tests/ports/`.
