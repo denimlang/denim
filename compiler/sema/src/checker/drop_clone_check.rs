@@ -347,9 +347,11 @@ impl<'a> Checker<'a> {
                 let d = self.distinct_defs.get(did.0)?;
                 self.find_non_clonable_inner(&d.base_ty, allow_ref_shallow, vs, ve)
             }
-            Type::Array { elem, .. } | Type::List(elem) | Type::View(elem) | Type::Option(elem) => {
-                self.find_non_clonable_inner(elem, allow_ref_shallow, vs, ve)
-            }
+            Type::Array { elem, .. }
+            | Type::List(elem)
+            | Type::View(elem)
+            | Type::Option(elem)
+            | Type::Lock(elem) => self.find_non_clonable_inner(elem, allow_ref_shallow, vs, ve),
             Type::Ref(elem) => {
                 if allow_ref_shallow {
                     None
@@ -570,7 +572,7 @@ impl<'a> Checker<'a> {
     ) -> bool {
         let prefer_try = fallible || !at_root;
         match ty.peel_alias() {
-            Type::String | Type::List(_) | Type::View(_) => true,
+            Type::String | Type::List(_) | Type::View(_) | Type::Fn { .. } => true,
             Type::Ref(_) => !allow_ref_shallow,
             Type::TypeParam { is_copy, .. } => !*is_copy,
             Type::Array { elem, .. } | Type::Option(elem) => self.clone_type_may_alloc_inner(

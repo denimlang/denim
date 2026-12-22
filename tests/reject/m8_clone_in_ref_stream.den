@@ -1,0 +1,15 @@
+// error-line: 11
+// error-contains: defines `drop` and has no custom `clone` method
+use std.fs
+use std.mem
+
+fn main() {
+    dir := fs.make_temp_dir("denim-clone-in-ref-stream") or { panic("tmp") }
+    p1 := "{dir}/one.txt"
+    s := fs.create(p1) or { panic("create") }
+    rs := ref own s
+    rs2 := rs.clone_in(mem.heap)
+    _ := rs2.write("x")
+    _ := fs.remove(p1)
+    _ := fs.remove(dir)
+}

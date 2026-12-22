@@ -1,0 +1,186 @@
+// expect: ok
+
+use std.mem
+
+fn fill_aa(mut b: []u8) {
+    for i in 0..b.len {
+        b[i] = 0xaa
+    }
+}
+
+fn check_untouched(b: []u8, start: int, count: int) {
+    for i in 0..b.len {
+        if i < start || i >= start + count {
+            assert(b[i] == 0xaa)
+        }
+    }
+}
+
+fn check_bytes(got: []u8, want: []u8) {
+    assert(got.len == want.len)
+    for i in 0..want.len {
+        assert(got[i] == want[i])
+    }
+}
+
+fn main() {
+    with Alloc = mem.none {
+        // Exact known byte sequences for u16, u32, u64 in both orders, plus 0 and all-ones.
+        b16_be := [u8(0x01), 0x02]
+        b16_le := [u8(0x02), 0x01]
+        assert(mem.read_u16_be(b16_be[..], 0) == 0x0102)
+        assert(mem.read_u16_le(b16_le[..], 0) == 0x0102)
+        assert(mem.read_u16_be(b16_le[..], 0) == 0x0201)
+        assert(mem.read_u16_le(b16_be[..], 0) == 0x0201)
+
+        b32_be := [u8(0x01), 0x02, 0x03, 0x04]
+        b32_le := [u8(0x04), 0x03, 0x02, 0x01]
+        assert(mem.read_u32_be(b32_be[..], 0) == 0x01020304)
+        assert(mem.read_u32_le(b32_le[..], 0) == 0x01020304)
+        assert(mem.read_u32_be(b32_le[..], 0) == 0x04030201)
+        assert(mem.read_u32_le(b32_be[..], 0) == 0x04030201)
+
+        b64_be := [u8(0x01), 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08]
+        b64_le := [u8(0x08), 0x07, 0x06, 0x05, 0x04, 0x03, 0x02, 0x01]
+        assert(mem.read_u64_be(b64_be[..], 0) == 0x0102030405060708)
+        assert(mem.read_u64_le(b64_le[..], 0) == 0x0102030405060708)
+        assert(mem.read_u64_be(b64_le[..], 0) == 0x0807060504030201)
+        assert(mem.read_u64_le(b64_be[..], 0) == 0x0807060504030201)
+
+        zeros := [8]u8{}
+        ones := [u8(0xff), 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff]
+        assert(mem.read_u16_be(zeros[..], 0) == 0)
+        assert(mem.read_u16_le(zeros[..], 0) == 0)
+        assert(mem.read_u32_be(zeros[..], 0) == 0)
+        assert(mem.read_u32_le(zeros[..], 0) == 0)
+        assert(mem.read_u64_be(zeros[..], 0) == 0)
+        assert(mem.read_u64_le(zeros[..], 0) == 0)
+
+        assert(mem.read_u16_be(ones[..], 0) == 0xffff)
+        assert(mem.read_u16_le(ones[..], 0) == 0xffff)
+        assert(mem.read_u32_be(ones[..], 0) == 0xffffffff)
+        assert(mem.read_u32_le(ones[..], 0) == 0xffffffff)
+        assert(mem.read_u64_be(ones[..], 0) == 0xffffffffffffffff)
+        assert(mem.read_u64_le(ones[..], 0) == 0xffffffffffffffff)
+
+        // Write at every valid offset of a 16-byte buffer filled with 0xaa, check exact bytes and untouched neighbors.
+        mut buf := [16]u8{}
+
+        for off in 0..=14 {
+            fill_aa(mut buf[..])
+            mem.write_u16_be(mut buf[..], off, 0x0102)
+            assert(buf[off] == 0x01 && buf[off + 1] == 0x02)
+            assert(mem.read_u16_be(buf[..], off) == 0x0102)
+            check_untouched(buf[..], off, 2)
+
+            fill_aa(mut buf[..])
+            mem.write_u16_le(mut buf[..], off, 0x0102)
+            assert(buf[off] == 0x02 && buf[off + 1] == 0x01)
+            assert(mem.read_u16_le(buf[..], off) == 0x0102)
+            check_untouched(buf[..], off, 2)
+
+            fill_aa(mut buf[..])
+            mem.write_u16_be(mut buf[..], off, 0)
+            assert(buf[off] == 0 && buf[off + 1] == 0)
+            assert(mem.read_u16_be(buf[..], off) == 0)
+            check_untouched(buf[..], off, 2)
+
+            fill_aa(mut buf[..])
+            mem.write_u16_le(mut buf[..], off, 0xffff)
+            assert(buf[off] == 0xff && buf[off + 1] == 0xff)
+            assert(mem.read_u16_le(buf[..], off) == 0xffff)
+            check_untouched(buf[..], off, 2)
+        }
+
+        for off in 0..=12 {
+            fill_aa(mut buf[..])
+            mem.write_u32_be(mut buf[..], off, 0x01020304)
+            check_bytes(buf[off..off + 4], b32_be[..])
+            assert(mem.read_u32_be(buf[..], off) == 0x01020304)
+            check_untouched(buf[..], off, 4)
+
+            fill_aa(mut buf[..])
+            mem.write_u32_le(mut buf[..], off, 0x01020304)
+            check_bytes(buf[off..off + 4], b32_le[..])
+            assert(mem.read_u32_le(buf[..], off) == 0x01020304)
+            check_untouched(buf[..], off, 4)
+
+            fill_aa(mut buf[..])
+            mem.write_u32_be(mut buf[..], off, 0)
+            check_bytes(buf[off..off + 4], zeros[0..4])
+            assert(mem.read_u32_be(buf[..], off) == 0)
+            check_untouched(buf[..], off, 4)
+
+            fill_aa(mut buf[..])
+            mem.write_u32_le(mut buf[..], off, 0xffffffff)
+            check_bytes(buf[off..off + 4], ones[0..4])
+            assert(mem.read_u32_le(buf[..], off) == 0xffffffff)
+            check_untouched(buf[..], off, 4)
+        }
+
+        for off in 0..=8 {
+            fill_aa(mut buf[..])
+            mem.write_u64_be(mut buf[..], off, 0x0102030405060708)
+            check_bytes(buf[off..off + 8], b64_be[..])
+            assert(mem.read_u64_be(buf[..], off) == 0x0102030405060708)
+            check_untouched(buf[..], off, 8)
+
+            fill_aa(mut buf[..])
+            mem.write_u64_le(mut buf[..], off, 0x0102030405060708)
+            check_bytes(buf[off..off + 8], b64_le[..])
+            assert(mem.read_u64_le(buf[..], off) == 0x0102030405060708)
+            check_untouched(buf[..], off, 8)
+
+            fill_aa(mut buf[..])
+            mem.write_u64_be(mut buf[..], off, 0)
+            check_bytes(buf[off..off + 8], zeros[..])
+            assert(mem.read_u64_be(buf[..], off) == 0)
+            check_untouched(buf[..], off, 8)
+
+            fill_aa(mut buf[..])
+            mem.write_u64_le(mut buf[..], off, 0xffffffffffffffff)
+            check_bytes(buf[off..off + 8], ones[..])
+            assert(mem.read_u64_le(buf[..], off) == 0xffffffffffffffff)
+            check_untouched(buf[..], off, 8)
+        }
+    }
+
+    // append_* exact bytes and read back.
+    mut out := [..]u8{}
+    mem.append_u16_be(mut out, 0x0102)
+    mem.append_u16_le(mut out, 0x0102)
+    mem.append_u32_be(mut out, 0x01020304)
+    mem.append_u32_le(mut out, 0x01020304)
+    mem.append_u64_be(mut out, 0x0102030405060708)
+    mem.append_u64_le(mut out, 0x0102030405060708)
+    mem.append_u16_be(mut out, 0)
+    mem.append_u16_le(mut out, 0xffff)
+    mem.append_u32_be(mut out, 0)
+    mem.append_u32_le(mut out, 0xffffffff)
+    mem.append_u64_be(mut out, 0)
+    mem.append_u64_le(mut out, 0xffffffffffffffff)
+
+    want := [
+        u8(0x01), 0x02,
+        0x02, 0x01,
+        0x01, 0x02, 0x03, 0x04,
+        0x04, 0x03, 0x02, 0x01,
+        0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08,
+        0x08, 0x07, 0x06, 0x05, 0x04, 0x03, 0x02, 0x01,
+        0x00, 0x00,
+        0xff, 0xff,
+        0x00, 0x00, 0x00, 0x00,
+        0xff, 0xff, 0xff, 0xff,
+        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+    ]
+    check_bytes(out[..], want[..])
+    assert(mem.read_u16_be(out[..], 0) == 0x0102)
+    assert(mem.read_u16_le(out[..], 2) == 0x0102)
+    assert(mem.read_u32_be(out[..], 4) == 0x01020304)
+    assert(mem.read_u32_le(out[..], 8) == 0x01020304)
+    assert(mem.read_u64_be(out[..], 12) == 0x0102030405060708)
+    assert(mem.read_u64_le(out[..], 20) == 0x0102030405060708)
+
+    print("ok")
+}

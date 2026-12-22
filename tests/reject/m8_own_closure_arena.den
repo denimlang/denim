@@ -1,0 +1,11 @@
+// error-line: 8
+// error-contains: owns a resource
+use std.mem
+
+fn main() {
+    mut arena := mem.Arena.new(1024)
+    mut f := mut own () => {
+        arena.reset()
+    }
+    f()
+}

@@ -22,6 +22,17 @@ impl<'a> Checker<'a> {
         if ty.is_error() {
             return HirPattern::Wildcard;
         }
+        let is_value_pattern = matches!(
+            pat.kind,
+            PatternKind::BoolLit(_)
+                | PatternKind::IntLit { .. }
+                | PatternKind::NegConst(_)
+                | PatternKind::StringLit(_)
+                | PatternKind::Range { .. }
+        );
+        if is_value_pattern && self.reject_value_pattern_with_own_eq(pat, ty) {
+            return HirPattern::Wildcard;
+        }
         match &pat.kind {
             PatternKind::Wildcard => HirPattern::Wildcard,
             PatternKind::BoolLit(b) => self.check_bool_lit_pattern(pat, *b, ty, ctx),
@@ -61,6 +72,27 @@ impl<'a> Checker<'a> {
                 ctx,
             ),
         }
+    }
+
+    /// `switch` compares the underlying value and never calls `eq`, so a value pattern on a
+    /// type with its own `eq` would disagree with `==`.
+    fn reject_value_pattern_with_own_eq(&mut self, pat: &Pattern, ty: &Type) -> bool {
+        if self.find_user_eq_fn(ty).is_none() {
+            return false;
+        }
+        let ty_name = self.type_name(ty);
+        let base_ty = self.peel_distinct(ty).clone();
+        let base_name = self.type_name(&base_ty);
+        self.errors.push(
+            SemaError::new(
+                format!("cannot match `{ty_name}` with a value pattern because `{ty_name}` defines its own `eq`"),
+                pat.span,
+            )
+            .with_fix(format!(
+                "`switch` does not call `eq`; compare with `if m == ...`, or match the underlying value with `switch {base_name}(m)`"
+            )),
+        );
+        true
     }
 
     fn check_bool_lit_pattern(
@@ -284,13 +316,20 @@ impl<'a> Checker<'a> {
                     );
                     return HirPattern::Wildcard;
                 }
-                if let Some(v) = self.resolve_pattern_int_const(pat, k) {
+                if self.reject_value_pattern_with_own_eq(pat, ty) {
+                    HirPattern::Wildcard
+                } else if let Some(v) = self.resolve_pattern_int_const(pat, k) {
                     HirPattern::IntRange { lo: v, hi: v }
                 } else {
                     HirPattern::Wildcard
                 }
             }
-            Type::String => self.check_string_const_pattern(qualifier, name, args, pat.span),
+            Type::String => {
+                if self.reject_value_pattern_with_own_eq(pat, ty) {
+                    return HirPattern::Wildcard;
+                }
+                self.check_string_const_pattern(qualifier, name, args, pat.span)
+            }
             _ => {
                 let ty_name = self.type_name(ty);
                 self.errors.push(

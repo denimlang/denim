@@ -3,28 +3,28 @@ use std.math
 use std.mem
 
 fn check_i8_u8() -> bool {
-    if math.i8_to_u8(i8(0)) != u8(0) || math.u8_to_i8(u8(0)) != i8(0) {
+    if math.i8_to_bits(i8(0)) != u8(0) || math.i8_from_bits(u8(0)) != i8(0) {
         return false
     }
-    if math.i8_to_u8(i8(1)) != u8(1) || math.u8_to_i8(u8(1)) != i8(1) {
+    if math.i8_to_bits(i8(1)) != u8(1) || math.i8_from_bits(u8(1)) != i8(1) {
         return false
     }
-    if math.i8_to_u8(i8(-1)) != u8(0xff) || math.u8_to_i8(u8(0xff)) != i8(-1) {
+    if math.i8_to_bits(i8(-1)) != u8(0xff) || math.i8_from_bits(u8(0xff)) != i8(-1) {
         return false
     }
-    if math.i8_to_u8(i8.MIN) != u8(0x80) || math.u8_to_i8(u8(0x80)) != i8.MIN {
+    if math.i8_to_bits(i8.MIN) != u8(0x80) || math.i8_from_bits(u8(0x80)) != i8.MIN {
         return false
     }
-    if math.i8_to_u8(i8.MAX) != u8(0x7f) || math.u8_to_i8(u8(0x7f)) != i8.MAX {
+    if math.i8_to_bits(i8.MAX) != u8(0x7f) || math.i8_from_bits(u8(0x7f)) != i8.MAX {
         return false
     }
     for i in 0..=255 {
         b := u8(i)
-        s := math.u8_to_i8(b)
-        if math.i8_to_u8(s) != b {
+        s := math.i8_from_bits(b)
+        if math.i8_to_bits(s) != b {
             return false
         }
-        if math.u8_to_i8(math.i8_to_u8(s)) != s {
+        if math.i8_from_bits(math.i8_to_bits(s)) != s {
             return false
         }
     }
@@ -32,36 +32,36 @@ fn check_i8_u8() -> bool {
 }
 
 fn check_i16_u16() -> bool {
-    if math.i16_to_u16(i16(0)) != u16(0) || math.u16_to_i16(u16(0)) != i16(0) {
+    if math.i16_to_bits(i16(0)) != u16(0) || math.i16_from_bits(u16(0)) != i16(0) {
         return false
     }
-    if math.i16_to_u16(i16(1)) != u16(1) || math.u16_to_i16(u16(1)) != i16(1) {
+    if math.i16_to_bits(i16(1)) != u16(1) || math.i16_from_bits(u16(1)) != i16(1) {
         return false
     }
-    if math.i16_to_u16(i16(-1)) != u16(0xffff) || math.u16_to_i16(u16(0xffff)) != i16(-1) {
+    if math.i16_to_bits(i16(-1)) != u16(0xffff) || math.i16_from_bits(u16(0xffff)) != i16(-1) {
         return false
     }
-    if math.i16_to_u16(i16.MIN) != u16(0x8000) || math.u16_to_i16(u16(0x8000)) != i16.MIN {
+    if math.i16_to_bits(i16.MIN) != u16(0x8000) || math.i16_from_bits(u16(0x8000)) != i16.MIN {
         return false
     }
-    if math.i16_to_u16(i16.MAX) != u16(0x7fff) || math.u16_to_i16(u16(0x7fff)) != i16.MAX {
+    if math.i16_to_bits(i16.MAX) != u16(0x7fff) || math.i16_from_bits(u16(0x7fff)) != i16.MAX {
         return false
     }
-    if math.i16_to_u16(i16(-32767)) != u16(0x8001) || math.u16_to_i16(u16(0x8001)) != i16(-32767) {
+    if math.i16_to_bits(i16(-32767)) != u16(0x8001) || math.i16_from_bits(u16(0x8001)) != i16(-32767) {
         return false
     }
-    if math.i16_to_u16(i16(-21555)) != u16(0xabcd) || math.u16_to_i16(u16(0xabcd)) != i16(-21555) {
+    if math.i16_to_bits(i16(-21555)) != u16(0xabcd) || math.i16_from_bits(u16(0xabcd)) != i16(-21555) {
         return false
     }
     signed_vals := [i16(0), i16(1), i16(-1), i16.MIN, i16.MAX, i16(-2), i16(0x1234), i16(-21555)]
     for s in signed_vals {
-        if math.u16_to_i16(math.i16_to_u16(s)) != s {
+        if math.i16_from_bits(math.i16_to_bits(s)) != s {
             return false
         }
     }
     unsigned_vals := [u16(0), u16(1), u16(0x7fff), u16(0x8000), u16(0x8001), u16(0xabcd), u16(0xffff)]
     for u in unsigned_vals {
-        if math.i16_to_u16(math.u16_to_i16(u)) != u {
+        if math.i16_to_bits(math.i16_from_bits(u)) != u {
             return false
         }
     }
@@ -69,33 +69,33 @@ fn check_i16_u16() -> bool {
 }
 
 fn check_i32_u32() -> bool {
-    if math.i32_to_u32(i32(0)) != u32(0) || math.u32_to_i32(u32(0)) != i32(0) {
+    if math.i32_to_bits(i32(0)) != u32(0) || math.i32_from_bits(u32(0)) != i32(0) {
         return false
     }
-    if math.i32_to_u32(i32(1)) != u32(1) || math.u32_to_i32(u32(1)) != i32(1) {
+    if math.i32_to_bits(i32(1)) != u32(1) || math.i32_from_bits(u32(1)) != i32(1) {
         return false
     }
-    if math.i32_to_u32(i32(-1)) != u32(0xffff_ffff) || math.u32_to_i32(u32(0xffff_ffff)) != i32(-1) {
+    if math.i32_to_bits(i32(-1)) != u32(0xffff_ffff) || math.i32_from_bits(u32(0xffff_ffff)) != i32(-1) {
         return false
     }
-    if math.i32_to_u32(i32.MIN) != u32(0x8000_0000) || math.u32_to_i32(u32(0x8000_0000)) != i32.MIN {
+    if math.i32_to_bits(i32.MIN) != u32(0x8000_0000) || math.i32_from_bits(u32(0x8000_0000)) != i32.MIN {
         return false
     }
-    if math.i32_to_u32(i32.MAX) != u32(0x7fff_ffff) || math.u32_to_i32(u32(0x7fff_ffff)) != i32.MAX {
+    if math.i32_to_bits(i32.MAX) != u32(0x7fff_ffff) || math.i32_from_bits(u32(0x7fff_ffff)) != i32.MAX {
         return false
     }
-    if math.i32_to_u32(i32(-559038737)) != u32(0xdead_beef) || math.u32_to_i32(u32(0xdead_beef)) != i32(-559038737) {
+    if math.i32_to_bits(i32(-559038737)) != u32(0xdead_beef) || math.i32_from_bits(u32(0xdead_beef)) != i32(-559038737) {
         return false
     }
     signed_vals := [i32(0), i32(1), i32(-1), i32.MIN, i32.MAX, i32(-2), i32(0x1234_5678), i32(-559038737)]
     for s in signed_vals {
-        if math.u32_to_i32(math.i32_to_u32(s)) != s {
+        if math.i32_from_bits(math.i32_to_bits(s)) != s {
             return false
         }
     }
     unsigned_vals := [u32(0), u32(1), u32(0x7fff_ffff), u32(0x8000_0000), u32(0x8000_0001), u32(0xdead_beef), u32(0xffff_ffff)]
     for u in unsigned_vals {
-        if math.i32_to_u32(math.u32_to_i32(u)) != u {
+        if math.i32_to_bits(math.i32_from_bits(u)) != u {
             return false
         }
     }
@@ -103,33 +103,33 @@ fn check_i32_u32() -> bool {
 }
 
 fn check_i64_u64() -> bool {
-    if math.i64_to_u64(i64(0)) != u64(0) || math.u64_to_i64(u64(0)) != i64(0) {
+    if math.i64_to_bits(i64(0)) != u64(0) || math.i64_from_bits(u64(0)) != i64(0) {
         return false
     }
-    if math.i64_to_u64(i64(1)) != u64(1) || math.u64_to_i64(u64(1)) != i64(1) {
+    if math.i64_to_bits(i64(1)) != u64(1) || math.i64_from_bits(u64(1)) != i64(1) {
         return false
     }
-    if math.i64_to_u64(i64(-1)) != u64(0xffff_ffff_ffff_ffff) || math.u64_to_i64(u64(0xffff_ffff_ffff_ffff)) != i64(-1) {
+    if math.i64_to_bits(i64(-1)) != u64(0xffff_ffff_ffff_ffff) || math.i64_from_bits(u64(0xffff_ffff_ffff_ffff)) != i64(-1) {
         return false
     }
-    if math.i64_to_u64(i64.MIN) != u64(0x8000_0000_0000_0000) || math.u64_to_i64(u64(0x8000_0000_0000_0000)) != i64.MIN {
+    if math.i64_to_bits(i64.MIN) != u64(0x8000_0000_0000_0000) || math.i64_from_bits(u64(0x8000_0000_0000_0000)) != i64.MIN {
         return false
     }
-    if math.i64_to_u64(i64.MAX) != u64(0x7fff_ffff_ffff_ffff) || math.u64_to_i64(u64(0x7fff_ffff_ffff_ffff)) != i64.MAX {
+    if math.i64_to_bits(i64.MAX) != u64(0x7fff_ffff_ffff_ffff) || math.i64_from_bits(u64(0x7fff_ffff_ffff_ffff)) != i64.MAX {
         return false
     }
-    if math.i64_to_u64(i64(-9223372036854775807)) != u64(0x8000_0000_0000_0001) || math.u64_to_i64(u64(0x8000_0000_0000_0001)) != i64(-9223372036854775807) {
+    if math.i64_to_bits(i64(-9223372036854775807)) != u64(0x8000_0000_0000_0001) || math.i64_from_bits(u64(0x8000_0000_0000_0001)) != i64(-9223372036854775807) {
         return false
     }
     signed_vals := [i64(0), i64(1), i64(-1), i64.MIN, i64.MAX, i64(-2), i64(0x1234_5678_9abc_def0), i64(-9223372036854775807)]
     for s in signed_vals {
-        if math.u64_to_i64(math.i64_to_u64(s)) != s {
+        if math.i64_from_bits(math.i64_to_bits(s)) != s {
             return false
         }
     }
     unsigned_vals := [u64(0), u64(1), u64(0x7fff_ffff_ffff_ffff), u64(0x8000_0000_0000_0000), u64(0x8000_0000_0000_0001), u64(0xfedc_ba98_7654_3210), u64(0xffff_ffff_ffff_ffff)]
     for u in unsigned_vals {
-        if math.i64_to_u64(math.u64_to_i64(u)) != u {
+        if math.i64_to_bits(math.i64_from_bits(u)) != u {
             return false
         }
     }

@@ -126,8 +126,8 @@ pub(super) fn approx_type_bytes(mir: &MirModule, ty: &MirType, depth: usize) -> 
         | MirType::Lock { .. }
         | MirType::Cap(_) => 8,
         MirType::View { .. } => 16,
-        MirType::String | MirType::Fn { .. } => 24,
-        MirType::List { .. } => 32,
+        MirType::String => 24,
+        MirType::List { .. } | MirType::Fn { .. } => 32,
         MirType::Array { len, elem } => len.saturating_mul(approx_type_bytes(mir, elem, depth + 1)),
         MirType::Struct(sid) => approx_struct_bytes(mir, *sid, depth + 1),
         MirType::Enum(eid) => {

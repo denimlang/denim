@@ -306,6 +306,16 @@ impl<'a> Checker<'a> {
                 }
             }
         }
+        if closure.is_own {
+            let caps: Vec<(String, Type, Span)> = inner_ctx
+                .captures
+                .iter()
+                .map(|c| (c.name.clone(), c.ty.clone(), c.span))
+                .collect();
+            for (name, ty, span) in caps {
+                self.check_own_closure_capture_clonable(&name, &ty, span);
+            }
+        }
 
         if mutates_capture && !closure.is_mut && !exp_is_mut {
             let cap_name = first_mut_cap.as_deref().unwrap_or("its capture");
@@ -414,5 +424,26 @@ impl<'a> Checker<'a> {
             }
             _ => {}
         }
+    }
+
+    pub(super) fn check_own_closure_capture_clonable(
+        &mut self,
+        cap_name: &str,
+        cap_ty: &Type,
+        cap_span: Span,
+    ) {
+        if self.find_non_clonable_type(cap_ty, true).is_none() {
+            return;
+        }
+        let tname = self.type_name(cap_ty);
+        self.errors.push(
+            SemaError::new(
+                format!(
+                    "`own` closure cannot capture `{cap_name}` of type `{tname}` because it owns a resource"
+                ),
+                cap_span,
+            )
+            .with_fix("capture a `ref` to it"),
+        );
     }
 }

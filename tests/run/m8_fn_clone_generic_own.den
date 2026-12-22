@@ -1,0 +1,11 @@
+// expect: 3
+// expect: 3
+fn dup[T](x: T) -> T { return x.clone() }
+struct G { f: fn() -> int }
+fn main() {
+    n := [..]int{1, 2, 3}
+    a := G{f: own () => n.len}
+    b := dup(a)
+    print((a.f)())
+    print((b.f)())
+}

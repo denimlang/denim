@@ -1,0 +1,23 @@
+// expect: 1 2 1 2 3
+struct Counter {
+    next: mut fn() -> int
+}
+
+fn main() {
+    mut n := 0
+    mut a := Counter{
+        next: mut own () -> int => {
+            if n >= 0 && n < 100 {
+                n += 1
+            }
+            return n
+        },
+    }
+    mut b := a.clone()
+    a1 := (a.next)()
+    a2 := (a.next)()
+    b1 := (b.next)()
+    b2 := (b.next)()
+    a3 := (a.next)()
+    print("{a1} {a2} {b1} {b2} {a3}")
+}

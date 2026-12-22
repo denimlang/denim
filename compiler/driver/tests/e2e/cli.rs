@@ -4685,3 +4685,89 @@ fn alloc_none_retired_completion_and_fix() {
         "unexpected diagnostic for `with Alloc = Alloc.none {{`:\n{stderr}"
     );
 }
+
+#[test]
+fn closure_number_difference_changes_binary_uuid_reproducibly() {
+    if !crate::common::clang_runs() {
+        return;
+    }
+    let dir = crate::common::TempDir::new("closure_uuid");
+    let prog_a = "fn main() {\n    f := () => 42\n    print(f())\n}\n";
+    let prog_b = "fn unused() {}\nfn main() {\n    f := () => 42\n    print(f())\n}\n";
+    let path_a = dir.0.join("a.den");
+    let path_b = dir.0.join("b.den");
+    fs::write(&path_a, prog_a).expect("write a.den");
+    fs::write(&path_b, prog_b).expect("write b.den");
+
+    for sub in ["r1", "r2", "r3", "cache"] {
+        fs::create_dir_all(dir.0.join(sub)).expect("create subdir");
+    }
+    let cache_dir = dir.0.join("cache");
+    let bin_a1 = dir.0.join("r1/app");
+    let bin_a2 = dir.0.join("r2/app");
+    let bin_b = dir.0.join("r3/app");
+    let c_a = dir.0.join("a.c");
+    let c_b = dir.0.join("b.c");
+
+    for (src, bin, emit_c) in [
+        (&path_a, &bin_a1, Some(&c_a)),
+        (&path_a, &bin_a2, None),
+        (&path_b, &bin_b, Some(&c_b)),
+    ] {
+        let mut cmd = crate::common::denim_cmd();
+        cmd.env("DENIM_CACHE_DIR", &cache_dir)
+            .args(["build", "--release"])
+            .arg(src)
+            .arg("-o")
+            .arg(bin);
+        if let Some(c_out) = emit_c {
+            cmd.arg("--emit-c").arg(c_out);
+        }
+        let out = cmd.output().expect("denim build --release");
+        assert!(
+            out.status.success(),
+            "build failed for {}: {}",
+            src.display(),
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+
+    let c_a_text = fs::read_to_string(&c_a).expect("read a.c");
+    let c_b_text = fs::read_to_string(&c_b).expect("read b.c");
+    let hash_a = c_a_text
+        .lines()
+        .find(|l| l.starts_with("const char denim_rt_c_hash[] = "))
+        .expect("a.c missing denim_rt_c_hash");
+    let hash_b = c_b_text
+        .lines()
+        .find(|l| l.starts_with("const char denim_rt_c_hash[] = "))
+        .expect("b.c missing denim_rt_c_hash");
+    assert_ne!(hash_a, hash_b, "expected distinct C hashes");
+
+    if cfg!(target_os = "macos") {
+        let read_uuid = |bin: &Path| -> String {
+            let out = Command::new("dwarfdump")
+                .args(["--uuid"])
+                .arg(bin)
+                .output()
+                .expect("dwarfdump --uuid");
+            assert!(out.status.success(), "dwarfdump --uuid failed");
+            let text = String::from_utf8_lossy(&out.stdout);
+            text.split_whitespace()
+                .nth(1)
+                .unwrap_or_else(|| panic!("unexpected dwarfdump output: {text}"))
+                .to_string()
+        };
+        let uuid_a1 = read_uuid(&bin_a1);
+        let uuid_a2 = read_uuid(&bin_a2);
+        let uuid_b = read_uuid(&bin_b);
+        assert_eq!(
+            uuid_a1, uuid_a2,
+            "same program must keep a reproducible UUID"
+        );
+        assert_ne!(
+            uuid_a1, uuid_b,
+            "programs differing only in closure numbers must get different UUIDs"
+        );
+    }
+}

@@ -1,0 +1,20 @@
+// error-line: 15
+// error-contains: value cannot leave the arena block
+use std.mem
+struct Two { n: int }
+struct G { f: fn() -> int }
+fn main() {
+    mut keep := [..]G{G{ f: own () => 1 }}
+    if true {
+        arena := mem.Arena.new(4096)
+        r := with_arena(1)
+        _ := r
+        with Alloc = arena {
+            t := ref Two{ n: 2 }
+            g := G{ f: own () => t.n }
+            with Alloc = mem.heap { keep.push(g.clone()) }
+        }
+    }
+    print((keep[0].f)())
+}
+fn with_arena(n: int) -> int { return n }

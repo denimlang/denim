@@ -406,16 +406,17 @@ impl<'a> Checker<'a> {
         ctx: &mut FnContext,
     ) -> HirExpr {
         let recv_ty = hir_recv.ty.clone();
-        if self.type_contains_unboxed_fn(&recv_ty) {
+        let is_stored_in_field = matches!(hir_recv.kind, HirExprKind::Field { .. });
+        if !is_stored_in_field && self.type_contains_unboxed_fn(&recv_ty) {
             self.errors.push(
                 SemaError::new(
                     format!(
-                        "cannot clone `{}` because `fn(...)` values cannot be cloned",
+                        "cannot clone `{}` because a `fn(...)` value outside a struct, enum or list may borrow",
                         self.type_name(&recv_ty)
                     ),
                     span,
                 )
-                .with_fix("wrap the closure in `ref` or avoid cloning it"),
+                .with_fix("store it in a struct field, or wrap it in `ref`"),
             );
         }
         let needs_alloc_arg = matches!(method.name.as_str(), "clone_in" | "try_clone_in");
@@ -649,7 +650,7 @@ impl<'a> Checker<'a> {
             self.errors.push(
                 SemaError::new(
                     format!(
-                        "cannot `{}` elements of type `{}` because `fn(...)` values cannot be cloned",
+                        "cannot `{}` elements of type `{}` because a `fn(...)` value outside a struct, enum or list may borrow",
                         method.name,
                         self.type_name(&elem_ty)
                     ),
@@ -832,7 +833,7 @@ impl<'a> Checker<'a> {
             self.errors.push(
                 SemaError::new(
                     format!(
-                        "cannot clone `[..]{}` because `fn(...)` values cannot be cloned",
+                        "cannot clone `[..]{}` because a `fn(...)` value outside a struct, enum or list may borrow",
                         self.type_name(&elem_ty)
                     ),
                     span,
@@ -967,7 +968,7 @@ impl<'a> Checker<'a> {
             self.errors.push(
                 SemaError::new(
                     format!(
-                        "cannot call `.{}()` on `ref {}` because `fn(...)` values cannot be cloned",
+                        "cannot call `.{}()` on `ref {}` because a `fn(...)` value outside a struct, enum or list may borrow",
                         method.name,
                         self.type_name(&inner_ty)
                     ),

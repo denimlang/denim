@@ -1,0 +1,11 @@
+// error-line: 8
+// error-contains: borrowed
+
+fn main() {
+    mut m := Map[int, int].new()
+    m.set(1, 10)
+    for e in m {
+        m.set(2, 20)
+        print("{e.key}")
+    }
+}

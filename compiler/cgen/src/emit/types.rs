@@ -214,6 +214,10 @@ impl Emitter<'_> {
                             "drop".to_string(),
                             CInit::Expr(CExpr::Ident("NULL".to_string())),
                         ),
+                        (
+                            "clone".to_string(),
+                            CInit::Expr(CExpr::Ident("NULL".to_string())),
+                        ),
                     ])),
                 }
             }

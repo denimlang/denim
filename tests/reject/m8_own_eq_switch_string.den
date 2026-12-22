@@ -1,0 +1,15 @@
+// error-line: 12
+// error-contains: its own `eq`
+type CiStr = distinct string {
+    fn eq(self, other: CiStr) -> bool {
+        return string(self).len == string(other).len
+    }
+}
+
+fn main() {
+    s := CiStr("hi")
+    switch s {
+        case "hi": print("match")
+        default: print("other")
+    }
+}

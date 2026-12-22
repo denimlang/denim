@@ -526,5 +526,7 @@ fn snapshot_emitted_c_for_m1_sum_program() {
         denim_fn_main();
         return 0;
     }
+
+    const char denim_rt_c_hash[] = "cbfad455e252bc73e8c0bc4695f361c0";
     "#);
 }

@@ -1,0 +1,11 @@
+// error-line: 7
+// error-contains: calls itself on every path
+struct Foo {
+    x: int
+
+    fn eq(self, other: Foo) -> bool {
+        return self == other
+    }
+}
+
+fn main() {}

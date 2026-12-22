@@ -23,7 +23,7 @@ impl Emitter<'_> {
         if custom.0.is_some() || custom.1.is_some() {
             self.build_try_clone_custom_body(custom.0, custom.1, src_id, out_id, &mut body);
         } else if (self.mir.is_copy_type(ty) && !self.mir.has_custom_clone(ty))
-            || matches!(ty, MirType::Atomic { .. } | MirType::Fn { .. })
+            || matches!(ty, MirType::Atomic { .. })
         {
             body.push(CStmt::Assign {
                 lhs: CExpr::Deref(Box::new(out_id)),
@@ -124,6 +124,7 @@ impl Emitter<'_> {
             MirType::List { elem } => {
                 self.build_try_clone_list_body(elem, c_ty, src_id, out_id, body);
             }
+            MirType::Fn { .. } => self.build_try_clone_fn_body(&src_id, &out_id, body),
             MirType::Lock { inner } => {
                 let inner_clone = self.ensure_try_clone_val_helper(inner);
                 body.push(CStmt::Return(Some(CExpr::Call {

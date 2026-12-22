@@ -1,0 +1,11 @@
+// trap: m8_mem_endian_oob_trap.den:
+// trap-contains: requirement failed:
+
+use std.mem
+use std.os
+
+fn main() {
+    buf := [u8(1), 2, 3, 4]
+    at := os.args().len
+    print("{mem.read_u32_be(buf[..], at)}")
+}

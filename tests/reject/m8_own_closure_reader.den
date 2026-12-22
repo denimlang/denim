@@ -1,0 +1,11 @@
+// error-line: 8
+// error-contains: owns a resource
+use std.io
+
+fn main() {
+    r := io.reader(own io.stdin(), 64)
+    f := own () => {
+        _ := r.buffered()
+    }
+    f()
+}

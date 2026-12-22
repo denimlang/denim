@@ -1,0 +1,19 @@
+// error-line: 9
+// error-contains: cannot copy a value holding `weak` into another allocator
+use std.mem
+
+struct Two { n: int }
+struct BoxW { w: weak Two }
+
+fn dup[T](x: T) -> T {
+    return x.clone_in(mem.heap)
+}
+
+fn main() {
+    t := ref Two{ n: 2 }
+    b := BoxW{ w: weak t }
+    b2 := dup(b)
+    if s := b2.w.upgrade() {
+        print(s.n)
+    }
+}

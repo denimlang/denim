@@ -258,6 +258,7 @@ impl<'a> Checker<'a> {
                 match method {
                     HirMethod::ListPush
                     | HirMethod::ListInsert
+                    | HirMethod::ListAppend
                     | HirMethod::ListReserve
                     | HirMethod::ListClone
                     | HirMethod::RefMakeMut => true,
@@ -642,6 +643,10 @@ impl<'a> Checker<'a> {
             HirMethod::ListInsert => Some((
                 "`.insert(...)` stops on out-of-memory (`[checks] oom = \"error\"`)",
                 "use `.try_insert(...)?` instead",
+            )),
+            HirMethod::ListAppend => Some((
+                "`.append(...)` stops on out-of-memory (`[checks] oom = \"error\"`)",
+                "use `.try_append(...)?` instead",
             )),
             HirMethod::ListReserve => Some((
                 "`.reserve(...)` stops on out-of-memory (`[checks] oom = \"error\"`)",

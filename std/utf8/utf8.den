@@ -14,6 +14,39 @@ pub struct Decoded: Key {
     pub len: int in 1..=4
 }
 
+pub struct Encoded: Key {
+    pub bytes: [4]u8
+    pub len: int in 1..=4
+}
+
+pub fn encode(code: u32) -> Option[Encoded] {
+    if code <= 0x7f {
+        return Encoded{bytes: [u8(code), 0, 0, 0], len: 1}
+    }
+    if code <= 0x7ff {
+        b0 := u8(0xc0 + (code >> 6))
+        b1 := u8(0x80 + (code & 0x3f))
+        return Encoded{bytes: [b0, b1, 0, 0], len: 2}
+    }
+    if code >= 0xd800 && code <= 0xdfff {
+        return None
+    }
+    if code <= 0xffff {
+        b0 := u8(0xe0 + (code >> 12))
+        b1 := u8(0x80 + ((code >> 6) & 0x3f))
+        b2 := u8(0x80 + (code & 0x3f))
+        return Encoded{bytes: [b0, b1, b2, 0], len: 3}
+    }
+    if code <= 0x10ffff {
+        b0 := u8(0xf0 + (code >> 18))
+        b1 := u8(0x80 + ((code >> 12) & 0x3f))
+        b2 := u8(0x80 + ((code >> 6) & 0x3f))
+        b3 := u8(0x80 + (code & 0x3f))
+        return Encoded{bytes: [b0, b1, b2, b3], len: 4}
+    }
+    return None
+}
+
 pub struct Runes {
     bytes: []u8
     pos: int in 0..=bytes.len

@@ -7,6 +7,7 @@ use denim_mir::{
     ParamMode, Place, PlaceBase, Projection, Rvalue, Span, Terminator, compute_call_sccs,
 };
 
+use super::keeping::{KeepingFns, fns_used_as_values};
 use super::origin::{
     ClosureRefInfo, FlowInfo, FnTarget, LOCAL_ESCAPE, Origin, OriginSource, ScopeCause,
     arg_borrow_origin, arg_slot_borrow_origin, cur_alloc_origin, extract_fn_targets, is_fn_type,
@@ -208,7 +209,18 @@ fn join_invoke_opt(dst: &mut Option<FnInvokeSummary>, src: &Option<FnInvokeSumma
     }
 }
 
-pub(crate) fn infer_escape_summaries(mir: &MirModule) -> Vec<FnEscapeSummary> {
+pub(crate) fn infer_escape_summaries(mir: &MirModule) -> (Vec<FnEscapeSummary>, KeepingFns) {
+    let stored = fns_used_as_values(mir);
+    let mut keeping = KeepingFns::default();
+    loop {
+        let summaries = summarize_all(mir, &keeping);
+        if !keeping.add_from(mir, &stored, &summaries) {
+            return (summaries, keeping);
+        }
+    }
+}
+
+fn summarize_all(mir: &MirModule, keeping_fns: &KeepingFns) -> Vec<FnEscapeSummary> {
     let mut summaries: Vec<FnEscapeSummary> =
         mir.functions.iter().map(FnEscapeSummary::empty).collect();
     let sccs = compute_call_sccs(&mir.functions, CallGraphEdges::CallsAndFnRefs);
@@ -216,13 +228,13 @@ pub(crate) fn infer_escape_summaries(mir: &MirModule) -> Vec<FnEscapeSummary> {
     for scc in sccs {
         if !scc.is_cyclic {
             let fid = scc.members[0];
-            summaries[fid] = summarize_or_take_template(mir, fid, &summaries);
+            summaries[fid] = summarize_or_take_template(mir, fid, &summaries, keeping_fns);
             continue;
         }
         loop {
             let mut changed = false;
             for &fid in &scc.members {
-                let next = summarize_or_take_template(mir, fid, &summaries);
+                let next = summarize_or_take_template(mir, fid, &summaries, keeping_fns);
                 changed |= summaries[fid].join(&next);
             }
             if !changed {
@@ -237,8 +249,9 @@ fn summarize_or_take_template(
     mir: &MirModule,
     fid: usize,
     summaries: &[FnEscapeSummary],
+    keeping_fns: &KeepingFns,
 ) -> FnEscapeSummary {
-    let own = summarize_fn(mir, fid, summaries);
+    let own = summarize_fn(mir, fid, summaries, keeping_fns);
     match &mir.functions[fid].instantiated_from {
         Some(inst) => FnEscapeSummary {
             shared_write_origin: own.shared_write_origin,
@@ -539,6 +552,7 @@ struct SummaryCtx<'a> {
     func: &'a MirFn,
     fid: FnId,
     summaries: &'a [FnEscapeSummary],
+    keeping_fns: &'a KeepingFns,
     info: &'a FlowInfo,
     mut_param_idx: HashMap<MirLocalId, usize>,
     capture_idx: HashMap<MirLocalId, usize>,
@@ -850,7 +864,9 @@ impl SummaryCtx<'_> {
             for asb in &inv.arg_slot_borrow_origins {
                 worst_slot = worst_slot.join(asb);
             }
-            self.record_write(WriteTarget::Shared, &worst_owned, span, out);
+            if self.keeping_fns.may_call(self.func, cb_op) {
+                self.record_write(WriteTarget::Shared, &worst_owned, span, out);
+            }
             for tset in &inv.mut_arg_targets {
                 for &t in tset {
                     let written = if self.write_target_may_borrow(t) {
@@ -1062,7 +1078,12 @@ pub(super) fn substitute_invoke(
     }
 }
 
-fn summarize_fn(mir: &MirModule, fid: usize, summaries: &[FnEscapeSummary]) -> FnEscapeSummary {
+fn summarize_fn(
+    mir: &MirModule,
+    fid: usize,
+    summaries: &[FnEscapeSummary],
+    keeping_fns: &KeepingFns,
+) -> FnEscapeSummary {
     let func = &mir.functions[fid];
     if func.is_global_init {
         return FnEscapeSummary::empty(func);
@@ -1092,6 +1113,7 @@ fn summarize_fn(mir: &MirModule, fid: usize, summaries: &[FnEscapeSummary]) -> F
         func,
         fid: FnId(fid),
         summaries,
+        keeping_fns,
         info: &info,
         mut_param_idx,
         capture_idx,

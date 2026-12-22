@@ -930,6 +930,8 @@ fn builtin_method_alloc_label(method: &HirMethod) -> Option<&'static str> {
         HirMethod::ListTryPush => Some("`.try_push()` allocation"),
         HirMethod::ListInsert => Some("`.insert()` allocation"),
         HirMethod::ListTryInsert => Some("`.try_insert()` allocation"),
+        HirMethod::ListAppend => Some("`.append()` allocation"),
+        HirMethod::ListTryAppend => Some("`.try_append()` allocation"),
         HirMethod::ListReserve => Some("`.reserve()` allocation"),
         HirMethod::ListTryReserve => Some("`.try_reserve()` allocation"),
         HirMethod::ListClone => Some("`.clone()` allocation"),

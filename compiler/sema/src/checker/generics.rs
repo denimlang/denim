@@ -573,6 +573,19 @@ impl<'a> Checker<'a> {
     }
 
     fn check_ordered_bound(&mut self, arg: &Type, span: Span) -> bool {
+        if self.find_user_eq_fn(arg).is_some() {
+            let name = self.type_name(arg);
+            self.errors.push(
+                SemaError::new(
+                    format!(
+                        "`{name}` does not satisfy `Ordered`: a type with its own `eq` cannot be `Ordered`"
+                    ),
+                    span,
+                )
+                .with_fix("remove `eq` or pass a comparator function such as `sort_by`"),
+            );
+            return false;
+        }
         let repr = self.peel_distinct(arg);
         if matches!(repr, Type::Int(_) | Type::String) {
             return true;

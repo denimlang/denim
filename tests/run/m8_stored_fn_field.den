@@ -1,0 +1,13 @@
+// expect: 2
+use std.mem
+struct H {
+    f: fn(int) -> int
+
+    fn go(self, n: int) -> int { return (self.f)(n) }
+}
+fn dbl(n: int) -> int { return n * 2 % 100 }
+fn main() {
+    x := H{f: dbl}
+    arena := mem.Arena.new(1024)
+    with Alloc = arena { print(x.go(1)) }
+}

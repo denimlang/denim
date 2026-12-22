@@ -11,7 +11,7 @@ use crate::hir::{
     HirStmtKind, HirStringPart,
 };
 use crate::hir_walk::{self, HirNode};
-use crate::types::{FnId, Type, TypeParamId};
+use crate::types::{FnId, Type, TypeOwner, TypeParamId};
 
 use super::Checker;
 
@@ -168,6 +168,7 @@ fn expr_has_break(expr: &HirExpr) -> bool {
 struct SelfCallSite {
     span: Span,
     via_format_self: bool,
+    via_own_eq: bool,
 }
 
 #[derive(Copy, Clone)]
@@ -213,11 +214,22 @@ impl PathOutcome {
 struct SelfTarget<'a> {
     fid: FnId,
     type_params: &'a [TypeParamId],
+    eq_owner: Option<TypeOwner>,
 }
 
 impl SelfTarget<'_> {
     fn matches(self, callee: FnId) -> bool {
         callee == self.fid
+    }
+
+    /// Inside a type's own `eq`, `==` between two values of that type calls the same `eq` again.
+    fn compares_own_type(self, ty: &Type) -> bool {
+        match (ty.peel_alias(), self.eq_owner) {
+            (Type::Struct(id), Some(TypeOwner::Struct(owner))) => *id == owner,
+            (Type::Enum(id), Some(TypeOwner::Enum(owner))) => *id == owner,
+            (Type::Distinct(id), Some(TypeOwner::Distinct(owner))) => *id == owner,
+            _ => false,
+        }
     }
 
     fn matches_type_args(self, type_args: &[Type]) -> bool {
@@ -272,6 +284,7 @@ impl Checker<'_> {
             let target = SelfTarget {
                 fid: f.id,
                 type_params: &f.type_params,
+                eq_owner: f.owner.filter(|_| f.name == "eq"),
             };
             let outcome = analyze_block_self_rec(&f.body, target);
             if let Some(site) = outcome.first_call
@@ -290,6 +303,10 @@ impl Checker<'_> {
                 if is_format && site.via_format_self {
                     err = err.with_fix(
                         "`{self}` inside `format` calls `format` again; write its fields or underlying value instead",
+                    );
+                } else if site.via_own_eq {
+                    err = err.with_fix(
+                        "`==` inside `eq` calls `eq` again; compare its fields or underlying value instead",
                     );
                 } else {
                     err = err.with_fix(format!(
@@ -498,6 +515,7 @@ fn analyze_string_parts_self_rec(parts: &[HirStringPart], target: SelfTarget<'_>
                     out.record_call(Some(SelfCallSite {
                         span: expr.span,
                         via_format_self,
+                        via_own_eq: false,
                     }));
                     out.can_fallthrough_clean = false;
                 }
@@ -529,6 +547,7 @@ fn mark_direct_self_call(out: &mut PathOutcome, span: Span, is_self_call: bool) 
         out.record_call(Some(SelfCallSite {
             span,
             via_format_self: false,
+            via_own_eq: false,
         }));
         out.can_fallthrough_clean = false;
     }
@@ -624,6 +643,18 @@ fn analyze_expr_self_rec_tail(expr: &HirExpr, target: SelfTarget<'_>) -> PathOut
                     out.can_break_clean |= rhs_out.can_break_clean;
                 } else {
                     out.then(analyze_expr_self_rec(rhs, target));
+                    if out.can_fallthrough_clean
+                        && matches!(op, BinaryOp::Eq | BinaryOp::NotEq)
+                        && target.compares_own_type(&lhs.ty)
+                        && target.compares_own_type(&rhs.ty)
+                    {
+                        out.record_call(Some(SelfCallSite {
+                            span: expr.span,
+                            via_format_self: false,
+                            via_own_eq: true,
+                        }));
+                        out.can_fallthrough_clean = false;
+                    }
                 }
             }
             out

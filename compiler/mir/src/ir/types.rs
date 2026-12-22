@@ -325,6 +325,7 @@ impl MirModule {
                                 if !reachable.contains(fn_id) {
                                     stack.push(*fn_id);
                                 }
+                                self.push_closure_clone_fns(*fn_id, &mut stack, &reachable);
                             }
                             super::Rvalue::Use(op)
                             | super::Rvalue::OptionSome(op)
@@ -387,7 +388,8 @@ impl MirModule {
                         }
                         super::MirStmt::ListPush { value, .. }
                         | super::MirStmt::ListInsert { value, .. }
-                        | super::MirStmt::LockSet { value, .. } => {
+                        | super::MirStmt::LockSet { value, .. }
+                        | super::MirStmt::RawWrite { value, .. } => {
                             push_op(value, &mut stack, &reachable);
                         }
                         _ => {}
@@ -544,6 +546,21 @@ impl MirModule {
                 }
             }
             _ => {}
+        }
+    }
+
+    /// Cloning an `own` closure clones each value it captured, so their `clone` functions are needed.
+    pub fn push_closure_clone_fns(
+        &self,
+        closure: FnId,
+        stack: &mut Vec<FnId>,
+        reachable: &HashSet<FnId>,
+    ) {
+        let func = &self.functions[closure.0];
+        if func.is_own_closure {
+            for c in &func.closure_captures {
+                self.push_clone_fns_in_type(&c.ty, stack, reachable);
+            }
         }
     }
 

@@ -1,0 +1,33 @@
+// expect: one=[hello] two=[world]
+use std.fs
+
+struct Holder {
+    f: fn(string)
+}
+
+fn main() {
+    dir := fs.make_temp_dir("denim-ref-stream") or { panic("tmp") }
+    p1 := "{dir}/one.txt"
+    p2 := "{dir}/two.txt"
+    mut b := Holder{f: own (msg: string) => {}}
+    if true {
+        s := fs.create(p1) or { panic("create1") }
+        rs := ref own s
+        a := Holder{
+            f: own (msg: string) => {
+                _ := rs.write(msg)
+            },
+        }
+        b = a.clone()
+    }
+    s2 := fs.create(p2) or { panic("create2") }
+    (b.f)("hello")
+    _ := s2.write("world")
+    _ := s2.close()
+    got1 := fs.read(p1) or ""
+    got2 := fs.read(p2) or ""
+    print("one=[{got1}] two=[{got2}]")
+    _ := fs.remove(p1)
+    _ := fs.remove(p2)
+    _ := fs.remove(dir)
+}

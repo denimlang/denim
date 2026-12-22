@@ -1,0 +1,5 @@
+// error-line: 4
+// error-contains: cannot clone `fn() -> int` because a `fn(...)` value outside a struct, enum or list may borrow
+struct G { f: fn() -> int }
+fn keep(f: fn() -> int) -> G { return G{ f: f.clone() } }
+fn main() { print(1) }

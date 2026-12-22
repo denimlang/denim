@@ -1,0 +1,20 @@
+// error-line: 17
+// error-contains: value cannot leave the arena block
+use std.mem
+struct Shared { name: Lock[string] }
+struct H {
+    f: fn(int) -> int
+
+    fn go(self, n: int) -> int { return (self.f)(n) }
+}
+fn main() {
+    sh := ref Shared{ name: Lock.new("start") }
+    c := sh.clone()
+    x := H{ f: own (n: int) => { c.name.set("v{n}")
+        return n } }
+    if true {
+        arena := mem.Arena.new(1024)
+        with Alloc = arena { print(x.go(1)) }
+    }
+    print(sh.name.replace("x"))
+}

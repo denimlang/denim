@@ -1,0 +1,20 @@
+// error-line: 19
+// error-contains: value cannot leave the arena block
+use std.mem
+struct Shared { name: Lock[string] }
+struct Table {
+    hash: fn(int) -> u64
+
+    fn slot(self, n: int) -> u64 { return (self.hash)(n) }
+}
+struct G { f: fn(int) -> u64 }
+fn main() {
+    sh := ref Shared{ name: Lock.new("start") }
+    c := sh.clone()
+    g := G{ f: own (n: int) => { c.name.set("v{n}")
+        return u64(1) } }
+    print((g.f)(1))
+    t := Table{ hash: own (n: int) => u64(n) }
+    arena := mem.Arena.new(1024)
+    with Alloc = arena { print(t.slot(1)) }
+}

@@ -1,0 +1,34 @@
+// expect: 1 0 2 true
+// expect: true
+// expect: true
+// expect: true
+// expect: 1
+use std.mem
+fn main() {
+    mut m := Map[string, [..]int].new()
+    m.set("a", [..]int{1, 2})
+    mut c := m.clone()
+    c.set("b", [..]int{3})
+    t := c.take()
+    print("{m.len()} {c.len()} {t.len()} {t.contains("b")}")
+    c.set("z", [..]int{9})
+    print(c.contains("z"))
+    mut s := Set[int].new()
+    s.add(4)
+    u := s.clone()
+    print(u.contains(4))
+    mut keep := Set[string].new()
+    if true {
+        arena := mem.Arena.new(8192)
+        with Alloc = arena {
+            mut q := Set[string].new()
+            q.add("k{1}")
+            keep = q.clone_in(mem.heap)
+        }
+    }
+    print(keep.contains("k1"))
+    switch m.try_clone() {
+        case Ok(x): print(x.len())
+        case Err(_): print("oom")
+    }
+}

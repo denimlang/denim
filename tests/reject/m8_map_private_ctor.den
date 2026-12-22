@@ -1,0 +1,14 @@
+// error-line: 5
+// error-contains: private
+
+fn main() {
+    _ := Map[int, int]{
+        seed: 1,
+        keys: [..]int{},
+        vals: [..]int{},
+        links: [..]int{},
+        index: [..]int{},
+        first: 0,
+        last: 0,
+    }
+}

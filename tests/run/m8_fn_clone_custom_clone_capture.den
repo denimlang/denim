@@ -1,0 +1,26 @@
+// expect: first=1
+// expect: second=2
+// expect: drop 2
+// expect: drop 1
+struct Tok {
+    id: int
+    name: string
+
+    fn drop(mut self) {
+        print("drop {self.id}")
+    }
+
+    fn clone(self) -> Tok {
+        return Tok{id: self.id + 1, name: self.name.clone()}
+    }
+}
+struct G { f: fn() -> int }
+
+fn main() {
+    n := 5
+    t := Tok{id: 1, name: "tok-{n}"}
+    g := G{f: own () => t.id}
+    h := g.clone()
+    print("first={(g.f)()}")
+    print("second={(h.f)()}")
+}

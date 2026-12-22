@@ -1,0 +1,50 @@
+// expect: ok
+
+use std.math
+use std.mem
+
+fn main() {
+    with Alloc = mem.none {
+        // Every i8 value there and back, checked against its exact bit pattern.
+        for u in 0..=255 {
+            b := u8(u)
+            want := if u <= 127 then i8(u) else i8(u - 256)
+            assert(math.i8_from_bits(b) == want)
+            assert(math.i8_to_bits(want) == b)
+        }
+
+        // Every i16 value there and back, checked against its exact bit pattern.
+        for u in 0..=65535 {
+            b := u16(u)
+            want := if u <= 32767 then i16(u) else i16(u - 65536)
+            assert(math.i16_from_bits(b) == want)
+            assert(math.i16_to_bits(want) == b)
+        }
+
+        // i32 known values and bit patterns.
+        assert(math.i32_to_bits(0) == 0x00000000)
+        assert(math.i32_from_bits(0x00000000) == 0)
+        assert(math.i32_to_bits(1) == 0x00000001)
+        assert(math.i32_from_bits(0x00000001) == 1)
+        assert(math.i32_to_bits(-1) == 0xffffffff)
+        assert(math.i32_from_bits(0xffffffff) == -1)
+        assert(math.i32_to_bits(i32.MIN) == 0x80000000)
+        assert(math.i32_from_bits(0x80000000) == i32.MIN)
+        assert(math.i32_to_bits(i32.MAX) == 0x7fffffff)
+        assert(math.i32_from_bits(0x7fffffff) == i32.MAX)
+
+        // i64 known values and bit patterns.
+        assert(math.i64_to_bits(0) == 0x0000000000000000)
+        assert(math.i64_from_bits(0x0000000000000000) == 0)
+        assert(math.i64_to_bits(1) == 0x0000000000000001)
+        assert(math.i64_from_bits(0x0000000000000001) == 1)
+        assert(math.i64_to_bits(-1) == 0xffffffffffffffff)
+        assert(math.i64_from_bits(0xffffffffffffffff) == -1)
+        assert(math.i64_to_bits(i64.MIN) == 0x8000000000000000)
+        assert(math.i64_from_bits(0x8000000000000000) == i64.MIN)
+        assert(math.i64_to_bits(i64.MAX) == 0x7fffffffffffffff)
+        assert(math.i64_from_bits(0x7fffffffffffffff) == i64.MAX)
+    }
+
+    print("ok")
+}

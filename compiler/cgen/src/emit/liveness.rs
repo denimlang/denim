@@ -192,7 +192,8 @@ pub(super) fn collect_reachable_fns(mir: &MirModule, roots: &[FnId]) -> HashSet<
                     MirStmt::ListPush { value, .. }
                     | MirStmt::ListInsert { value, .. }
                     | MirStmt::AtomicStore { value, .. }
-                    | MirStmt::LockSet { value, .. } => {
+                    | MirStmt::LockSet { value, .. }
+                    | MirStmt::RawWrite { value, .. } => {
                         collect_operand_fn_refs(value, &reachable, &mut stack);
                     }
                     MirStmt::ListTruncate { place, new_len, .. } => {
@@ -270,6 +271,7 @@ fn collect_rvalue_fn_refs(
             if !reachable.contains(fn_id) {
                 stack.push(*fn_id);
             }
+            mir.push_closure_clone_fns(*fn_id, stack, reachable);
             for c in captures {
                 collect_operand_fn_refs(&c.operand, reachable, stack);
             }

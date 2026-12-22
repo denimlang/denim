@@ -770,6 +770,582 @@ pub struct AddPool[T] {
     }
 }
 
+const MAP_MAX_LEN: int = 2147483646
+// Fixed until std can ask the OS for a random seed, so do not key a map on untrusted input.
+const MAP_SEED: u64 = 0x2545f4914f6cdd1d
+const MAP_MAX_INDEX: int = 1073741824
+
+fn map_target_cap(needed: int) -> Option[int] {
+    if needed <= 0 {
+        return 0
+    }
+    if needed > MAP_MAX_LEN {
+        return None
+    }
+    mut cap := 8
+    for _ in 0..32 {
+        limit := cap - cap / 4
+        if needed <= limit {
+            return cap
+        }
+        if cap > MAP_MAX_INDEX / 2 {
+            return None
+        }
+        cap += cap
+    }
+    return None
+}
+
+struct MapLink {
+    hash: u64
+    prev: u32
+    next: u32
+}
+
+pub struct Map[K: Key, V] {
+    seed: u64
+    keys: [..]K
+    vals: [..]V
+    links: [..]MapLink
+    index: [..]u32
+    first: u32
+    last: u32
+
+    pub fn new() -> Map[K, V] {
+        return Map[K, V]{seed: 0, keys: [..]K{}, vals: [..]V{}, links: [..]MapLink{}, index: [..]u32{}, first: 0, last: 0}
+    }
+
+    pub fn len(self) -> int >= 0 {
+        return self.keys.len
+    }
+
+    pub fn is_empty(self) -> bool {
+        return self.keys.len == 0
+    }
+
+    fn key_hash(self, k: K) -> u64 {
+        mut h := Hasher.new(self.seed)
+        k.hash(mut h)
+        return h.finish()
+    }
+
+    fn find_pos(self, k: K) -> Option[int] {
+        cap := self.index.len
+        if cap == 0 || cap > MAP_MAX_INDEX {
+            return None
+        }
+        h := self.key_hash(k)
+        mask := u64(cap - 1)
+        mut slot := 0
+        start_u := h & mask
+        if start_u < u64(cap) {
+            slot = int(start_u)
+        }
+        for _ in 0..cap {
+            id := self.index[slot]
+            if id == 0 {
+                return None
+            }
+            if id <= u32(MAP_MAX_LEN) {
+                pos := int(id - 1)
+                if pos < self.keys.len && pos < self.links.len {
+                    if self.links[pos].hash == h && self.keys[pos] == k {
+                        return pos
+                    }
+                }
+            }
+            slot += 1
+            if slot >= cap {
+                slot = 0
+            }
+        }
+        return None
+    }
+
+    pub fn contains(self, k: K) -> bool {
+        return self.find_pos(k) != None
+    }
+
+    pub fn get(self, k: K) -> Option[Ptr[V]] {
+        if pos := self.find_pos(k) {
+            if pos >= 0 && pos < self.vals.len {
+                return self.vals[pos]
+            }
+        }
+        return None
+    }
+
+    fn insert_index_entry(mut self, id: u32, h: u64) {
+        cap := self.index.len
+        if cap == 0 || cap > MAP_MAX_INDEX {
+            return
+        }
+        mask := u64(cap - 1)
+        mut slot := 0
+        start_u := h & mask
+        if start_u < u64(cap) {
+            slot = int(start_u)
+        }
+        for _ in 0..cap {
+            if self.index[slot] == 0 {
+                self.index[slot] = id
+                return
+            }
+            slot += 1
+            if slot >= cap {
+                slot = 0
+            }
+        }
+    }
+
+    fn rebuild_index(mut self, new_cap: int) {
+        if new_cap <= 0 || new_cap > MAP_MAX_INDEX {
+            return
+        }
+        mut fresh := [..]u32{}
+        fresh.reserve(new_cap)
+        for _ in 0..new_cap {
+            fresh.push(0)
+        }
+        if self.index.len == 0 {
+            self.seed = MAP_SEED
+        }
+        self.index = own fresh
+        for i in 0..self.links.len {
+            if i < MAP_MAX_LEN {
+                self.insert_index_entry(u32(i + 1), self.links[i].hash)
+            }
+        }
+    }
+
+    pub fn set(mut self, own k: K, own v: V) {
+        if pos := self.find_pos(k) {
+            if pos >= 0 && pos < self.vals.len {
+                self.vals[pos] = own v
+                return
+            }
+        }
+        if self.keys.len >= MAP_MAX_LEN {
+            panic("map is full")
+        }
+        needed := self.keys.len + 1
+        cap := self.index.len
+        if cap == 0 || needed > cap - cap / 4 {
+            if new_cap := map_target_cap(needed) {
+                self.rebuild_index(new_cap)
+            } else {
+                panic("map is full")
+            }
+        }
+        h := self.key_hash(k)
+        pos := self.keys.len
+        if pos >= MAP_MAX_LEN {
+            panic("map is full")
+        }
+        id := u32(pos + 1)
+        prev_id := self.last
+        self.keys.push(own k)
+        self.vals.push(own v)
+        self.links.push(MapLink{hash: h, prev: prev_id, next: 0})
+        if prev_id != 0 && prev_id <= u32(MAP_MAX_LEN) {
+            prev_pos := int(prev_id - 1)
+            if prev_pos < self.links.len {
+                self.links[prev_pos].next = id
+            }
+        } else {
+            self.first = id
+        }
+        self.last = id
+        self.insert_index_entry(id, h)
+    }
+
+    pub fn update(mut self, k: K, f: mut fn(mut V)) -> bool {
+        if pos := self.find_pos(k) {
+            if pos >= 0 && pos < self.vals.len {
+                f(mut self.vals[pos])
+                return true
+            }
+        }
+        return false
+    }
+
+    pub fn remove(mut self, k: K) -> Option[V] {
+        cap := self.index.len
+        if cap == 0 || cap > MAP_MAX_INDEX {
+            return None
+        }
+        if self.keys.len != self.vals.len || self.keys.len != self.links.len {
+            return None
+        }
+        h := self.key_hash(k)
+        mask := u64(cap - 1)
+        mut slot := 0
+        start_u := h & mask
+        if start_u < u64(cap) {
+            slot = int(start_u)
+        }
+        mut found_pos := -1
+        for _ in 0..cap {
+            id := self.index[slot]
+            if id == 0 {
+                return None
+            }
+            if id <= u32(MAP_MAX_LEN) {
+                pos := int(id - 1)
+                if pos < self.keys.len && pos < self.links.len {
+                    if self.links[pos].hash == h && self.keys[pos] == k {
+                        found_pos = pos
+                        break
+                    }
+                }
+            }
+            slot += 1
+            if slot >= cap {
+                slot = 0
+            }
+        }
+        if found_pos < 0 || found_pos >= self.keys.len {
+            return None
+        }
+        pos := found_pos
+        mut hole := slot
+        mut scan := slot
+        for _ in 0..cap {
+            scan += 1
+            if scan >= cap {
+                scan = 0
+            }
+            scan_id := self.index[scan]
+            if scan_id == 0 {
+                break
+            }
+            if scan_id <= u32(MAP_MAX_LEN) {
+                scan_pos := int(scan_id - 1)
+                if scan_pos < self.links.len {
+                    scan_h := self.links[scan_pos].hash
+                    mut home := 0
+                    home_u := scan_h & mask
+                    if home_u < u64(cap) {
+                        home = int(home_u)
+                    }
+                    dist_hole := if hole >= home then hole - home else cap - home + hole
+                    dist_scan := if scan >= home then scan - home else cap - home + scan
+                    if dist_hole < dist_scan {
+                        self.index[hole] = scan_id
+                        hole = scan
+                    }
+                }
+            }
+        }
+        self.index[hole] = 0
+
+        link := self.links[pos]
+        if link.prev != 0 {
+            if link.prev <= u32(MAP_MAX_LEN) {
+                prev_pos := int(link.prev - 1)
+                if prev_pos < self.links.len {
+                    self.links[prev_pos].next = link.next
+                }
+            }
+        } else {
+            self.first = link.next
+        }
+        if link.next != 0 {
+            if link.next <= u32(MAP_MAX_LEN) {
+                next_pos := int(link.next - 1)
+                if next_pos < self.links.len {
+                    self.links[next_pos].prev = link.prev
+                }
+            }
+        } else {
+            self.last = link.prev
+        }
+
+        last_pos := self.keys.len - 1
+        if pos != last_pos {
+            self.keys.swap(pos, last_pos)
+            self.vals.swap(pos, last_pos)
+            self.links.swap(pos, last_pos)
+        }
+        _ := self.keys.pop()
+        val := self.vals.pop()
+        _ := self.links.pop()
+
+        if pos != last_pos && pos < self.links.len && last_pos < MAP_MAX_LEN {
+            old_id := u32(last_pos + 1)
+            new_id := u32(pos + 1)
+            moved := self.links[pos]
+            mut rslot := 0
+            rstart_u := moved.hash & mask
+            if rstart_u < u64(cap) {
+                rslot = int(rstart_u)
+            }
+            for _ in 0..cap {
+                cur_id := self.index[rslot]
+                if cur_id == 0 {
+                    break
+                }
+                if cur_id == old_id {
+                    self.index[rslot] = new_id
+                    break
+                }
+                rslot += 1
+                if rslot >= cap {
+                    rslot = 0
+                }
+            }
+            if moved.prev != 0 {
+                if moved.prev <= u32(MAP_MAX_LEN) {
+                    mprev := int(moved.prev - 1)
+                    if mprev < self.links.len {
+                        self.links[mprev].next = new_id
+                    }
+                }
+            } else {
+                self.first = new_id
+            }
+            if moved.next != 0 {
+                if moved.next <= u32(MAP_MAX_LEN) {
+                    mnext := int(moved.next - 1)
+                    if mnext < self.links.len {
+                        self.links[mnext].prev = new_id
+                    }
+                }
+            } else {
+                self.last = new_id
+            }
+        }
+        return val
+    }
+
+    pub fn take(mut self) -> Map[K, V] {
+        out := Map[K, V]{
+            seed: self.seed,
+            keys: self.keys.take(),
+            vals: self.vals.take(),
+            links: self.links.take(),
+            index: self.index.take(),
+            first: self.first,
+            last: self.last,
+        }
+        self.first = 0
+        self.last = 0
+        return out
+    }
+
+    pub fn clear(mut self) {
+        self.keys.clear()
+        self.vals.clear()
+        self.links.clear()
+        for i in 0..self.index.len {
+            self.index[i] = 0
+        }
+        self.first = 0
+        self.last = 0
+    }
+
+    pub fn reserve(mut self, n: int) {
+        if n <= 0 {
+            return
+        }
+        if n > MAP_MAX_LEN {
+            panic("map is full")
+        }
+        new_cap := map_target_cap(n) or {
+            panic("map is full")
+        }
+        self.keys.reserve(n)
+        self.vals.reserve(n)
+        self.links.reserve(n)
+        if new_cap > self.index.len {
+            self.rebuild_index(new_cap)
+        }
+    }
+
+    pub fn try_reserve(mut self, n: int) -> Result[void, AllocError] {
+        if n <= 0 {
+            return
+        }
+        if n > MAP_MAX_LEN {
+            return Err(.OutOfMemory)
+        }
+        new_cap := map_target_cap(n) or {
+            return Err(.OutOfMemory)
+        }
+        if new_cap > self.index.len && new_cap <= MAP_MAX_INDEX {
+            mut fresh := [..]u32{}
+            fresh.try_reserve(new_cap)?
+            for _ in 0..new_cap {
+                fresh.try_push(0)?
+            }
+            self.keys.try_reserve(n)?
+            self.vals.try_reserve(n)?
+            self.links.try_reserve(n)?
+            if self.index.len == 0 {
+                self.seed = MAP_SEED
+            }
+            self.index = own fresh
+            for i in 0..self.links.len {
+                if i < MAP_MAX_LEN {
+                    self.insert_index_entry(u32(i + 1), self.links[i].hash)
+                }
+            }
+        } else {
+            self.keys.try_reserve(n)?
+            self.vals.try_reserve(n)?
+            self.links.try_reserve(n)?
+        }
+        return
+    }
+
+    pub fn try_set(mut self, own k: K, own v: V) -> Result[void, AllocError] {
+        if pos := self.find_pos(k) {
+            if pos >= 0 && pos < self.vals.len {
+                self.vals[pos] = own v
+                return
+            }
+        }
+        if self.keys.len >= MAP_MAX_LEN {
+            return Err(.OutOfMemory)
+        }
+        needed := self.keys.len + 1
+        self.try_reserve(needed)?
+        h := self.key_hash(k)
+        pos := self.keys.len
+        if pos >= MAP_MAX_LEN {
+            return Err(.OutOfMemory)
+        }
+        id := u32(pos + 1)
+        prev_id := self.last
+        self.keys.try_push(own k)?
+        self.vals.try_push(own v)?
+        self.links.try_push(MapLink{hash: h, prev: prev_id, next: 0})?
+        if prev_id != 0 && prev_id <= u32(MAP_MAX_LEN) {
+            prev_pos := int(prev_id - 1)
+            if prev_pos < self.links.len {
+                self.links[prev_pos].next = id
+            }
+        } else {
+            self.first = id
+        }
+        self.last = id
+        self.insert_index_entry(id, h)
+        return
+    }
+
+    pub fn start(self) -> MapIter[K, V] {
+        return MapIter[K, V]{
+            keys: self.keys[..],
+            vals: self.vals[..],
+            links: self.links[..],
+            cur: self.first,
+            left: self.keys.len,
+        }
+    }
+}
+
+pub struct MapEntry[K: Key, V] {
+    pub key: Ptr[K]
+    pub value: Ptr[V]
+}
+
+pub struct MapIter[K: Key, V] {
+    keys: []K
+    vals: []V
+    links: []MapLink
+    cur: u32
+    left: int >= 0
+
+    pub fn next(mut self) -> Option[MapEntry[K, V]] {
+        if self.left == 0 || self.cur == 0 || self.cur > u32(MAP_MAX_LEN) {
+            return None
+        }
+        pos := int(self.cur - 1)
+        if pos >= self.keys.len || pos >= self.vals.len || pos >= self.links.len {
+            self.left = 0
+            self.cur = 0
+            return None
+        }
+        self.left -= 1
+        self.cur = self.links[pos].next
+        return MapEntry[K, V]{
+            key: self.keys[pos],
+            value: self.vals[pos],
+        }
+    }
+}
+
+pub struct Set[K: Key] {
+    inner: Map[K, bool]
+
+    pub fn new() -> Set[K] {
+        return Set[K]{inner: Map[K, bool].new()}
+    }
+
+    pub fn len(self) -> int >= 0 {
+        return self.inner.len()
+    }
+
+    pub fn is_empty(self) -> bool {
+        return self.inner.is_empty()
+    }
+
+    pub fn contains(self, k: K) -> bool {
+        return self.inner.contains(k)
+    }
+
+    pub fn add(mut self, own k: K) -> bool {
+        if self.inner.contains(k) {
+            return false
+        }
+        self.inner.set(own k, true)
+        return true
+    }
+
+    pub fn try_add(mut self, own k: K) -> Result[bool, AllocError] {
+        if self.inner.contains(k) {
+            return false
+        }
+        self.inner.try_set(own k, true)?
+        return true
+    }
+
+    pub fn remove(mut self, k: K) -> bool {
+        return self.inner.remove(k) != None
+    }
+
+    pub fn take(mut self) -> Set[K] {
+        return Set[K]{inner: self.inner.take()}
+    }
+
+    pub fn clear(mut self) {
+        self.inner.clear()
+    }
+
+    pub fn reserve(mut self, n: int) {
+        self.inner.reserve(n)
+    }
+
+    pub fn try_reserve(mut self, n: int) -> Result[void, AllocError] {
+        return self.inner.try_reserve(n)
+    }
+
+    pub fn start(self) -> SetIter[K] {
+        return SetIter[K]{inner: self.inner.start()}
+    }
+}
+
+pub struct SetIter[K: Key] {
+    inner: MapIter[K, bool]
+
+    pub fn next(mut self) -> Option[Ptr[K]] {
+        if e := self.inner.next() {
+            return e.key
+        }
+        return None
+    }
+}
+
 pub fn binary_search[T: Ordered](xs: []T, needle: T) -> Option[int in 0..xs.len] {
     mut lo := 0
     mut hi := xs.len

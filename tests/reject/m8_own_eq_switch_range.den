@@ -1,0 +1,16 @@
+// error-line: 13
+// error-contains: its own `eq`
+type M = distinct int {
+    fn eq(self, other: M) -> bool {
+        return int(self) % 10 == int(other) % 10
+    }
+}
+type SubM = distinct M
+
+fn main() {
+    m := SubM(M(11))
+    switch m {
+        case 1..=5: print("small")
+        default: print("other")
+    }
+}

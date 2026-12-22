@@ -1,0 +1,10 @@
+// error-line: 8
+// error-contains: `.clone()` allocation is not allowed inside `with Alloc = mem.none`
+use std.mem
+struct G { f: fn() -> int }
+fn main() {
+    a := [..]int{1, 2}
+    g := G{ f: own () => a.len }
+    with Alloc = mem.none { h := g.clone()
+        print((h.f)()) }
+}

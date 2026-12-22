@@ -1,0 +1,11 @@
+// error-line: 9
+// error-contains: mem.none
+
+use std.mem
+
+fn main() {
+    mut m := Map[int, int].new()
+    with Alloc = mem.none {
+        m.set(1, 2)
+    }
+}

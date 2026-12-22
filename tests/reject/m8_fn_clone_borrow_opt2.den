@@ -1,0 +1,8 @@
+// error-line: 6
+// error-contains: cannot clone `Option[fn() -> int]` because a `fn(...)` value outside a struct, enum or list may borrow
+fn main() {
+    n := [..]int{1}
+    o := Some(() => n.len)
+    t := o.clone()
+    if f := t { print(f()) }
+}

@@ -1,0 +1,17 @@
+// error-line: 14
+// error-contains: cannot copy a value holding `weak` into another allocator
+use std.mem
+struct Two { n: int }
+struct G { f: fn() -> int }
+fn main() {
+    mut keep := [..]G{G{ f: own () => 1 }}
+    arena := mem.Arena.new(4096)
+    with Alloc = arena {
+        t := ref Two{ n: 2 }
+        w := weak t
+        g := G{ f: own () => { if s := w.upgrade() { return s.n }
+            return 0 } }
+        keep.push(g.clone_in(mem.heap))
+    }
+    print((keep[0].f)())
+}

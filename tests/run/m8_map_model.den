@@ -1,0 +1,165 @@
+// expect: model_ok=5000:1000
+
+use std.rand
+
+struct Pair {
+    k: int
+    v: int
+}
+
+// Every key collides, so the probing and removal paths are all walked.
+type Clash = distinct int {
+    fn eq(self, other: Clash) -> bool {
+        return int(self) == int(other)
+    }
+
+    fn hash(self, mut h: Hasher) {
+        h.write_u64(0)
+    }
+}
+
+fn model_find(xs: []Pair, k: int) -> Option[int] {
+    for i in 0..xs.len {
+        if xs[i].k == k {
+            return i
+        }
+    }
+    return None
+}
+
+fn model_remove(mut xs: [..]Pair, pos: int) {
+    if pos < 0 || pos >= xs.len {
+        return
+    }
+    mut i := pos
+    for i + 1 < xs.len {
+        xs[i] = xs[i + 1]
+        i += 1
+    }
+    _ := xs.pop()
+}
+
+fn check_order[K: Key](m: Map[K, int], model: []Pair, key: fn(int) -> K) {
+    if m.len() != model.len {
+        panic("len mismatch in check_order")
+    }
+    mut idx := 0
+    for e in m {
+        if idx >= model.len {
+            panic("iterator yielded too many entries")
+        }
+        if e.key != key(model[idx].k) || e.value != model[idx].v {
+            panic("iteration order or value mismatch")
+        }
+        idx += 1
+    }
+    if idx != model.len {
+        panic("iterator yielded too few entries")
+    }
+}
+
+fn run_model[K: Key](key: fn(int) -> K, seed: u64, steps: int, key_space: int) -> int {
+    mut rng := rand.Pcg64.new(seed)
+    mut m := Map[K, int].new()
+    mut model := [..]Pair{}
+
+    for step in 0..steps {
+        k := rng.range(0, key_space)
+        op := rng.range(0, 10)
+        if op < 4 {
+            // set
+            val := step * 7 + k
+            m.set(key(k), val)
+            if pos := model_find(model[..], k) {
+                model[pos].v = val
+            } else {
+                model.push(Pair{k: k, v: val})
+            }
+        } else if op < 7 {
+            // remove
+            got := m.remove(key(k))
+            if pos := model_find(model[..], k) {
+                expected := model[pos].v
+                model_remove(mut model, pos)
+                if got != expected {
+                    panic("remove returned wrong value")
+                }
+            } else {
+                if got != None {
+                    panic("remove returned Some for missing key")
+                }
+            }
+        } else if op < 9 {
+            // update
+            delta := rng.range(-50, 50)
+            ok := m.update(key(k), v => {
+                v += delta
+            })
+            if pos := model_find(model[..], k) {
+                model[pos].v += delta
+                if !ok {
+                    panic("update returned false for existing key")
+                }
+            } else {
+                if ok {
+                    panic("update returned true for missing key")
+                }
+            }
+        } else {
+            // get
+            got := m.get(key(k))
+            if pos := model_find(model[..], k) {
+                if p := got {
+                    if p != model[pos].v {
+                        panic("get returned wrong value")
+                    }
+                } else {
+                    panic("model has key but map.get returned None")
+                }
+            } else {
+                if got != None {
+                    panic("get returned Some for missing key")
+                }
+            }
+        }
+
+        // After every step: compare len and the touched key.
+        if m.len() != model.len || m.is_empty() != (model.len == 0) {
+            panic("len/is_empty mismatch after step")
+        }
+        has_k := m.contains(key(k))
+        if pos := model_find(model[..], k) {
+            if !has_k {
+                panic("contains returned false for present key")
+            }
+            if p := m.get(key(k)) {
+                if p != model[pos].v {
+                    panic("touched key value mismatch after step")
+                }
+            } else {
+                panic("touched key missing after step")
+            }
+        } else {
+            if has_k {
+                panic("contains returned true for absent key")
+            }
+            if m.get(key(k)) != None {
+                panic("get returned Some for absent key")
+            }
+        }
+
+        // Every 100 steps: compare full iteration order.
+        if step % 100 == 0 {
+            check_order(m, model[..], key)
+        }
+    }
+
+    check_order(m, model[..], key)
+    return steps
+}
+
+fn main() {
+    a := run_model((n: int) => n, 1234567, 5000, 32)
+    b := run_model((n: int) => Clash(n), 7654321, 1000, 24)
+    print("model_ok={a}:{b}")
+}

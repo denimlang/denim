@@ -1,0 +1,12 @@
+// expect: 3
+// expect: 3
+fn dup[T](x: T) -> T { return x.clone() }
+fn twice(f: fn() -> int) {
+    g := dup(f)
+    print(g())
+    print(f())
+}
+fn main() {
+    n := [..]int{1, 2, 3}
+    twice(() => n.len)
+}

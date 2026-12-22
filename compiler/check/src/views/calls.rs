@@ -709,7 +709,7 @@ fn check_fn_invoke_escapes(
         for asb in &inv.arg_slot_borrow_origins {
             worst_slot = worst_slot.join(asb);
         }
-        if worst_owned.max_scope > 0 {
+        if worst_owned.max_scope > 0 && ctx.keeping_fns.may_call(ctx.func, cb_op) {
             report_call_origin_escape(
                 ctx,
                 CallEscapeKind::OpaqueFn,

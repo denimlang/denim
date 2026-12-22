@@ -1,0 +1,28 @@
+// error-line: 11
+// error-contains: cannot copy a value holding a function into another allocator
+use std.fs
+use std.mem
+
+struct Holder {
+    f: fn(string)
+}
+
+fn dup[T](x: T) -> T {
+    return x.clone_in(mem.heap)
+}
+
+fn main() {
+    dir := fs.make_temp_dir("denim-clone-in-gen-res") or { panic("tmp") }
+    p1 := "{dir}/one.txt"
+    s := fs.create(p1) or { panic("create") }
+    rs := ref own s
+    h := Holder{
+        f: own (msg: string) => {
+            _ := rs.write(msg)
+        },
+    }
+    h2 := dup(h)
+    (h2.f)("x")
+    _ := fs.remove(p1)
+    _ := fs.remove(dir)
+}

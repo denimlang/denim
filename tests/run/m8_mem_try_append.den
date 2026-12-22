@@ -1,0 +1,69 @@
+// expect: try_append=ok
+// expect: oom=ok
+
+use std.mem
+
+fn check_try_append_roundtrip() {
+    mut out := [..]u8{}
+    mem.try_append_u16_be(mut out, u16.MAX) or _ { panic("try u16_be") }
+    mem.try_append_u16_le(mut out, 0) or _ { panic("try u16_le") }
+    mem.try_append_u32_be(mut out, u32.MAX) or _ { panic("try u32_be") }
+    mem.try_append_u32_le(mut out, 1) or _ { panic("try u32_le") }
+    mem.try_append_u64_be(mut out, u64.MAX) or _ { panic("try u64_be") }
+    mem.try_append_u64_le(mut out, 0x0102030405060708) or _ { panic("try u64_le") }
+    if out.len != 28 {
+        panic("try_append len")
+    }
+    with Alloc = mem.none {
+        if mem.read_u16_be(out, 0) != u16.MAX {
+            panic("try rt u16_be")
+        }
+        if mem.read_u16_le(out, 2) != 0 {
+            panic("try rt u16_le")
+        }
+        if mem.read_u32_be(out, 4) != u32.MAX {
+            panic("try rt u32_be")
+        }
+        if mem.read_u32_le(out, 8) != 1 {
+            panic("try rt u32_le")
+        }
+        if mem.read_u64_be(out, 12) != u64.MAX {
+            panic("try rt u64_be")
+        }
+        if mem.read_u64_le(out, 20) != 0x0102030405060708 {
+            panic("try rt u64_le")
+        }
+    }
+}
+
+fn check_try_append_oom() {
+    mut lim := mem.Limit.new(0)
+    with Alloc = lim.alloc() {
+        mut dst := [..]u8{}
+        if !mem.try_append_u16_be(mut dst, 1).is_err() || dst.len != 0 {
+            panic("oom u16_be")
+        }
+        if !mem.try_append_u16_le(mut dst, 1).is_err() || dst.len != 0 {
+            panic("oom u16_le")
+        }
+        if !mem.try_append_u32_be(mut dst, 1).is_err() || dst.len != 0 {
+            panic("oom u32_be")
+        }
+        if !mem.try_append_u32_le(mut dst, 1).is_err() || dst.len != 0 {
+            panic("oom u32_le")
+        }
+        if !mem.try_append_u64_be(mut dst, 1).is_err() || dst.len != 0 {
+            panic("oom u64_be")
+        }
+        if !mem.try_append_u64_le(mut dst, 1).is_err() || dst.len != 0 {
+            panic("oom u64_le")
+        }
+    }
+}
+
+fn main() {
+    check_try_append_roundtrip()
+    print("try_append=ok")
+    check_try_append_oom()
+    print("oom=ok")
+}

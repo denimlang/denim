@@ -1,0 +1,12 @@
+// error-line: 8
+// error-contains: cannot use a `fn(...)` call
+struct FnBox {
+    x: int
+    pred: fn(int) -> bool
+
+    fn eq(self, other: FnBox) -> bool {
+        return self.pred(other.x)
+    }
+}
+
+fn main() {}

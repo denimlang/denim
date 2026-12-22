@@ -5,7 +5,7 @@ use denim_sema::{FnId, IntKind};
 
 use crate::c_ast::{CCmpOp, CExpr, CFn, CInit, CStmt, CType};
 
-use super::{Emitter, field_access_ptr};
+use super::{Emitter, field_access, field_access_ptr};
 
 impl Emitter<'_> {
     pub(super) fn ensure_closure_env_drop(&mut self, fid: FnId) -> String {
@@ -75,6 +75,158 @@ impl Emitter<'_> {
         fn_name
     }
 
+    /// Emits `bool denim_rt_clone_env_<id>(void *raw_env, void *alloc, void **out)`: copies an
+    /// `own` closure's environment and deep-clones every capture. On a failed allocation it drops
+    /// the captures already copied and returns `false`.
+    fn ensure_closure_env_clone(&mut self, fid: FnId) -> String {
+        let fn_name = format!("denim_rt_clone_env_{}", fid.0);
+        if !self.declared_rt_helpers.insert(fn_name.clone()) {
+            return fn_name;
+        }
+        self.needs_alloc_fn = true;
+        self.needs_free_fn = true;
+        self.needs_stddef_h = true;
+        let caps: Vec<MirType> = self.mir.functions[fid.0]
+            .closure_captures
+            .iter()
+            .map(|c| c.ty.clone())
+            .collect();
+        let env_ty = CType::Named(self.ensure_closure_env_type(fid));
+        let env_ptr_ty = CType::Ptr(Box::new(env_ty.clone()));
+        let id = |n: &str| CExpr::Ident(n.to_string());
+        let call = |callee: &str, args: Vec<CExpr>| CExpr::Call {
+            callee: callee.to_string(),
+            args,
+        };
+        let is_null = |e: CExpr| CExpr::Cmp {
+            op: CCmpOp::Eq,
+            lhs: Box::new(e),
+            rhs: Box::new(CExpr::Ident("NULL".to_string())),
+        };
+        let env_ptr = |name: &str, expr: CExpr| CStmt::VarDecl {
+            name: name.to_string(),
+            ty: env_ptr_ty.clone(),
+            init: CInit::Expr(CExpr::Cast {
+                ty: env_ptr_ty.clone(),
+                expr: Box::new(expr),
+            }),
+        };
+        let fail = CStmt::Return(Some(CExpr::BoolLit(false)));
+        let mut body = vec![
+            env_ptr("src", id("raw_env")),
+            CStmt::VarDecl {
+                name: "al".to_string(),
+                ty: CType::VoidPtr,
+                init: CInit::Expr(id("alloc")),
+            },
+            CStmt::If {
+                cond: is_null(id("al")),
+                then_body: vec![CStmt::Assign {
+                    lhs: id("al"),
+                    rhs: call("denim_rt_cur_alloc", Vec::new()),
+                }],
+                else_body: Vec::new(),
+            },
+            env_ptr(
+                "e",
+                call(
+                    "denim_rt_a_alloc",
+                    vec![id("al"), CExpr::SizeOf(env_ty.clone())],
+                ),
+            ),
+            CStmt::If {
+                cond: is_null(id("e")),
+                then_body: vec![fail.clone()],
+                else_body: Vec::new(),
+            },
+            CStmt::Assign {
+                lhs: field_access_ptr(id("e"), "alloc"),
+                rhs: id("al"),
+            },
+        ];
+        let mut undo: Vec<CStmt> = Vec::new();
+        for (i, cty) in caps.iter().enumerate() {
+            let field = format!("cap_{i}");
+            let clone_cap = self.ensure_try_clone_val_helper(cty);
+            let copied = CExpr::AddrOf(Box::new(field_access_ptr(id("e"), &field)));
+            let mut then_body: Vec<CStmt> = undo.iter().rev().cloned().collect();
+            then_body.push(CStmt::Expr(call(
+                "denim_rt_a_free",
+                vec![id("al"), id("e"), CExpr::SizeOf(env_ty.clone())],
+            )));
+            then_body.push(fail.clone());
+            body.push(CStmt::If {
+                cond: CExpr::BoolNot(Box::new(call(
+                    &clone_cap,
+                    vec![
+                        field_access_ptr(id("src"), &field),
+                        id("alloc"),
+                        copied.clone(),
+                    ],
+                ))),
+                then_body,
+                else_body: Vec::new(),
+            });
+            if self.mir.needs_drop(cty) {
+                let drop_cap = self.ensure_drop_helper(cty);
+                undo.push(CStmt::Expr(call(&drop_cap, vec![copied])));
+            }
+        }
+        body.push(CStmt::Assign {
+            lhs: CExpr::Deref(Box::new(id("out"))),
+            rhs: id("e"),
+        });
+        body.push(CStmt::Return(Some(CExpr::BoolLit(true))));
+        self.push_rt_helper(CFn {
+            is_static: true,
+            is_inline: false,
+            name: fn_name.clone(),
+            params: vec![
+                ("raw_env".to_string(), CType::VoidPtr),
+                ("alloc".to_string(), CType::VoidPtr),
+                ("out".to_string(), CType::Ptr(Box::new(CType::VoidPtr))),
+            ],
+            ret: CType::Bool,
+            locals: Vec::new(),
+            unused_params: Vec::new(),
+            body,
+        });
+        fn_name
+    }
+
+    /// Body of the clone helper for a `fn(...)` value: a function without captures is copied as
+    /// it is, a closure gets a copy of its environment.
+    pub(super) fn build_try_clone_fn_body(
+        &mut self,
+        src: &CExpr,
+        out: &CExpr,
+        body: &mut Vec<CStmt>,
+    ) {
+        self.needs_stddef_h = true;
+        let clone_env = field_access(src.clone(), "clone");
+        body.push(CStmt::Assign {
+            lhs: CExpr::Deref(Box::new(out.clone())),
+            rhs: src.clone(),
+        });
+        body.push(CStmt::If {
+            cond: CExpr::Cmp {
+                op: CCmpOp::Eq,
+                lhs: Box::new(clone_env.clone()),
+                rhs: Box::new(CExpr::Ident("NULL".to_string())),
+            },
+            then_body: vec![CStmt::Return(Some(CExpr::BoolLit(true)))],
+            else_body: Vec::new(),
+        });
+        body.push(CStmt::Return(Some(CExpr::CallIndirect {
+            fn_expr: Box::new(clone_env),
+            args: vec![
+                field_access(src.clone(), "env"),
+                CExpr::Ident("alloc".to_string()),
+                CExpr::AddrOf(Box::new(field_access_ptr(out.clone(), "env"))),
+            ],
+        })));
+    }
+
     pub(super) fn ensure_closure_maker(&mut self, fid: FnId, fn_ty: &MirType) -> String {
         let fn_name = format!("denim_rt_mk_closure_{}", fid.0);
         if !self.declared_rt_helpers.insert(fn_name.clone()) {
@@ -88,8 +240,13 @@ impl Emitter<'_> {
         let env_ty = CType::Named(env_name);
         let env_ptr_ty = CType::Ptr(Box::new(env_ty.clone()));
         let drop_fn = self.ensure_closure_env_drop(fid);
-
         let is_own = self.mir.functions[fid.0].is_own_closure;
+        let clone_fn = if is_own {
+            self.ensure_closure_env_clone(fid)
+        } else {
+            "NULL".to_string()
+        };
+
         let caps: Vec<MirType> = self.mir.functions[fid.0]
             .closure_captures
             .iter()
@@ -130,6 +287,7 @@ impl Emitter<'_> {
                     }),
                 ),
                 ("drop".to_string(), CInit::Expr(CExpr::Ident(drop_fn))),
+                ("clone".to_string(), CInit::Expr(CExpr::Ident(clone_fn))),
             ])),
         })));
 

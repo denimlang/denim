@@ -1556,7 +1556,7 @@ fn r11_part2_reject_probes_and_messages() {
         ),
         (
             "stored_mut_fn.den",
-            "use std.mem\nstruct Runner { cb: mut fn() }\nfn run_in_arena(mut r: Runner) {\n    arena := mem.Arena.new(1024)\n    with Alloc = arena { r.cb() }\n}\nfn main() {\n    mut n := 0\n    mut r := Runner{ cb: mut own () => { n += 1 } }\n    run_in_arena(mut r)\n}\n",
+            "use std.mem\nstruct Runner { cb: mut fn() }\nfn run_in_arena(mut r: Runner) {\n    arena := mem.Arena.new(1024)\n    with Alloc = arena { r.cb() }\n}\nfn main() {\n    mut xs := [..]string{\"start\"}\n    mut r := Runner{ cb: mut own () => { xs.push(\"v{xs.len}\") } }\n    run_in_arena(mut r)\n}\n",
             &[
                 "value cannot leave the arena block",
                 "this stored function value may store an arena allocation",
@@ -2423,17 +2423,18 @@ fn main() -> Result[void, _] {
     }
 
     with Alloc = mem.none {
-        a := mem.read_u16_be(out[0..]) or 0
-        b := mem.read_u16_le(out[2..]) or 0
-        c := mem.read_u32_be(out[4..]) or 0
-        d := mem.read_u32_le(out[8..]) or 0
-        e := mem.read_u64_be(out[12..]) or 0
-        f := mem.read_u64_le(out[20..]) or 0
+        a := mem.read_u16_be(out, 0)
+        b := mem.read_u16_le(out, 2)
+        c := mem.read_u32_be(out, 4)
+        d := mem.read_u32_le(out, 8)
+        e := mem.read_u64_be(out, 12)
+        f := mem.read_u64_le(out, 20)
         if a != 0x0102 || b != 0x0102 || c != 0x01020304 || d != 0x01020304 || e != 0x0102030405060708 || f != u64.MAX {
             return Err(CheckFail.Mismatch)
         }
         mut scratch := [8]u8{}
-        if !mem.write_u64_be(mut scratch, 0x1122334455667788) || mem.read_u64_be(scratch) != 0x1122334455667788 {
+        mem.write_u64_be(mut scratch, 0, 0x1122334455667788)
+        if mem.read_u64_be(scratch, 0) != 0x1122334455667788 {
             return Err(CheckFail.Mismatch)
         }
     }

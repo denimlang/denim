@@ -1,0 +1,23 @@
+// expect: v1 a 3
+// expect: v1 a 3
+// expect: v2 a 3
+struct G { f: fn(int) -> string }
+fn make() -> G {
+    xs := [..]string{"a", "b", "c"}
+    name := "v{1}" .clone()
+    return G{f: own (n: int) => "{name} {xs[0]} {xs.len}"}
+}
+fn pair() -> G {
+    a := make()
+    b := a.clone()
+    print((a.f)(1))
+    return b
+}
+fn main() {
+    g := pair()
+    print((g.f)(1))
+    inner := G{f: own (n: int) => "v{n} a 3"}
+    outer := G{f: own (n: int) => (inner.f)(2)}
+    o2 := outer.clone()
+    print((o2.f)(1))
+}

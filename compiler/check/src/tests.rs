@@ -1628,7 +1628,7 @@ fn r11_part2_summaries_closures_locks_and_adversarial_cases() {
         ),
         (
             "stored_fn_via_helper",
-            "use std.mem\nstruct H { cb: fn(int) }\nfn run(h: H) { h.cb(1) }\nfn noop(x: int) { _ := x }\nfn main() {\n    h := H{ cb: noop }\n    arena := mem.Arena.new(4096)\n    with Alloc = arena { run(h) }\n}\n",
+            "use std.mem\nmut NAME: Lock[string] = Lock.new(\"a\")\nstruct H { cb: fn(int) }\nfn run(h: H) { h.cb(1) }\nfn keep(x: int) { NAME.set(\"{x}\") }\nfn main() {\n    h := H{ cb: keep }\n    arena := mem.Arena.new(4096)\n    with Alloc = arena { run(h) }\n}\n",
             "value cannot leave the arena block",
         ),
         (

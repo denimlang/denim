@@ -1,0 +1,17 @@
+// error-line: 14
+// error-contains: owns a resource
+enum Tok {
+    Id(n: int)
+
+    fn drop(mut self) {
+        print("drop")
+    }
+}
+struct G { f: fn() -> bool }
+
+fn main() {
+    t := Tok.Id(7)
+    g := G{f: own () => t == t}
+    h := g.clone()
+    print((h.f)())
+}

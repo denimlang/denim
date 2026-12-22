@@ -1,0 +1,18 @@
+// error-line: 15
+// error-contains: value cannot leave the arena block
+use std.mem
+struct Shared { name: Lock[string] }
+struct H[T] { f: fn(T) -> int }
+fn make[T](own c: ref Shared, own v: T) -> H[T] {
+    return H[T]{ f: own (x: T) => { c.name.set("v{1}")
+        return 1 } }
+}
+fn main() {
+    sh := ref Shared{ name: Lock.new("start") }
+    h := make(sh.clone(), 5)
+    if true {
+        arena := mem.Arena.new(1024)
+        with Alloc = arena { print((h.f)(1)) }
+    }
+    print(sh.name.replace("x"))
+}

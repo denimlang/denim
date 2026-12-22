@@ -1,0 +1,10 @@
+// expect: true
+use std.mem
+fn main() {
+    mut m := Map[int, int].new()
+    m.set(1, 10)
+    arena := mem.Arena.new(1024)
+    with Alloc = arena {
+        print(m.contains(1))
+    }
+}
