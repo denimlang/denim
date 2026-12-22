@@ -1,0 +1,14 @@
+// error-line: 9
+// error-contains: a borrowing closure cannot enter a type parameter
+// the outer of two generic calls rejects the closure
+struct Holder { f: fn() -> int }
+fn dup[T](x: T) -> T { return x.clone() }
+fn twice[T](x: T) -> T { return dup(x) }
+fn make() -> Holder {
+    n := [..]int{1, 2, 3, 4}
+    return Holder{f: twice(() => n.len)}
+}
+fn main() {
+    h := make()
+    print("{h.f()}")
+}

@@ -1,0 +1,18 @@
+// error-line: 13
+// error-contains: a borrowing closure cannot enter a type parameter
+// a method of a generic type takes the type parameter of its receiver
+struct Holder { f: fn() -> int }
+struct Box[T] {
+    v: int
+
+    fn copy(self, x: T) -> T { return x.clone() }
+}
+fn make() -> Holder {
+    n := [..]int{1, 2, 3, 4}
+    b := Box[fn() -> int]{v: 1}
+    return Holder{f: b.copy(() => n.len)}
+}
+fn main() {
+    h := make()
+    print("{h.f()}")
+}

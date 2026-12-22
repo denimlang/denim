@@ -1,0 +1,15 @@
+// error-line: 9
+// error-contains: a borrowing closure cannot enter a type parameter
+// the clone is written into a `mut` parameter
+struct Holder { f: fn() -> int }
+fn put[T](mut to: T, x: T) { to = x.clone() }
+fn make() -> Holder {
+    n := [..]int{1, 2, 3, 4}
+    mut h := Holder{f: own () => 0}
+    put(mut h.f, () => n.len)
+    return h
+}
+fn main() {
+    h := make()
+    print("{h.f()}")
+}

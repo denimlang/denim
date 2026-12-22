@@ -1,0 +1,13 @@
+// error-line: 11
+// error-contains: a borrowing closure cannot enter a type parameter
+// a `distinct` function type borrows like its base
+type F = distinct fn() -> int
+struct Holder { f: F }
+fn dup[T](x: T) -> T { return x.clone() }
+fn make() -> Holder {
+    n := [..]int{1, 2, 3, 4}
+    g := () => n.len
+    d := F(own g)
+    return Holder{f: dup(d)}
+}
+fn main() { _ := make() }

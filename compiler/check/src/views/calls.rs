@@ -3,7 +3,8 @@
 use std::collections::HashSet;
 
 use denim_mir::{
-    FnId, MirFn, MirLocalId, MirStmt, MirType, Operand, ParamMode, Place, PlaceBase, Span,
+    FnId, MirFn, MirLocalId, MirModule, MirStmt, MirType, Operand, ParamMode, Place, PlaceBase,
+    Span,
 };
 
 use super::origin::{
@@ -82,6 +83,7 @@ pub(super) fn check_stmt_call_escapes(
                 *cur_line,
             );
             check_type_param_entry_args(ctx, cf, args, arg_spans, span, *cur_line);
+            check_type_param_closure_args(ctx, cf, args, arg_spans, span, *cur_line);
             check_type_param_fn_args(ctx, cf, args, arg_spans, span, *cur_line);
             check_direct_call_summary(
                 ctx,
@@ -167,6 +169,64 @@ fn check_type_param_entry_args(
     }
 }
 
+fn check_type_param_closure_args(
+    ctx: &mut ViewCheckCtx<'_>,
+    cf: &MirFn,
+    args: &[Operand],
+    arg_spans: &[Span],
+    call_span: Span,
+    line: u32,
+) {
+    let Some(template) = generic_template(ctx.mir, cf) else {
+        return;
+    };
+    for (i, arg) in args.iter().enumerate() {
+        let Some(param) = template.params.get(i) else {
+            continue;
+        };
+        let param_ty = &template.locals[param.0].ty;
+        let takes_a_t = param_ty.contains_type_param() && !is_fn_or_fn_pointer(param_ty);
+        if !takes_a_t
+            || cf.param_modes.get(i) == Some(&ParamMode::Own)
+            || !is_fn_or_fn_pointer(&value_ty(arg))
+            || !operand_origin(ctx.mir, ctx.func, arg, ctx.info).is_view
+        {
+            continue;
+        }
+        let arg_span = arg_spans
+            .get(i)
+            .copied()
+            .filter(|s| s.end > s.start)
+            .unwrap_or(call_span);
+        let arg_line = line_of_offset(ctx.source, arg_span.start).max(line);
+        push_unique(
+            ctx.errors,
+            ctx.reported,
+            arg_line,
+            "borrowing_closure_into_type_param".to_string(),
+            CheckError::new(
+                "a borrowing closure cannot enter a type parameter",
+                arg_span,
+            )
+            .with_fix("write `own (...) => ...` to move its captures"),
+        );
+    }
+}
+
+fn is_fn_or_fn_pointer(ty: &MirType) -> bool {
+    match ty {
+        MirType::Ptr(inner) | MirType::ViewPtr { inner, .. } => is_fn_or_fn_pointer(inner),
+        other => is_fn_type(other),
+    }
+}
+
+fn generic_template<'a>(mir: &'a MirModule, cf: &'a MirFn) -> Option<&'a MirFn> {
+    match &cf.instantiated_from {
+        Some(inst) => Some(&mir.functions[inst.template_fn.0]),
+        None => cf.is_generic_template.then_some(cf),
+    }
+}
+
 fn check_type_param_fn_args(
     ctx: &mut ViewCheckCtx<'_>,
     cf: &MirFn,
@@ -175,10 +235,8 @@ fn check_type_param_fn_args(
     call_span: Span,
     line: u32,
 ) {
-    let template = match &cf.instantiated_from {
-        Some(inst) => &ctx.mir.functions[inst.template_fn.0],
-        None if cf.is_generic_template => cf,
-        None => return,
+    let Some(template) = generic_template(ctx.mir, cf) else {
+        return;
     };
     for (i, arg) in args.iter().enumerate() {
         let Some(param) = template.params.get(i) else {

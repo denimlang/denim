@@ -1,0 +1,8 @@
+// error-line: 7
+// error-contains: a borrowing closure cannot enter a type parameter
+// rejected even when the body only calls it: a type parameter never takes a borrowing closure
+fn run[T](x: T, f: fn(T) -> int) -> int { return f(x) }
+fn main() {
+    n := [..]int{1, 2, 3, 4}
+    print(run(() => n.len, g => g()))
+}

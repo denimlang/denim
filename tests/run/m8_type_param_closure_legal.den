@@ -1,0 +1,46 @@
+// What may still go through a type parameter once borrowing closures may not.
+// expect: 3 4
+// expect: 4 4 4
+// expect: 4 8 4
+struct Holder { f: fn() -> int }
+
+struct Box[T] {
+    v: T
+
+    fn apply(self, f: fn(T) -> T) -> T { return f(self.v.clone()) }
+}
+
+fn dup[T](x: T) -> T { return x.clone() }
+
+fn twice[T](x: T) -> T { return dup(x) }
+
+fn run[T](x: T, f: fn(T) -> int) -> int { return f(x) }
+
+fn three() -> int { return 3 }
+
+fn owned() -> Holder {
+    n := [..]int{1, 2, 3, 4}
+    m := n.clone()
+    return Holder{f: dup(own () => m.len)}
+}
+
+fn main() {
+    named := Holder{f: dup(three)}
+    o := owned()
+    print("{named.f()} {o.f()}")
+
+    n := [..]int{1, 2, 3, 4}
+    m := n.clone()
+    stored := Holder{f: own () => m.len}
+    field := Holder{f: dup(stored.f)}
+    whole := dup(stored)
+    nested := Holder{f: twice(own () => 4)}
+    print("{field.f()} {whole.f()} {nested.f()}")
+
+    called := run(0, v => v + n.len)
+    b := Box[int]{v: 4}
+    doubled := b.apply(v => v + n.len)
+    text := "ab{n.len}"
+    view := dup(text[..])
+    print("{called} {doubled} {view.len + 1}")
+}

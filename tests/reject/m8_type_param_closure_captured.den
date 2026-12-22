@@ -1,0 +1,15 @@
+// error-line: 10
+// error-contains: a borrowing closure cannot enter a type parameter
+// the closure borrows through another closure
+struct Holder { f: fn() -> int }
+fn dup[T](x: T) -> T { return x.clone() }
+fn make() -> Holder {
+    n := [..]int{1, 2, 3, 4}
+    g := () => n.len
+    k := () => g()
+    return Holder{f: dup(k)}
+}
+fn main() {
+    h := make()
+    print("{h.f()}")
+}

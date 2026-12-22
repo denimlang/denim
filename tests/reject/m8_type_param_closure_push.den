@@ -1,0 +1,21 @@
+// error-line: 12
+// error-contains: a borrowing closure cannot enter a type parameter
+// the generic function returns the clone inside a list
+struct Holder { f: fn() -> int }
+fn listed[T](x: T) -> [..]T {
+    mut v := [..]T{}
+    v.push(x.clone())
+    return v
+}
+fn make() -> Holder {
+    n := [..]int{1, 2, 3, 4}
+    mut v := listed(() => n.len)
+    if f := v.pop() {
+        return Holder{f: own f}
+    }
+    panic("empty")
+}
+fn main() {
+    h := make()
+    print("{h.f()}")
+}

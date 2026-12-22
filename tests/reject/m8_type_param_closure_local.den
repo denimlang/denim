@@ -1,0 +1,14 @@
+// error-line: 9
+// error-contains: a borrowing closure cannot enter a type parameter
+// the closure is bound to a local first, with the type argument written
+struct Holder { f: fn() -> int }
+fn dup[T](x: T) -> T { return x.clone() }
+fn make() -> Holder {
+    n := [..]int{1, 2, 3, 4}
+    g := () => n.len
+    return Holder{f: dup[fn() -> int](g)}
+}
+fn main() {
+    h := make()
+    print("{h.f()}")
+}

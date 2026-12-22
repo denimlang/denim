@@ -1,0 +1,14 @@
+// error-line: 9
+// error-contains: a borrowing closure cannot enter a type parameter
+// a pointer given for `Ptr[T]` passes the closure itself
+struct Holder { f: fn() -> int }
+fn copied[T](x: Ptr[T]) -> T { return x.clone() }
+fn make() -> Holder {
+    n := [..]int{1, 2, 3, 4}
+    g := () => n.len
+    return Holder{f: copied(g)}
+}
+fn main() {
+    h := make()
+    print("{h.f()}")
+}

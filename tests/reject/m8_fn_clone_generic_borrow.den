@@ -1,5 +1,5 @@
-// expect: 3
-// expect: 3
+// error-line: 5
+// error-contains: a borrowing closure cannot enter a type parameter
 fn dup[T](x: T) -> T { return x.clone() }
 fn twice(f: fn() -> int) {
     g := dup(f)
