@@ -1,3 +1,11 @@
+// Runs other programs. Needs the `proc` capability.
+//
+// `run` waits for the program and captures its output; `status` returns only how it exited.
+// A nonzero exit code is not an `Error`: check `Output.exit`. `Error` means it could not
+// be started, or memory ran out.
+// `Cmd.env` is added on top of the parent's environment.
+// `"{cmd}"` prints the command line quoted for the build target; `quote_for` quotes for another OS.
+
 use std.fmt
 use std.os
 use std.strings

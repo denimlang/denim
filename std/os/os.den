@@ -1,3 +1,10 @@
+// The running process and its environment: arguments, variables, current folder, exit.
+//
+// `var` and `vars` need the `vars` capability. There is no `set_var`, since changing the environment
+// is not thread-safe: pass variables to a child through `proc.Cmd.env`.
+// `home()` is `None` when the variable is unset or empty. `exit` skips pending `defer`s.
+// `Kind` is the type of the built-in `target.os`.
+
 pub enum Kind: Key {
     Windows
     MacOs

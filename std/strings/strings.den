@@ -1,3 +1,10 @@
+// Building, changing and parsing strings. Searching and splitting are methods on `string` itself.
+//
+// Build text in a loop with `Builder`: `write` the pieces, then `finish()` gives the string.
+// `to_lower`, `to_upper` and `equal_fold` change ASCII letters only.
+// `parse_int` reads decimal with an optional sign. The `try_` forms return `AllocError` instead of
+// stopping the program when memory runs out.
+
 use std.math
 
 pub struct Builder {

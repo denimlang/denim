@@ -22,6 +22,7 @@ use crate::definition::{
     exact_cursor_offset, find_entry_start, find_std_value_intrinsic_at_cursor, lookup_def_entry,
 };
 use crate::json_out::push_json_str;
+use crate::package_file::{find_package_use, package_doc, package_file};
 use crate::report::collect_hover_known_facts;
 use crate::target::{LoadedTarget, load_target, load_target_with_stdin};
 use crate::verbose::{StageLog, measure};
@@ -709,8 +710,9 @@ fn hover_for_def(
     let target = tctx.target;
     let range = span_to_hover_range(file_src, entry_start, use_span);
 
-    if let Some(use_decl) = find_use_decl(target, def_span) {
-        let path_str = use_decl
+    if let Some(package_use) = find_package_use(target, def_span) {
+        let path_str = package_use
+            .decl
             .path
             .iter()
             .map(|id| id.name.as_str())
@@ -719,7 +721,8 @@ fn hover_for_def(
         return Some((
             HoverInfo {
                 code: format!("use {path_str}"),
-                doc: None,
+                doc: package_file(target, &package_use)
+                    .and_then(|entry| package_doc(target.source_map.slice_entry(entry))),
                 package: None,
                 facts: Vec::new(),
                 concepts: Vec::new(),
@@ -1602,21 +1605,6 @@ fn collect_ast_files_for_span<'a>(
         }
     }
     out
-}
-
-fn find_use_decl(target: &LoadedTarget, def_span: Span) -> Option<&UseDecl> {
-    for pkg in &target.packages {
-        for file in &pkg.files {
-            for item in &file.items {
-                if let Item::Use(u) = item
-                    && u.path.last().is_some_and(|id| id.span == def_span)
-                {
-                    return Some(u);
-                }
-            }
-        }
-    }
-    None
 }
 
 fn find_fn_decl<'a>(

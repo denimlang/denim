@@ -1,3 +1,8 @@
+// In-memory stand-ins for capabilities, for tests.
+//
+// Fill a `Disk` with `add(path, content)`, then run code under `with Fs = disk.fs() { }`: every
+// `std.fs` call inside uses the simulated disk instead of the real one.
+
 pub struct Disk {
     handle: int
 

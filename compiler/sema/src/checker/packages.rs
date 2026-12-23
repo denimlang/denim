@@ -502,7 +502,8 @@ impl<'a> Checker<'a> {
         let alias_span = decl.path.last().map(|id| id.span);
         exports.use_span = alias_span;
         if let Some(sp) = alias_span {
-            self.record_def(sp, sp);
+            // The whole `std.<pkg>` is the name, so the cursor may also be on `std`.
+            self.record_def(Span::new(decl.path[0].span.start, sp.end), sp);
         }
         imports.insert(std_pkg.name().to_string(), exports);
         records.push(UseRecord {

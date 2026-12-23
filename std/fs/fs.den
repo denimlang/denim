@@ -1,3 +1,10 @@
+// Files and folders. Needs the `fs` capability.
+//
+// `read` and `write` handle whole files; `open`, `create` and `open_append` return an `io.Stream`.
+// `list` returns a folder's entries sorted by name; `dir` iterates them one at a time.
+// `exists`, `stat`, `remove_all` and `copy_all` never follow a symbolic link; `is_dir`, `set_mode`
+// and `set_len` do. Every `Error` names the path it is about.
+
 use std.fmt
 use std.io
 

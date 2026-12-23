@@ -1,3 +1,12 @@
+// Prelude, loaded into every file without a `use`.
+//
+// Holds the methods on `string` and `[]u8` (`split`, `lines`, `trim`, `index_of`), the containers
+// `Map`, `Set`, `Pool` and `AddPool`, sorting and binary search over slices, and `Hasher`.
+// `Map` and `Set` iterate in insertion order. Their hash seed is fixed, so do not key them on
+// untrusted input. A `Pool` handle goes stale when its item is removed: `get` then gives `None`
+// and `at` panics. `AddPool` never removes, so its ids stay valid.
+// `sort` is stable and may allocate; `sort_unstable` does not allocate.
+
 use std.utf8
 
 fn core_bytes(s: []u8) -> []u8 {

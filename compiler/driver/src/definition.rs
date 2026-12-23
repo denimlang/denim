@@ -10,6 +10,7 @@ use denim_syntax::Span;
 use denim_syntax::render::byte_pos_to_line_col;
 
 use crate::json_out::push_json_str;
+use crate::package_file::{find_package_use, package_file};
 use crate::target::{LoadedTarget, load_target, load_target_with_stdin};
 
 struct DefinitionLoc {
@@ -67,7 +68,11 @@ fn resolve_definition(
     );
 
     if let Some((_, def_span)) = lookup_def_entry(&checked.definitions, cursor_offset) {
-        return span_to_definition_loc(&target, path, def_span);
+        // A package name leads to the top of its `<pkg>.den`, or to the `use` line without one.
+        let package_start = find_package_use(&target, def_span)
+            .and_then(|package_use| package_file(&target, &package_use))
+            .map(|entry| Span::new(entry.start, entry.start));
+        return span_to_definition_loc(&target, path, package_start.unwrap_or(def_span));
     }
     if let Some((_, intr)) = find_std_value_intrinsic_at_cursor(&checked.module, cursor_offset) {
         let file = resolve_std_source_file(intr.pkg)?;

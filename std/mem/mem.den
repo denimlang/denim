@@ -1,3 +1,16 @@
+// Allocators, and big- and little-endian byte helpers.
+//
+// Pick an allocator for a block with `with Alloc = arena.alloc() { }`:
+//
+// - `mem.heap`: the default.
+// - `mem.none`: forbids allocation, checked at compile time.
+// - `Arena`: grows as needed and frees everything at once.
+// - `FixedBuf`: a fixed number of bytes, then out of memory.
+// - `Limit`: caps how many bytes the current allocator may hand out.
+//
+// Values made in an arena block cannot leave it; copy one out with `.clone_in(mem.heap)`.
+// `read_*` and `write_*` take an offset that must be in bounds and never allocate.
+
 pub struct Arena {
     handle: int
 

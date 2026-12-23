@@ -3048,6 +3048,65 @@ fn check_json_hover_covers_all_kinds_packages_docs_and_nulls() {
 }
 
 #[test]
+fn check_json_package_name_uses_the_file_named_after_the_package() {
+    let (_dir, app_dir) = setup_hover_workspace("check_package_file");
+    let helper_src = app_dir.join("../helper/src");
+    let main_src = "use helper\nuse std.args\n\nfn main() {\n    _ := args.of([])\n    _ := helper.State.Idle\n}\n";
+    let hover = |line: usize, needle: &str| {
+        let (l, c) = find_pos(main_src, line, needle);
+        query_hover(&app_dir, "src/main.den", main_src, l, c)
+    };
+    let definition = |line: usize, needle: &str| {
+        let (l, c) = find_pos(main_src, line, needle);
+        let json = query_def(&app_dir, main_src, l, c);
+        parse_def_json(&json).unwrap_or_else(|| panic!("expected a definition:\n{json}"))
+    };
+
+    // Every part of `use std.args`, and the name in code, shows the header of `args.den`.
+    let std_doc = "\"doc\": \"Command-line argument cursor";
+    for (line, needle) in [(2, "std"), (2, "args"), (5, "args")] {
+        assert_hover_contains(
+            &hover(line, needle),
+            "std package",
+            &["\"code\": \"use std.args\"", std_doc],
+            &[],
+        );
+        let (file, l, col, _, _) = definition(line, needle);
+        assert!(file.replace('\\', "/").ends_with("std/args/args.den"));
+        assert_eq!((l, col), (1, 1));
+    }
+
+    // `lib.den` does not speak for `helper`: no doc, and the definition stays on the `use`.
+    fs::write(
+        helper_src.join("lib.den"),
+        format!("// Notes on this file.\n\n{HOVER_HELPER_SRC}"),
+    )
+    .unwrap();
+    assert_hover_contains(&hover(6, "helper"), "no helper.den", &[], &["\"doc\":"]);
+    let (file, l, col, _, _) = definition(6, "helper");
+    assert!(file.replace('\\', "/").ends_with("app/src/main.den"));
+    assert_eq!((l, col), (1, 5));
+
+    // `helper.den` does, whatever other files the package has.
+    fs::write(
+        helper_src.join("helper.den"),
+        "// Counts things.\n\npub const VERSION: int = 1\n",
+    )
+    .unwrap();
+    for line in [1, 6] {
+        assert_hover_contains(
+            &hover(line, "helper"),
+            "helper.den",
+            &["\"doc\": \"Counts things.\""],
+            &["Notes on this file"],
+        );
+        let (file, l, col, _, _) = definition(line, "helper");
+        assert!(file.replace('\\', "/").ends_with("helper/src/helper.den"));
+        assert_eq!((l, col), (1, 1));
+    }
+}
+
+#[test]
 fn check_json_hover_qualifies_std_types_and_method_owners() {
     let dir = temp_dir("hover_std_qual");
     let src = "\

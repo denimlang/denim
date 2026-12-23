@@ -25,6 +25,8 @@ Each standard library package has its own folder under `std/` with a matching `.
 | `std.strings` | `std/strings/strings.den` | String utilities and numeric parsing (`parse_f64`, etc.) |
 | `std.utf8` | `std/utf8/utf8.den` | UTF-8 validation and rune decoding |
 
+`<pkg>.den` also holds the package's documentation: a `//` block starting on line 1, followed by a blank line. Editors show it, as Markdown, when hovering the package name, and go-to-definition on that name opens the file. Without the blank line the comment belongs to the declaration below it. The same rule covers user packages (`src/<package name>.den`); headers in other files are notes on that file only.
+
 Users import any package other than `std.core` with `use std.<pkg>` (for example, `use std.fs`). `std.core` is loaded automatically.
 
 ## How `std/` is wired into the compiler

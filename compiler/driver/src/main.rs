@@ -10,6 +10,7 @@ mod help;
 mod hover;
 mod json_out;
 mod lock;
+mod package_file;
 mod pkg_cmds;
 mod profile;
 mod report;

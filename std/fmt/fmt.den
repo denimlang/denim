@@ -1,3 +1,8 @@
+// How a type prints itself in `"{x}"`.
+//
+// Give a type the `Format` concept and a `format(self, mut w: fmt.Writer)` method that writes its
+// text to `w`. Text goes straight to the output, so formatting builds no string in between.
+
 pub concept Format {
     fn format(self, mut w: Writer)
 }

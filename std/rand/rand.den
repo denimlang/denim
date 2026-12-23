@@ -1,3 +1,9 @@
+// Seeded pseudo-random numbers. There is no global generator.
+//
+// `Pcg64.new(seed)` gives the same sequence for the same seed on every run; `with_stream` gives
+// independent sequences from one seed. `range(lo, hi)` is unbiased and excludes `hi`.
+// Not for secrets: the output is predictable.
+
 use std.math
 
 struct U128 {

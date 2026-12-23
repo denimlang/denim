@@ -1,3 +1,10 @@
+// Byte streams: `stdin()`, `stdout()`, `stderr()`, and the streams `std.fs` opens.
+//
+// `Stream.read` and `Stream.write` may handle fewer bytes than asked; `write_all` writes everything.
+// `reader(stream, cap)` adds a buffer of `cap` bytes for `read_line` and `read_exact`.
+// `read_line` returns a view of that buffer without the line ending, `None` at the end of input, and
+// `Error.LineTooLong` when a line does not fit. Writing to a closed pipe is `Error.Closed`.
+
 use std.fmt
 
 pub enum Error: Key, fmt.Format {

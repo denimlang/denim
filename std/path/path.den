@@ -1,3 +1,10 @@
+// Path manipulation on plain strings. Nothing here touches the file system.
+//
+// `of(s)` gives a `Path` for taking a path apart: `parent`, `name`, `stem`, `ext` and `parts` are
+// views of `s`. `join` and `clean` return a new string and follow the build target; `join_for` and
+// `clean_for` take an `os.Kind`, for a path meant for another machine.
+// Joining an absolute path replaces the left side.
+
 use std.os
 use std.strings
 
