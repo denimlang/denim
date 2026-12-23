@@ -1,0 +1,16 @@
+// error-line: 12
+// error-contains: `D{p: unsafe { RawMutPtr(x) }}` borrows `x`, which is freed when `make` returns
+struct D {
+    p: RawMutPtr[int]
+
+    fn drop(mut self) {
+        unsafe { print(self.p.read()) }
+    }
+}
+fn make() -> D {
+    mut x := 7
+    return D{p: unsafe { RawMutPtr(x) }}
+}
+fn main() {
+    d := make()
+}

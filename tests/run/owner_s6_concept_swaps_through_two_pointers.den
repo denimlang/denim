@@ -1,0 +1,26 @@
+// expect: 2
+// expect: home text 5
+concept Sink {
+    fn accept(self, a: RawMutPtr[int], b: RawMutPtr[int])
+}
+struct Cell: Sink {
+    fn accept(self, a: RawMutPtr[int], b: RawMutPtr[int]) {
+        unsafe { t := a.read()
+            a.write(b.read())
+            b.write(t) }
+    }
+}
+fn feed[T: Sink](s: T) {
+    k := 5
+    mut home := ["home text {k}"]
+    mut l := [..]int{1, 2}
+    if true {
+        p := unsafe { RawMutPtr(l[0]) }
+        s.accept(p, unsafe { p.offset(1) })
+        print(l[0])
+    }
+    print(home[0])
+}
+fn main() {
+    feed(Cell{})
+}

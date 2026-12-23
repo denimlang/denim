@@ -1,0 +1,19 @@
+// error-line: 16
+// error-contains: cannot mutate `i` while it is mutably borrowed by `ks`
+struct K {
+    p: RawMutPtr[int]
+
+    fn clone(self) -> K {
+        unsafe { self.p.write(1000000) }
+        return K{p: self.p}
+    }
+}
+
+fn main() {
+    xs := [10, 20, 30, 40]
+    mut i := 0
+    ks := [..]K{K{p: unsafe { RawMutPtr(i) }}}
+    i = 2
+    cs := ks.clone()
+    print("{xs[i]} {cs.len}")
+}

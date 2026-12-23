@@ -1,0 +1,13 @@
+// error-line: 8
+// error-contains: `R[int]{p: unsafe { xs.as_mut_ptr() }}` borrows `xs`, which is freed when `leak` returns
+struct R[S] {
+    p: RawMutPtr[S]
+}
+fn leak() -> R[int] {
+    mut xs := [..]int{7, 8}
+    return R[int]{p: unsafe { xs.as_mut_ptr() }}
+}
+fn main() {
+    r := leak()
+    print(unsafe { r.p.slice(1)[0] })
+}

@@ -1,0 +1,16 @@
+// expect: 2
+// expect: 1
+fn swap_ints(a: RawMutPtr[int], b: RawMutPtr[int]) {
+    unsafe {
+        t := a.read()
+        a.write(b.read())
+        b.write(t)
+    }
+}
+fn main() {
+    mut l := [..]int{1, 2}
+    p := unsafe { RawMutPtr(l[0]) }
+    swap_ints(p, unsafe { p.offset(1) })
+    print(l[0])
+    print(l[1])
+}

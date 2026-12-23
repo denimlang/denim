@@ -1,0 +1,24 @@
+// error-contains: value cannot leave the arena block
+// error-line: 21
+use std.mem
+
+struct ListBox {
+    items: [..]string
+
+    fn put(mut self, own s: string) {
+        unsafe {
+            p := self.items.as_mut_ptr()
+            p.write(own s)
+        }
+    }
+}
+
+fn main() {
+    mut box := ListBox{items: [..]string{""}}
+    k := 7
+    with Alloc = mem.Arena.new(4096).alloc() {
+        s := "arena {k}"
+        box.put(own s)
+    }
+    print(box.items[0])
+}

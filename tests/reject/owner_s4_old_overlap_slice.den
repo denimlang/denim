@@ -1,0 +1,16 @@
+// error-line: 14
+// error-contains: cannot mutate `i` while it is mutably borrowed by `v`
+fn g(mut b: i32, mut i: int) {
+    xs := [10, 20, 30, 40]
+    i = 2
+    b = 1000000
+    print(xs[i])
+}
+
+fn main() {
+    mut i := 0
+    unsafe {
+        mut v := RawMutPtr(i).cast[i32]().slice(2)
+        g(mut v[0], mut i)
+    }
+}

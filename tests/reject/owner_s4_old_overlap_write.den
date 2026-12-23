@@ -1,0 +1,15 @@
+// error-line: 11
+// error-contains: cannot mutate `a` while it is mutably borrowed by `m`
+struct A { x: int }
+struct B { y: i32 }
+fn main() {
+    list := [1, 2, 3]
+    mut a := A{x: 0}
+    unsafe {
+        mut b := RawMutPtr(a).cast[B]().slice(1)
+        mut m := MutPtr(b[0])
+        a.x = 2
+        m.y = 10000000
+        print(list[a.x])
+    }
+}

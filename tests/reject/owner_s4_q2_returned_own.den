@@ -1,0 +1,10 @@
+// error-line: 6
+// error-contains: `own` closure cannot capture view `p`
+fn make() -> fn() -> int {
+    mut xs := [..]int{41, 42}
+    p := unsafe { RawMutPtr(xs[0]) }
+    return own () => unsafe { p.read() }
+}
+fn main() {
+    print(make()())
+}

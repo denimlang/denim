@@ -1,0 +1,40 @@
+// expect: 42 arena 7
+use std.mem
+
+struct InlineBuf {
+    buf: [16]u8
+
+    fn view(self) -> []u8 {
+        unsafe {
+            return RawPtr(self.buf[0]).slice(16)
+        }
+    }
+}
+
+struct ListBox {
+    items: [..]string
+
+    fn put(mut self, own s: string) {
+        unsafe {
+            p := self.items.as_mut_ptr()
+            p.write(own s)
+        }
+    }
+}
+
+fn copy_inline() -> [..]u8 {
+    mut b := InlineBuf{}
+    b.buf[0] = 42
+    return b.view().clone()
+}
+
+fn main() {
+    v := copy_inline()
+    mut box := ListBox{items: [..]string{""}}
+    k := 7
+    with Alloc = mem.Arena.new(4096).alloc() {
+        s := "arena {k}"
+        box.put(own s.clone_in(mem.heap))
+    }
+    print("{v[0]} {box.items[0]}")
+}

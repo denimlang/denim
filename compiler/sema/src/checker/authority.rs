@@ -490,6 +490,8 @@ fn intrinsic_caps(kind: StdIntrinsic) -> InferredCaps {
         | StdIntrinsic::SimDiskFs
         | StdIntrinsic::MemHeap
         | StdIntrinsic::AllocNone
+        | StdIntrinsic::AllocFrom
+        | StdIntrinsic::AllocThrough
         | StdIntrinsic::MemArenaNew
         | StdIntrinsic::MemArenaAlloc
         | StdIntrinsic::MemArenaReset

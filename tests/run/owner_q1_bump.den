@@ -1,0 +1,69 @@
+// expect: len=1
+// expect: first=42
+// expect: aligned=0
+use std.mem
+
+struct Bump {
+    buf: [4096]u8
+    used: int
+
+    fn allocate(mut self, parent: Alloc, len: int > 0, align: int > 0) -> Option[RawMutPtr[u8]] {
+        _ := parent
+        a := if align > 16 then align else 16
+        ua := u64(a)
+        base := unsafe { RawMutPtr(self.buf[0]).addr() }
+        if self.used < 0 || self.used > 4096 {
+            return None
+        }
+        cur := base + u64(self.used)
+        rem := cur % ua
+        pad := if rem == 0 then 0 else int(ua - rem)
+        if pad < 0 || pad > a {
+            return None
+        }
+        off := self.used + pad
+        if off < 0 || off > 4096 || len > 4096 - off {
+            return None
+        }
+        self.used = off + len
+        unsafe {
+            return Some(RawMutPtr(self.buf[0]).add(off))
+        }
+    }
+
+    fn resize(mut self, parent: Alloc, p: RawMutPtr[u8], old: int > 0, new: int > 0, align: int > 0) -> Option[RawMutPtr[u8]] {
+        if new <= old {
+            return Some(p)
+        }
+        np := self.allocate(parent, new, align) or { return None }
+        unsafe {
+            src := p.slice(old)
+            mut dst := np.slice(new)
+            mut i := 0
+            for i < old {
+                dst[i] = src[i]
+                i += 1
+            }
+        }
+        return Some(np)
+    }
+
+    fn free(mut self, parent: Alloc, p: RawMutPtr[u8], len: int > 0, align: int > 0) {
+        _ := parent
+        _ := p
+        _ := len
+        _ := align
+    }
+}
+
+fn main() {
+    b := mem.Owner[Bump].new(Bump{})
+    with Alloc = b.alloc() {
+        mut xs := [..]int{}
+        xs.push(42)
+        print("len={xs.len}")
+        print("first={xs[0]}")
+        rem := unsafe { xs.as_ptr().addr() % 16 }
+        print("aligned={rem}")
+    }
+}

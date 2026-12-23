@@ -1,0 +1,29 @@
+// error-line: 22
+// error-contains: value cannot leave the arena block
+use std.mem
+struct PV {
+    p: RawMutPtr[string]
+    v: string
+}
+concept Sink {
+    fn accept(self, own x: PV)
+}
+struct Cell: Sink {
+    fn accept(self, own x: PV) {
+        unsafe { x.p.write(x.v.clone()) }
+    }
+}
+fn feed[T: Sink](s: T) {
+    k := 5
+    mut home := ["home text {k}"]
+    if true {
+        a := mem.Arena.new(64)
+        with Alloc = a.alloc() {
+            s.accept(PV{p: unsafe { RawMutPtr(home[0]) }, v: "arena text {k} long enough for the heap"})
+        }
+    }
+    print(home[0])
+}
+fn main() {
+    feed(Cell{})
+}

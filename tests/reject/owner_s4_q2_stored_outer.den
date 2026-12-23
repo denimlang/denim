@@ -1,0 +1,12 @@
+// error-line: 9
+// error-contains: borrowing closure cannot escape into outer variable `f` (captures inner variable `p`)
+fn main() {
+    mut fs := [..]int{0}
+    mut f := () => fs[0]
+    if true {
+        mut xs := [..]int{41, 42}
+        p := unsafe { RawMutPtr(xs[0]) }
+        f = () => unsafe { p.read() }
+    }
+    print(f())
+}

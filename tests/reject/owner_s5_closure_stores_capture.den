@@ -1,0 +1,45 @@
+// error-line: 38
+// error-contains: value cannot leave the arena block
+use std.mem
+struct Cell {
+    q: RawMutPtr[string]
+}
+fn link(mut c: Cell, p: RawMutPtr[string]) {
+    c.q = p
+}
+fn put(pp: RawMutPtr[RawMutPtr[string]], p: RawMutPtr[string]) {
+    unsafe { pp.write(p) }
+}
+fn putc(pc: RawMutPtr[Cell], p: RawMutPtr[string]) {
+    unsafe {
+        mut s := pc.slice(1)
+        s[0].q = p
+    }
+}
+fn apply(mut c: Cell, p: RawMutPtr[string], f: fn(mut Cell, RawMutPtr[string])) {
+    f(mut c, p)
+}
+fn pick(a: RawMutPtr[string], b: RawMutPtr[string]) -> RawMutPtr[string] {
+    return b
+}
+fn store(p: RawMutPtr[string], own v: string) {
+    unsafe {
+        _ := p.read()
+        p.write(own v)
+    }
+}
+fn run(outer: RawMutPtr[string], k: int) {
+    a := mem.Arena.new(64)
+    with Alloc = a.alloc() {
+        mut other := ["other text {k}"]
+        mut c := Cell{q: unsafe { RawMutPtr(other[0]) }}
+        mut g := mut () => { c.q = outer }
+        g()
+        store(c.q, "arena text {k} long enough for the heap")
+    }
+}
+fn main() {
+    mut home := ["home text"]
+    run(unsafe { RawMutPtr(home[0]) }, 5)
+    print(home[0])
+}

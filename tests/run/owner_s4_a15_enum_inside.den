@@ -1,0 +1,40 @@
+// expect: arena text 5 long enough for the heap
+use std.mem
+struct Box {
+    p: RawMutPtr[string]
+
+    fn put(mut self, own v: string) {
+        e := Slot.Full(self.p)
+        fill(e, own v)
+    }
+    fn view(self) -> []string {
+        return unsafe { self.p.slice(1) }
+    }
+}
+enum Slot {
+    Full(p: RawMutPtr[string])
+    Empty
+}
+fn fill(e: Slot, own v: string) {
+    switch e {
+        case .Full(q):
+            store(q, own v)
+        case .Empty:
+    }
+}
+fn store(p: RawMutPtr[string], own v: string) {
+    unsafe {
+        _ := p.read()
+        p.write(own v)
+    }
+}
+fn main() {
+    k := 5
+    a := mem.Arena.new(64)
+    with Alloc = a.alloc() {
+        mut home := ["home text {k}"]
+        mut b := Box{p: unsafe { RawMutPtr(home[0]) }}
+        b.put("arena text {k} long enough for the heap")
+        print(b.view()[0])
+    }
+}

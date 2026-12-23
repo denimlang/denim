@@ -1,0 +1,25 @@
+// expect: 42
+concept Tag {
+    fn tag(self) -> int
+}
+
+struct Box[T: Tag] {
+    val: T
+}
+
+fn get_tag(b: Box[Item]) -> int {
+    return b.val.tag()
+}
+
+struct Item: Tag {
+    v: int
+
+    fn tag(self) -> int {
+        return self.v
+    }
+}
+
+fn main() {
+    b := Box[Item]{val: Item{v: 42}}
+    print(get_tag(b))
+}

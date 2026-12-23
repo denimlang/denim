@@ -1,0 +1,25 @@
+// expect: home text 5
+// expect: made inside 5 long enough to allocate
+concept Sink {
+    fn accept(self, p: RawMutPtr[string], n: int)
+}
+struct Cell: Sink {
+    fn accept(self, p: RawMutPtr[string], n: int) {
+        unsafe {
+            old := p.read()
+            p.write("made inside {n} long enough to allocate")
+            print(old)
+        }
+    }
+}
+fn feed[T: Sink](s: T) {
+    k := 5
+    mut home := ["home text {k}"]
+    if true {
+        s.accept(unsafe { RawMutPtr(home[0]) }, k)
+    }
+    print(home[0])
+}
+fn main() {
+    feed(Cell{})
+}

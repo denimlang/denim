@@ -368,6 +368,11 @@ impl<'a> Checker<'a> {
             return false;
         }
         if let Some(bound) = self.type_param_bound(param_id) {
+            if self.defer_concept_bounds {
+                self.deferred_concept_checks
+                    .push((bound, arg.clone(), span));
+                return true;
+            }
             return self.check_concept_bound(bound, arg, span);
         }
         true
@@ -1887,7 +1892,11 @@ impl<'a> Checker<'a> {
     /// or `Option`/`Result` wrapping one), so a borrowed value may enter it.
     pub(super) fn type_is_generic_view(ty: &Type) -> bool {
         match ty.peel_alias() {
-            Type::Ptr(_) | Type::MutPtr(_) | Type::View(_) => true,
+            Type::Ptr(_)
+            | Type::MutPtr(_)
+            | Type::View(_)
+            | Type::RawPtr(_)
+            | Type::RawMutPtr(_) => true,
             Type::Option(inner) => Self::type_is_generic_view(inner),
             Type::Result { ok, .. } => Self::type_is_generic_view(ok),
             _ => false,

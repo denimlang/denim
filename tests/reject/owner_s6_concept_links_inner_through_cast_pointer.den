@@ -1,0 +1,22 @@
+// error-line: 16
+// error-contains: `unsafe { slots.as_mut_ptr().cast[u8]() }` cannot hold a borrow of inner local `inner`
+concept Sink {
+    fn accept(self, pp: RawMutPtr[u8], q: RawMutPtr[int])
+}
+struct Cell: Sink {
+    fn accept(self, pp: RawMutPtr[u8], q: RawMutPtr[int]) {
+        unsafe { pp.cast[RawMutPtr[int]]().write(q) }
+    }
+}
+fn feed[T: Sink](s: T) {
+    mut first := 1
+    mut slots := [unsafe { RawMutPtr(first) }]
+    if true {
+        mut inner := [..]int{41, 42}
+        s.accept(unsafe { slots.as_mut_ptr().cast[u8]() }, unsafe { RawMutPtr(inner[0]) })
+    }
+    print(unsafe { slots[0].read() })
+}
+fn main() {
+    feed(Cell{})
+}

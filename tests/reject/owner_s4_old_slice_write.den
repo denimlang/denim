@@ -1,0 +1,12 @@
+// error-line: 8
+// error-contains: cannot mutate `i` while it is mutably borrowed by `v`
+fn main() {
+    xs := [10, 20, 30, 40]
+    mut i := 0
+    unsafe {
+        mut v := RawMutPtr(i).slice(1)
+        i = 2
+        v[0] = 1000000
+    }
+    print(xs[i])
+}

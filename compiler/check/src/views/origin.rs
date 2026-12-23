@@ -143,6 +143,418 @@ pub(crate) struct FlowInfo {
     pub(super) fn_targets: HashMap<MirLocalId, Vec<FnTarget>>,
     pub(super) opaque_stored_fns: HashSet<MirLocalId>,
     pub(crate) ptr_targets: HashMap<MirLocalId, BTreeSet<MirLocalId>>,
+    pub(crate) raw: RawPointers,
+}
+
+#[derive(Default)]
+pub(crate) struct RawPointers {
+    pub(crate) targets: HashMap<MirLocalId, BTreeSet<MirLocalId>>,
+    globals: HashSet<MirLocalId>,
+    derived: HashSet<MirLocalId>,
+    outside: HashSet<MirLocalId>,
+}
+
+#[derive(Default)]
+struct Pointees {
+    locals: BTreeSet<MirLocalId>,
+    global: bool,
+    raw: bool,
+}
+
+struct RawScan<'a> {
+    mir: &'a MirModule,
+    func: &'a MirFn,
+    summaries: &'a [FnEscapeSummary],
+    loan_roots: &'a HashMap<MirLocalId, MirLocalId>,
+}
+
+impl RawPointers {
+    fn is_raw(&self, mir: &MirModule, func: &MirFn, id: MirLocalId) -> bool {
+        self.derived.contains(&id) || type_contains_raw_ptr(mir, &func.locals[id.0].ty)
+    }
+}
+
+impl RawScan<'_> {
+    fn add_value(&self, place: &Place, known: &RawPointers, out: &mut Pointees) {
+        let (PlaceBase::Local(id) | PlaceBase::Deref(id)) = place.base else {
+            out.global = true;
+            return;
+        };
+        let root = root_local_of_place(place, self.loan_roots).unwrap_or(id);
+        for local in [id, root] {
+            if let Some(reached) = known.targets.get(&local) {
+                out.locals.extend(reached.iter().copied());
+            }
+            out.global |= known.globals.contains(&local);
+            out.raw |= known.is_raw(self.mir, self.func, local);
+        }
+    }
+
+    fn add_address(&self, place: &Place, known: &RawPointers, out: &mut Pointees) {
+        if let Some(root) = root_local_of_place(place, self.loan_roots) {
+            out.locals.insert(root);
+            out.raw |= known.is_raw(self.mir, self.func, root);
+        }
+        if place_traverses_view(self.func, place) {
+            self.add_value(place, known, out);
+        }
+    }
+
+    fn add_operand(&self, op: &Operand, known: &RawPointers, out: &mut Pointees) {
+        if let Some(place) = operand_place(op) {
+            self.add_value(place, known, out);
+        }
+    }
+
+    fn add_argument(&self, op: &Operand, known: &RawPointers, out: &mut Pointees) {
+        if let Some(place) = operand_place(op) {
+            self.add_value(place, known, out);
+            self.add_address(place, known, out);
+        }
+    }
+
+    fn rvalue_pointees(&self, rvalue: &Rvalue, known: &RawPointers, out: &mut Pointees) {
+        match rvalue {
+            Rvalue::ViewAddrOf { place, .. }
+            | Rvalue::ArrayToView { place, .. }
+            | Rvalue::ListToView { place, .. }
+            | Rvalue::Slice { place, .. } => self.add_address(place, known, out),
+            Rvalue::MakeClosure { captures, .. } => {
+                for capture in captures {
+                    self.add_value(&capture.outer_place, known, out);
+                    self.add_address(&capture.outer_place, known, out);
+                }
+            }
+            Rvalue::PtrCast { operand, from, to } => {
+                if is_number_cast(from, to) {
+                    return;
+                }
+                if matches!(
+                    strip_ptr(from),
+                    MirType::List { .. } | MirType::String | MirType::Array { .. }
+                ) {
+                    self.add_argument(operand, known, out);
+                } else {
+                    self.add_operand(operand, known, out);
+                }
+                out.raw = true;
+            }
+            Rvalue::RawRead { ptr, .. } => {
+                self.add_operand(ptr, known, out);
+                for inner in out.locals.clone() {
+                    if let Some(reached) = known.targets.get(&inner) {
+                        out.locals.extend(reached.iter().copied());
+                    }
+                }
+            }
+            Rvalue::RawSlice { ptr, .. } => {
+                self.add_operand(ptr, known, out);
+                out.raw = true;
+            }
+            _ => {
+                rvalue.visit_operands(|op| self.add_operand(op, known, out));
+                rvalue.visit_places(|place| self.add_value(place, known, out));
+            }
+        }
+    }
+
+    fn record(&self, holder: MirLocalId, from: &Pointees, known: &mut RawPointers) -> bool {
+        if !self.mir.ty_may_borrow(&self.func.locals[holder.0].ty)
+            && !is_fn_type(&self.func.locals[holder.0].ty)
+        {
+            return false;
+        }
+        let mut changed = false;
+        if from.global {
+            changed |= known.globals.insert(holder);
+        }
+        if from.raw {
+            changed |= known.derived.insert(holder);
+        }
+        if !from.locals.is_empty() {
+            let reached = known.targets.entry(holder).or_default();
+            for &local in &from.locals {
+                changed |= reached.insert(local);
+            }
+        }
+        changed
+    }
+
+    fn mark_fresh(&self, dest: &Place, from: &mut Pointees, known: &mut RawPointers) {
+        if from.locals.is_empty()
+            && !from.global
+            && type_contains_raw_ptr(self.mir, &dest.ty)
+            && let Some(root) = root_local_of_place(dest, self.loan_roots)
+        {
+            from.locals.insert(root);
+            known.outside.insert(root);
+        }
+    }
+
+    fn record_place(&self, place: &Place, from: &Pointees, known: &mut RawPointers) -> bool {
+        let mut changed = false;
+        if let Some(holder) = root_local_of_place(place, self.loan_roots) {
+            changed |= self.record(holder, from, known);
+        }
+        if let Some((locals, _)) = known.written(self.mir, self.func, self.loan_roots, place, false)
+        {
+            for local in locals {
+                changed |= self.record(local, from, known);
+            }
+        }
+        changed
+    }
+
+    fn step_direct_call(
+        &self,
+        dest: Option<&Place>,
+        callee: FnId,
+        args: &[Operand],
+        known: &mut RawPointers,
+    ) -> bool {
+        let Some(summary) = self.summaries.get(callee.0) else {
+            return false;
+        };
+        let from_sources = |origin: &Origin, known: &RawPointers| {
+            let mut from = Pointees::default();
+            for source in &origin.sources {
+                if let OriginSource::Param(k) | OriginSource::ParamSlot(k) = source
+                    && let Some(arg) = args.get(*k)
+                {
+                    self.add_argument(arg, known, &mut from);
+                }
+            }
+            from
+        };
+        let mut changed = false;
+        if let Some(dest) = dest {
+            let mut from = from_sources(&summary.ret_origin, known);
+            self.mark_fresh(dest, &mut from, known);
+            changed |= self.record_place(dest, &from, known);
+        }
+        let modes = self
+            .mir
+            .functions
+            .get(callee.0)
+            .map_or(&[][..], |f| &f.param_modes);
+        changed | self.link_args(None, args, modes, known)
+    }
+
+    fn link_args(
+        &self,
+        callee: Option<&Operand>,
+        args: &[Operand],
+        modes: &[ParamMode],
+        known: &mut RawPointers,
+    ) -> bool {
+        let from = self.handed_in(callee, args, known);
+        if !from.raw {
+            return false;
+        }
+        let mut into = Pointees::default();
+        if let Some(callee) = callee {
+            self.add_operand(callee, known, &mut into);
+        }
+        for (arg, &mode) in args.iter().zip(modes) {
+            if mode == ParamMode::Mut {
+                self.add_argument(arg, known, &mut into);
+            } else {
+                self.add_operand(arg, known, &mut into);
+            }
+        }
+        let mut changed = false;
+        for local in into.locals {
+            if !known.outside.contains(&local)
+                && type_contains_raw_ptr(self.mir, &self.func.locals[local.0].ty)
+            {
+                changed |= self.record(local, &from, known);
+            }
+        }
+        changed
+    }
+
+    fn handed_in(
+        &self,
+        callee: Option<&Operand>,
+        args: &[Operand],
+        known: &RawPointers,
+    ) -> Pointees {
+        let mut from = Pointees::default();
+        if let Some(callee) = callee {
+            self.add_operand(callee, known, &mut from);
+        }
+        for arg in args {
+            self.add_argument(arg, known, &mut from);
+        }
+        from
+    }
+
+    fn step_unknown_call(
+        &self,
+        dest: Option<&Place>,
+        callee: Option<&Operand>,
+        args: &[Operand],
+        arg_modes: &[ParamMode],
+        known: &mut RawPointers,
+    ) -> bool {
+        let mut changed = false;
+        if let Some(dest) = dest {
+            let from = self.handed_in(callee, args, known);
+            changed |= self.record_place(dest, &from, known);
+        }
+        changed | self.link_args(callee, args, arg_modes, known)
+    }
+
+    fn step(&self, stmt: &MirStmt, known: &mut RawPointers) -> bool {
+        let mut from = Pointees::default();
+        match stmt {
+            MirStmt::Assign { place, rvalue, .. } => {
+                self.rvalue_pointees(rvalue, known, &mut from);
+                if matches!(**rvalue, Rvalue::StdIntrinsic { .. }) {
+                    self.mark_fresh(place, &mut from, known);
+                }
+                let mut changed = self.record_place(place, &from, known);
+                if let Rvalue::Replace {
+                    place: replaced,
+                    value,
+                    ..
+                } = &**rvalue
+                {
+                    let mut stored = Pointees::default();
+                    self.add_operand(value, known, &mut stored);
+                    changed |= self.record_place(replaced, &stored, known);
+                }
+                changed
+            }
+            MirStmt::ListPush { place, value, .. }
+            | MirStmt::ListInsert { place, value, .. }
+            | MirStmt::LockSet { place, value, .. } => {
+                self.add_operand(value, known, &mut from);
+                self.record_place(place, &from, known)
+            }
+            MirStmt::RawWrite { ptr, value, .. } => {
+                self.add_operand(value, known, &mut from);
+                let mut into = Pointees::default();
+                self.add_operand(ptr, known, &mut into);
+                let mut changed = false;
+                for local in into.locals {
+                    changed |= self.record(local, &from, known);
+                }
+                changed
+            }
+            MirStmt::Call {
+                dest, callee, args, ..
+            } => self.step_direct_call(dest.as_ref(), *callee, args, known),
+            MirStmt::CallIndirect {
+                dest,
+                callee,
+                args,
+                arg_modes,
+                ..
+            } => self.step_unknown_call(dest.as_ref(), Some(callee), args, arg_modes, known),
+            MirStmt::ConceptCall {
+                dest,
+                args,
+                arg_modes,
+                ..
+            } => self.step_unknown_call(dest.as_ref(), None, args, arg_modes, known),
+            _ => false,
+        }
+    }
+}
+
+impl RawPointers {
+    pub(super) fn knows_memory(
+        &self,
+        place: &Place,
+        loan_roots: &HashMap<MirLocalId, MirLocalId>,
+    ) -> bool {
+        let (PlaceBase::Local(id) | PlaceBase::Deref(id)) = place.base else {
+            return false;
+        };
+        let root = root_local_of_place(place, loan_roots).unwrap_or(id);
+        [id, root].iter().any(|local| {
+            self.targets
+                .get(local)
+                .is_some_and(|reached| reached.iter().any(|t| !self.outside.contains(t)))
+        })
+    }
+
+    fn written(
+        &self,
+        mir: &MirModule,
+        func: &MirFn,
+        loan_roots: &HashMap<MirLocalId, MirLocalId>,
+        place: &Place,
+        by_callee: bool,
+    ) -> Option<(Vec<MirLocalId>, bool)> {
+        let (PlaceBase::Local(id) | PlaceBase::Deref(id)) = place.base else {
+            return type_contains_raw_ptr(mir, &place.ty).then(|| (Vec::new(), true));
+        };
+        let root = root_local_of_place(place, loan_roots).unwrap_or(id);
+        if !self.is_raw(mir, func, id) && !self.is_raw(mir, func, root) {
+            return None;
+        }
+        let through_mut_ptr = matches!(place.base, PlaceBase::Deref(_))
+            && matches!(strip_ptr(&func.locals[id.0].ty), MirType::ViewPtr { .. });
+        let into =
+            through_mut_ptr || (!place.projections.is_empty() && place_traverses_view(func, place));
+        let through = into
+            || (by_callee
+                && (type_contains_raw_ptr(mir, strip_ptr(&place.ty))
+                    || mir.is_view_type(strip_ptr(&place.ty))));
+        if !through {
+            return None;
+        }
+        let mut locals = BTreeSet::new();
+        let mut global = false;
+        for local in [id, root] {
+            if let Some(reached) = self.targets.get(&local) {
+                locals.extend(reached.iter().copied());
+            }
+            global |= self.globals.contains(&local);
+        }
+        if locals.is_empty() && !global {
+            locals.insert(root);
+        }
+        Some((locals.into_iter().collect(), global))
+    }
+}
+
+fn collect_raw_pointers(
+    mir: &MirModule,
+    func: &MirFn,
+    summaries: &[FnEscapeSummary],
+    loan_roots: &HashMap<MirLocalId, MirLocalId>,
+) -> RawPointers {
+    let mut known = RawPointers::default();
+    let captures = func.closure_captures.iter().map(|c| c.local);
+    for id in func.params.iter().copied().chain(captures) {
+        if mir.ty_may_borrow(&func.locals[id.0].ty) {
+            known.targets.entry(id).or_default().insert(id);
+            if !matches!(
+                strip_ptr(&func.locals[id.0].ty),
+                MirType::Struct(_) | MirType::Enum(_)
+            ) {
+                known.outside.insert(id);
+            }
+        }
+    }
+    let scan = RawScan {
+        mir,
+        func,
+        summaries,
+        loan_roots,
+    };
+    loop {
+        let mut changed = false;
+        for stmt in func.blocks.iter().flat_map(|bb| &bb.stmts) {
+            changed |= scan.step(stmt, &mut known);
+        }
+        if !changed {
+            return known;
+        }
+    }
 }
 
 fn collect_mut_ptr_targets(
@@ -249,12 +661,35 @@ impl FlowInfo {
             .projections
             .iter()
             .any(|p| matches!(p, Projection::PtrDeref { .. }));
-        if !through_ptr && !(is_call_arg && mir.contains_mut_ptr(&place.ty)) {
+        let is_mut_ptr_arg = is_call_arg
+            && (mir.contains_mut_ptr(&place.ty) || type_contains_raw_mut_ptr(mir, &place.ty));
+        if !through_ptr && !is_mut_ptr_arg {
             return Vec::new();
         }
-        root_local_of_place(place, &self.loan_roots)
-            .and_then(|root| self.ptr_targets.get(&root))
-            .map_or_else(Vec::new, |targets| targets.iter().copied().collect())
+        let mut out = BTreeSet::new();
+        if let Some(root) = root_local_of_place(place, &self.loan_roots) {
+            if let Some(targets) = self.ptr_targets.get(&root) {
+                out.extend(targets.iter().copied());
+            }
+            if is_call_arg
+                && type_contains_raw_mut_ptr(mir, &place.ty)
+                && let Some(targets) = self.raw.targets.get(&root)
+            {
+                out.extend(targets.iter().filter(|t| !self.raw.outside.contains(t)));
+            }
+        }
+        out.into_iter().collect()
+    }
+
+    pub(crate) fn raw_written(
+        &self,
+        mir: &MirModule,
+        func: &MirFn,
+        place: &Place,
+        by_callee: bool,
+    ) -> Option<(Vec<MirLocalId>, bool)> {
+        self.raw
+            .written(mir, func, &self.loan_roots, place, by_callee)
     }
 }
 
@@ -455,7 +890,7 @@ pub(super) fn propagate_origins(
         func,
         summaries,
     };
-    let mut info = seed_origins(mir, func);
+    let mut info = seed_origins(mir, func, summaries);
     loop {
         let mut changed = false;
         for bb in &func.blocks {
@@ -488,7 +923,7 @@ pub(super) fn propagate_origins(
     info
 }
 
-fn seed_origins(mir: &MirModule, func: &MirFn) -> FlowInfo {
+fn seed_origins(mir: &MirModule, func: &MirFn, summaries: &[FnEscapeSummary]) -> FlowInfo {
     let mut origins = HashMap::new();
     let mut fn_targets: HashMap<MirLocalId, Vec<FnTarget>> = HashMap::new();
 
@@ -553,6 +988,7 @@ fn seed_origins(mir: &MirModule, func: &MirFn) -> FlowInfo {
 
     let loan_roots = collect_mut_loan_roots(func);
     let ptr_targets = collect_mut_ptr_targets(mir, func, &loan_roots);
+    let raw = collect_raw_pointers(mir, func, summaries, &loan_roots);
     FlowInfo {
         origins,
         loan_roots,
@@ -560,6 +996,7 @@ fn seed_origins(mir: &MirModule, func: &MirFn) -> FlowInfo {
         fn_targets,
         opaque_stored_fns: HashSet::new(),
         ptr_targets,
+        raw,
     }
 }
 
@@ -619,6 +1056,16 @@ fn step_origin_stmt(
             let vo = operand_origin(ctx.mir, ctx.func, value, info);
             changed |= join_place_write_origin(ctx.mir, ctx.func, place, &vo, info);
         }
+        MirStmt::RawWrite { ptr, value, .. } => {
+            let vo = operand_origin(ctx.mir, ctx.func, value, info);
+            let written =
+                operand_place(ptr).and_then(|p| info.raw_written(ctx.mir, ctx.func, p, true));
+            for target in written.into_iter().flat_map(|(targets, _)| targets) {
+                if !owns_nothing(ctx.mir, &ctx.func.locals[target.0].ty) {
+                    changed |= update_origin(ctx.func, target, &vo, &mut info.origins);
+                }
+            }
+        }
         MirStmt::Call {
             dest,
             callee,
@@ -674,7 +1121,7 @@ fn join_place_write_origin(
     orig: &Origin,
     info: &mut FlowInfo,
 ) -> bool {
-    join_write_origin(mir, func, place, orig, false, info)
+    join_write_origin(mir, func, place, orig, false, false, info)
 }
 
 fn join_arg_write_origin(
@@ -682,9 +1129,10 @@ fn join_arg_write_origin(
     func: &MirFn,
     place: &Place,
     orig: &Origin,
+    through: bool,
     info: &mut FlowInfo,
 ) -> bool {
-    join_write_origin(mir, func, place, orig, true, info)
+    join_write_origin(mir, func, place, orig, true, through, info)
 }
 
 fn join_write_origin(
@@ -693,6 +1141,7 @@ fn join_write_origin(
     place: &Place,
     orig: &Origin,
     is_call_arg: bool,
+    through: bool,
     info: &mut FlowInfo,
 ) -> bool {
     let through_ptr = place
@@ -710,7 +1159,8 @@ fn join_write_origin(
     let mut changed = false;
     match place.base {
         PlaceBase::Local(dest_id) => {
-            if !owns_nothing(mir, &func.locals[dest_id.0].ty) {
+            let dest = &func.locals[dest_id.0];
+            if !owns_nothing(mir, &dest.ty) {
                 changed |= update_origin(func, dest_id, &eff_orig, &mut info.origins);
             }
         }
@@ -730,7 +1180,11 @@ fn join_write_origin(
         min_sink: None,
         ..orig.clone()
     };
-    for target in info.pointees_written(mir, place, is_call_arg) {
+    let mut targets = info.pointees_written(mir, place, is_call_arg);
+    if let Some((raw, _)) = info.raw_written(mir, func, place, through) {
+        targets.extend(raw);
+    }
+    for target in targets {
         if !owns_nothing(mir, &func.locals[target.0].ty) {
             changed |= update_origin(func, target, &written, &mut info.origins);
         }
@@ -783,7 +1237,8 @@ fn step_direct_call_origin(
         }
         let written = substitute_origin(mo, &subst);
         if let Some(Operand::AddrOf(ap) | Operand::Copy(ap) | Operand::Move(ap)) = args.get(k) {
-            changed |= join_arg_write_origin(ctx.mir, ctx.func, ap, &written, info);
+            let through = csum.writes_through_params[k] || !type_contains_raw_ptr(ctx.mir, &ap.ty);
+            changed |= join_arg_write_origin(ctx.mir, ctx.func, ap, &written, through, info);
         }
     }
 
@@ -814,7 +1269,7 @@ fn step_direct_call_origin(
         &mut writes,
     );
     for (p, o) in writes {
-        changed |= join_arg_write_origin(ctx.mir, ctx.func, &p, &o, info);
+        changed |= join_arg_write_origin(ctx.mir, ctx.func, &p, &o, true, info);
     }
     changed
 }
@@ -898,7 +1353,7 @@ fn step_indirect_call_origin(
         &mut writes,
     );
     for (p, o) in writes {
-        changed |= join_arg_write_origin(ctx.mir, ctx.func, &p, &o, info);
+        changed |= join_arg_write_origin(ctx.mir, ctx.func, &p, &o, true, info);
     }
     changed
 }
@@ -1089,6 +1544,53 @@ pub(super) fn concept_result_origin(
     result
 }
 
+pub(super) fn concept_raw_write_origin(
+    mir: &MirModule,
+    func: &MirFn,
+    info: &FlowInfo,
+    (written_idx, written): (usize, &Place),
+    arg_origins: &CallArgOrigins,
+    arg_modes: &[ParamMode],
+    worst: &Origin,
+) -> Option<Origin> {
+    if !type_contains_raw_mut_ptr(mir, &written.ty) {
+        return None;
+    }
+    let (targets, _) = info.raw_written(mir, func, written, true)?;
+    let pointee = match strip_ptr(&written.ty) {
+        MirType::RawMutPtr(inner) => Some(inner.as_ref()),
+        _ => None,
+    };
+    let is_local = |id: &MirLocalId| {
+        !func.params.contains(id) && !func.closure_captures.iter().any(|c| c.local == *id)
+    };
+    let memory_may = |holds: &dyn Fn(&MirType) -> bool| {
+        pointee.is_none_or(holds)
+            || targets.iter().filter(|&id| is_local(id)).any(|id| {
+                match strip_ptr(&func.locals[id.0].ty) {
+                    MirType::List { elem } | MirType::Array { elem, .. } => holds(elem),
+                    ty => holds(ty),
+                }
+            })
+    };
+    let mut stored = Origin::empty();
+    if memory_may(&|ty| !owns_nothing(mir, ty)) {
+        stored = worst.clone();
+    }
+    if memory_may(&|ty| mir.ty_may_borrow(ty) || type_contains_raw_ptr(mir, ty)) {
+        for (k, ty) in arg_origins.tys.iter().enumerate() {
+            if k == written_idx && pointee.is_some() {
+                continue;
+            }
+            stored = stored.join(&arg_origins.vals[k]);
+            if arg_modes[k] != ParamMode::Own && !mir.is_copy_type(strip_ptr(ty)) {
+                stored = stored.join(&arg_origins.borrows[k]);
+            }
+        }
+    }
+    Some(stored)
+}
+
 fn step_concept_call_origin(
     ctx: &OriginCtx<'_>,
     dest: Option<&Place>,
@@ -1128,7 +1630,19 @@ fn step_concept_call_origin(
                     }
                 }
             }
-            changed |= join_arg_write_origin(ctx.mir, ctx.func, ap, &mw, info);
+            changed |= join_arg_write_origin(ctx.mir, ctx.func, ap, &mw, true, info);
+        } else if let Some(ap) = operand_place(arg)
+            && let Some(stored) = concept_raw_write_origin(
+                ctx.mir,
+                ctx.func,
+                info,
+                (i, ap),
+                &arg_origins,
+                arg_modes,
+                &worst,
+            )
+        {
+            changed |= join_arg_write_origin(ctx.mir, ctx.func, ap, &stored, true, info);
         }
     }
     changed
@@ -1421,7 +1935,11 @@ fn invoke_mut_places(
                                 .cloned(),
                         );
                     }
-                    WriteTarget::Shared | WriteTarget::OwnedSlot | WriteTarget::CalleeOuter => {}
+                    WriteTarget::ThroughParam(_)
+                    | WriteTarget::ThroughCapture(_)
+                    | WriteTarget::Shared
+                    | WriteTarget::OwnedSlot
+                    | WriteTarget::CalleeOuter => {}
                 }
             }
             places
@@ -1587,9 +2105,90 @@ pub(super) fn is_fn_type(ty: &MirType) -> bool {
     matches!(strip_ptr(ty), MirType::Fn { .. })
 }
 
+#[derive(Clone, Copy, Default)]
+struct RawPtrQuery {
+    mut_only: bool,
+    skip_custom_clone: bool,
+}
+
+pub(crate) fn type_contains_raw_ptr(mir: &MirModule, ty: &MirType) -> bool {
+    let wanted = RawPtrQuery::default();
+    type_contains_raw_ptr_inner(mir, ty, wanted, &mut HashSet::new(), &mut HashSet::new())
+}
+
+pub(crate) fn type_contains_raw_mut_ptr(mir: &MirModule, ty: &MirType) -> bool {
+    let wanted = RawPtrQuery {
+        mut_only: true,
+        ..RawPtrQuery::default()
+    };
+    type_contains_raw_ptr_inner(mir, ty, wanted, &mut HashSet::new(), &mut HashSet::new())
+}
+
+fn holds_raw_ptr_outside_custom_clone(mir: &MirModule, ty: &MirType) -> bool {
+    let wanted = RawPtrQuery {
+        skip_custom_clone: true,
+        ..RawPtrQuery::default()
+    };
+    type_contains_raw_ptr_inner(mir, ty, wanted, &mut HashSet::new(), &mut HashSet::new())
+}
+
+fn type_contains_raw_ptr_inner(
+    mir: &MirModule,
+    ty: &MirType,
+    wanted: RawPtrQuery,
+    visited_s: &mut HashSet<usize>,
+    visited_e: &mut HashSet<usize>,
+) -> bool {
+    match ty {
+        MirType::RawMutPtr(_) => true,
+        MirType::RawPtr(_) => !wanted.mut_only,
+        MirType::Ptr(inner)
+        | MirType::Array { elem: inner, .. }
+        | MirType::View { elem: inner }
+        | MirType::ViewPtr { inner, .. }
+        | MirType::Option(inner)
+        | MirType::List { elem: inner }
+        | MirType::Ref { inner }
+        | MirType::Weak { inner }
+        | MirType::Lock { inner }
+        | MirType::Atomic { inner } => {
+            type_contains_raw_ptr_inner(mir, inner, wanted, visited_s, visited_e)
+        }
+        MirType::Result { ok, err } => {
+            type_contains_raw_ptr_inner(mir, ok, wanted, visited_s, visited_e)
+                || type_contains_raw_ptr_inner(mir, err, wanted, visited_s, visited_e)
+        }
+        MirType::Struct(sid) => {
+            visited_s.insert(sid.0)
+                && mir.structs.get(sid.0).is_some_and(|s| {
+                    !(wanted.skip_custom_clone
+                        && (s.clone_fn.is_some() || s.try_clone_fn.is_some()))
+                        && s.fields.iter().any(|f| {
+                            type_contains_raw_ptr_inner(mir, &f.ty, wanted, visited_s, visited_e)
+                        })
+                })
+        }
+        MirType::Enum(eid) => {
+            visited_e.insert(eid.0)
+                && mir.enums.get(eid.0).is_some_and(|e| {
+                    !(wanted.skip_custom_clone
+                        && (e.clone_fn.is_some() || e.try_clone_fn.is_some()))
+                        && e.variants.iter().flat_map(|v| &v.fields).any(|f| {
+                            type_contains_raw_ptr_inner(mir, &f.ty, wanted, visited_s, visited_e)
+                        })
+                })
+        }
+        _ => false,
+    }
+}
+
+pub(crate) fn is_number_cast(from: &MirType, to: &MirType) -> bool {
+    matches!(from, MirType::Int(_)) || matches!(to, MirType::Int(_))
+}
+
 pub(crate) fn owns_nothing(mir: &MirModule, ty: &MirType) -> bool {
     let inner = strip_ptr(ty);
-    mir.is_copy_type(inner) && !mir.is_view_type(inner)
+    mir.is_copy_type(inner) && !mir.is_view_type(inner) && !type_contains_raw_ptr(mir, inner)
 }
 
 pub(crate) fn type_holds_view_below_top(mir: &MirModule, ty: &MirType) -> bool {
@@ -1915,7 +2514,11 @@ pub(super) fn rvalue_origin(site: &RvalueSite<'_>, rv: &Rvalue, dest_ty: &MirTyp
         } => fixed_array_borrow_origin(mir, func, place, info),
         Rvalue::Slice { place, .. } => place_borrow_origin(mir, func, place, info),
         Rvalue::ReadPayload { place, .. } | Rvalue::AddrOfPayload { place, .. } => {
-            place_origin(mir, place, info)
+            if let Some(orig) = field_raw_ptr_borrow_origin(mir, func, place, info) {
+                orig
+            } else {
+                place_origin(mir, place, info)
+            }
         }
         Rvalue::StructLit { struct_id, fields } => {
             struct_lit_origin(mir, func, struct_id.0, fields, info)
@@ -1959,6 +2562,34 @@ pub(super) fn rvalue_origin(site: &RvalueSite<'_>, rv: &Rvalue, dest_ty: &MirTyp
             std_intrinsic_origin(mir, func, *kind, args, cur_arena, stmt_span, info)
         }
         Rvalue::MakeClosure { .. } => closure_origin(mir, func, rv, &alloc(), info),
+        Rvalue::Binary { lhs, .. } if type_contains_raw_ptr(mir, dest_ty) => {
+            operand_origin(mir, func, lhs, info)
+        }
+        Rvalue::RawRead { ptr, .. } => {
+            let mut orig = operand_origin(mir, func, ptr, info);
+            if !mir.is_view_type(dest_ty) && !type_contains_raw_ptr(mir, dest_ty) {
+                orig.is_view = false;
+            }
+            orig
+        }
+        Rvalue::RawSlice { ptr, .. } => {
+            let mut orig = operand_origin(mir, func, ptr, info);
+            orig.is_view = true;
+            orig.may_own = false;
+            orig
+        }
+        Rvalue::PtrCast { operand, from, to } => {
+            if is_number_cast(from, to) {
+                Origin::empty()
+            } else if matches!(
+                strip_ptr(from),
+                MirType::List { .. } | MirType::String | MirType::Array { .. }
+            ) {
+                arg_borrow_origin(mir, func, operand, info)
+            } else {
+                operand_origin(mir, func, operand, info)
+            }
+        }
         Rvalue::ConstFloat { .. }
         | Rvalue::Unary { .. }
         | Rvalue::Binary { .. }
@@ -1976,10 +2607,7 @@ pub(super) fn rvalue_origin(site: &RvalueSite<'_>, rv: &Rvalue, dest_ty: &MirTyp
         | Rvalue::AtomicLoad { .. }
         | Rvalue::AtomicAdd { .. }
         | Rvalue::SizeOf(_)
-        | Rvalue::AlignOf(_)
-        | Rvalue::RawRead { .. }
-        | Rvalue::RawSlice { .. }
-        | Rvalue::PtrCast { .. } => Origin::empty(),
+        | Rvalue::AlignOf(_) => Origin::empty(),
     }
 }
 
@@ -2111,9 +2739,13 @@ fn std_intrinsic_origin(
         | StdIntrinsic::ProcRun
         | StdIntrinsic::ProcStatus => cur_alloc_origin(func, cur_arena, stmt_span),
         StdIntrinsic::SimDiskFs
+        | StdIntrinsic::AllocFrom
         | StdIntrinsic::MemArenaAlloc
         | StdIntrinsic::MemFixedAlloc
         | StdIntrinsic::MemLimitAlloc => cap_view_intrinsic_origin(func, args, info),
+        StdIntrinsic::AllocThrough => args
+            .first()
+            .map_or_else(Origin::empty, |a| operand_origin(mir, func, a, info)),
         StdIntrinsic::BytesToStr => args
             .first()
             .map_or_else(Origin::empty, |a| arg_borrow_origin(mir, func, a, info)),
@@ -2165,6 +2797,7 @@ pub(crate) fn clone_keeps_original(
 ) -> bool {
     type_holds_view_below_top(mir, ty)
         || mir.holds_cap_outside_custom_clone(ty)
+        || holds_raw_ptr_outside_custom_clone(mir, ty)
         || custom_clone_summaries(mir, summaries, ty).any(|s| {
             s.ret_origin
                 .sources
@@ -2415,15 +3048,41 @@ fn closure_min_sink(
     min_sink
 }
 
+fn field_raw_ptr_borrow_origin(
+    mir: &MirModule,
+    func: &MirFn,
+    place: &Place,
+    info: &FlowInfo,
+) -> Option<Origin> {
+    if place.projections.is_empty() || !type_contains_raw_ptr(mir, &place.ty) {
+        return None;
+    }
+    let base_id = match place.base {
+        PlaceBase::Local(id) | PlaceBase::Deref(id) => id,
+        PlaceBase::Global(_) => return None,
+    };
+    let base_place = Place {
+        base: place.base,
+        projections: Vec::new(),
+        ty: func.locals[base_id.0].ty.clone(),
+    };
+    Some(place_borrow_origin(mir, func, &base_place, info))
+}
+
 pub(super) fn operand_origin(
     mir: &MirModule,
     func: &MirFn,
     op: &Operand,
     info: &FlowInfo,
 ) -> Origin {
-    let _ = func;
     match op {
-        Operand::Copy(p) | Operand::Move(p) | Operand::AddrOf(p) => place_origin(mir, p, info),
+        Operand::Copy(p) | Operand::Move(p) | Operand::AddrOf(p) => {
+            if let Some(orig) = field_raw_ptr_borrow_origin(mir, func, p, info) {
+                orig
+            } else {
+                place_origin(mir, p, info)
+            }
+        }
         Operand::ConstInt(_, _)
         | Operand::ConstIntLimit { .. }
         | Operand::ConstBool(_)
@@ -2799,6 +3458,17 @@ fn fixed_array_borrow_origin(
     place: &Place,
     info: &FlowInfo,
 ) -> Origin {
+    if place_traverses_view(func, place) {
+        let mut orig = match place.base {
+            PlaceBase::Local(id) | PlaceBase::Deref(id) => {
+                info.origins.get(&id).cloned().unwrap_or_else(Origin::empty)
+            }
+            PlaceBase::Global(_) => Origin::empty(),
+        };
+        orig.is_view = true;
+        orig.may_own = false;
+        return orig;
+    }
     if !place_traverses_view(func, place)
         && !place_derefs_heap(place)
         && let Some(root_id) = root_local_of_place(place, &info.loan_roots)

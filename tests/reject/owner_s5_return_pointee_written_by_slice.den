@@ -1,0 +1,31 @@
+// error-line: 25
+// error-contains: `c.q` borrows `local`, which is freed when `make` returns
+struct Cell {
+    q: RawMutPtr[int]
+}
+fn link(mut c: Cell, p: RawMutPtr[int]) {
+    c.q = p
+}
+fn put(pp: RawMutPtr[RawMutPtr[int]], p: RawMutPtr[int]) {
+    unsafe { pp.write(p) }
+}
+fn putc(pc: RawMutPtr[Cell], p: RawMutPtr[int]) {
+    unsafe {
+        mut s := pc.slice(1)
+        s[0].q = p
+    }
+}
+fn make(x: RawMutPtr[int]) -> RawMutPtr[int] {
+    mut local := [..]int{41, 42}
+    mut c := Cell{q: x}
+    unsafe {
+        mut s := RawMutPtr(c).slice(1)
+        s[0].q = RawMutPtr(local[0])
+    }
+    return c.q
+}
+fn main() {
+    mut y := 7
+    r := make(unsafe { RawMutPtr(y) })
+    print(unsafe { r.read() })
+}

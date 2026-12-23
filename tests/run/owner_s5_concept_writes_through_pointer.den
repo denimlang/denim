@@ -1,0 +1,26 @@
+// expect: arena text 5 long enough for the heap
+use std.mem
+fn store(p: RawMutPtr[string], own v: string) {
+    unsafe {
+        _ := p.read()
+        p.write(own v)
+    }
+}
+concept Sink {
+    fn accept(self, p: RawMutPtr[string], own v: string)
+}
+struct Cell: Sink {
+    fn accept(self, p: RawMutPtr[string], own v: string) {
+        store(p, own v)
+    }
+}
+fn feed[T: Sink](s: T, p: RawMutPtr[string], own v: string) {
+    s.accept(p, own v)
+}
+fn main() {
+    k := 5
+    mut home := ["home text {k}"]
+    c := Cell{}
+    feed(c, unsafe { RawMutPtr(home[0]) }, "arena text {k} long enough for the heap")
+    print(home[0])
+}

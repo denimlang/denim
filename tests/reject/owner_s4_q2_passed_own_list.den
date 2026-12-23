@@ -1,0 +1,11 @@
+// error-line: 8
+// error-contains: cannot store a borrowing closure in a list or `Lock`
+fn main() {
+    mut fs := [..]fn() -> int{}
+    if true {
+        mut xs := [..]int{41, 42}
+        p := unsafe { RawMutPtr(xs[0]) }
+        fs.push(() => unsafe { p.read() })
+    }
+    print(fs[0]())
+}

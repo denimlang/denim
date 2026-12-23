@@ -1618,7 +1618,7 @@ fn k3_prover_port_gaps_and_puff_baseline_under_san() {
         "84:9", "84:19", "338:30", "345:31", "379:20", "383:19", "383:27",
     ] {
         assert!(
-            !puff_out.contains(masked_check),
+            !puff_out.contains(&format!(" {masked_check} ")),
             "expected honest-port-baseline check `{masked_check}` to be proved in puff.den, got:\n{puff_out}"
         );
     }

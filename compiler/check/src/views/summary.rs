@@ -18,11 +18,14 @@ use super::origin::{
     owns_nothing, passed_callback_origin, place_borrow_origin, place_origin, propagate_origins,
     root_local_of_place, rvalue_origin, strip_ptr,
 };
+use super::origin::{concept_raw_write_origin, type_contains_raw_ptr};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(super) enum WriteTarget {
     MutParam(usize),
     Capture(usize),
+    ThroughParam(usize),
+    ThroughCapture(usize),
     Shared,
     OwnedSlot,
     CalleeOuter,
@@ -115,6 +118,8 @@ pub(crate) struct FnEscapeSummary {
     pub(crate) ret_origin: Origin,
     pub(crate) mut_write_origins: Vec<Origin>,
     pub(super) capture_write_origins: Vec<Origin>,
+    pub(super) writes_through_params: Vec<bool>,
+    pub(super) writes_through_captures: Vec<bool>,
     pub(super) fn_invoke_origins: Vec<Option<FnInvokeSummary>>,
     pub(super) capture_fn_invoke_origins: Vec<Option<FnInvokeSummary>>,
     pub(super) shared_write_origin: Origin,
@@ -128,6 +133,8 @@ impl FnEscapeSummary {
             ret_origin: Origin::empty(),
             mut_write_origins: vec![Origin::empty(); func.params.len()],
             capture_write_origins: vec![Origin::empty(); func.closure_captures.len()],
+            writes_through_params: vec![false; func.params.len()],
+            writes_through_captures: vec![false; func.closure_captures.len()],
             fn_invoke_origins: vec![None; func.params.len()],
             capture_fn_invoke_origins: vec![None; func.closure_captures.len()],
             shared_write_origin: Origin::empty(),
@@ -153,6 +160,14 @@ impl FnEscapeSummary {
         {
             changed |= join_origin_into(dst, src);
         }
+        changed |= join_flags(
+            &mut self.writes_through_params,
+            &other.writes_through_params,
+        );
+        changed |= join_flags(
+            &mut self.writes_through_captures,
+            &other.writes_through_captures,
+        );
         for (dst, src) in self
             .fn_invoke_origins
             .iter_mut()
@@ -190,6 +205,17 @@ impl FnEscapeSummary {
         }
         changed
     }
+}
+
+fn join_flags(dst: &mut [bool], src: &[bool]) -> bool {
+    let mut changed = false;
+    for (dst, &src) in dst.iter_mut().zip(src) {
+        if src && !*dst {
+            *dst = true;
+            changed = true;
+        }
+    }
+    changed
 }
 
 fn join_origin_into(dst: &mut Origin, src: &Origin) -> bool {
@@ -283,10 +309,20 @@ fn summarize_or_take_template(
 ) -> FnEscapeSummary {
     let own = summarize_fn(mir, fid, summaries, keeping_fns);
     match &mir.functions[fid].instantiated_from {
-        Some(inst) => FnEscapeSummary {
-            shared_write_origin: own.shared_write_origin,
-            ..summaries[inst.template_fn.0].clone()
-        },
+        Some(inst) => {
+            let mut taken = FnEscapeSummary {
+                shared_write_origin: own.shared_write_origin,
+                ..summaries[inst.template_fn.0].clone()
+            };
+            let func = &mir.functions[fid];
+            for (k, param) in func.params.iter().enumerate() {
+                if type_contains_raw_ptr(mir, &func.locals[param.0].ty) {
+                    join_origin_into(&mut taken.mut_write_origins[k], &own.mut_write_origins[k]);
+                    taken.writes_through_params[k] |= own.writes_through_params[k];
+                }
+            }
+            taken
+        }
         None => own,
     }
 }
@@ -554,6 +590,7 @@ fn bodyless_worst_case_summary(mir: &MirModule, func: &MirFn) -> FnEscapeSummary
                 }
             }
             summary.mut_write_origins[k] = mw;
+            summary.writes_through_params[k] = true;
         }
         if let MirType::Fn { params, .. } = pty {
             summary.fn_invoke_origins[k] = Some(FnInvokeSummary {
@@ -644,6 +681,14 @@ impl SummaryCtx<'_> {
             WriteTarget::Capture(a) => {
                 join_origin_into(&mut out.capture_write_origins[a], &exported);
             }
+            WriteTarget::ThroughParam(k) => {
+                join_origin_into(&mut out.mut_write_origins[k], &exported);
+                out.writes_through_params[k] = true;
+            }
+            WriteTarget::ThroughCapture(a) => {
+                join_origin_into(&mut out.capture_write_origins[a], &exported);
+                out.writes_through_captures[a] = true;
+            }
             WriteTarget::Shared => {
                 self.mark_view_forbidden(orig, out);
                 join_origin_into(&mut out.shared_write_origin, &exported);
@@ -701,6 +746,68 @@ impl SummaryCtx<'_> {
         } else if let Some(target) = self.write_target_for_place(place) {
             self.record_write(target, orig, span, out);
         }
+        self.record_raw_write(place, false, orig, span, out);
+    }
+
+    fn record_callee_write(
+        &self,
+        place: &Place,
+        through: bool,
+        orig: &Origin,
+        span: Span,
+        out: &mut FnEscapeSummary,
+    ) {
+        self.record_place_write(place, orig, span, out);
+        if through {
+            self.record_raw_write(place, true, orig, span, out);
+        }
+    }
+
+    fn raw_write_targets(&self, place: &Place, by_callee: bool) -> Vec<WriteTarget> {
+        let Some((locals, global)) = self.info.raw_written(self.mir, self.func, place, by_callee)
+        else {
+            return Vec::new();
+        };
+        let mut targets = Vec::new();
+        if global {
+            targets.push(WriteTarget::Shared);
+        }
+        let param_of = |id| self.func.params.iter().position(|&pid| pid == id);
+        let capture_of = |id| {
+            self.func
+                .closure_captures
+                .iter()
+                .position(|c| c.local == id)
+        };
+        for local in locals {
+            if self.info.owned_slot_locals.contains(&local)
+                || matches!(
+                    strip_ptr(&self.func.locals[local.0].ty),
+                    MirType::Ref { .. } | MirType::Lock { .. } | MirType::Weak { .. }
+                )
+            {
+                targets.push(WriteTarget::OwnedSlot);
+            }
+            if let Some(k) = param_of(local) {
+                targets.push(WriteTarget::ThroughParam(k));
+            } else if let Some(a) = capture_of(local) {
+                targets.push(WriteTarget::ThroughCapture(a));
+            }
+        }
+        targets
+    }
+
+    fn record_raw_write(
+        &self,
+        place: &Place,
+        by_callee: bool,
+        orig: &Origin,
+        span: Span,
+        out: &mut FnEscapeSummary,
+    ) {
+        for target in self.raw_write_targets(place, by_callee) {
+            self.record_write(target, orig, span, out);
+        }
     }
 
     fn insert_place_write_target(
@@ -709,6 +816,7 @@ impl SummaryCtx<'_> {
         alloc_orig: &Origin,
         out: &mut BTreeSet<WriteTarget>,
     ) {
+        out.extend(self.raw_write_targets(place, true));
         let ptr_targets = self.ptr_write_targets(place);
         if !ptr_targets.is_empty() {
             for t in ptr_targets {
@@ -771,7 +879,9 @@ impl SummaryCtx<'_> {
             }
             let written = substitute_origin(mo, &subst);
             if let Some(Operand::AddrOf(ap) | Operand::Copy(ap) | Operand::Move(ap)) = args.get(k) {
-                self.record_place_write(ap, &written, span, out);
+                let through =
+                    csum.writes_through_params[k] || !type_contains_raw_ptr(self.mir, &ap.ty);
+                self.record_callee_write(ap, through, &written, span, out);
             }
         }
 
@@ -800,7 +910,14 @@ impl SummaryCtx<'_> {
                         self.insert_place_write_target(ap, alloc_orig, dst);
                     }
                 }
-                WriteTarget::Capture(_) => {}
+                WriteTarget::ThroughParam(j) => {
+                    if let Some(Operand::AddrOf(ap) | Operand::Copy(ap) | Operand::Move(ap)) =
+                        args.get(j)
+                    {
+                        dst.extend(self.raw_write_targets(ap, true));
+                    }
+                }
+                WriteTarget::Capture(_) | WriteTarget::ThroughCapture(_) => {}
             });
             let mut visited = HashSet::new();
             self.apply_fn_invoke_operand(cb_arg, &sub_inv, None, span, &mut visited, out);
@@ -984,12 +1101,14 @@ impl SummaryCtx<'_> {
 
     fn write_target_ty(&self, target: WriteTarget) -> Option<&MirType> {
         match target {
-            WriteTarget::MutParam(k) => self
+            WriteTarget::MutParam(k) | WriteTarget::ThroughParam(k) => self
                 .func
                 .params
                 .get(k)
                 .map(|&pid| strip_ptr(&self.func.locals[pid.0].ty)),
-            WriteTarget::Capture(a) => self.func.closure_captures.get(a).map(|c| strip_ptr(&c.ty)),
+            WriteTarget::Capture(a) | WriteTarget::ThroughCapture(a) => {
+                self.func.closure_captures.get(a).map(|c| strip_ptr(&c.ty))
+            }
             WriteTarget::Shared | WriteTarget::OwnedSlot | WriteTarget::CalleeOuter => None,
         }
     }
@@ -1046,12 +1165,15 @@ impl SummaryCtx<'_> {
                     continue;
                 }
                 let written = substitute_origin(co, &subst);
-                if c.is_own {
-                    if let Some(cp) = callee_place {
-                        self.record_place_write(cp, &written, span, out);
-                    }
-                } else if let Some(cap_place) = c.capture_places.get(a) {
-                    self.record_place_write(cap_place, &written, span, out);
+                let through = csum.writes_through_captures[a];
+                let place = if c.is_own {
+                    callee_place
+                } else {
+                    c.capture_places.get(a)
+                };
+                if let Some(p) = place {
+                    let through = through || !type_contains_raw_ptr(self.mir, &p.ty);
+                    self.record_callee_write(p, through, &written, span, out);
                 }
             }
             for (a, cap_inv_opt) in csum.capture_fn_invoke_origins.iter().enumerate() {
@@ -1084,8 +1206,19 @@ impl SummaryCtx<'_> {
             }
             let written = substitute_origin(mo, &subst);
             if let Some(tset) = inv.mut_arg_targets.get(m) {
+                let through = csum.writes_through_params[m]
+                    || cf
+                        .params
+                        .get(m)
+                        .is_some_and(|p| !type_contains_raw_ptr(self.mir, &cf.locals[p.0].ty));
                 for &t in tset {
-                    self.record_write(t, &written, span, out);
+                    let pointee = matches!(
+                        t,
+                        WriteTarget::ThroughParam(_) | WriteTarget::ThroughCapture(_)
+                    );
+                    if through || !pointee {
+                        self.record_write(t, &written, span, out);
+                    }
                 }
             }
         }
@@ -1110,9 +1243,14 @@ impl SummaryCtx<'_> {
             WriteTarget::Shared | WriteTarget::OwnedSlot | WriteTarget::CalleeOuter => {
                 dst.insert(t);
             }
-            WriteTarget::MutParam(j) => {
+            WriteTarget::MutParam(j) | WriteTarget::ThroughParam(j) => {
                 if let Some(caller_targets) = inv.mut_arg_targets.get(j) {
                     dst.extend(caller_targets.iter().copied());
+                }
+            }
+            WriteTarget::ThroughCapture(b) => {
+                if let Some(p) = closure.and_then(|c| c.capture_places.get(b)) {
+                    dst.extend(self.raw_write_targets(p, true));
                 }
             }
             WriteTarget::Capture(b) => {
@@ -1211,6 +1349,9 @@ fn summarize_fn(
         return FnEscapeSummary::empty(func);
     }
     if func.blocks.is_empty() {
+        if mir.c_bindings.externs.iter().any(|e| e.fn_id == FnId(fid)) {
+            return FnEscapeSummary::empty(func);
+        }
         return bodyless_worst_case_summary(mir, func);
     }
 
@@ -1362,6 +1503,14 @@ fn summarize_stmt(
             let vo = operand_origin(ctx.mir, ctx.func, value, ctx.info);
             ctx.record_place_write(place, &vo, *span, out);
         }
+        MirStmt::RawWrite {
+            ptr, value, span, ..
+        } => {
+            let vo = operand_origin(ctx.mir, ctx.func, value, ctx.info);
+            if let Operand::Copy(p) | Operand::Move(p) | Operand::AddrOf(p) = ptr {
+                ctx.record_raw_write(p, true, &vo, *span, out);
+            }
+        }
         MirStmt::LockSet { value, span, .. } => {
             let vo = operand_origin(ctx.mir, ctx.func, value, ctx.info);
             ctx.record_write(WriteTarget::Shared, &vo, *span, out);
@@ -1431,7 +1580,19 @@ fn summarize_stmt(
                             }
                         }
                     }
-                    ctx.record_place_write(ap, &mw, *span, out);
+                    ctx.record_callee_write(ap, true, &mw, *span, out);
+                } else if let Operand::AddrOf(ap) | Operand::Copy(ap) | Operand::Move(ap) = arg
+                    && let Some(stored) = concept_raw_write_origin(
+                        ctx.mir,
+                        ctx.func,
+                        ctx.info,
+                        (i, ap),
+                        &arg_origins,
+                        arg_modes,
+                        &worst,
+                    )
+                {
+                    ctx.record_raw_write(ap, true, &stored, *span, out);
                 }
             }
         }

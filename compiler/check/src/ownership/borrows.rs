@@ -11,9 +11,9 @@ use crate::liveness::compute_view_holder_liveness;
 use crate::views::{
     CallSubst, CallbackCall, ClosureEnv, ClosureRefInfo, FlowInfo, FnEscapeSummary, Origin,
     OriginSource, arg_places, callee_env_place, collect_callback_writes, collect_mut_loan_roots,
-    collect_param_callback_writes, mut_arg_places, owns_nothing, place_may_own,
+    collect_param_callback_writes, is_number_cast, mut_arg_places, owns_nothing, place_may_own,
     place_traverses_view, result_may_point_into_callee, root_local_of_place, strip_ptr,
-    type_always_owns_storage,
+    type_always_owns_storage, type_contains_raw_mut_ptr, type_contains_raw_ptr,
 };
 use crate::{CheckError, push_unique};
 
@@ -317,8 +317,10 @@ impl BorrowWrite {
 
     fn may_store_mut_ptr(&self, mir: &MirModule) -> bool {
         match strip_ptr(&self.place.ty) {
-            MirType::ViewPtr { inner, .. } if self.is_call_arg => mir.contains_mut_ptr(inner),
-            ty => mir.contains_mut_ptr(ty),
+            MirType::ViewPtr { inner, .. } if self.is_call_arg => {
+                mir.contains_mut_ptr(inner) || type_contains_raw_mut_ptr(mir, inner)
+            }
+            ty => mir.contains_mut_ptr(ty) || type_contains_raw_mut_ptr(mir, ty),
         }
     }
 
@@ -1243,14 +1245,15 @@ fn collect_use_place_borrows(
     out: &mut Vec<Place>,
 ) {
     let is_view_copy = mir.is_view_type(dest_ty) || mir.is_view_type(&p.ty);
+    let has_raw = type_contains_raw_ptr(mir, dest_ty);
     if !p.projections.is_empty() {
         if is_view_copy || !owns_nothing(mir, dest_ty) {
-            collect_place_existing_borrows(mir, p, borrows, out);
+            collect_place_existing_borrows(mir, p, borrows, &mut *out);
         }
-        if matches!(dest_ty, MirType::Ptr(_)) || mir.contains_mut_ptr(dest_ty) {
+        if matches!(dest_ty, MirType::Ptr(_)) || mir.contains_mut_ptr(dest_ty) || has_raw {
             push_unique_place(out, p.clone());
         }
-    } else if is_view_copy || matches!(dest_ty, MirType::Ptr(_)) {
+    } else if is_view_copy || matches!(dest_ty, MirType::Ptr(_)) || has_raw {
         expand_place_borrows(mir, p, borrows, out);
     } else if !owns_nothing(mir, dest_ty) {
         collect_place_existing_borrows(mir, p, borrows, out);
@@ -1374,6 +1377,36 @@ fn rvalue_borrowed_places(
                 collect_operand_existing_borrows(mir, op, borrows, &mut out);
             }
         }
+        Rvalue::StdIntrinsic {
+            kind: denim_mir::StdIntrinsic::AllocThrough,
+            args,
+            ..
+        } => {
+            if let Some(op) = args.first() {
+                collect_operand_existing_borrows(mir, op, borrows, &mut out);
+                if let Operand::Copy(p) | Operand::Move(p) = op {
+                    push_unique_place(&mut out, p.clone());
+                }
+            }
+        }
+        Rvalue::PtrCast { operand, from, to } if !is_number_cast(from, to) => {
+            collect_operand_existing_borrows(mir, operand, borrows, &mut out);
+            if let Operand::Copy(p) | Operand::Move(p) | Operand::AddrOf(p) = operand
+                && matches!(
+                    strip_ptr(&p.ty),
+                    MirType::List { .. } | MirType::String | MirType::Array { .. }
+                )
+            {
+                push_unique_place(&mut out, p.clone());
+            }
+        }
+        Rvalue::Binary { lhs, rhs, .. } if type_contains_raw_ptr(mir, dest_ty) => {
+            collect_operand_existing_borrows(mir, lhs, borrows, &mut out);
+            collect_operand_existing_borrows(mir, rhs, borrows, &mut out);
+        }
+        Rvalue::RawRead { ptr, .. } | Rvalue::RawSlice { ptr, .. } => {
+            collect_operand_existing_borrows(mir, ptr, borrows, &mut out);
+        }
         Rvalue::Use(Operand::AddrOf(p)) => {
             collect_place_existing_borrows(mir, p, borrows, &mut out);
             push_unique_place(&mut out, p.clone());
@@ -1428,7 +1461,9 @@ fn rvalue_mut_borrowed_places(
             }
             push_unique_place(&mut out, place.clone());
         }
-        Rvalue::ReadPayload { place, .. } if mir.contains_mut_ptr(dest_ty) => {
+        Rvalue::ReadPayload { place, .. }
+            if mir.contains_mut_ptr(dest_ty) || type_contains_raw_mut_ptr(mir, dest_ty) =>
+        {
             collect_place_existing_borrows(mir, place, mut_borrows, &mut out);
             collect_place_existing_borrows(mir, place, borrows, &mut out);
             push_unique_place(&mut out, place.clone());
@@ -1462,7 +1497,23 @@ fn rvalue_mut_borrowed_places(
                 }
             }
         }
-        Rvalue::Use(op) if mir.contains_mut_ptr(dest_ty) => {
+        Rvalue::PtrCast { operand, from, to }
+            if type_contains_raw_mut_ptr(mir, dest_ty) && !is_number_cast(from, to) =>
+        {
+            collect_operand_existing_borrows(mir, operand, mut_borrows, &mut out);
+        }
+        Rvalue::Binary { lhs, rhs, .. } if type_contains_raw_mut_ptr(mir, dest_ty) => {
+            collect_operand_existing_borrows(mir, lhs, mut_borrows, &mut out);
+            collect_operand_existing_borrows(mir, rhs, mut_borrows, &mut out);
+        }
+        Rvalue::RawRead { ptr, .. }
+            if mir.contains_mut_ptr(dest_ty) || type_contains_raw_mut_ptr(mir, dest_ty) =>
+        {
+            collect_operand_existing_borrows(mir, ptr, mut_borrows, &mut out);
+        }
+        Rvalue::Use(op)
+            if mir.contains_mut_ptr(dest_ty) || type_contains_raw_mut_ptr(mir, dest_ty) =>
+        {
             collect_operand_existing_borrows(mir, op, mut_borrows, &mut out);
             if let Operand::Copy(p) | Operand::Move(p) = op
                 && !p.projections.is_empty()
@@ -1473,6 +1524,22 @@ fn rvalue_mut_borrowed_places(
         _ => {}
     }
     out
+}
+
+fn both_raw_ptr_values(
+    args: &[Operand],
+    param_modes: &[ParamMode],
+    a: &Access,
+    b: &Access,
+) -> bool {
+    [a, b].iter().all(|access| {
+        param_modes.get(access.arg_idx) != Some(&ParamMode::Mut)
+            && matches!(
+                args.get(access.arg_idx),
+                Some(Operand::Copy(p) | Operand::Move(p))
+                    if matches!(p.ty, MirType::RawPtr(_) | MirType::RawMutPtr(_))
+            )
+    })
 }
 
 pub(super) fn check_aggregate_aliasing(
@@ -1496,6 +1563,7 @@ pub(super) fn check_aggregate_aliasing(
         for j in (i + 1)..accesses.len() {
             if accesses[i].arg_idx != accesses[j].arg_idx
                 && (accesses[i].is_write || accesses[j].is_write)
+                && !both_raw_ptr_values(&ops, &[], &accesses[i], &accesses[j])
             {
                 check_pair_conflict(ctx, &accesses[i], &accesses[j]);
             }
@@ -1518,6 +1586,7 @@ pub(super) fn check_call_aliasing_and_uses(
         for j in (i + 1)..accesses.len() {
             if accesses[i].arg_idx != accesses[j].arg_idx
                 && (accesses[i].is_write || accesses[j].is_write)
+                && !both_raw_ptr_values(args, param_modes, &accesses[i], &accesses[j])
             {
                 check_pair_conflict(ctx, &accesses[i], &accesses[j]);
             }

@@ -68,6 +68,145 @@ pub struct Limit {
     }
 }
 
+pub concept Allocator {
+    fn allocate(mut self, parent: Alloc, len: int > 0, align: int > 0) -> Option[RawMutPtr[u8]]
+    fn resize(mut self, parent: Alloc, p: RawMutPtr[u8], old: int > 0, new: int > 0, align: int > 0) -> Option[RawMutPtr[u8]]
+    fn free(mut self, parent: Alloc, p: RawMutPtr[u8], len: int > 0, align: int > 0)
+}
+
+struct AllocHeader {
+    vt: Option[RawPtr[void]]
+    alloc_fn: fn(RawMutPtr[u8], int, int) -> Option[RawMutPtr[u8]]
+    resize_fn: fn(RawMutPtr[u8], RawMutPtr[u8], int, int, int) -> Option[RawMutPtr[u8]]
+    free_fn: fn(RawMutPtr[u8], RawMutPtr[u8], int, int)
+    busy: bool
+    state_off: int
+}
+
+fn call_alloc[S: Allocator](raw: RawMutPtr[u8], len: int, align: int) -> Option[RawMutPtr[u8]] {
+    if len <= 0 || align <= 0 {
+        return None
+    }
+    unsafe {
+        h := raw.cast[AllocHeader]().slice(1)
+        off := h[0].state_off
+        mut st := raw.add(off).cast[S]().slice(1)
+        with Alloc = __rt_mem_heap() {
+            return st[0].allocate(__rt_mem_heap(), len, align)
+        }
+    }
+}
+
+fn call_resize[S: Allocator](raw: RawMutPtr[u8], p: RawMutPtr[u8], old: int, new: int, align: int) -> Option[RawMutPtr[u8]] {
+    if old <= 0 || new <= 0 || align <= 0 {
+        return None
+    }
+    unsafe {
+        h := raw.cast[AllocHeader]().slice(1)
+        off := h[0].state_off
+        mut st := raw.add(off).cast[S]().slice(1)
+        with Alloc = __rt_mem_heap() {
+            return st[0].resize(__rt_mem_heap(), p, old, new, align)
+        }
+    }
+}
+
+fn call_free[S: Allocator](raw: RawMutPtr[u8], p: RawMutPtr[u8], len: int, align: int) {
+    if len <= 0 || align <= 0 {
+        return
+    }
+    unsafe {
+        h := raw.cast[AllocHeader]().slice(1)
+        off := h[0].state_off
+        mut st := raw.add(off).cast[S]().slice(1)
+        with Alloc = __rt_mem_heap() {
+            st[0].free(__rt_mem_heap(), p, len, align)
+        }
+    }
+}
+
+pub struct Owner[S: Allocator] {
+    block: Option[RawMutPtr[u8]]
+    total: int
+
+    pub fn new(own state: S) -> Owner[S] {
+        hdr_size := size_of[AllocHeader]()
+        s_size := size_of[S]()
+        s_align := align_of[S]()
+        if hdr_size < 0 || s_size < 0 || s_align <= 0 || s_align > 16 {
+            return Owner[S]{block: None, total: 0}
+        }
+        if hdr_size > 268435456 || s_size > 268435456 {
+            return Owner[S]{block: None, total: 0}
+        }
+        rem := hdr_size % s_align
+        pad := if rem == 0 then 0 else s_align - rem
+        if pad < 0 || pad > 16 {
+            return Owner[S]{block: None, total: 0}
+        }
+        state_off := hdr_size + pad
+        total := state_off + s_size
+        raw := __rt_alloc_through(__rt_mem_heap(), 0, None, 0, total, 16) or {
+            return Owner[S]{block: None, total: 0}
+        }
+        hdr := AllocHeader{
+            vt: None,
+            alloc_fn: (r: RawMutPtr[u8], len: int, align: int) -> Option[RawMutPtr[u8]] => call_alloc[S](r, len, align),
+            resize_fn: (r: RawMutPtr[u8], p: RawMutPtr[u8], old: int, new: int, align: int) -> Option[RawMutPtr[u8]] => call_resize[S](r, p, old, new, align),
+            free_fn: (r: RawMutPtr[u8], p: RawMutPtr[u8], len: int, align: int) => {
+                call_free[S](r, p, len, align)
+            },
+            busy: false,
+            state_off: state_off,
+        }
+        unsafe {
+            raw.cast[AllocHeader]().write(own hdr)
+            raw.add(state_off).cast[S]().write(own state)
+        }
+        return Owner[S]{block: Some(raw), total: total}
+    }
+
+    pub fn alloc(self) -> Alloc {
+        return __rt_alloc_from(self.block)
+    }
+
+    pub unsafe fn state(self) -> Option[RawMutPtr[S]] {
+        raw := self.block or { return None }
+        h := raw.cast[AllocHeader]().slice(1)
+        if h[0].busy {
+            _ := __rt_alloc_through(__rt_mem_heap(), 3, None, 0, 0, 16)
+            return None
+        }
+        return Some(raw.add(h[0].state_off).cast[S]())
+    }
+
+    pub fn state_mut(mut self) -> Option[MutPtr[S]] {
+        raw := self.block or { return None }
+        unsafe {
+            h := raw.cast[AllocHeader]().slice(1)
+            if h[0].busy {
+                _ := __rt_alloc_through(__rt_mem_heap(), 3, None, 0, 0, 16)
+                return None
+            }
+            mut st := raw.add(h[0].state_off).cast[S]().slice(1)
+            return Some(MutPtr(st[0]))
+        }
+    }
+
+    fn drop(mut self) {
+        raw := self.block or { return }
+        unsafe {
+            h := raw.cast[AllocHeader]().slice(1)
+            off := h[0].state_off
+            _ := raw.add(off).cast[S]().read()
+            _ := raw.cast[AllocHeader]().read()
+        }
+        _ := __rt_alloc_through(__rt_mem_heap(), 2, Some(raw), self.total, 0, 16)
+        self.block = None
+        self.total = 0
+    }
+}
+
 // Big- and little-endian scalar byte helpers. Reads and writes take an offset and never
 // allocate; the bytes being in bounds is the caller's contract, proved or checked at the call.
 // `try_append_*` is for `oom = "error"`.

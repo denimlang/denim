@@ -1,0 +1,15 @@
+// error-contains: does not satisfy `Allocator`
+// error-line: 9
+use std.mem
+
+struct Bad {
+    x: int
+}
+
+fn mk() -> mem.Owner[Bad] {
+    return mem.Owner[Bad].new(Bad{x: 1})
+}
+
+fn main() {
+    _ := mk()
+}

@@ -1,0 +1,12 @@
+// expect: 7
+struct D {
+    p: RawMutPtr[int]
+
+    fn drop(mut self) {
+        unsafe { print(self.p.read()) }
+    }
+}
+fn main() {
+    mut x := 7
+    d := D{p: unsafe { RawMutPtr(x) }}
+}

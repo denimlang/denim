@@ -1,0 +1,14 @@
+// error-line: 11
+// error-contains: `r` cannot hold a borrow of inner local `xs`
+struct R[S] {
+    p: RawMutPtr[S]
+}
+fn main() {
+    mut o := [..]int{1}
+    mut r := R[int]{p: unsafe { o.as_mut_ptr() }}
+    if true {
+        mut xs := [..]int{7, 8}
+        r = R[int]{p: unsafe { xs.as_mut_ptr() }}
+    }
+    print(unsafe { r.p.slice(1)[0] })
+}

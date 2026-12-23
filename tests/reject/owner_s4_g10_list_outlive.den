@@ -1,0 +1,10 @@
+// error-line: 7
+// error-contains: `ps` cannot hold a borrow of inner local `xs`
+fn main() {
+    mut ps := [..]RawMutPtr[int]{}
+    if true {
+        mut xs := [..]int{7, 8}
+        ps.push(unsafe { xs.as_mut_ptr() })
+    }
+    print(unsafe { ps[0].slice(1)[0] })
+}

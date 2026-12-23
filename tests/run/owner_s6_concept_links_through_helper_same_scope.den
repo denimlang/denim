@@ -1,0 +1,25 @@
+// expect: 41
+concept Sink {
+    fn accept(self, pp: RawMutPtr[RawMutPtr[int]], q: RawMutPtr[int])
+}
+struct Cell: Sink {
+    fn accept(self, pp: RawMutPtr[RawMutPtr[int]], q: RawMutPtr[int]) {
+        unsafe { pp.write(q) }
+    }
+}
+fn pass_on[T: Sink](s: T, pp: RawMutPtr[RawMutPtr[int]], q: RawMutPtr[int]) {
+    s.accept(pp, q)
+}
+fn feed[T: Sink](s: T) {
+    mut first := 1
+    mut slots := [unsafe { RawMutPtr(first) }]
+    mut inner := [..]int{41, 42}
+    if true {
+
+        pass_on(s, unsafe { slots.as_mut_ptr() }, unsafe { RawMutPtr(inner[0]) })
+    }
+    print(unsafe { slots[0].read() })
+}
+fn main() {
+    feed(Cell{})
+}

@@ -319,6 +319,9 @@ impl<'a> Checker<'a> {
         }
 
         // Pass 2a.5-2b: Resolve types, concepts, struct fields, and enum variants.
+        // Defer concept-bound checks until all methods in the package are collected.
+        let prev_defer = std::mem::replace(&mut self.defer_concept_bounds, true);
+        let prev_checks = std::mem::take(&mut self.deferred_concept_checks);
         self.resolve_package_type_defs(&decls, &file_imports);
 
         // Pass 2c: Resolve declared constant types.
@@ -334,6 +337,12 @@ impl<'a> Checker<'a> {
             }
         }
         let method_ast = self.collect_and_resolve_methods_with_imports(&pkg.files, &file_imports);
+        self.defer_concept_bounds = prev_defer;
+        let pending_concept_checks =
+            std::mem::replace(&mut self.deferred_concept_checks, prev_checks);
+        for (bound, arg, span) in pending_concept_checks {
+            self.check_concept_bound(bound, &arg, span);
+        }
         self.check_claims(&decls, &file_imports);
 
         // Pass 2e: Check constants.

@@ -1,0 +1,13 @@
+// error-line: 9
+// error-contains: cannot store a borrowing closure in struct `H`
+struct H {
+    f: fn() -> int
+}
+fn make() -> H {
+    mut xs := [..]int{41, 42}
+    p := unsafe { RawMutPtr(xs[0]) }
+    return H{f: () => unsafe { p.read() }}
+}
+fn main() {
+    print(make().f())
+}

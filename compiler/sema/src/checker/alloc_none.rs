@@ -260,8 +260,20 @@ impl<'a> Checker<'a> {
             HirExprKind::Closure(c) if c.is_own && !c.captures.is_empty() => {
                 Some("`own` closure allocation".to_string())
             }
-            HirExprKind::StdIntrinsic { kind, .. } => {
-                std_intrinsic_alloc_label(*kind).map(str::to_string)
+            HirExprKind::StdIntrinsic { kind, args } => {
+                if *kind == StdIntrinsic::AllocThrough {
+                    let is_non_alloc = matches!(
+                        args.get(1).map(|a| &a.value.kind),
+                        Some(HirExprKind::IntLit(lit)) if matches!(lit.as_val(), Some(2 | 3))
+                    );
+                    if is_non_alloc {
+                        None
+                    } else {
+                        Some("`__rt_alloc_through` allocation".to_string())
+                    }
+                } else {
+                    std_intrinsic_alloc_label(*kind).map(str::to_string)
+                }
             }
             HirExprKind::Call { callee, .. } => {
                 if fn_allocs.contains_key(callee) {

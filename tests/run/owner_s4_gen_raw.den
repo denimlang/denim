@@ -1,0 +1,9 @@
+// expect: 7
+struct R[S] {
+    p: RawPtr[S]
+}
+fn main() {
+    xs := [..]int{7, 8}
+    r := R[int]{p: unsafe { xs.as_ptr() }}
+    print(unsafe { r.p.slice(1)[0] })
+}

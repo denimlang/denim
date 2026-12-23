@@ -1,0 +1,10 @@
+// error-line: 8
+// error-contains: a value entering a type parameter cannot borrow
+struct R[S] {
+    x: S
+}
+fn main() {
+    mut xs := [..]int{7, 8}
+    r := R[RawMutPtr[int]]{x: unsafe { xs.as_mut_ptr() }}
+    print(unsafe { r.x.slice(1)[0] })
+}

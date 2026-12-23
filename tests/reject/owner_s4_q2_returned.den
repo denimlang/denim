@@ -1,0 +1,10 @@
+// error-line: 6
+// error-contains: cannot return a borrowing closure
+fn make() -> fn() -> int {
+    mut xs := [..]int{41, 42}
+    p := unsafe { RawMutPtr(xs[0]) }
+    return () => unsafe { p.read() }
+}
+fn main() {
+    print(make()())
+}

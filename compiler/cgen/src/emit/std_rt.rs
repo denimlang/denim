@@ -127,6 +127,8 @@ impl Emitter<'_> {
             }
             StdIntrinsic::MemHeap
             | StdIntrinsic::AllocNone
+            | StdIntrinsic::AllocFrom
+            | StdIntrinsic::AllocThrough
             | StdIntrinsic::MemArenaNew
             | StdIntrinsic::MemArenaAlloc
             | StdIntrinsic::MemArenaReset
@@ -811,6 +813,26 @@ impl Emitter<'_> {
         let (helper, callee) = match kind {
             StdIntrinsic::MemHeap => (StdRuntimeHelper::MemHeap, "denim_rt_mem_heap"),
             StdIntrinsic::AllocNone => (StdRuntimeHelper::AllocNone, "denim_rt_alloc_none"),
+            StdIntrinsic::AllocFrom => {
+                self.needs_stddef_h = true;
+                self.needs_trap = true;
+                self.std_helpers.insert(StdRuntimeHelper::AllocNone);
+                if self.alloc_hdr_c_name.is_none()
+                    && let Some(s) =
+                        self.mir.structs.iter().find(|s| {
+                            s.pkg.as_deref() == Some("std_mem") && s.name == "AllocHeader"
+                        })
+                {
+                    self.alloc_hdr_c_name = Some(self.struct_c_name(s.id));
+                }
+                (StdRuntimeHelper::AllocFrom, "denim_rt_alloc_from")
+            }
+            StdIntrinsic::AllocThrough => {
+                self.needs_alloc_fn = true;
+                self.needs_realloc_fn = true;
+                self.needs_free_fn = true;
+                (StdRuntimeHelper::AllocThrough, "denim_rt_alloc_through")
+            }
             StdIntrinsic::MemArenaNew => (StdRuntimeHelper::MemArena, "denim_rt_mem_arena_new"),
             StdIntrinsic::MemArenaAlloc => {
                 self.std_helpers.insert(StdRuntimeHelper::MemArena);

@@ -1,0 +1,11 @@
+// error-line: 8
+// error-contains: cannot mutate `i` while it is mutably borrowed by `f`
+fn main() {
+    xs := [10, 20, 30, 40]
+    mut i := 0
+    p := unsafe { RawMutPtr(i) }
+    f := () => unsafe { p.write(1000000) }
+    i = 2
+    f()
+    print(xs[i])
+}

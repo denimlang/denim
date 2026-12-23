@@ -1,0 +1,104 @@
+// expect: plain text 5 long enough for the heap
+use std.mem
+struct Box {
+    p: RawMutPtr[string]
+
+    fn slot(self) -> RawMutPtr[string] {
+        return self.p
+    }
+    fn maybe(self) -> Option[RawMutPtr[string]] {
+        return self.p
+    }
+    fn put_m(mut self, own v: string) {
+        p := self.slot()
+        unsafe {
+            _ := p.read()
+            p.write(own v)
+        }
+    }
+    fn put_f(mut self, own v: string) {
+        p := slot_of(self)
+        unsafe {
+            _ := p.read()
+            p.write(own v)
+        }
+    }
+    fn put_o(mut self, own v: string) {
+        p := self.maybe() or { return }
+        unsafe {
+            _ := p.read()
+            p.write(own v)
+        }
+    }
+    fn put_c(mut self, own v: string) {
+        q := self.p
+        f := () => q
+        p := f()
+        unsafe {
+            _ := p.read()
+            p.write(own v)
+        }
+    }
+    fn put_h(mut self, own v: string) {
+        store(self.p, own v)
+    }
+    fn put_h2(mut self, own v: string) {
+        store(self.slot(), own v)
+    }
+    fn view(self) -> []string {
+        return unsafe { self.slot().slice(1) }
+    }
+    fn first(mut self) -> Option[MutPtr[string]] {
+        p := self.slot()
+        unsafe {
+            mut s := p.slice(1)
+            return MutPtr(s[0])
+        }
+    }
+}
+fn slot_of(b: Box) -> RawMutPtr[string] {
+    return b.p
+}
+fn store(p: RawMutPtr[string], own v: string) {
+    unsafe {
+        _ := p.read()
+        p.write(own v)
+    }
+}
+fn eat[T](own x: T) {
+}
+struct Inline {
+    s: [1]string
+
+    fn at(mut self) -> RawMutPtr[string] {
+        return unsafe { RawMutPtr(self.s[0]) }
+    }
+    fn put_i(mut self, own v: string) {
+        p := self.at()
+        unsafe {
+            _ := p.read()
+            p.write(own v)
+        }
+    }
+    fn look(self) -> []string {
+        p := unsafe { RawPtr(self.s[0]) }
+        return unsafe { p.slice(1) }
+    }
+}
+struct Dr {
+    v: []u8
+
+    fn drop(mut self) {
+        print(self.v.len)
+    }
+}
+struct Fh {
+    f: fn() -> int
+}
+fn main() {
+    k := 5
+    mut home := ["home text {k}"]
+    mut b := Box{p: unsafe { RawMutPtr(home[0]) }}
+    b.put_h2("plain text {k} long enough for the heap")
+    print(b.view()[0])
+}

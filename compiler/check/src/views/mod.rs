@@ -26,9 +26,9 @@ use origin::{
 pub(crate) use origin::{
     CallbackCall, ClosureEnv, ClosureRefInfo, FlowInfo, Origin, OriginSource, arg_places,
     callee_env_place, clone_keeps_original, collect_callback_writes, collect_mut_loan_roots,
-    collect_param_callback_writes, mut_arg_places, owns_nothing, place_may_own,
+    collect_param_callback_writes, is_number_cast, mut_arg_places, owns_nothing, place_may_own,
     place_traverses_view, result_may_point_into_callee, root_local_of_place, strip_ptr,
-    type_always_owns_storage,
+    type_always_owns_storage, type_contains_raw_mut_ptr, type_contains_raw_ptr,
 };
 pub(crate) use summary::{CallSubst, FnEscapeSummary, infer_escape_summaries};
 
@@ -156,6 +156,15 @@ fn check_stmt_escapes(
         } => {
             check_lock_set_escapes(ctx, place, value, *stmt_span, *line, cur_line);
         }
+        MirStmt::RawWrite {
+            ptr,
+            value,
+            ty,
+            span: stmt_span,
+            line,
+        } => {
+            check_raw_write_escapes(ctx, ptr, value, ty, *stmt_span, *line, cur_line);
+        }
         MirStmt::Call { .. } | MirStmt::CallIndirect { .. } | MirStmt::ConceptCall { .. } => {
             check_stmt_call_escapes(ctx, stmt, cur_arena, cur_line);
         }
@@ -199,7 +208,8 @@ fn check_list_push_escapes(
         place,
         &ctx.info.loan_roots,
         &ctx.info.origins,
-    );
+    )
+    .min(raw_write_depth(ctx, place, false));
     if dest_depth < vo.max_scope {
         report_scope_escape(
             ctx,
@@ -245,6 +255,78 @@ fn check_lock_set_escapes(
             span,
             *cur_line,
         );
+    }
+}
+
+fn raw_write_depth(ctx: &ViewCheckCtx<'_>, place: &Place, by_callee: bool) -> u32 {
+    match ctx.info.raw_written(ctx.mir, ctx.func, place, by_callee) {
+        None => u32::MAX,
+        Some((_, true)) => 0,
+        Some((targets, false)) => targets
+            .iter()
+            .map(|t| ctx.func.locals[t.0].decl_depth)
+            .min()
+            .unwrap_or(u32::MAX),
+    }
+}
+
+fn check_raw_write_escapes(
+    ctx: &mut ViewCheckCtx<'_>,
+    ptr: &Operand,
+    value: &Operand,
+    ty: &MirType,
+    stmt_span: Span,
+    line: u32,
+    cur_line: &mut u32,
+) {
+    if line > 0 {
+        *cur_line = line;
+    }
+    let span = effective_span(ctx.source, stmt_span, *cur_line);
+    let vo = operand_origin(ctx.mir, ctx.func, value, ctx.info);
+    let written = match ptr {
+        Operand::Copy(p) | Operand::Move(p) | Operand::AddrOf(p) => {
+            ctx.info.raw_written(ctx.mir, ctx.func, p, true)
+        }
+        _ => None,
+    };
+    let (targets, is_global) = written.unwrap_or_default();
+    if is_global {
+        if vo.is_view {
+            report_view_in_owned_slot(ctx, span, *cur_line);
+        }
+        if vo.max_scope > 0 {
+            report_scope_escape(ctx, EscapeSite::Lock { ty }, &vo, 0, span, *cur_line);
+        }
+    }
+    for target in targets {
+        if vo.is_view
+            && (ctx.info.owned_slot_locals.contains(&target)
+                || matches!(
+                    strip_ptr(&ctx.func.locals[target.0].ty),
+                    MirType::Ref { .. } | MirType::Lock { .. } | MirType::Weak { .. }
+                ))
+        {
+            report_view_in_owned_slot(ctx, span, *cur_line);
+        }
+        let dest_depth = ctx.func.locals[target.0].decl_depth;
+        if dest_depth < vo.max_scope {
+            let target_place = Place {
+                base: PlaceBase::Local(target),
+                projections: Vec::new(),
+                ty: ty.clone(),
+            };
+            report_scope_escape(
+                ctx,
+                EscapeSite::Push {
+                    place: &target_place,
+                },
+                &vo,
+                dest_depth,
+                span,
+                *cur_line,
+            );
+        }
     }
 }
 
@@ -392,7 +474,8 @@ fn check_assign_escapes(
             place,
             &ctx.info.loan_roots,
             &ctx.info.origins,
-        );
+        )
+        .min(raw_write_depth(ctx, place, false));
         if dest_depth < rv_orig.max_scope {
             report_scope_escape(
                 ctx,
@@ -431,7 +514,8 @@ fn check_assign_escapes(
                 lp,
                 &ctx.info.loan_roots,
                 &ctx.info.origins,
-            );
+            )
+            .min(raw_write_depth(ctx, lp, false));
             if dest_depth < vo.max_scope {
                 report_scope_escape(
                     ctx,
@@ -460,7 +544,8 @@ fn check_assign_escapes(
                 lp,
                 &ctx.info.loan_roots,
                 &ctx.info.origins,
-            );
+            )
+            .min(raw_write_depth(ctx, lp, false));
             if dest_depth < vo.max_scope {
                 report_scope_escape(
                     ctx,
@@ -1062,7 +1147,7 @@ fn report_place_borrow_escape(
         let mut err = if is_fn {
             CheckError::new(
                 format!(
-                    "borrowing closure cannot escape into outer variable `{dest_name}` (captures inner variable `{}`)",
+                    "borrowing closure cannot escape into outer variable {dest_name} (captures inner variable `{}`)",
                     src.name
                 ),
                 span,
@@ -1073,22 +1158,22 @@ fn report_place_borrow_escape(
             ))
         } else if src.is_temp {
             CheckError::new(
-                format!("`{dest_name}` cannot hold a view of a temporary value"),
+                format!("{dest_name} cannot hold a view of a temporary value"),
                 span,
             )
             .with_fix(format!(
-                "bind the value to a variable before `{dest_name}` so it outlives `{dest_name}`"
+                "bind the value to a variable before {dest_name} so it outlives {dest_name}"
             ))
         } else {
             CheckError::new(
                 format!(
-                    "`{dest_name}` cannot hold a borrow of inner local `{}`",
+                    "{dest_name} cannot hold a borrow of inner local `{}`",
                     src.name
                 ),
                 span,
             )
             .with_fix(format!(
-                "`{}` is dropped before `{dest_name}`; declare `{}` before `{dest_name}`",
+                "`{}` is dropped before {dest_name}; declare `{}` before {dest_name}",
                 src.name, src.name
             ))
             .with_check_fix(CheckFix::InnerLocalBorrow {
@@ -1171,10 +1256,10 @@ fn resolve_dest_display_name(func: &MirFn, start: MirLocalId) -> String {
     for _ in 0..8 {
         let loc = &func.locals[cur.0];
         if !loc.is_temp {
-            return loc.name.clone();
+            return format!("`{}`", loc.name);
         }
         if let Some(ref expr) = loc.source_expr {
-            return expr.clone();
+            return format!("`{expr}`");
         }
         let mut next = None;
         for bb in &func.blocks {
@@ -1208,5 +1293,5 @@ fn resolve_dest_display_name(func: &MirFn, start: MirLocalId) -> String {
             None => break,
         }
     }
-    func.locals[start.0].name.clone()
+    "this value".to_string()
 }

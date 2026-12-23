@@ -2468,3 +2468,147 @@ fn main() -> Result[void, _] {
         "endian-oom-ok"
     );
 }
+
+#[test]
+fn owner_q6_failed_state_block_alloc() {
+    let dir = TempDir::new("owner_q6_oom");
+    let src_path = dir.0.join("main.den");
+    let c_path = dir.0.join("prog.c");
+    let bin_path = dir.0.join("prog");
+    let san_bin = dir.0.join("prog_san");
+
+    let src = r#"
+use std.mem
+
+struct TrackedBump {
+    label: string
+    buf: [4096]u8
+    used: int
+
+    fn allocate(mut self, parent: Alloc, len: int > 0, align: int > 0) -> Option[RawMutPtr[u8]] {
+        _ := parent
+        a := if align > 16 then align else 16
+        rem := self.used % a
+        off := if rem == 0 then self.used else self.used + (a - rem)
+        if off < 0 || off > 4096 || len > 4096 - off {
+            return None
+        }
+        self.used = off + len
+        unsafe {
+            return RawMutPtr(self.buf[0]).add(off)
+        }
+    }
+
+    fn resize(mut self, parent: Alloc, p: RawMutPtr[u8], old: int > 0, new: int > 0, align: int > 0) -> Option[RawMutPtr[u8]] {
+        if new <= old { return p }
+        return self.allocate(parent, new, align)
+    }
+
+    fn free(mut self, parent: Alloc, p: RawMutPtr[u8], len: int > 0, align: int > 0) {
+        _ := parent
+        _ := p
+        _ := len
+        _ := align
+    }
+
+    fn drop(mut self) {
+        print("drop:{self.label}")
+    }
+}
+
+fn main() {
+    tag := "oom-{1}"
+    mut b := mem.Owner[TrackedBump].new(TrackedBump{label: own tag})
+    mut st_none := false
+    unsafe {
+        st_none = switch b.state() {
+            case None: true
+            case Some(_): false
+        }
+    }
+    st_mut_none := switch b.state_mut() {
+        case None: true
+        case Some(_): false
+    }
+    mut list_oom := false
+    mut ref_oom := false
+    with Alloc = b.alloc() {
+        mut xs := [..]int{}
+        list_oom = switch xs.try_push(1) {
+            case Err(.OutOfMemory): true
+            case Ok(): false
+        }
+        ref_oom = switch ref.try_new(99) {
+            case Err(.OutOfMemory): true
+            case Ok(_): false
+        }
+    }
+    print("state_none={st_none}")
+    print("state_mut_none={st_mut_none}")
+    print("list_oom={list_oom}")
+    print("ref_oom={ref_oom}")
+}
+"#;
+    fs::write(&src_path, src).expect("write main.den");
+
+    let build_out = Command::new(env!("CARGO_BIN_EXE_denim"))
+        .args([
+            "build",
+            "--debug",
+            "--emit-c",
+            c_path.to_str().unwrap(),
+            "-o",
+            bin_path.to_str().unwrap(),
+            src_path.to_str().unwrap(),
+        ])
+        .output()
+        .expect("run denim build");
+    assert!(
+        build_out.status.success(),
+        "denim build failed:\n{}",
+        String::from_utf8_lossy(&build_out.stderr)
+    );
+
+    let c_src = fs::read_to_string(&c_path).expect("read prog.c");
+    let needle = "void *p = malloc(n == 0 ? 1 : n);";
+    assert!(c_src.contains(needle), "expected denim_rt_alloc in prog.c");
+    let patched = c_src.replacen(
+        needle,
+        "void *p = (n >= 2048u) ? NULL : malloc(n == 0 ? 1 : n);",
+        1,
+    );
+    fs::write(&c_path, patched).expect("write patched prog.c");
+
+    let cc_out = Command::new("clang")
+        .args([
+            "-std=c11",
+            "-O0",
+            "-g",
+            "-fsanitize=address,undefined",
+            "-fno-omit-frame-pointer",
+            "-DDENIM_CHECK_LEAKS",
+            c_path.to_str().unwrap(),
+            "-o",
+            san_bin.to_str().unwrap(),
+        ])
+        .output()
+        .expect("run clang");
+    assert!(
+        cc_out.status.success(),
+        "clang failed:\n{}",
+        String::from_utf8_lossy(&cc_out.stderr)
+    );
+
+    let run_out = Command::new(&san_bin).output().expect("run prog_san");
+    assert!(
+        run_out.status.success(),
+        "prog_san failed (status {:?}):\nstdout:\n{}\nstderr:\n{}",
+        run_out.status.code(),
+        String::from_utf8_lossy(&run_out.stdout),
+        String::from_utf8_lossy(&run_out.stderr)
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&run_out.stdout).trim(),
+        "drop:oom-1\nstate_none=true\nstate_mut_none=true\nlist_oom=true\nref_oom=true"
+    );
+}

@@ -1,0 +1,11 @@
+// error-line: 9
+// error-contains: cannot mutate `xs` while it is borrowed by `r`
+struct R[S] {
+    p: RawMutPtr[S]
+}
+fn main() {
+    mut xs := [..]int{7, 8}
+    r := R[int]{p: unsafe { xs.as_mut_ptr() }}
+    xs.push(9)
+    print(unsafe { r.p.slice(1)[0] })
+}

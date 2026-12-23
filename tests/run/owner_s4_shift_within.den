@@ -1,0 +1,26 @@
+// expect: fresh
+// expect: first 5
+struct Box {
+    p: RawMutPtr[string]
+
+    fn shift(mut self) {
+        unsafe {
+            x := self.p.read()
+            _ := self.p.add(1).read()
+            self.p.add(1).write(own x)
+            self.p.write("fresh")
+        }
+    }
+    fn view(self) -> []string {
+        return unsafe { self.p.slice(2) }
+    }
+}
+
+fn main() {
+    k := 5
+    mut home := ["first {k}", "second {k}"]
+    mut b := Box{p: unsafe { RawMutPtr(home[0]) }}
+    b.shift()
+    print(b.view()[0])
+    print(b.view()[1])
+}

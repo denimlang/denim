@@ -1,0 +1,26 @@
+// error-line: 20
+// error-contains: this value cannot hold a borrow of inner local `inner`
+struct PQ {
+    pp: RawMutPtr[RawMutPtr[int]]
+    q: RawMutPtr[int]
+}
+concept Sink {
+    fn accept(self, x: PQ)
+}
+struct Cell: Sink {
+    fn accept(self, x: PQ) {
+        unsafe { x.pp.write(x.q) }
+    }
+}
+fn feed[T: Sink](s: T) {
+    mut first := 1
+    mut slots := [unsafe { RawMutPtr(first) }]
+    if true {
+        mut inner := [..]int{41, 42}
+        s.accept(PQ{pp: unsafe { slots.as_mut_ptr() }, q: unsafe { RawMutPtr(inner[0]) }})
+    }
+    print(unsafe { slots[0].read() })
+}
+fn main() {
+    feed(Cell{})
+}

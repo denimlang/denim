@@ -1,0 +1,17 @@
+// error-line: 9
+// error-contains: `E[int].Some_(unsafe { xs.as_mut_ptr() })` borrows `xs`, which is freed when `leak` returns
+enum E[S] {
+    Some_(p: RawMutPtr[S])
+    No
+}
+fn leak() -> E[int] {
+    mut xs := [..]int{7, 8}
+    return E[int].Some_(unsafe { xs.as_mut_ptr() })
+}
+fn main() {
+    switch leak() {
+        case .Some_(p):
+            print(unsafe { p.slice(1)[0] })
+        case .No:
+    }
+}

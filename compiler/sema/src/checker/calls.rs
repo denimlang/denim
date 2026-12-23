@@ -200,6 +200,8 @@ impl<'a> Checker<'a> {
         // Compiler-internal runtime intrinsics (callable only inside `std/` packages).
         if self.checking_std_pkg.is_some()
             && let Some(kind) = StdIntrinsic::from_name(&ident.name)
+            && (!matches!(kind, StdIntrinsic::AllocFrom | StdIntrinsic::AllocThrough)
+                || self.checking_std_pkg == Some(crate::std_lib::StdPkg::Mem))
         {
             return Some(self.check_std_intrinsic_call(kind, args, span, ctx));
         }

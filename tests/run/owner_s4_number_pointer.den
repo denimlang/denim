@@ -1,0 +1,8 @@
+// expect: 5
+fn main() {
+    mut i := [..]i32{1, 2}
+    at := unsafe { RawMutPtr(i[0]).addr() }
+    s := unsafe { RawMutPtr[i32](at).slice(2) }
+    i[0] = 5
+    print(s[0])
+}

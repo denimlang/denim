@@ -1,0 +1,22 @@
+// error-contains: borrows `b`, which is freed when `leak_inline` returns
+// error-line: 16
+struct InlineBuf {
+    buf: [16]u8
+
+    fn view(self) -> []u8 {
+        unsafe {
+            return RawPtr(self.buf[0]).slice(16)
+        }
+    }
+}
+
+fn leak_inline() -> []u8 {
+    mut b := InlineBuf{}
+    b.buf[0] = 42
+    return b.view()
+}
+
+fn main() {
+    v := leak_inline()
+    print("{v[0]}")
+}

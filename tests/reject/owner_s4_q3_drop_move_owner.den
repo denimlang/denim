@@ -1,0 +1,16 @@
+// error-line: 15
+// error-contains: cannot read `xs` while it is mutably borrowed by `d`
+struct D {
+    p: RawMutPtr[int]
+
+    fn drop(mut self) {
+        unsafe { print(self.p.read()) }
+    }
+}
+fn eat(own xs: [..]int) {
+}
+fn main() {
+    mut xs := [..]int{7}
+    d := D{p: unsafe { RawMutPtr(xs[0]) }}
+    eat(own xs)
+}

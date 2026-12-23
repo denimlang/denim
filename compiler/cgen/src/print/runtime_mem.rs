@@ -119,6 +119,12 @@ pub(super) fn print_mem_helpers(out: &mut String, file: &CFile) {
     if file.std_helpers.contains(&StdRuntimeHelper::AllocNone) {
         print_alloc_none_helpers(out);
     }
+    if file.std_helpers.contains(&StdRuntimeHelper::AllocFrom) {
+        print_alloc_from_helpers(out, file);
+    }
+    if file.std_helpers.contains(&StdRuntimeHelper::AllocThrough) {
+        print_alloc_through_helpers(out);
+    }
     if file.std_helpers.contains(&StdRuntimeHelper::MemArena) {
         print_arena_helpers(out, file);
     }
@@ -171,6 +177,87 @@ fn print_alloc_none_helpers(out: &mut String) {
          static denim_rt_alloc_hdr denim_rt_none_hdr = { &denim_rt_none_vt };\n\
          static inline denim_rt_cap_Alloc denim_rt_alloc_none(void) {\n\
          \x20\x20\x20\x20return (denim_rt_cap_Alloc){ &denim_rt_none_hdr, &denim_rt_none_vt };\n\
+         }\n",
+    );
+}
+
+fn print_alloc_from_helpers(out: &mut String, file: &CFile) {
+    let Some(hdr_ty) = file.alloc_hdr_c_name.as_deref() else {
+        out.push_str(
+            "static inline denim_rt_cap_Alloc denim_rt_alloc_from(uint8_t *hdr) {\n\
+             \x20\x20\x20\x20(void)hdr; return denim_rt_alloc_none();\n\
+             }\n",
+        );
+        return;
+    };
+    out.push_str(&format!(
+        "_Static_assert(offsetof({hdr_ty}, f_vt) == 0, \"AllocHeader.vt must be at offset 0\");\n\
+         _Static_assert(sizeof(((const {hdr_ty} *)0)->f_vt) == sizeof(const denim_rt_alloc_vtable *), \"AllocHeader.vt size\");\n\
+         static void *denim_rt_denim_alloc_fn(denim_rt_alloc_hdr *a, size_t size) {{\n\
+         \x20\x20\x20\x20if (a == NULL) {{ return NULL; }}\n\
+         \x20\x20\x20\x20size_t n = size == 0 ? 1u : size;\n\
+         \x20\x20\x20\x20if (n > (size_t)INTPTR_MAX) {{ return NULL; }}\n\
+         \x20\x20\x20\x20{hdr_ty} *h = ({hdr_ty} *)a;\n\
+         \x20\x20\x20\x20if (h->f_busy) {{ denim_rt_trap(\"std.mem\", 0, 0, \"allocator re-entered while busy\"); }}\n\
+         \x20\x20\x20\x20h->f_busy = true;\n\
+         \x20\x20\x20\x20void *res = (void *)h->f_alloc_fn.fn(h->f_alloc_fn.env, (uint8_t *)h, (intptr_t)n, (intptr_t)16);\n\
+         \x20\x20\x20\x20h->f_busy = false;\n\
+         \x20\x20\x20\x20return res;\n\
+         }}\n\
+         static void *denim_rt_denim_realloc_fn(denim_rt_alloc_hdr *a, void *ptr, size_t old_size, size_t new_size) {{\n\
+         \x20\x20\x20\x20if (a == NULL) {{ return NULL; }}\n\
+         \x20\x20\x20\x20if (ptr == NULL || old_size == 0) {{ return denim_rt_denim_alloc_fn(a, new_size); }}\n\
+         \x20\x20\x20\x20size_t new_n = new_size == 0 ? 1u : new_size;\n\
+         \x20\x20\x20\x20if (old_size > (size_t)INTPTR_MAX || new_n > (size_t)INTPTR_MAX) {{ return NULL; }}\n\
+         \x20\x20\x20\x20{hdr_ty} *h = ({hdr_ty} *)a;\n\
+         \x20\x20\x20\x20if (h->f_busy) {{ denim_rt_trap(\"std.mem\", 0, 0, \"allocator re-entered while busy\"); }}\n\
+         \x20\x20\x20\x20h->f_busy = true;\n\
+         \x20\x20\x20\x20void *res = (void *)h->f_resize_fn.fn(h->f_resize_fn.env, (uint8_t *)h, (uint8_t *)ptr, (intptr_t)old_size, (intptr_t)new_n, (intptr_t)16);\n\
+         \x20\x20\x20\x20h->f_busy = false;\n\
+         \x20\x20\x20\x20return res;\n\
+         }}\n\
+         static void denim_rt_denim_free_fn(denim_rt_alloc_hdr *a, void *ptr, size_t old_size) {{\n\
+         \x20\x20\x20\x20if (a == NULL || ptr == NULL) {{ return; }}\n\
+         \x20\x20\x20\x20size_t old_n = old_size == 0 ? 1u : old_size;\n\
+         \x20\x20\x20\x20if (old_n > (size_t)INTPTR_MAX) {{ return; }}\n\
+         \x20\x20\x20\x20{hdr_ty} *h = ({hdr_ty} *)a;\n\
+         \x20\x20\x20\x20if (h->f_busy) {{ denim_rt_trap(\"std.mem\", 0, 0, \"allocator re-entered while busy\"); }}\n\
+         \x20\x20\x20\x20h->f_busy = true;\n\
+         \x20\x20\x20\x20h->f_free_fn.fn(h->f_free_fn.env, (uint8_t *)h, (uint8_t *)ptr, (intptr_t)old_n, (intptr_t)16);\n\
+         \x20\x20\x20\x20h->f_busy = false;\n\
+         }}\n\
+         static const denim_rt_alloc_vtable denim_rt_denim_alloc_vt = {{\n\
+         \x20\x20\x20\x20NULL, denim_rt_denim_alloc_fn, denim_rt_denim_realloc_fn, denim_rt_denim_free_fn\n\
+         }};\n\
+         static inline denim_rt_cap_Alloc denim_rt_alloc_from(uint8_t *hdr) {{\n\
+         \x20\x20\x20\x20if (hdr == NULL) {{ return denim_rt_alloc_none(); }}\n\
+         \x20\x20\x20\x20denim_rt_alloc_hdr *h = (denim_rt_alloc_hdr *)hdr;\n\
+         \x20\x20\x20\x20h->vt = &denim_rt_denim_alloc_vt;\n\
+         \x20\x20\x20\x20return (denim_rt_cap_Alloc){{ h, &denim_rt_denim_alloc_vt }};\n\
+         }}\n"
+    ));
+}
+
+fn print_alloc_through_helpers(out: &mut String) {
+    out.push_str(
+        "static inline uint8_t *denim_rt_alloc_through(denim_rt_cap_Alloc alloc, intptr_t op, uint8_t *ptr, intptr_t old_len, intptr_t new_len, intptr_t align) {\n\
+         \x20\x20\x20\x20(void)align;\n\
+         \x20\x20\x20\x20if (op == 0) {\n\
+         \x20\x20\x20\x20\x20\x20\x20\x20if (new_len < 0) { return NULL; }\n\
+         \x20\x20\x20\x20\x20\x20\x20\x20return (uint8_t *)denim_rt_a_alloc(alloc.ctx, (size_t)new_len);\n\
+         \x20\x20\x20\x20}\n\
+         \x20\x20\x20\x20if (op == 1) {\n\
+         \x20\x20\x20\x20\x20\x20\x20\x20if (old_len < 0 || new_len < 0) { return NULL; }\n\
+         \x20\x20\x20\x20\x20\x20\x20\x20return (uint8_t *)denim_rt_a_realloc(alloc.ctx, (void *)ptr, (size_t)old_len, (size_t)new_len);\n\
+         \x20\x20\x20\x20}\n\
+         \x20\x20\x20\x20if (op == 2) {\n\
+         \x20\x20\x20\x20\x20\x20\x20\x20if (old_len >= 0) { denim_rt_a_free(alloc.ctx, (void *)ptr, (size_t)old_len); }\n\
+         \x20\x20\x20\x20\x20\x20\x20\x20return NULL;\n\
+         \x20\x20\x20\x20}\n\
+         \x20\x20\x20\x20if (op == 3) {\n\
+         \x20\x20\x20\x20\x20\x20\x20\x20denim_rt_trap(\"std.mem\", 0, 0, \"allocator state accessed while busy\");\n\
+         \x20\x20\x20\x20}\n\
+         \x20\x20\x20\x20return NULL;\n\
          }\n",
     );
 }

@@ -184,6 +184,8 @@ impl<'a> Checker<'a> {
         for &(_, cid, decl) in &decls.concepts {
             self.resolve_concept_methods(cid, decl);
         }
+        let prev_defer = std::mem::replace(&mut self.defer_concept_bounds, true);
+        let prev_checks = std::mem::take(&mut self.deferred_concept_checks);
         for &(_, sid, decl) in &decls.structs {
             self.resolve_struct_fields(sid, decl);
         }
@@ -208,6 +210,12 @@ impl<'a> Checker<'a> {
             self.resolve_fn_signature(fid, decl);
         }
         let method_ast = self.collect_and_resolve_methods(files);
+        self.defer_concept_bounds = prev_defer;
+        let pending_concept_checks =
+            std::mem::replace(&mut self.deferred_concept_checks, prev_checks);
+        for (bound, arg, span) in pending_concept_checks {
+            self.check_concept_bound(bound, &arg, span);
+        }
         self.check_claims(&decls, &[]);
         let pkg_consts =
             self.check_all_consts(&decls.consts, &declared_const_tys, &std_file_imports);
@@ -407,6 +415,26 @@ impl<'a> Checker<'a> {
         match kind {
             StdIntrinsic::MemHeap | StdIntrinsic::AllocNone => {
                 (Vec::new(), Type::Cap(CapKind::Alloc))
+            }
+            StdIntrinsic::AllocFrom => {
+                let opt_raw =
+                    Type::Option(Box::new(Type::RawMutPtr(Box::new(Type::Int(IntKind::U8)))));
+                (vec![r("hdr", opt_raw)], Type::Cap(CapKind::Alloc))
+            }
+            StdIntrinsic::AllocThrough => {
+                let opt_raw =
+                    Type::Option(Box::new(Type::RawMutPtr(Box::new(Type::Int(IntKind::U8)))));
+                (
+                    vec![
+                        r("alloc", Type::Cap(CapKind::Alloc)),
+                        r("op", int_ty.clone()),
+                        r("ptr", opt_raw.clone()),
+                        r("old_len", int_ty.clone()),
+                        r("new_len", int_ty.clone()),
+                        r("align", int_ty),
+                    ],
+                    opt_raw,
+                )
             }
             StdIntrinsic::MemArenaNew | StdIntrinsic::MemFixedNew | StdIntrinsic::MemLimitNew => {
                 (vec![r("cap", int_ty.clone())], int_ty)

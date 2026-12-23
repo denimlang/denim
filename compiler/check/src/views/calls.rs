@@ -13,6 +13,7 @@ use super::origin::{
     mut_arg_places, needs_slot_borrow, operand_origin, owns_nothing, passed_callback_origin,
     root_local_of_place, strip_ptr, write_dest_depth_with_origins,
 };
+use super::origin::{concept_raw_write_origin, type_contains_raw_ptr, type_contains_view_ptr};
 use super::summary::{
     CallSubst, FnEscapeSummary, FnInvokeSummary, WriteTarget, call_arg_origins,
     closure_capture_origins, opaque_stored_worst_case, substitute_invoke, substitute_origin,
@@ -45,6 +46,7 @@ struct CallerInvoke {
 
 #[derive(Clone)]
 enum CallerMutTarget {
+    Through(Place),
     Place(Place),
     Shared,
     OwnedSlot,
@@ -338,12 +340,34 @@ fn check_concept_call_summary(
                     }
                 }
             }
-            let dest_depth = arg_write_depth(ctx, ap);
+            let dest_depth = arg_write_depth(ctx, ap, true);
             if dest_depth < mw.max_scope {
                 report_call_origin_escape(
                     ctx,
                     CallEscapeKind::MutArg(ap),
                     &mw,
+                    dest_depth,
+                    span,
+                    line,
+                );
+            }
+        } else if let Operand::AddrOf(ap) | Operand::Copy(ap) | Operand::Move(ap) = arg
+            && let Some(stored) = concept_raw_write_origin(
+                ctx.mir,
+                ctx.func,
+                ctx.info,
+                (i, ap),
+                &arg_origins,
+                arg_modes,
+                &worst,
+            )
+        {
+            let dest_depth = super::raw_write_depth(ctx, ap, true);
+            if dest_depth < stored.max_scope {
+                report_call_origin_escape(
+                    ctx,
+                    CallEscapeKind::MutArg(ap),
+                    &stored,
                     dest_depth,
                     span,
                     line,
@@ -458,17 +482,33 @@ fn check_direct_call_summary(
                     out.push(CallerMutTarget::Place(ap.clone()));
                 }
             }
-            WriteTarget::Capture(_) => {}
+            WriteTarget::ThroughParam(j) => {
+                if let Some(Operand::AddrOf(ap) | Operand::Copy(ap) | Operand::Move(ap)) =
+                    args.get(j)
+                {
+                    out.push(CallerMutTarget::Through(ap.clone()));
+                }
+            }
+            WriteTarget::Capture(_) | WriteTarget::ThroughCapture(_) => {}
         });
         let mut visited = HashSet::new();
         check_fn_invoke_escapes(ctx, cb_arg, &caller_inv, None, &mut visited);
     }
 }
 
-fn arg_write_depth(ctx: &ViewCheckCtx<'_>, ap: &Place) -> u32 {
+fn arg_write_depth(ctx: &ViewCheckCtx<'_>, ap: &Place, through: bool) -> u32 {
     let mut dest_depth =
         write_dest_depth_with_origins(ctx.func, ap, &ctx.info.loan_roots, &ctx.info.origins);
-    if ctx.mir.contains_mut_ptr(strip_ptr(&ap.ty)) {
+    let inner_ty = strip_ptr(&ap.ty);
+    let raw_depth = if through {
+        super::raw_write_depth(ctx, ap, true)
+    } else {
+        u32::MAX
+    };
+    let points_at_known = type_contains_raw_ptr(ctx.mir, inner_ty)
+        && !type_contains_view_ptr(ctx.mir, inner_ty)
+        && ctx.info.raw.knows_memory(ap, &ctx.info.loan_roots);
+    if ctx.mir.contains_mut_ptr(inner_ty) && !points_at_known {
         let base_sink = match ap.base {
             PlaceBase::Local(id) | PlaceBase::Deref(id) => ctx
                 .info
@@ -480,7 +520,7 @@ fn arg_write_depth(ctx: &ViewCheckCtx<'_>, ap: &Place) -> u32 {
         };
         dest_depth = dest_depth.min(base_sink);
     }
-    dest_depth
+    dest_depth.min(raw_depth)
 }
 
 fn check_direct_call_mut_and_shared(
@@ -502,7 +542,8 @@ fn check_direct_call_mut_and_shared(
         if written.is_view && is_owned_slot_place(ctx.func, ap, &ctx.info.owned_slot_locals) {
             report_view_in_owned_slot(ctx, span, line);
         }
-        let dest_depth = arg_write_depth(ctx, ap);
+        let through = csum.writes_through_params[k] || !type_contains_raw_ptr(ctx.mir, &ap.ty);
+        let dest_depth = arg_write_depth(ctx, ap, through);
         if dest_depth < written.max_scope {
             report_call_origin_escape(
                 ctx,
@@ -554,7 +595,7 @@ fn check_generic_closure_param_mut_args(
                     }
                 }
             }
-            let dest_depth = arg_write_depth(ctx, ap);
+            let dest_depth = arg_write_depth(ctx, ap, true);
             if dest_depth < mw.max_scope {
                 report_call_origin_escape(
                     ctx,
@@ -709,7 +750,14 @@ fn check_unknown_fn_invoke(
             }
             _ => worst_owned.clone(),
         };
-        check_caller_mut_targets(ctx, std::slice::from_ref(t), &written, inv.span, inv.line);
+        check_caller_mut_targets(
+            ctx,
+            std::slice::from_ref(t),
+            true,
+            &written,
+            inv.span,
+            inv.line,
+        );
     }
 }
 
@@ -771,7 +819,12 @@ fn check_concrete_fn_invoke(
         }
         let written = substitute_origin(mo, &subst);
         if let Some(targets_for_arg) = inv.mut_targets.get(m) {
-            check_caller_mut_targets(ctx, targets_for_arg, &written, inv.span, inv.line);
+            let through = csum.writes_through_params[m]
+                || cf
+                    .params
+                    .get(m)
+                    .is_some_and(|p| !type_contains_raw_ptr(ctx.mir, &cf.locals[p.0].ty));
+            check_caller_mut_targets(ctx, targets_for_arg, through, &written, inv.span, inv.line);
         }
     }
 
@@ -812,11 +865,16 @@ fn check_closure_capture_writes_and_invokes(
         {
             report_view_in_owned_slot(ctx, inv.span, inv.line);
         }
-        let dest_depth = if c.is_own {
+        let mut dest_depth = if c.is_own {
             c.owner_depth
         } else {
             c.capture_depths.get(a).copied().unwrap_or(0)
         };
+        if csum.writes_through_captures[a]
+            && let Some(captured) = c.capture_places.get(a)
+        {
+            dest_depth = dest_depth.min(super::raw_write_depth(ctx, captured, true));
+        }
         if dest_depth < written.max_scope {
             let kind = if c.is_own {
                 callee_place.map_or(CallEscapeKind::SharedLock, CallEscapeKind::ClosureCapture)
@@ -842,6 +900,7 @@ fn check_closure_capture_writes_and_invokes(
 fn check_caller_mut_targets(
     ctx: &mut ViewCheckCtx<'_>,
     targets: &[CallerMutTarget],
+    through: bool,
     written: &Origin,
     span: Span,
     line: u32,
@@ -853,8 +912,21 @@ fn check_caller_mut_targets(
                 {
                     report_view_in_owned_slot(ctx, span, line);
                 }
-                let dest_depth = arg_write_depth(ctx, ap);
+                let dest_depth = arg_write_depth(ctx, ap, through);
                 if dest_depth < written.max_scope {
+                    report_call_origin_escape(
+                        ctx,
+                        CallEscapeKind::MutArg(ap),
+                        written,
+                        dest_depth,
+                        span,
+                        line,
+                    );
+                }
+            }
+            CallerMutTarget::Through(ap) => {
+                let dest_depth = super::raw_write_depth(ctx, ap, true);
+                if through && dest_depth < written.max_scope {
                     report_call_origin_escape(
                         ctx,
                         CallEscapeKind::MutArg(ap),
@@ -912,9 +984,14 @@ fn build_nested_invoke(
         WriteTarget::Shared => out.push(CallerMutTarget::Shared),
         WriteTarget::OwnedSlot => out.push(CallerMutTarget::OwnedSlot),
         WriteTarget::CalleeOuter => out.push(CallerMutTarget::CalleeOuter),
-        WriteTarget::MutParam(j) => {
+        WriteTarget::MutParam(j) | WriteTarget::ThroughParam(j) => {
             if let Some(caller_targets) = inv.mut_targets.get(j) {
                 out.extend(caller_targets.iter().cloned());
+            }
+        }
+        WriteTarget::ThroughCapture(b) => {
+            if let Some(p) = closure.and_then(|c| c.capture_places.get(b)) {
+                out.push(CallerMutTarget::Through(p.clone()));
             }
         }
         WriteTarget::Capture(b) => {
@@ -985,7 +1062,8 @@ fn check_call_dest_write(
         }
     }
     let dest_depth =
-        write_dest_depth_with_origins(ctx.func, dest, &ctx.info.loan_roots, &ctx.info.origins);
+        write_dest_depth_with_origins(ctx.func, dest, &ctx.info.loan_roots, &ctx.info.origins)
+            .min(super::raw_write_depth(ctx, dest, false));
     if dest_depth < ret_orig.max_scope {
         report_call_origin_escape(
             ctx,

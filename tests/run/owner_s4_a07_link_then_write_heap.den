@@ -1,0 +1,35 @@
+// expect: arena text 5 long enough for the heap
+use std.mem
+struct Box {
+    p: RawMutPtr[string]
+    spare: RawMutPtr[string]
+
+    fn put(mut self, own v: string) {
+        mut c := Cell{q: self.spare}
+        link(mut c, self.p)
+        store(c.q, own v)
+    }
+    fn view(self) -> []string {
+        return unsafe { self.p.slice(1) }
+    }
+}
+struct Cell {
+    q: RawMutPtr[string]
+}
+fn link(mut c: Cell, p: RawMutPtr[string]) {
+    c.q = p
+}
+fn store(p: RawMutPtr[string], own v: string) {
+    unsafe {
+        _ := p.read()
+        p.write(own v)
+    }
+}
+fn main() {
+    k := 5
+    mut home := ["home text {k}"]
+    mut other := ["other text {k}"]
+    mut b := Box{p: unsafe { RawMutPtr(home[0]) }, spare: unsafe { RawMutPtr(other[0]) }}
+    b.put("arena text {k} long enough for the heap")
+    print(b.view()[0])
+}

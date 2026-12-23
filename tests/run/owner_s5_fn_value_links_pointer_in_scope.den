@@ -1,0 +1,16 @@
+// expect: 41
+fn put(pp: RawMutPtr[RawMutPtr[int]], q: RawMutPtr[int]) {
+    unsafe { pp.write(q) }
+}
+fn apply(pp: RawMutPtr[RawMutPtr[int]], q: RawMutPtr[int], f: fn(RawMutPtr[RawMutPtr[int]], RawMutPtr[int])) {
+    f(pp, q)
+}
+fn main() {
+    mut first := 1
+    mut slots := [unsafe { RawMutPtr(first) }]
+    mut inner := [..]int{41, 42}
+    if true {
+        apply(unsafe { slots.as_mut_ptr() }, unsafe { RawMutPtr(inner[0]) }, put)
+    }
+    print(unsafe { slots[0].read() })
+}

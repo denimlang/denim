@@ -1,0 +1,35 @@
+// error-line: 31
+// error-contains: value cannot leave the arena block
+use std.mem
+struct Box {
+    p: RawMutPtr[string]
+    spare: RawMutPtr[string]
+
+    fn put(mut self, own v: string) {
+        mut ps := [..]RawMutPtr[string]{self.spare}
+        ps.push(self.p)
+        store(ps[1], own v)
+    }
+    fn view(self) -> []string {
+        return unsafe { self.p.slice(1) }
+    }
+}
+fn store(p: RawMutPtr[string], own v: string) {
+    unsafe {
+        _ := p.read()
+        p.write(own v)
+    }
+}
+fn main() {
+    k := 5
+    mut home := ["home text {k}"]
+    mut other := ["other text {k}"]
+    mut b := Box{p: unsafe { RawMutPtr(home[0]) }, spare: unsafe { RawMutPtr(other[0]) }}
+    if true {
+        a := mem.Arena.new(64)
+        with Alloc = a.alloc() {
+            b.put("arena text {k} long enough for the heap")
+        }
+    }
+    print(b.view()[0])
+}

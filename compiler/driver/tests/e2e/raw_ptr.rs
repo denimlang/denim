@@ -511,15 +511,15 @@ fn raw_ptr_writes_without_arguments_are_not_assumed_away() {
     for (name, source) in [
         (
             "raw_closure_write",
-            "fn main() {\n    xs := [10, 20, 30, 40]\n    mut i := 0\n    p := unsafe { RawMutPtr(i) }\n    f := () => unsafe { p.write(1000000) }\n    i = 2\n    f()\n    print(xs[i])\n}\n",
+            "fn main() {\n    xs := [10, 20, 30, 40]\n    mut i := 0\n    p := unsafe { RawMutPtr[int](RawMutPtr(i).addr()) }\n    f := () => unsafe { p.write(1000000) }\n    i = 2\n    f()\n    print(xs[i])\n}\n",
         ),
         (
             "raw_slice_write",
-            "fn main() {\n    xs := [10, 20, 30, 40]\n    mut i := 0\n    unsafe {\n        mut v := RawMutPtr(i).slice(1)\n        i = 2\n        v[0] = 1000000\n    }\n    print(xs[i])\n}\n",
+            "fn main() {\n    xs := [10, 20, 30, 40]\n    mut i := 0\n    unsafe {\n        mut v := RawMutPtr[int](RawMutPtr(i).addr()).slice(1)\n        i = 2\n        v[0] = 1000000\n    }\n    print(xs[i])\n}\n",
         ),
         (
             "raw_global_write",
-            "mut g: Lock[Option[RawMutPtr[int]]] = Lock.new(Option[RawMutPtr[int]](None))\n\nfn poke() {\n    q := g.get() or { return }\n    unsafe { q.write(1000000) }\n}\n\nfn main() {\n    xs := [10, 20, 30, 40]\n    mut i := 0\n    g.set(unsafe { RawMutPtr(i) })\n    i = 2\n    poke()\n    print(xs[i])\n}\n",
+            "mut g: Lock[Option[RawMutPtr[int]]] = Lock.new(Option[RawMutPtr[int]](None))\n\nfn poke() {\n    q := g.get() or { return }\n    unsafe { q.write(1000000) }\n}\n\nfn main() {\n    xs := [10, 20, 30, 40]\n    mut i := 0\n    g.set(unsafe { RawMutPtr[int](RawMutPtr(i).addr()) })\n    i = 2\n    poke()\n    print(xs[i])\n}\n",
         ),
         (
             "raw_user_clone_write",
@@ -535,7 +535,7 @@ fn raw_ptr_writes_without_arguments_are_not_assumed_away() {
 fn main() {
     xs := [10, 20, 30, 40]
     mut i := 0
-    ks := [..]K{K{p: unsafe { RawMutPtr(i) }}}
+    ks := [..]K{K{p: unsafe { RawMutPtr[int](RawMutPtr(i).addr()) }}}
     i = 2
     cs := ks.clone()
     print("{xs[i]} {cs.len}")
@@ -548,7 +548,7 @@ fn main() {
     xs := [10, 20, 30, 40]
     mut i := 0
     mut ys := [..]int{3, 1, 2}
-    p := unsafe { RawMutPtr(i) }
+    p := unsafe { RawMutPtr[int](RawMutPtr(i).addr()) }
     i = 2
     sort_by(mut ys, (a, b) => {
         unsafe { p.write(1000000) }
@@ -581,9 +581,9 @@ fn raw_ptrs_made_by_drop_and_clone_are_not_assumed_away() {
             "mut g: Lock[Option[RawMutPtr[int]]] = Lock.new(Option[RawMutPtr[int]](None))\n\nfn poke() {{\n    q := g.get() or {{ return }}\n    unsafe {{ q.write(1000000) }}\n}}\n\nstruct K {{\n{method}}}\n\n{decls}fn main() {{\n    xs := [10, 20, 30, 40]\n    mut i := 0\n{body}    i = 2\n    poke()\n    print(xs[i])\n}}\n"
         )
     };
-    let drops = "    m: MutPtr[int]\n\n    fn drop(mut self) {\n        unsafe { g.set(RawMutPtr(self.m)) }\n    }\n";
-    let clones = "    m: Ptr[int]\n\n    fn clone(self) -> K {\n        unsafe { g.set(RawPtr(self.m).as_mut()) }\n        return K{m: self.m}\n    }\n";
-    let read_drops = "    m: Ptr[int]\n\n    fn drop(mut self) {\n        unsafe { g.set(RawPtr(self.m).as_mut()) }\n    }\n";
+    let drops = "    m: MutPtr[int]\n\n    fn drop(mut self) {\n        unsafe { g.set(RawMutPtr[int](RawMutPtr(self.m).addr())) }\n    }\n";
+    let clones = "    m: Ptr[int]\n\n    fn clone(self) -> K {\n        unsafe { g.set(RawMutPtr[int](RawPtr(self.m).addr())) }\n        return K{m: self.m}\n    }\n";
+    let read_drops = "    m: Ptr[int]\n\n    fn drop(mut self) {\n        unsafe { g.set(RawMutPtr[int](RawPtr(self.m).addr())) }\n    }\n";
     let outer = "struct O {\n    k: K\n}\n\n";
     let in_scope = |lines: &str| format!("    if i == 0 {{\n{lines}    }}\n");
 
@@ -727,11 +727,11 @@ fn raw_ptrs_made_by_drop_and_clone_are_not_assumed_away() {
     }
     cases.push((
         "maker_drop_overwrite_in_generic",
-        "mut g: Lock[Option[RawMutPtr[int]]] = Lock.new(Option[RawMutPtr[int]](None))\n\nstruct K {\n    n: int\n\n    fn drop(mut self) {\n        q := g.get() or { return }\n        unsafe { q.write(1000000) }\n    }\n}\n\nfn run[T](own v: T, own w: T) {\n    xs := [10, 20, 30, 40]\n    mut i := 0\n    mut _a := own v\n    g.set(unsafe { RawMutPtr(i) })\n    i = 2\n    _a = own w\n    print(xs[i])\n}\n\nfn main() {\n    run(K{n: 1}, K{n: 2})\n}\n".to_string(),
+        "mut g: Lock[Option[RawMutPtr[int]]] = Lock.new(Option[RawMutPtr[int]](None))\n\nstruct K {\n    n: int\n\n    fn drop(mut self) {\n        q := g.get() or { return }\n        unsafe { q.write(1000000) }\n    }\n}\n\nfn run[T](own v: T, own w: T) {\n    xs := [10, 20, 30, 40]\n    mut i := 0\n    mut _a := own v\n    g.set(unsafe { RawMutPtr[int](RawMutPtr(i).addr()) })\n    i = 2\n    _a = own w\n    print(xs[i])\n}\n\nfn main() {\n    run(K{n: 1}, K{n: 2})\n}\n".to_string(),
     ));
     cases.push((
         "raw_slice_swap",
-        "struct P {\n    a: int\n    b: int\n}\n\nfn main() {\n    xs := [10, 20, 30, 40]\n    mut s := P{a: 0, b: 0}\n    unsafe {\n        mut v := RawMutPtr(s.a).slice(2)\n        s.b = 1000000\n        s.a = 2\n        v.swap(0, 1)\n    }\n    print(xs[s.a])\n}\n".to_string(),
+        "struct P {\n    a: int\n    b: int\n}\n\nfn main() {\n    xs := [10, 20, 30, 40]\n    mut s := P{a: 0, b: 0}\n    unsafe {\n        mut v := RawMutPtr[int](RawMutPtr(s.a).addr()).slice(2)\n        s.b = 1000000\n        s.a = 2\n        v.swap(0, 1)\n    }\n    print(xs[s.a])\n}\n".to_string(),
     ));
 
     for (name, source) in &cases {
@@ -766,31 +766,31 @@ fn references_a_raw_pointer_made_overlap_are_not_assumed_apart() {
     let cases = [
         (
             "element_of_slice",
-            "fn g(mut b: i32, mut i: int) {\n    xs := [10, 20, 30, 40]\n    i = 2\n    b = 1000000\n    print(xs[i])\n}\n\nfn main() {\n    mut i := 0\n    unsafe {\n        mut v := RawMutPtr(i).cast[i32]().slice(2)\n        g(mut v[0], mut i)\n    }\n}\n",
+            "fn g(mut b: i32, mut i: int) {\n    xs := [10, 20, 30, 40]\n    i = 2\n    b = 1000000\n    print(xs[i])\n}\n\nfn main() {\n    mut i := 0\n    unsafe {\n        mut v := RawMutPtr[int](RawMutPtr(i).addr()).cast[i32]().slice(2)\n        g(mut v[0], mut i)\n    }\n}\n",
         ),
         (
             "mut_ptr_param",
-            "struct M {\n    b: i32\n    c: i32\n}\n\nstruct N {\n    a: int\n}\n\nfn g(m: MutPtr[M], mut n: N) {\n    xs := [10, 20, 30, 40]\n    n.a = 2\n    m.b = 1000000\n    print(xs[n.a])\n}\n\nfn main() {\n    mut n := N{a: 0}\n    unsafe {\n        mut v := RawMutPtr(n).cast[M]().slice(1)\n        g(mut v[0], mut n)\n    }\n}\n",
+            "struct M {\n    b: i32\n    c: i32\n}\n\nstruct N {\n    a: int\n}\n\nfn g(m: MutPtr[M], mut n: N) {\n    xs := [10, 20, 30, 40]\n    n.a = 2\n    m.b = 1000000\n    print(xs[n.a])\n}\n\nfn main() {\n    mut n := N{a: 0}\n    unsafe {\n        mut v := RawMutPtr[N](RawMutPtr(n).addr()).cast[M]().slice(1)\n        g(mut v[0], mut n)\n    }\n}\n",
         ),
         (
             "no_cast",
-            "struct P {\n    b: i32\n    c: i32\n}\n\nstruct N {\n    a: int\n    p: P\n}\n\nfn g(mut p: P, mut a: int) {\n    xs := [10, 20, 30, 40]\n    a = 2\n    p.b = 1000000\n    print(xs[a])\n}\n\nfn main() {\n    mut n := N{a: 0, p: P{b: 0, c: 0}}\n    unsafe {\n        mut v := RawMutPtr(n.p).sub(1).slice(1)\n        g(mut v[0], mut n.a)\n    }\n}\n",
+            "struct P {\n    b: i32\n    c: i32\n}\n\nstruct N {\n    a: int\n    p: P\n}\n\nfn g(mut p: P, mut a: int) {\n    xs := [10, 20, 30, 40]\n    a = 2\n    p.b = 1000000\n    print(xs[a])\n}\n\nfn main() {\n    mut n := N{a: 0, p: P{b: 0, c: 0}}\n    unsafe {\n        mut v := RawMutPtr[P](RawMutPtr(n.p).addr()).sub(1).slice(1)\n        g(mut v[0], mut n.a)\n    }\n}\n",
         ),
         (
             "mut_ptr_local",
-            "struct M {\n    b: i32\n    c: i32\n}\n\nstruct N {\n    a: int\n}\n\nfn main() {\n    xs := [10, 20, 30, 40]\n    mut n := N{a: 0}\n    unsafe {\n        mut v := RawMutPtr(n).cast[M]().slice(1)\n        mut m := MutPtr(v[0])\n        n.a = 2\n        m.b = 1000000\n        print(xs[n.a])\n    }\n}\n",
+            "struct M {\n    b: i32\n    c: i32\n}\n\nstruct N {\n    a: int\n}\n\nfn main() {\n    xs := [10, 20, 30, 40]\n    mut n := N{a: 0}\n    unsafe {\n        mut v := RawMutPtr[N](RawMutPtr(n).addr()).cast[M]().slice(1)\n        mut m := MutPtr(v[0])\n        n.a = 2\n        m.b = 1000000\n        print(xs[n.a])\n    }\n}\n",
         ),
         (
             "holder",
-            "struct M {\n    b: i32\n    c: i32\n}\n\nstruct H {\n    m: MutPtr[M]\n}\n\nstruct N {\n    a: int\n}\n\nfn main() {\n    xs := [10, 20, 30, 40]\n    mut n := N{a: 0}\n    unsafe {\n        mut v := RawMutPtr(n).cast[M]().slice(1)\n        mut h := H{m: mut v[0]}\n        n.a = 2\n        h.m.b = 1000000\n        print(xs[n.a])\n    }\n}\n",
+            "struct M {\n    b: i32\n    c: i32\n}\n\nstruct H {\n    m: MutPtr[M]\n}\n\nstruct N {\n    a: int\n}\n\nfn main() {\n    xs := [10, 20, 30, 40]\n    mut n := N{a: 0}\n    unsafe {\n        mut v := RawMutPtr[N](RawMutPtr(n).addr()).cast[M]().slice(1)\n        mut h := H{m: mut v[0]}\n        n.a = 2\n        h.m.b = 1000000\n        print(xs[n.a])\n    }\n}\n",
         ),
         (
             "method_self",
-            "struct M {\n    b: i32\n    c: i32\n\n    fn set(mut self, mut i: int) {\n        xs := [10, 20, 30, 40]\n        i = 2\n        self.b = 1000000\n        print(xs[i])\n    }\n}\n\nfn main() {\n    mut i := 0\n    unsafe {\n        mut v := RawMutPtr(i).cast[M]().slice(1)\n        v[0].set(mut i)\n    }\n}\n",
+            "struct M {\n    b: i32\n    c: i32\n\n    fn set(mut self, mut i: int) {\n        xs := [10, 20, 30, 40]\n        i = 2\n        self.b = 1000000\n        print(xs[i])\n    }\n}\n\nfn main() {\n    mut i := 0\n    unsafe {\n        mut v := RawMutPtr[int](RawMutPtr(i).addr()).cast[M]().slice(1)\n        v[0].set(mut i)\n    }\n}\n",
         ),
         (
             "direct_write_to_exposed",
-            "struct M {\n    b: i32\n    c: i32\n}\n\nstruct N {\n    a: int\n}\n\nfn main() {\n    xs := [10, 20, 30, 40]\n    mut n := N{a: 0}\n    unsafe {\n        mut v := RawMutPtr(n).cast[M]().slice(1)\n        m := MutPtr(v[0])\n        if m.b >= 0 && m.b < 4 {\n            n.a = 1000000\n            print(xs[m.b])\n        }\n    }\n}\n",
+            "struct M {\n    b: i32\n    c: i32\n}\n\nstruct N {\n    a: int\n}\n\nfn main() {\n    xs := [10, 20, 30, 40]\n    mut n := N{a: 0}\n    unsafe {\n        mut v := RawMutPtr[N](RawMutPtr(n).addr()).cast[M]().slice(1)\n        m := MutPtr(v[0])\n        if m.b >= 0 && m.b < 4 {\n            n.a = 1000000\n            print(xs[m.b])\n        }\n    }\n}\n",
         ),
     ];
     for (name, source) in cases {
@@ -901,7 +901,7 @@ fn main() {
     list := [1, 2, 3]
     mut a := A{x: 0}
     unsafe {
-        mut b := RawMutPtr(a).cast[B]().slice(1)
+        mut b := RawMutPtr[A](RawMutPtr(a).addr()).cast[B]().slice(1)
         mut m := MutPtr(b[0])
         a.x = 2
         m.y = 10000000

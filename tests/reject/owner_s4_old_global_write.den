@@ -1,0 +1,17 @@
+// error-line: 13
+// error-contains: cannot store a view in `Lock`
+mut g: Lock[Option[RawMutPtr[int]]] = Lock.new(Option[RawMutPtr[int]](None))
+
+fn poke() {
+    q := g.get() or { return }
+    unsafe { q.write(1000000) }
+}
+
+fn main() {
+    xs := [10, 20, 30, 40]
+    mut i := 0
+    g.set(unsafe { RawMutPtr(i) })
+    i = 2
+    poke()
+    print(xs[i])
+}
