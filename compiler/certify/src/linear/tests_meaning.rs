@@ -207,6 +207,7 @@ fn row_01_use_widen_and_struct_copy() {
         cross_ruled_fields: Vec::new(),
         eq_fn: None,
         drop_fn: None,
+        declares_drop: false,
         clone_fn: None,
         try_clone_fn: None,
     });
@@ -1420,6 +1421,7 @@ fn row_19_struct_lit_sets_each_field() {
         cross_ruled_fields: Vec::new(),
         eq_fn: None,
         drop_fn: None,
+        declares_drop: false,
         clone_fn: None,
         try_clone_fn: None,
     });
@@ -1474,6 +1476,7 @@ fn row_20_tagged_constructors() {
         needs_drop: false,
         eq_fn: None,
         drop_fn: None,
+        declares_drop: false,
         clone_fn: None,
         try_clone_fn: None,
     });

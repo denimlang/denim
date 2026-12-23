@@ -16,8 +16,8 @@ use super::borrows::{
 };
 use super::diag::{
     check_loans_for_access, describe_loan_holder, describe_loan_secondary, find_conflicting_loan,
-    loan_conflict_fix, move_path_display, place_display, report_moved_twice_in_call,
-    report_use_after_move, report_use_of_partially_moved,
+    move_path_display, place_display, report_moved_twice_in_call, report_use_after_move,
+    report_use_of_partially_moved, with_loan_fix,
 };
 use super::ranges::{
     SliceOrigin, SliceRange, check_mut_aggregate_slice_overlap, holder_slice_range_for_target,
@@ -927,19 +927,18 @@ fn check_move_local(
         find_conflicting_loan(ctx.mir, ctx.func, ctx.state, p, ctx.place_borrows, true)
     {
         let name = move_path_display(ctx.mir, ctx.func, &path);
-        let holder_desc = describe_loan_holder(ctx.func, loan);
-        let fix = loan_conflict_fix(ctx.func, loan, &name, line);
+        let holder_desc = describe_loan_holder(ctx.mir, ctx.func, loan);
+        let err = CheckError::new(
+            format!("cannot move `{name}` while it is borrowed by {holder_desc}"),
+            span,
+        )
+        .with_secondary(loan.span, describe_loan_secondary(ctx.mir, ctx.func, loan));
         push_unique(
             ctx.errors,
             ctx.reported,
             line,
             format!("move_while_loaned_{name}"),
-            CheckError::new(
-                format!("cannot move `{name}` while it is borrowed by {holder_desc}"),
-                span,
-            )
-            .with_secondary(loan.span, describe_loan_secondary(ctx.func, loan))
-            .with_fix(fix),
+            with_loan_fix(ctx.mir, ctx.func, loan, &name, line, err),
         );
         return;
     }
@@ -1120,21 +1119,20 @@ fn check_place_len_access(ctx: &mut VerifyCtx<'_>, place: &Place, pos: Pos, span
         }
         if matches!(places_overlap(ctx.func, &loan.target, place), Overlap::Same) {
             let target_name = place_display(ctx.mir, ctx.func, &loan.target);
-            let holder_desc = describe_loan_holder(ctx.func, loan);
-            let fix = loan_conflict_fix(ctx.func, loan, &target_name, line);
+            let holder_desc = describe_loan_holder(ctx.mir, ctx.func, loan);
+            let err = CheckError::new(
+                format!(
+                    "cannot read `{target_name}` while it is mutably borrowed by {holder_desc}"
+                ),
+                span,
+            )
+            .with_secondary(loan.span, describe_loan_secondary(ctx.mir, ctx.func, loan));
             push_unique(
                 ctx.errors,
                 ctx.reported,
                 line,
                 format!("loan_conflict_{}_len", loan.loan_id),
-                CheckError::new(
-                    format!(
-                        "cannot read `{target_name}` while it is mutably borrowed by {holder_desc}"
-                    ),
-                    span,
-                )
-                .with_secondary(loan.span, describe_loan_secondary(ctx.func, loan))
-                .with_fix(fix),
+                with_loan_fix(ctx.mir, ctx.func, loan, &target_name, line, err),
             );
         }
     }

@@ -9,8 +9,8 @@ mod verify;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use denim_mir::{
-    BlockId, LoanKind, MirFn, MirLocalId, MirModule, MirStmt, Operand, Place, PlaceBase,
-    Projection, Rvalue, Span, Terminator,
+    BlockId, LoanKind, MirFn, MirLocalId, MirModule, MirStmt, Operand, PayloadKind, Place,
+    PlaceBase, Projection, Rvalue, Span, Terminator,
 };
 
 use crate::liveness::{block_successors, compute_view_holder_liveness};
@@ -193,7 +193,8 @@ pub(crate) fn check_fn_ownership(
         ),
         ..FlowState::default()
     };
-    let view_live_before = compute_view_holder_liveness(&mir.functions[fn_idx], &extra_tracked);
+    let view_live_before =
+        compute_view_holder_liveness(mir, &mir.functions[fn_idx], &extra_tracked);
     let in_states = compute_block_entry_states(
         source,
         mir,
@@ -281,6 +282,7 @@ fn compute_block_entry_states(
                 cur_line,
                 &mut state,
             );
+            release_moved_holders(mir, func, stmt, &mut state);
             if let Some(tracker) = view_tracker {
                 tracker.record(&mut state, stmt);
             }
@@ -509,6 +511,7 @@ fn verify_block_stmts(
             access_range: None,
         };
         verify_and_step_stmt(&mut ctx, stmt, pos, span, use_line);
+        release_moved_holders(mir, func, stmt, state);
         insert_synthetic_loans(
             func,
             synthetic_loans,
@@ -719,6 +722,42 @@ fn step_state_only(
         }
         _ => {}
     }
+}
+
+fn release_moved_holders(mir: &MirModule, func: &MirFn, stmt: &MirStmt, state: &mut FlowState) {
+    let mut moved = Vec::new();
+    let mut see = |op: &Operand| {
+        if let Operand::Move(p) = op
+            && p.projections.is_empty()
+            && let PlaceBase::Local(id) = p.base
+            && mir.drop_runs_user_code(&func.locals[id.0].ty)
+        {
+            moved.push(id);
+        }
+    };
+    match stmt {
+        MirStmt::Assign { rvalue, .. } => match rvalue.as_ref() {
+            Rvalue::ReadPayload {
+                place,
+                kind: PayloadKind::OptionSome | PayloadKind::ResultOk | PayloadKind::ResultErr,
+                move_out: true,
+                ..
+            } => see(&Operand::Move(place.clone())),
+            other => other.visit_operands(&mut see),
+        },
+        MirStmt::Call { args, .. } | MirStmt::ConceptCall { args, .. } => {
+            args.iter().for_each(see);
+        }
+        MirStmt::CallIndirect { callee, args, .. } => {
+            see(callee);
+            args.iter().for_each(see);
+        }
+        MirStmt::ListPush { value, .. }
+        | MirStmt::ListInsert { value, .. }
+        | MirStmt::LockSet { value, .. } => see(value),
+        _ => {}
+    }
+    state.loans.retain(|_, loan| !moved.contains(&loan.holder));
 }
 
 fn is_call_like_stmt(stmt: &MirStmt) -> bool {

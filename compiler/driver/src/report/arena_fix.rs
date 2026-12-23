@@ -35,6 +35,19 @@ pub(crate) fn check_errors_to_syntax_errors(
     out
 }
 
+/// A value with a `drop` keeps what it borrows until it drops, not until its last use.
+fn holder_drops_hint(mir: &MirModule, fn_id: FnId, holder: MirLocalId, line: u32) -> String {
+    let local = &mir.functions[fn_id.0].locals[holder.0];
+    let what = if local.is_temp {
+        format!("the value made on line {line}")
+    } else {
+        format!("`{}`", local.name)
+    };
+    format!(
+        "{what} drops at the end of its block, not after its last use: move this after that block, or keep {what} in a smaller block"
+    )
+}
+
 fn check_error_to_syntax_error(
     source: &str,
     mir: &MirModule,
@@ -79,6 +92,13 @@ fn check_error_to_syntax_error(
                 );
             }
         }
+        CheckFix::HolderDrops {
+            fn_id,
+            holder,
+            line,
+        } => {
+            diag.hint = Some(holder_drops_hint(mir, fn_id, holder, line));
+        }
         CheckFix::TakeOrReplace => {
             diag.hint = Some(
                 "use `.take()` or `mem.replace(mut ..., ...)` to take the value out, or call `.clone()`"
@@ -117,8 +137,20 @@ fn check_error_to_syntax_error(
             dest_id,
             site,
             clone_in,
+            holds_view: true,
         } => {
             apply_copy_view_escape_hint(mir, fn_id, src_id, dest_id, site, clone_in, &mut diag);
+        }
+        CheckFix::CopyViewEscape {
+            fn_id,
+            src_id,
+            holds_view: false,
+            ..
+        } => {
+            let name = &mir.functions[fn_id.0].locals[src_id.0].name;
+            diag.hint = Some(format!(
+                "copying does not detach it from `{name}`: use the copy only while `{name}` lives, or make `{name}` where the copy goes"
+            ));
         }
         CheckFix::BorrowIntoTypeParam => {
             if let Some((fspan, repl)) = build_borrow_into_type_param_fix(source, err.span) {
@@ -198,6 +230,7 @@ fn build_arena_fix(source: &str, span: Span, kind: CheckFix) -> Option<(Span, St
         | CheckFix::BorrowIntoTypeParam
         | CheckFix::BorrowIndexElem
         | CheckFix::TakeOrReplace
+        | CheckFix::HolderDrops { .. }
         | CheckFix::InnerLocalBorrow { .. }
         | CheckFix::CopyViewEscape { .. }
         | CheckFix::StringReadNeedsOwn { .. } => None,

@@ -1,0 +1,21 @@
+// error-line: 15
+// error-contains: cannot leave the arena block
+
+use std.mem
+
+struct Mixed {
+    al: Alloc
+    s: string
+}
+
+fn get() -> Mixed {
+    m := Mixed{al: mem.heap, s: "hello".clone()}
+    a := mem.Arena.new(64)
+    with Alloc = a.alloc() {
+        return m.clone()
+    }
+}
+
+fn main() {
+    g := get()
+}

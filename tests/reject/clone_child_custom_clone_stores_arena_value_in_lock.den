@@ -1,0 +1,28 @@
+// error-line: 25
+// error-contains: cannot leave the arena block
+
+use std.mem
+
+mut SAVED = Lock.new([..]int{})
+
+struct Leaks {
+    n: int
+
+    fn clone(self) -> Leaks {
+        _ := SAVED.replace([..]int{1, 2, 3})
+        return Leaks{n: self.n}
+    }
+}
+
+struct Wrap {
+    l: Leaks
+}
+
+fn main() {
+    w := Wrap{l: Leaks{n: 1}}
+    mut a := mem.Arena.new(64)
+    with Alloc = a.alloc() {
+        c := w.clone()
+    }
+    a.reset()
+}

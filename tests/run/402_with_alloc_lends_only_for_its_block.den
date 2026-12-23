@@ -1,0 +1,52 @@
+// expect: 3
+// expect: 3
+// expect: 3
+// expect: 4
+// expect: true
+// expect: 3
+
+use std.mem
+
+struct H {
+    al: Alloc
+}
+
+fn main() {
+    mut a := mem.Arena.new(64)
+    al := a.alloc()
+    with Alloc = al {
+        xs := [..]int{1, 2, 3}
+        print(xs[2])
+    }
+    a.reset()
+    h := H{al: a.alloc()}
+    with Alloc = h.al {
+        ys := [..]int{1, 2, 3}
+        print(ys[2])
+    }
+    a.reset()
+    f := () => a.alloc()
+    with Alloc = f() {
+        ys := [..]int{1, 2, 3}
+        print(ys[2])
+    }
+    a.reset()
+    with Alloc = mem.Limit.new(64).alloc() {
+        ys := [..]int{4}
+        print(ys[0])
+    }
+    lim := mem.Limit.new(4096)
+    la := lim.alloc()
+    with Alloc = la {
+        ys := [..]int{4}
+        print(lim.used() > 0)
+    }
+    mut b := mem.Arena.new(64)
+    heap := () => mem.heap
+    with Alloc = heap() {
+        b.reset()
+        a.reset()
+        ys := [..]int{3}
+        print(ys[0])
+    }
+}

@@ -8,11 +8,11 @@ use denim_mir::{
 };
 
 use crate::liveness::{can_reach, find_last_use_line};
-use crate::{CheckError, effective_span, push_unique};
+use crate::{CheckError, CheckFix, effective_span, push_unique};
 
 use super::borrows::{
-    Overlap, base_local, expand_place_borrows, operands_statically_equal, places_overlap,
-    write_reaches_borrowed,
+    Overlap, base_local, collect_place_existing_borrows, expand_place_borrows,
+    operands_statically_equal, places_overlap, write_reaches_borrowed,
 };
 use super::ranges::{
     RangeOverlap, SliceRange, compare_ranges, disjoint_ranges_check, push_unique_borrow_check,
@@ -185,19 +185,32 @@ pub(super) fn report_use_of_partially_moved(
     );
 }
 
-pub(super) fn describe_loan_secondary(func: &MirFn, loan: &ActiveLoan) -> String {
-    let holder_desc = describe_loan_holder(func, loan);
-    if func.locals[loan.holder.0].is_temp {
+pub(super) fn describe_loan_secondary(mir: &MirModule, func: &MirFn, loan: &ActiveLoan) -> String {
+    let holder_desc = describe_loan_holder(mir, func, loan);
+    let holder = &func.locals[loan.holder.0];
+    let borrowed = if holder.is_temp {
         format!("borrowed by {holder_desc}")
     } else {
         format!("borrowed by {holder_desc} on line {}", loan.line)
+    };
+    if held_until_drop(mir, func, loan) {
+        format!("{borrowed}; dropping it runs a `drop`, which may read this")
+    } else {
+        borrowed
     }
 }
 
-pub(super) fn describe_loan_holder(func: &MirFn, loan: &ActiveLoan) -> String {
+fn held_until_drop(mir: &MirModule, func: &MirFn, loan: &ActiveLoan) -> bool {
+    loan.kind == LoanKind::View && mir.drop_runs_user_code(&func.locals[loan.holder.0].ty)
+}
+
+pub(super) fn describe_loan_holder(mir: &MirModule, func: &MirFn, loan: &ActiveLoan) -> String {
     let loc = &func.locals[loan.holder.0];
     if !loc.is_temp {
         return format!("`{}`", loc.name);
+    }
+    if held_until_drop(mir, func, loan) {
+        return format!("the value made on line {}", loan.line);
     }
     match loan.kind {
         LoanKind::Closure => format!("the closure on line {}", loan.line),
@@ -210,14 +223,40 @@ pub(super) fn describe_loan_holder(func: &MirFn, loan: &ActiveLoan) -> String {
     }
 }
 
-pub(super) fn loan_conflict_fix(
+pub(super) fn with_loan_fix(
+    mir: &MirModule,
+    func: &MirFn,
+    loan: &ActiveLoan,
+    target_name: &str,
+    conflict_line: u32,
+    err: CheckError,
+) -> CheckError {
+    if held_until_drop(mir, func, loan) {
+        err.with_check_fix(CheckFix::HolderDrops {
+            fn_id: func.id,
+            holder: loan.holder,
+            line: loan.line,
+        })
+    } else {
+        err.with_fix(loan_conflict_fix(
+            mir,
+            func,
+            loan,
+            target_name,
+            conflict_line,
+        ))
+    }
+}
+
+fn loan_conflict_fix(
+    mir: &MirModule,
     func: &MirFn,
     loan: &ActiveLoan,
     target_name: &str,
     conflict_line: u32,
 ) -> String {
     let holder_loc = &func.locals[loan.holder.0];
-    let holder_desc = describe_loan_holder(func, loan);
+    let holder_desc = describe_loan_holder(mir, func, loan);
     if !holder_loc.is_temp
         && matches!(loan.kind, LoanKind::View | LoanKind::Closure)
         && let Some(last_line) = find_last_use_line(func, loan.holder, conflict_line)
@@ -283,6 +322,9 @@ fn loan_effective_targets(
         targets.retain(|t| base_local(t).is_none_or(|id| state.is_viewed(id)));
     } else {
         targets.push(loan.target.clone());
+        if loan.kind == LoanKind::With && matches!(loan.target.ty, MirType::Cap(_)) {
+            collect_place_existing_borrows(mir, &loan.target, place_borrows, &mut targets);
+        }
     }
     targets
 }
@@ -505,7 +547,7 @@ fn check_loan_ranged_access(
         RangeOverlap::Disjoint => {}
         RangeOverlap::StaticOverlap => {
             let target_name = place_display(mir, func, &lc);
-            let holder_desc = describe_loan_holder(func, loan);
+            let holder_desc = describe_loan_holder(mir, func, loan);
             let how = if loan.mutable {
                 "mutably borrowed"
             } else {
@@ -522,7 +564,7 @@ fn check_loan_ranged_access(
                     ),
                     span,
                 )
-                .with_secondary(loan.span, describe_loan_secondary(func, loan))
+                .with_secondary(loan.span, describe_loan_secondary(mir, func, loan))
                 .with_fix("use non-overlapping ranges"),
             );
         }
@@ -552,7 +594,7 @@ fn report_loan_same_conflict(
     {
         return;
     }
-    let holder_desc = describe_loan_holder(func, loan);
+    let holder_desc = describe_loan_holder(mir, func, loan);
     let msg = if is_write && loan.mutable {
         format!("cannot mutate `{target_name}` while it is mutably borrowed by {holder_desc}")
     } else if is_write {
@@ -560,7 +602,6 @@ fn report_loan_same_conflict(
     } else {
         format!("cannot read `{target_name}` while it is mutably borrowed by {holder_desc}")
     };
-    let fix = loan_conflict_fix(func, loan, &target_name, line);
     let mut err = CheckError::new(msg, span);
     if loan.line == line
         && matches!(loan.kind, LoanKind::Call | LoanKind::Comparison)
@@ -575,14 +616,14 @@ fn report_loan_same_conflict(
             })
             .with_secondary(loan.span, "lent here");
     } else {
-        err = err.with_secondary(loan.span, describe_loan_secondary(func, loan));
+        err = err.with_secondary(loan.span, describe_loan_secondary(mir, func, loan));
     }
     push_unique(
         errors,
         reported,
         line,
         format!("loan_conflict_{}_{}", loan.loan_id, is_write),
-        err.with_fix(fix),
+        with_loan_fix(mir, func, loan, &target_name, line, err),
     );
 }
 

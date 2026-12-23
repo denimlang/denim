@@ -589,7 +589,18 @@ fn step_origin_stmt(
             {
                 place_borrow_origin(ctx.mir, ctx.func, src, info)
             } else {
-                rvalue_origin(ctx.mir, ctx.func, rvalue, &place.ty, cur_arena, *span, info)
+                rvalue_origin(
+                    &RvalueSite {
+                        mir: ctx.mir,
+                        summaries: ctx.summaries,
+                        func: ctx.func,
+                        info,
+                        cur_arena,
+                        stmt_span: *span,
+                    },
+                    rvalue,
+                    &place.ty,
+                )
             };
             changed |= join_place_write_origin(ctx.mir, ctx.func, place, &rv_orig, info);
 
@@ -987,7 +998,9 @@ pub(crate) fn callee_env_place<'a>(
     let (Operand::Copy(p) | Operand::Move(p) | Operand::AddrOf(p)) = callee else {
         return None;
     };
-    let holds_env = place_may_own(mir, func, p, info) || place_origin(mir, p, info).may_own;
+    let holds_env = place_may_own(mir, func, p, info)
+        || place_origin(mir, p, info).may_own
+        || mir.holds_cap(result_ty);
     (holds_env && mir.ty_may_borrow(result_ty)).then_some(p)
 }
 
@@ -1851,15 +1864,24 @@ pub(super) fn cur_alloc_origin(
     }
 }
 
-pub(super) fn rvalue_origin(
-    mir: &MirModule,
-    func: &MirFn,
-    rv: &Rvalue,
-    dest_ty: &MirType,
-    cur_arena: Option<MirLocalId>,
-    stmt_span: Span,
-    info: &FlowInfo,
-) -> Origin {
+pub(super) struct RvalueSite<'a> {
+    pub mir: &'a MirModule,
+    pub summaries: &'a [FnEscapeSummary],
+    pub func: &'a MirFn,
+    pub info: &'a FlowInfo,
+    pub cur_arena: Option<MirLocalId>,
+    pub stmt_span: Span,
+}
+
+pub(super) fn rvalue_origin(site: &RvalueSite<'_>, rv: &Rvalue, dest_ty: &MirType) -> Origin {
+    let &RvalueSite {
+        mir,
+        summaries,
+        func,
+        info,
+        cur_arena,
+        stmt_span,
+    } = site;
     if owns_nothing(mir, dest_ty) {
         return Origin::empty();
     }
@@ -1907,10 +1929,10 @@ pub(super) fn rvalue_origin(
             FormatKind::Writer { .. } => Origin::empty(),
         },
         Rvalue::ListClone { place, .. } | Rvalue::ListTryClone { place, .. } => {
-            clone_rvalue_origin(mir, place, None, dest_ty, &alloc(), info)
+            clone_rvalue_origin(mir, summaries, place, None, dest_ty, &alloc(), info)
         }
         Rvalue::ValueClone { place, ty } | Rvalue::ValueTryClone { place, ty, .. } => {
-            clone_rvalue_origin(mir, place, Some(ty), dest_ty, &alloc(), info)
+            clone_rvalue_origin(mir, summaries, place, Some(ty), dest_ty, &alloc(), info)
         }
         Rvalue::ListLit { elems, .. } => {
             alloc().join(&join_operand_origins(mir, func, elems.iter(), info))
@@ -1931,7 +1953,7 @@ pub(super) fn rvalue_origin(
         | Rvalue::LockGet { place, .. }
         | Rvalue::LockReplace { place, .. } => place_origin(mir, place, info),
         Rvalue::CloneIn { place, ty } | Rvalue::TryCloneIn { place, ty, .. } => {
-            clone_in_rvalue_origin(mir, place, ty, dest_ty, info)
+            clone_in_rvalue_origin(mir, summaries, place, ty, dest_ty, info)
         }
         Rvalue::StdIntrinsic { kind, args, .. } => {
             std_intrinsic_origin(mir, func, *kind, args, cur_arena, stmt_span, info)
@@ -2136,19 +2158,81 @@ fn cap_view_intrinsic_origin(func: &MirFn, args: &[Operand], info: &FlowInfo) ->
     orig
 }
 
+pub(crate) fn clone_keeps_original(
+    mir: &MirModule,
+    summaries: &[FnEscapeSummary],
+    ty: &MirType,
+) -> bool {
+    type_holds_view_below_top(mir, ty)
+        || mir.holds_cap_outside_custom_clone(ty)
+        || custom_clone_summaries(mir, summaries, ty).any(|s| {
+            s.ret_origin
+                .sources
+                .iter()
+                .any(|src| matches!(src, OriginSource::Param(0) | OriginSource::ParamSlot(0)))
+        })
+}
+
+fn custom_clone_summaries<'a>(
+    mir: &MirModule,
+    summaries: &'a [FnEscapeSummary],
+    ty: &MirType,
+) -> impl Iterator<Item = &'a FnEscapeSummary> {
+    let mut fns = Vec::new();
+    mir.push_clone_fns_in_type(ty, &mut fns, &HashSet::new());
+    fns.into_iter().filter_map(|f| summaries.get(f.0))
+}
+
+pub(super) fn clone_shared_write_origin(site: &RvalueSite<'_>, rv: &Rvalue) -> Origin {
+    let &RvalueSite {
+        mir,
+        summaries,
+        func,
+        info,
+        cur_arena,
+        stmt_span,
+    } = site;
+    let (place, ty, ctx_alloc) = match rv {
+        Rvalue::ValueClone { place, ty } | Rvalue::ValueTryClone { place, ty, .. } => {
+            (place, ty, cur_alloc_origin(func, cur_arena, stmt_span))
+        }
+        Rvalue::CloneIn { place, ty } | Rvalue::TryCloneIn { place, ty, .. } => {
+            (place, ty, Origin::empty())
+        }
+        Rvalue::ListClone { place, .. } | Rvalue::ListTryClone { place, .. } => (
+            place,
+            &place.ty,
+            cur_alloc_origin(func, cur_arena, stmt_span),
+        ),
+        _ => return Origin::empty(),
+    };
+    let values = [place_origin(mir, place, info)];
+    let borrows = [place_borrow_origin(mir, func, place, info)];
+    let subst = CallSubst::direct(&values, &borrows, &borrows, &[ParamMode::Read], &ctx_alloc);
+    let mut shared = Origin::empty();
+    for summary in custom_clone_summaries(mir, summaries, ty) {
+        if summary.shared_write_origin != Origin::empty() {
+            shared = shared.join(&substitute_origin(&summary.shared_write_origin, &subst));
+        }
+    }
+    shared
+}
+
 fn clone_in_rvalue_origin(
     mir: &MirModule,
+    summaries: &[FnEscapeSummary],
     place: &Place,
     ty: &MirType,
     dest_ty: &MirType,
     info: &FlowInfo,
 ) -> Origin {
-    let mut orig =
-        if type_holds_view_below_top(mir, &place.ty) || type_holds_view_below_top(mir, ty) {
-            mark_borrow_copy(place_origin(mir, place, info), BorrowCopy::CloneIn)
-        } else {
-            Origin::empty()
-        };
+    let mut orig = if clone_keeps_original(mir, summaries, &place.ty)
+        || clone_keeps_original(mir, summaries, ty)
+    {
+        mark_borrow_copy(place_origin(mir, place, info), BorrowCopy::CloneIn)
+    } else {
+        Origin::empty()
+    };
     if !mir.is_copy_type(dest_ty) {
         orig.may_own = true;
     }
@@ -2157,15 +2241,16 @@ fn clone_in_rvalue_origin(
 
 fn clone_rvalue_origin(
     mir: &MirModule,
+    summaries: &[FnEscapeSummary],
     place: &Place,
     extra_ty: Option<&MirType>,
     dest_ty: &MirType,
     ctx_alloc: &Origin,
     info: &FlowInfo,
 ) -> Origin {
-    let holds_nested_view = type_holds_view_below_top(mir, &place.ty)
-        || extra_ty.is_some_and(|t| type_holds_view_below_top(mir, t));
-    if holds_nested_view {
+    let keeps_original = clone_keeps_original(mir, summaries, &place.ty)
+        || extra_ty.is_some_and(|t| clone_keeps_original(mir, summaries, t));
+    if keeps_original {
         let base = if mir.is_copy_type(dest_ty) {
             Origin::empty()
         } else {

@@ -223,8 +223,9 @@ fn step_place_borrows_stmt(
                 root_local_of_place(place, loan_roots)
             };
             if let Some(dest_id) = target_id {
-                let found =
-                    rvalue_borrowed_places(mir, func, rvalue, &place.ty, flow_info, borrows);
+                let found = rvalue_borrowed_places(
+                    mir, func, rvalue, &place.ty, summaries, flow_info, borrows,
+                );
                 changed |= join_borrows_into(dest_id, found, borrows);
                 let mut_found =
                     rvalue_mut_borrowed_places(mir, func, rvalue, &place.ty, borrows, mut_borrows);
@@ -358,8 +359,9 @@ fn stmt_borrow_writes(
                 && matches!(place.base, PlaceBase::Local(_))
                 && matches!(place.ty, MirType::Ptr(_));
             if !is_ptr_init && !owns_nothing(mir, &place.ty) {
-                let found =
-                    rvalue_borrowed_places(mir, func, rvalue, &place.ty, flow_info, borrows);
+                let found = rvalue_borrowed_places(
+                    mir, func, rvalue, &place.ty, summaries, flow_info, borrows,
+                );
                 out.push(BorrowWrite::stored(place, found));
             }
             if let Rvalue::ListTryPush {
@@ -842,7 +844,7 @@ impl<'a> ViewTracker<'a> {
             flow_info,
             place_borrows,
             loan_roots: collect_mut_loan_roots(func),
-            live_before: compute_view_holder_liveness(func, &all_locals),
+            live_before: compute_view_holder_liveness(mir, func, &all_locals),
         })
     }
 
@@ -1000,7 +1002,8 @@ pub(super) fn collect_synthetic_view_loans(
                 let already_loaned = existing_pairs
                     .get(&holder)
                     .is_some_and(|ps| ps.contains(&target));
-                if func.locals[holder.0].is_temp
+                if (func.locals[holder.0].is_temp
+                    && !mir.drop_runs_user_code(&func.locals[holder.0].ty))
                     || same_base(target.base, PlaceBase::Local(holder))
                     || already_loaned
                 {
@@ -1090,7 +1093,7 @@ fn collect_operand_existing_borrows(
     }
 }
 
-fn collect_place_existing_borrows(
+pub(super) fn collect_place_existing_borrows(
     mir: &MirModule,
     p: &Place,
     borrows: &HashMap<MirLocalId, Vec<Place>>,
@@ -1234,6 +1237,7 @@ fn rvalue_borrowed_places(
     func: &MirFn,
     rv: &Rvalue,
     dest_ty: &MirType,
+    summaries: &[FnEscapeSummary],
     flow_info: Option<&FlowInfo>,
     borrows: &HashMap<MirLocalId, Vec<Place>>,
 ) -> Vec<Place> {
@@ -1323,7 +1327,7 @@ fn rvalue_borrowed_places(
             }
         }
         Rvalue::ListClone { place, .. } | Rvalue::ListTryClone { place, .. }
-            if crate::views::type_holds_view_below_top(mir, &place.ty) =>
+            if crate::views::clone_keeps_original(mir, summaries, &place.ty) =>
         {
             collect_place_existing_borrows(mir, place, borrows, &mut out);
         }
@@ -1331,8 +1335,8 @@ fn rvalue_borrowed_places(
         | Rvalue::ValueTryClone { place, ty, .. }
         | Rvalue::CloneIn { place, ty }
         | Rvalue::TryCloneIn { place, ty, .. }
-            if crate::views::type_holds_view_below_top(mir, &place.ty)
-                || crate::views::type_holds_view_below_top(mir, ty) =>
+            if crate::views::clone_keeps_original(mir, summaries, &place.ty)
+                || crate::views::clone_keeps_original(mir, summaries, ty) =>
         {
             collect_place_existing_borrows(mir, place, borrows, &mut out);
         }
@@ -1348,6 +1352,11 @@ fn rvalue_borrowed_places(
         Rvalue::Use(Operand::AddrOf(p)) => {
             collect_place_existing_borrows(mir, p, borrows, &mut out);
             push_unique_place(&mut out, p.clone());
+        }
+        Rvalue::Use(Operand::Move(p))
+            if p.projections.is_empty() && mir.drop_runs_user_code(&p.ty) =>
+        {
+            collect_place_existing_borrows(mir, p, borrows, &mut out);
         }
         Rvalue::Use(Operand::Copy(p) | Operand::Move(p)) => {
             collect_use_place_borrows(mir, p, dest_ty, borrows, &mut out);

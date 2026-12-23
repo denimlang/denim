@@ -1,0 +1,108 @@
+// expect: 7
+// expect: 7
+// expect: 7
+// expect: 2
+// expect: 8
+// expect: 7
+// expect: 8
+// expect: 3
+
+use std.mem
+
+struct Peek {
+    v: []int
+
+    fn drop(mut self) {
+        print(self.v[0])
+    }
+}
+
+fn make(xs: []int) -> Peek {
+    return Peek{v: xs}
+}
+
+struct Holder {
+    al: Alloc
+
+    fn drop(mut self) {
+        with Alloc = self.al {
+            xs := [..]int{1, 2, 3}
+            print(xs.len)
+        }
+    }
+}
+
+struct Plain {
+    v: []int
+}
+
+fn keep(own p: Peek) {
+}
+
+fn consume(own xs: [..]int) {
+}
+
+fn scoped() {
+    mut xs := [..]int{7}
+    if true {
+        p := make(xs[..])
+    }
+    xs.push(1)
+    consume(own xs)
+}
+
+fn moved_away() {
+    mut xs := [..]int{7}
+    p := make(xs[..])
+    keep(own p)
+    xs.push(1)
+    consume(own xs)
+}
+
+fn dropped_before_deferred_move() {
+    xs := [..]int{7}
+    defer consume(own xs)
+    p := make(xs[..])
+}
+
+fn reassigned() {
+    mut xs := [..]int{2}
+    mut ys := [..]int{8}
+    zs := [..]int{7}
+    if true {
+        mut p := make(xs[..])
+        p = make(ys[..])
+        xs.push(1)
+        p = make(zs[..])
+        ys.push(1)
+    }
+}
+
+fn plain_views_end_at_last_use() {
+    mut xs := [..]int{7}
+    p := Plain{v: xs[..]}
+    o := Some(p)
+    print(p.v[0] + 1)
+    xs.push(1)
+    consume(own xs)
+}
+
+fn allocator_free_after_block() {
+    l := mem.Limit.new(4096)
+    if true {
+        h := Holder{al: l.alloc()}
+    }
+    consume_limit(own l)
+}
+
+fn consume_limit(own l: mem.Limit) {
+}
+
+fn main() {
+    scoped()
+    moved_away()
+    dropped_before_deferred_move()
+    reassigned()
+    plain_views_end_at_last_use()
+    allocator_free_after_block()
+}

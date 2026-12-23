@@ -3,8 +3,8 @@
 use std::collections::{HashMap, HashSet};
 
 use denim_mir::{
-    BlockId, CheckFact, LoanKind, MirFn, MirLocalId, MirPrintPart, MirStmt, MirType, Operand,
-    ParamMode, Place, PlaceBase, Rvalue, Terminator,
+    BlockId, CheckFact, LoanKind, MirFn, MirLocalId, MirModule, MirPrintPart, MirStmt, MirType,
+    Operand, ParamMode, Place, PlaceBase, Rvalue, Terminator,
 };
 
 use crate::views::strip_ptr;
@@ -52,7 +52,7 @@ pub(crate) fn find_last_use_line(func: &MirFn, target: MirLocalId, after_line: u
                 continue;
             }
             let mut reads = HashSet::new();
-            step_stmt_liveness_backward(stmt, &tracked, &empty_switch, &mut reads);
+            step_stmt_liveness_backward(None, stmt, &tracked, &empty_switch, &mut reads);
             if reads.contains(&target) {
                 last_line = Some(last_line.map_or(cur_line, |prev| prev.max(cur_line)));
             }
@@ -74,6 +74,7 @@ pub(crate) fn find_last_use_line(func: &MirFn, target: MirLocalId, after_line: u
 }
 
 pub(crate) fn compute_view_holder_liveness(
+    mir: &MirModule,
     func: &MirFn,
     extra_tracked: &HashSet<MirLocalId>,
 ) -> Vec<Vec<HashSet<MirLocalId>>> {
@@ -122,7 +123,13 @@ pub(crate) fn compute_view_holder_liveness(
             let mut cur = out_set.clone();
             add_term_uses(func, &bb.terminator, &tracked, &mut cur);
             for stmt in bb.stmts.iter().rev() {
-                step_stmt_liveness_backward(stmt, &tracked, &switch_loan_targets, &mut cur);
+                step_stmt_liveness_backward(
+                    Some((mir, func)),
+                    stmt,
+                    &tracked,
+                    &switch_loan_targets,
+                    &mut cur,
+                );
             }
             if out_set != live_out[bb_idx] || cur != live_in[bb_idx] {
                 live_out[bb_idx] = out_set;
@@ -142,7 +149,13 @@ pub(crate) fn compute_view_holder_liveness(
         add_term_uses(func, &bb.terminator, &tracked, &mut cur);
         per_stmt[bb.stmts.len()] = cur.clone();
         for (i, stmt) in bb.stmts.iter().enumerate().rev() {
-            step_stmt_liveness_backward(stmt, &tracked, &switch_loan_targets, &mut cur);
+            step_stmt_liveness_backward(
+                Some((mir, func)),
+                stmt,
+                &tracked,
+                &switch_loan_targets,
+                &mut cur,
+            );
             per_stmt[i] = cur.clone();
         }
         result.push(per_stmt);
@@ -197,12 +210,16 @@ fn extend_tracked(
 }
 
 fn step_stmt_liveness_backward(
+    drops_in: Option<(&MirModule, &MirFn)>,
     stmt: &MirStmt,
     tracked: &HashSet<MirLocalId>,
     switch_targets: &HashMap<u32, MirLocalId>,
     live: &mut HashSet<MirLocalId>,
 ) {
     let mut reads = HashSet::new();
+    if let Some((mir, func)) = drops_in {
+        reads.extend(template_drop_read(mir, func, stmt));
+    }
     match stmt {
         MirStmt::Assign { place, rvalue, .. } => {
             if place.projections.is_empty()
@@ -296,9 +313,34 @@ fn step_stmt_liveness_backward(
             collect_operand_locals(ptr, &mut reads);
             collect_operand_locals(value, &mut reads);
         }
-        MirStmt::ContextPop { .. } | MirStmt::LiveEnd { .. } | MirStmt::Drop { .. } => {}
+        MirStmt::Drop { place, ty } => {
+            if drops_in.is_some_and(|(mir, _)| mir.drop_runs_user_code(ty)) {
+                collect_place_locals(place, &mut reads);
+            }
+        }
+        MirStmt::ContextPop { .. } | MirStmt::LiveEnd { .. } => {}
     }
     extend_tracked(reads, tracked, live);
+}
+
+fn template_drop_read(mir: &MirModule, func: &MirFn, stmt: &MirStmt) -> Option<MirLocalId> {
+    let (id, overwrite) = match stmt {
+        MirStmt::LiveEnd { local } => (*local, false),
+        MirStmt::Assign { place, .. }
+        | MirStmt::Call {
+            dest: Some(place), ..
+        }
+        | MirStmt::CallIndirect {
+            dest: Some(place), ..
+        } => match place.base {
+            PlaceBase::Local(id) if place.projections.is_empty() => (id, true),
+            _ => return None,
+        },
+        _ => return None,
+    };
+    let local = func.locals.get(id.0)?;
+    let drops = !overwrite || (func.is_generic_template && local.is_mut);
+    (drops && mir.drop_runs_user_code(&local.ty)).then_some(id)
 }
 
 pub(crate) fn collect_place_locals(p: &Place, out: &mut HashSet<MirLocalId>) {

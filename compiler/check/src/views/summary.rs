@@ -4,18 +4,19 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 
 use denim_mir::{
     CallGraphEdges, CapKind, FnId, MirFn, MirLocalId, MirModule, MirStmt, MirType, Operand,
-    ParamMode, Place, PlaceBase, Projection, Rvalue, Span, Terminator, compute_call_sccs,
+    ParamMode, Place, PlaceBase, Projection, Rvalue, Span, Terminator, build_call_graph,
+    compute_sccs,
 };
 
 use super::IndirectCall;
 use super::keeping::{KeepingFns, fns_used_as_values};
 use super::origin::{
-    ClosureRefInfo, FlowInfo, FnTarget, LOCAL_ESCAPE, Origin, OriginSource, ScopeCause,
-    arg_borrow_origin, arg_slot_borrow_origin, closure_env_borrow, concept_result_origin,
-    cur_alloc_origin, extract_fn_targets, indirect_result_origin, is_fn_type, is_owned_slot_place,
-    mut_arg_places, needs_slot_borrow, operand_origin, owns_nothing, passed_callback_origin,
-    place_borrow_origin, place_origin, propagate_origins, root_local_of_place, rvalue_origin,
-    strip_ptr,
+    ClosureRefInfo, FlowInfo, FnTarget, LOCAL_ESCAPE, Origin, OriginSource, RvalueSite, ScopeCause,
+    arg_borrow_origin, arg_slot_borrow_origin, clone_shared_write_origin, closure_env_borrow,
+    concept_result_origin, cur_alloc_origin, extract_fn_targets, indirect_result_origin,
+    is_fn_type, is_owned_slot_place, mut_arg_places, needs_slot_borrow, operand_origin,
+    owns_nothing, passed_callback_origin, place_borrow_origin, place_origin, propagate_origins,
+    root_local_of_place, rvalue_origin, strip_ptr,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -226,7 +227,7 @@ pub(crate) fn infer_escape_summaries(mir: &MirModule) -> (Vec<FnEscapeSummary>, 
 fn summarize_all(mir: &MirModule, keeping_fns: &KeepingFns) -> Vec<FnEscapeSummary> {
     let mut summaries: Vec<FnEscapeSummary> =
         mir.functions.iter().map(FnEscapeSummary::empty).collect();
-    let sccs = compute_call_sccs(&mir.functions, CallGraphEdges::CallsAndFnRefs);
+    let sccs = compute_sccs(&call_and_clone_graph(mir));
 
     for scc in sccs {
         if !scc.is_cyclic {
@@ -246,6 +247,32 @@ fn summarize_all(mir: &MirModule, keeping_fns: &KeepingFns) -> Vec<FnEscapeSumma
         }
     }
     summaries
+}
+
+fn call_and_clone_graph(mir: &MirModule) -> Vec<Vec<usize>> {
+    let mut graph = build_call_graph(&mir.functions, CallGraphEdges::CallsAndFnRefs);
+    for (func, callees) in mir.functions.iter().zip(&mut graph) {
+        for stmt in func.blocks.iter().flat_map(|bb| &bb.stmts) {
+            let MirStmt::Assign { rvalue, .. } = stmt else {
+                continue;
+            };
+            let (Rvalue::ValueClone { place, .. }
+            | Rvalue::ValueTryClone { place, .. }
+            | Rvalue::CloneIn { place, .. }
+            | Rvalue::TryCloneIn { place, .. }
+            | Rvalue::ListClone { place, .. }
+            | Rvalue::ListTryClone { place, .. }) = rvalue.as_ref()
+            else {
+                continue;
+            };
+            let mut fns = Vec::new();
+            mir.push_clone_fns_in_type(&place.ty, &mut fns, &HashSet::new());
+            callees.extend(fns.into_iter().map(|f| f.0));
+        }
+        callees.sort_unstable();
+        callees.dedup();
+    }
+    graph
 }
 
 fn summarize_or_take_template(
@@ -1310,10 +1337,20 @@ fn summarize_stmt(
             span,
             ..
         } => {
-            let rv_orig = rvalue_origin(
-                ctx.mir, ctx.func, rvalue, &place.ty, cur_arena, *span, ctx.info,
-            );
+            let rv_site = RvalueSite {
+                mir: ctx.mir,
+                summaries: ctx.summaries,
+                func: ctx.func,
+                info: ctx.info,
+                cur_arena,
+                stmt_span: *span,
+            };
+            let rv_orig = rvalue_origin(&rv_site, rvalue, &place.ty);
             ctx.record_place_write(place, &rv_orig, *span, out);
+            let shared = clone_shared_write_origin(&rv_site, rvalue);
+            if shared != Origin::empty() {
+                ctx.record_write(WriteTarget::Shared, &shared, *span, out);
+            }
             ctx.apply_assign_rvalue_effects(rvalue, *span, out);
         }
         MirStmt::ListPush {

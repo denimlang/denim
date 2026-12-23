@@ -15,20 +15,20 @@ use denim_mir::{
 use crate::{CheckError, CheckFix, effective_span, line_of_offset, push_unique};
 use calls::{
     CallEscapeKind, check_stmt_call_escapes, is_clonable_ty, report_arena_escape,
-    report_callee_local_escape, report_view_in_owned_slot,
+    report_call_origin_escape, report_callee_local_escape, report_view_in_owned_slot,
 };
 pub(crate) use keeping::KeepingFns;
 use origin::{
-    BorrowCopy, ScopeCause, is_fn_type, is_owned_slot_place, operand_origin, place_origin,
-    propagate_origins, rvalue_origin, type_has_fn_with_resource, type_has_weak,
+    BorrowCopy, RvalueSite, ScopeCause, is_fn_type, is_owned_slot_place, operand_origin,
+    place_origin, propagate_origins, rvalue_origin, type_has_fn_with_resource, type_has_weak,
     type_holds_resource,
 };
 pub(crate) use origin::{
     CallbackCall, ClosureEnv, ClosureRefInfo, FlowInfo, Origin, OriginSource, arg_places,
-    callee_env_place, collect_callback_writes, collect_mut_loan_roots,
+    callee_env_place, clone_keeps_original, collect_callback_writes, collect_mut_loan_roots,
     collect_param_callback_writes, mut_arg_places, owns_nothing, place_may_own,
     place_traverses_view, result_may_point_into_callee, root_local_of_place, strip_ptr,
-    type_always_owns_storage, type_holds_view_below_top,
+    type_always_owns_storage,
 };
 pub(crate) use summary::{CallSubst, FnEscapeSummary, infer_escape_summaries};
 
@@ -368,9 +368,19 @@ fn check_assign_escapes(
     span: Span,
     line: u32,
 ) {
-    let rv_orig = rvalue_origin(
-        ctx.mir, ctx.func, rvalue, &place.ty, cur_arena, span, ctx.info,
-    );
+    let rv_site = RvalueSite {
+        mir: ctx.mir,
+        summaries: ctx.summaries,
+        func: ctx.func,
+        info: ctx.info,
+        cur_arena,
+        stmt_span: span,
+    };
+    let rv_orig = rvalue_origin(&rv_site, rvalue, &place.ty);
+    let shared = origin::clone_shared_write_origin(&rv_site, rvalue);
+    if shared.max_scope > 0 {
+        report_call_origin_escape(ctx, CallEscapeKind::SharedLock, &shared, 0, span, line);
+    }
 
     check_rvalue_rule2(ctx, place, rvalue, &rv_orig, span, line);
 
@@ -844,10 +854,18 @@ fn report_borrow_escape(
 
     if copy != BorrowCopy::None && !is_fn {
         let inner_site_ty = strip_ptr(site.ty());
-        let what = match inner_site_ty {
-            MirType::Option(_) => "an `Option` holding a view",
-            MirType::Struct(_) => "a struct holding a view",
-            _ => "a value holding a view",
+        let holds_view = ctx.mir.is_view_type(inner_site_ty);
+        let kind = match inner_site_ty {
+            MirType::Option(_) => "an `Option`",
+            MirType::Struct(_) => "a struct",
+            _ => "a value",
+        };
+        let what = if holds_view {
+            format!("{kind} holding a view")
+        } else if ctx.mir.holds_cap(inner_site_ty) {
+            format!("{kind} holding a capability such as `Alloc`")
+        } else {
+            format!("{kind} with a custom `clone` that keeps what it points to")
         };
         let (copy_site, dest_id) = match site {
             EscapeSite::Return { .. } => (crate::CopyViewSite::Return, None),
@@ -864,6 +882,7 @@ fn report_borrow_escape(
                 dest_id,
                 site: copy_site,
                 clone_in: copy == BorrowCopy::CloneIn,
+                holds_view,
             });
         if !src.is_temp && src.decl_span.end > src.decl_span.start {
             let sec_label = match site {

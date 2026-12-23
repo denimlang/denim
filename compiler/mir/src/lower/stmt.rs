@@ -909,36 +909,18 @@ impl FnBuilder<'_, '_> {
         );
     }
 
-    fn emit_with_context_loans(&mut self, target_place: &Place, value: &HirExpr, hir_fn: &HirFn) {
-        let is_named_place = matches!(
+    fn emit_with_context_loans(&mut self, target_place: &Place, value: &HirExpr) {
+        // A temporary is lent too: whatever its value borrows stays lent for the block.
+        if matches!(
             target_place.base,
-            crate::ir::PlaceBase::Local(id) | crate::ir::PlaceBase::Deref(id)
-                if !self.locals[id.0].is_temp
-        );
-        if is_named_place {
+            crate::ir::PlaceBase::Local(_) | crate::ir::PlaceBase::Deref(_)
+        ) {
             let loan_id = self.fresh_loan_id();
             let holder = self.alloc_temp_no_drop(MirType::Void);
             self.emit(MirStmt::LoanStart {
                 loan_id,
                 holder,
                 target: target_place.clone(),
-                mutable: false,
-                kind: LoanKind::With,
-                span: value.span,
-                line: self.current_line,
-            });
-            self.push_loan_end(loan_id);
-        }
-        for bp in self.extract_view_borrow_places(value, hir_fn) {
-            if bp == *target_place {
-                continue;
-            }
-            let loan_id = self.fresh_loan_id();
-            let holder = self.alloc_temp_no_drop(MirType::Void);
-            self.emit(MirStmt::LoanStart {
-                loan_id,
-                holder,
-                target: bp,
                 mutable: false,
                 kind: LoanKind::With,
                 span: value.span,
@@ -962,7 +944,7 @@ impl FnBuilder<'_, '_> {
         let target_place = self.lower_as_addressable_place(value, hir_fn);
         if !self.terminated {
             let slot_id = self.fresh_loan_id();
-            self.emit_with_context_loans(&target_place, value, hir_fn);
+            self.emit_with_context_loans(&target_place, value);
             let prev_holder = self.alloc_holders.last().copied().flatten();
             let prev_alloc_none = self.in_alloc_none_stack.last().copied().unwrap_or(false);
             let is_alloc_none = kind == denim_sema::CapKind::Alloc

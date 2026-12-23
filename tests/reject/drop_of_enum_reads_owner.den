@@ -1,0 +1,21 @@
+// error-line: 20
+// error-contains: cannot mutate `xs` while it is borrowed by `e`
+
+enum Shown {
+    One(v: []int)
+    Nothing
+
+    fn drop(mut self) {
+        switch self {
+            case .One(v): print(v[0])
+            case .Nothing: print(0)
+        }
+    }
+}
+
+
+fn main() {
+    mut xs := [..]int{7}
+    e := Shown.One(xs[..])
+    xs.push(1)
+}

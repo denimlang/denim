@@ -1,0 +1,22 @@
+// error-line: 19
+// error-contains: cannot mutate `a` while it is borrowed by
+
+use std.mem
+
+struct H {
+    al: Alloc
+
+    fn get(self) -> Alloc {
+        return self.al.clone()
+    }
+}
+
+fn main() {
+    mut a := mem.Arena.new(64)
+    h := H{al: a.alloc()}
+    with Alloc = h.get() {
+        xs := [..]int{1, 2, 3}
+        a.reset()
+        print(xs[2])
+    }
+}

@@ -1389,6 +1389,7 @@ fn hand_check_4_option_summary_and_write_effect() {
         cross_ruled_fields: Vec::new(),
         eq_fn: None,
         drop_fn: None,
+        declares_drop: false,
         clone_fn: None,
         try_clone_fn: None,
     });

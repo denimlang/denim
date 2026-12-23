@@ -1,0 +1,19 @@
+// error-line: 14
+// error-contains: holding a capability such as `Alloc` still borrows local `a`
+
+use std.mem
+
+enum E {
+    One(al: Alloc)
+    Nothing
+}
+
+fn get() -> E {
+    a := mem.Arena.new(64)
+    h := E.One(a.alloc())
+    return h.clone()
+}
+
+fn main() {
+    g := get()
+}

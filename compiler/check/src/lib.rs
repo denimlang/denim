@@ -41,6 +41,11 @@ pub enum CheckFix {
     ViewInOwnedSlotParam,
     BorrowIntoTypeParam,
     BorrowIndexElem,
+    HolderDrops {
+        fn_id: FnId,
+        holder: MirLocalId,
+        line: u32,
+    },
     TakeOrReplace,
     StringReadNeedsOwn {
         read_span: Span,
@@ -56,6 +61,7 @@ pub enum CheckFix {
         dest_id: Option<MirLocalId>,
         site: CopyViewSite,
         clone_in: bool,
+        holds_view: bool,
     },
 }
 

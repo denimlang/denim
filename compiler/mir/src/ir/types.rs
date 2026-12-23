@@ -193,6 +193,111 @@ impl MirModule {
         ty.needs_drop(&self.structs, &self.enums)
     }
 
+    /// Returns `true` if dropping a value of `ty` can run a `drop` written in Denim,
+    /// which may read whatever that value borrows.
+    #[must_use]
+    pub fn drop_runs_user_code(&self, ty: &MirType) -> bool {
+        self.drop_runs_user_code_inner(ty, &mut HashSet::new(), &mut HashSet::new())
+    }
+
+    fn drop_runs_user_code_inner(
+        &self,
+        ty: &MirType,
+        vs: &mut HashSet<StructId>,
+        ve: &mut HashSet<EnumId>,
+    ) -> bool {
+        match ty {
+            MirType::Array { elem: inner, .. }
+            | MirType::Option(inner)
+            | MirType::List { elem: inner }
+            | MirType::Ref { inner }
+            | MirType::Lock { inner }
+            | MirType::Atomic { inner } => self.drop_runs_user_code_inner(inner, vs, ve),
+            MirType::Result { ok, err } => {
+                self.drop_runs_user_code_inner(ok, vs, ve)
+                    || self.drop_runs_user_code_inner(err, vs, ve)
+            }
+            MirType::Struct(sid) => {
+                vs.insert(*sid)
+                    && self.structs.get(sid.0).is_some_and(|s| {
+                        (s.declares_drop && !s.is_std_resource_struct())
+                            || s.fields
+                                .iter()
+                                .any(|f| self.drop_runs_user_code_inner(&f.ty, vs, ve))
+                    })
+            }
+            MirType::Enum(eid) => {
+                ve.insert(*eid)
+                    && self.enums.get(eid.0).is_some_and(|e| {
+                        e.declares_drop
+                            || e.variants
+                                .iter()
+                                .flat_map(|v| &v.fields)
+                                .any(|f| self.drop_runs_user_code_inner(&f.ty, vs, ve))
+                    })
+            }
+            _ => false,
+        }
+    }
+
+    /// Returns `true` if `ty` is a capability or reaches one through fields, elements or
+    /// variants. A capability such as `Alloc` borrows whatever made it, even a plain number.
+    #[must_use]
+    pub fn holds_cap(&self, ty: &MirType) -> bool {
+        self.holds_cap_inner(ty, false, &mut HashSet::new(), &mut HashSet::new())
+    }
+
+    /// Like `holds_cap`, but stops at a type with a custom `clone`: what a clone of such a
+    /// part keeps is decided by that function.
+    #[must_use]
+    pub fn holds_cap_outside_custom_clone(&self, ty: &MirType) -> bool {
+        self.holds_cap_inner(ty, true, &mut HashSet::new(), &mut HashSet::new())
+    }
+
+    fn holds_cap_inner(
+        &self,
+        ty: &MirType,
+        skip_custom_clone: bool,
+        vs: &mut HashSet<StructId>,
+        ve: &mut HashSet<EnumId>,
+    ) -> bool {
+        let skip = skip_custom_clone;
+        match ty {
+            MirType::Cap(_) => true,
+            MirType::Array { elem: inner, .. }
+            | MirType::Option(inner)
+            | MirType::List { elem: inner }
+            | MirType::Ref { inner }
+            | MirType::Lock { inner }
+            | MirType::Atomic { inner }
+            | MirType::Ptr(inner)
+            | MirType::ViewPtr { inner, .. } => self.holds_cap_inner(inner, skip, vs, ve),
+            MirType::Result { ok, err } => {
+                self.holds_cap_inner(ok, skip, vs, ve) || self.holds_cap_inner(err, skip, vs, ve)
+            }
+            MirType::Struct(sid) => {
+                vs.insert(*sid)
+                    && self.structs.get(sid.0).is_some_and(|s| {
+                        !(skip && (s.clone_fn.is_some() || s.try_clone_fn.is_some()))
+                            && s.fields
+                                .iter()
+                                .any(|f| self.holds_cap_inner(&f.ty, skip, vs, ve))
+                    })
+            }
+            MirType::Enum(eid) => {
+                ve.insert(*eid)
+                    && self.enums.get(eid.0).is_some_and(|e| {
+                        !(skip && (e.clone_fn.is_some() || e.try_clone_fn.is_some()))
+                            && e.variants
+                                .iter()
+                                .flat_map(|v| &v.fields)
+                                .any(|f| self.holds_cap_inner(&f.ty, skip, vs, ve))
+                    })
+            }
+            _ => false,
+        }
+    }
+
     /// Returns `true` if `ty` is a view `[]T` or contains any view transitively.
     #[must_use]
     pub fn is_view_type(&self, ty: &MirType) -> bool {
@@ -797,6 +902,9 @@ pub struct MirEnum {
     pub needs_drop: bool,
     pub eq_fn: Option<FnId>,
     pub drop_fn: Option<FnId>,
+    /// The type declares a `drop`. Unlike `drop_fn` this holds for an instance inside a
+    /// generic body, whose `drop` is not compiled yet.
+    pub declares_drop: bool,
     pub clone_fn: Option<FnId>,
     pub try_clone_fn: Option<FnId>,
 }
@@ -825,6 +933,9 @@ pub struct MirStruct {
     pub needs_drop: bool,
     pub eq_fn: Option<FnId>,
     pub drop_fn: Option<FnId>,
+    /// The type declares a `drop`. Unlike `drop_fn` this holds for an instance inside a
+    /// generic body, whose `drop` is not compiled yet.
+    pub declares_drop: bool,
     pub clone_fn: Option<FnId>,
     pub try_clone_fn: Option<FnId>,
     /// Synthetic `__check_rule_S` function checking all rules of this struct, if any.
@@ -1103,7 +1214,8 @@ pub enum MirType {
 }
 
 impl MirType {
-    /// Returns `true` if `self` is a `View`, `ViewPtr`, `String`, or transitively contains one.
+    /// Returns `true` if `self` is a `View`, `ViewPtr`, `String`, a capability, or transitively
+    /// contains one.
     #[must_use]
     pub fn may_borrow(&self, structs: &[MirStruct], enums: &[MirEnum]) -> bool {
         let mut vs = HashSet::new();
@@ -1123,7 +1235,8 @@ impl MirType {
             | Self::ViewPtr { .. }
             | Self::String
             | Self::RawPtr(_)
-            | Self::RawMutPtr(_) => true,
+            | Self::RawMutPtr(_)
+            | Self::Cap(_) => true,
             Self::Ptr(inner)
             | Self::Array { elem: inner, .. }
             | Self::Option(inner)

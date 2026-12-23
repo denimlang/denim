@@ -415,6 +415,7 @@ fn lower_structs(hir: &HirModule) -> Vec<MirStruct> {
             needs_drop: s.needs_drop,
             eq_fn: concrete_hook_fn(hir, s.is_generic_template, s.eq_fn),
             drop_fn: concrete_hook_fn(hir, s.is_generic_template, s.drop_fn),
+            declares_drop: s.drop_fn.is_some(),
             clone_fn: concrete_hook_fn(hir, s.is_generic_template, s.clone_fn),
             try_clone_fn: concrete_hook_fn(hir, s.is_generic_template, s.try_clone_fn),
             rule_check_fn: None,
@@ -467,6 +468,7 @@ fn lower_enums(hir: &HirModule) -> Vec<MirEnum> {
             needs_drop: e.needs_drop,
             eq_fn: concrete_hook_fn(hir, e.is_generic_template, e.eq_fn),
             drop_fn: concrete_hook_fn(hir, e.is_generic_template, e.drop_fn),
+            declares_drop: e.drop_fn.is_some(),
             clone_fn: concrete_hook_fn(hir, e.is_generic_template, e.clone_fn),
             try_clone_fn: concrete_hook_fn(hir, e.is_generic_template, e.try_clone_fn),
         })

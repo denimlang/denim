@@ -1,0 +1,21 @@
+// error-line: 16
+// error-contains: cannot mutate `xs` while it is borrowed by `g`
+
+struct G[T] {
+    v: []int
+    t: T
+
+    fn drop(mut self) {
+        print(self.v[0])
+    }
+}
+
+fn f[T](own t: T) {
+    mut xs := [..]int{7}
+    g := G[T]{v: xs[..], t: own t}
+    xs.push(1)
+}
+
+fn main() {
+    f(1)
+}

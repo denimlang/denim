@@ -1,0 +1,22 @@
+// error-line: 21
+// error-contains: cannot mutate `l` while it is borrowed by `h`
+
+use std.mem
+
+struct Holder {
+    al: Alloc
+
+    fn drop(mut self) {
+        with Alloc = self.al {
+            xs := [..]int{1, 2, 3}
+            print(xs.len)
+        }
+    }
+}
+
+
+fn main() {
+    mut l := mem.Limit.new(4096)
+    h := Holder{al: l.alloc()}
+    l = mem.Limit.new(10)
+}

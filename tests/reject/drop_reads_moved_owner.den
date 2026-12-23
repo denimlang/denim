@@ -1,0 +1,20 @@
+// error-line: 19
+// error-contains: cannot move `xs` while it is borrowed by `p`
+
+struct Peek {
+    v: []int
+
+    fn drop(mut self) {
+        print(self.v[0])
+    }
+}
+
+
+fn consume(own xs: [..]int) {
+}
+
+fn main() {
+    xs := [..]int{7, 8, 9}
+    p := Peek{v: xs[..]}
+    consume(own xs)
+}

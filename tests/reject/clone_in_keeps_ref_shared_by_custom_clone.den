@@ -1,0 +1,28 @@
+// error-line: 22
+// error-contains: cannot leave the arena block
+
+use std.mem
+
+struct Shares {
+    r: ref int
+
+    fn clone(self) -> Shares {
+        return Shares{r: self.r.clone()}
+    }
+}
+
+struct Wrap {
+    s: Shares
+}
+
+fn get() -> Wrap {
+    mut a := mem.Arena.new(64)
+    with Alloc = a.alloc() {
+        w := Wrap{s: Shares{r: ref 42}}
+        return w.clone_in(mem.heap)
+    }
+}
+
+fn main() {
+    g := get()
+}

@@ -1,0 +1,47 @@
+// expect: 3
+// expect: 4
+// expect: 6
+
+use std.mem
+
+// Its `clone` rebuilds on the current allocator, so a copy does not point into the original.
+struct Rebuilt {
+    al: Alloc
+    xs: [..]int
+
+    fn clone(self) -> Rebuilt {
+        return Rebuilt{al: mem.heap, xs: self.xs.clone()}
+    }
+}
+
+struct Doc {
+    v: Rebuilt
+}
+
+struct H {
+    al: Alloc
+}
+
+fn main() {
+    mut a := mem.Arena.new(64)
+    mut out := Doc{v: Rebuilt{al: mem.heap, xs: [..]int{}}}
+    mut opt := Some(Rebuilt{al: mem.heap, xs: [..]int{}})
+    with Alloc = a.alloc() {
+        d := Doc{v: Rebuilt{al: a.alloc(), xs: [..]int{1, 2, 3}}}
+        out = d.clone_in(mem.heap)
+        o := Some(Rebuilt{al: a.alloc(), xs: [..]int{4}})
+        opt = o.clone_in(mem.heap)
+    }
+    a = mem.Arena.new(64)
+    print(out.v.xs[2])
+    switch opt {
+        case Some(r): print(r.xs[0])
+        case None: print(0)
+    }
+    h := H{al: mem.heap}
+    g := h.clone()
+    with Alloc = g.al {
+        ys := [..]int{6}
+        print(ys[0])
+    }
+}

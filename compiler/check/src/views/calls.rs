@@ -1092,7 +1092,7 @@ fn check_own_borrowing_closure_args(
     }
 }
 
-fn report_call_origin_escape(
+pub(super) fn report_call_origin_escape(
     ctx: &mut ViewCheckCtx<'_>,
     kind: CallEscapeKind<'_>,
     orig: &Origin,

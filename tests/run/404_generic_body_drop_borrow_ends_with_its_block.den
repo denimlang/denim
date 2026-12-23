@@ -1,0 +1,24 @@
+// expect: 7
+// expect: 2
+
+struct G[T] {
+    v: []int
+    t: T
+
+    fn drop(mut self) {
+        print(self.v[0])
+    }
+}
+
+fn f[T](own t: T) {
+    mut xs := [..]int{7}
+    if xs.len > 0 {
+        g := G[T]{v: xs[..], t: own t}
+    }
+    xs.push(1)
+    print(xs.len)
+}
+
+fn main() {
+    f(1)
+}

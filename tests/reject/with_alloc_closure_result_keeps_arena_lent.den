@@ -1,0 +1,14 @@
+// error-line: 11
+// error-contains: cannot mutate `a` while it is borrowed by the `with` block on line
+
+use std.mem
+
+fn main() {
+    mut a := mem.Arena.new(64)
+    f := () => a.alloc()
+    with Alloc = f() {
+        xs := [..]int{1, 2, 3}
+        a.reset()
+        print(xs[2])
+    }
+}

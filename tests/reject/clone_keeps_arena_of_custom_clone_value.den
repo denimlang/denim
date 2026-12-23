@@ -1,0 +1,22 @@
+// error-line: 17
+// error-contains: holding a capability such as `Alloc` still borrows local `a`
+
+use std.mem
+
+struct Keeps {
+    al: Alloc
+
+    fn clone(self) -> Keeps {
+        return Keeps{al: self.al.clone()}
+    }
+}
+
+fn get() -> Keeps {
+    a := mem.Arena.new(64)
+    h := Keeps{al: a.alloc()}
+    return h.clone_in(mem.heap)
+}
+
+fn main() {
+    g := get()
+}

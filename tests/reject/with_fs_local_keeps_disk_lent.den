@@ -1,0 +1,12 @@
+// error-line: 10
+// error-contains: cannot mutate `d` while it is borrowed by the `with` block on line
+
+use std.sim
+
+fn main() {
+    mut d := sim.Disk.new()
+    f := d.fs()
+    with Fs = f {
+        d = sim.Disk.new()
+    }
+}

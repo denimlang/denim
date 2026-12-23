@@ -1,0 +1,15 @@
+// error-line: 12
+// error-contains: cannot mutate `a` while it is borrowed by
+
+use std.mem
+
+fn main() {
+    mut a := mem.Arena.new(64)
+    al := a.alloc()
+    f := () => al.clone()
+    with Alloc = f() {
+        xs := [..]int{1, 2, 3}
+        a.reset()
+        print(xs[2])
+    }
+}

@@ -1,0 +1,17 @@
+// error-line: 16
+// error-contains: cannot mutate `xs` while it is borrowed by `p`
+
+struct Peek {
+    v: []int
+
+    fn drop(mut self) {
+        print(self.v[0])
+    }
+}
+
+
+fn main() {
+    mut xs := [..]int{7, 8, 9}
+    p := Peek{v: xs[..]}
+    xs.push(1)
+}
