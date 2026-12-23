@@ -381,6 +381,25 @@ impl<'a> Checker<'a> {
                 );
                 return Some(hir_error(span));
             }
+            let ty = if let Some(&sid) = exports.structs.get(&field.name) {
+                Some(Type::Struct(sid))
+            } else if let Some(&eid) = exports.enums.get(&field.name) {
+                Some(Type::Enum(eid))
+            } else {
+                None
+            };
+            if let Some(ty) = ty {
+                self.mark_pkg_used_at(&pkg_ident.name, pkg_ident.span);
+                let mut err = SemaError::new(
+                    format!("`{}.{}` is a type, not a value", pkg_ident.name, field.name),
+                    span,
+                );
+                if let Some(fix) = self.how_to_make(&ty) {
+                    err = err.with_fix(fix);
+                }
+                self.errors.push(err);
+                return Some(hir_error(span));
+            }
             self.errors.push(
                 SemaError::new(
                     format!("package `{}` has no item `{}`", pkg_ident.name, field.name),

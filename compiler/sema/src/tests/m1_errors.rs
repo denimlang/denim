@@ -309,3 +309,12 @@ fn brackets_on_wrong_side_of_value_name_suggest_postfix_form() {
         "unexpected `[..]int` error:\n{type_err}"
     );
 }
+
+#[test]
+fn package_types_used_as_values_are_not_reported_missing() {
+    let err = check_single_error("use std.mem\n\nfn main() {\n    x := mem.Arena\n}\n");
+    assert!(
+        err.contains("`mem.Arena` is a type, not a value") && err.contains("mem.Arena.new(cap)"),
+        "unexpected `mem.Arena` error:\n{err}"
+    );
+}

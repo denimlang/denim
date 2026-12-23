@@ -23,6 +23,8 @@ struct CompletionItem {
     sort_text: String,
     snippet: Option<String>,
     replace_start: Option<usize>,
+    /// The `use` path the editor must add when this item is accepted.
+    import: Option<String>,
 }
 
 impl CompletionItem {
@@ -41,6 +43,7 @@ impl CompletionItem {
             sort_text: sort_text.into(),
             snippet: None,
             replace_start: None,
+            import: None,
         }
     }
 
@@ -59,6 +62,7 @@ impl CompletionItem {
             sort_text: sort_text.into(),
             snippet: Some(snippet.into()),
             replace_start: Some(replace_start),
+            import: None,
         }
     }
 }
@@ -287,6 +291,7 @@ fn try_complete_use_import(path: &Path, line_prefix: &str) -> Option<Vec<Complet
                 sort_text: "0_std".to_string(),
                 snippet: None,
                 replace_start: None,
+                import: None,
             });
         }
         for dep in find_manifest_dep_names(path) {
@@ -299,6 +304,7 @@ fn try_complete_use_import(path: &Path, line_prefix: &str) -> Option<Vec<Complet
                     sort_text: format!("1_{dep}"),
                     snippet: None,
                     replace_start: None,
+                    import: None,
                 });
             }
         }
@@ -323,6 +329,7 @@ fn collect_std_pkg_items(prefix: &str) -> Vec<CompletionItem> {
                 sort_text: format!("0_{name}"),
                 snippet: None,
                 replace_start: None,
+                import: None,
             });
         }
     }
@@ -385,16 +392,16 @@ fn compute_completions(
     let root_pkg_ref = root_pkg.as_deref();
     let enclosing_fn = find_enclosing_fn(hir, root_pkg_ref, target_offset);
 
-    if let Some(recv) = dot_receiver {
-        let dot_ctx = DotCtx {
-            target,
-            hir,
-            names: &names,
-            root_pkg: root_pkg_ref,
-            enclosing_fn,
-            recv,
-            replace_start,
-        };
+    let dot_ctx = DotCtx {
+        target,
+        hir,
+        names: &names,
+        root_pkg: root_pkg_ref,
+        enclosing_fn,
+        recv: dot_receiver.unwrap_or_default(),
+        replace_start,
+    };
+    if dot_receiver.is_some() {
         return complete_dot(&dot_ctx, &imports, prefix);
     }
 
@@ -406,6 +413,7 @@ fn compute_completions(
     add_root_pkg_items(target, hir, &names, root_pkg_ref, prefix, &mut items);
     add_std_core_prelude_items(prefix, &mut items);
     add_builtins_and_keywords(prefix, &mut items);
+    add_std_qualified_items(&dot_ctx, &imports, prefix, &mut items);
     items
 }
 
@@ -521,7 +529,61 @@ fn complete_dot(
     if let Some(ty) = resolve_expr_type(ctx.hir, ctx.root_pkg, imports, ctx.enclosing_fn, recv) {
         return complete_value_members(ctx, &ty, prefix);
     }
-    Vec::new()
+    // `mem.` before `use std.mem` is written: offer the members and the import together.
+    match StdPkg::from_name(recv) {
+        Some(pkg) if pkg != StdPkg::Core => {
+            let mut items = complete_std_pkg_members(pkg, prefix);
+            for item in &mut items {
+                item.import = Some(format!("std.{recv}"));
+            }
+            items
+        }
+        _ => Vec::new(),
+    }
+}
+
+/// Std packages and their members for a bare name: typing `none` offers `mem.none`.
+/// The label stays qualified because that is how the member has to be written.
+fn add_std_qualified_items(
+    ctx: &DotCtx<'_>,
+    imports: &HashMap<String, ImportedPkg>,
+    prefix: &str,
+    items: &mut Vec<CompletionItem>,
+) {
+    // With nothing typed this would list the whole standard library.
+    if prefix.is_empty() {
+        return;
+    }
+    for pkg in StdPkg::ALL {
+        let name = pkg.name();
+        let imported = matches!(imports.get(name), Some(ImportedPkg::Std(_)));
+        // A dependency or a value of the user's with this name wins over the std package.
+        let taken = !imported
+            && (imports.contains_key(name)
+                || resolve_expr_type(ctx.hir, ctx.root_pkg, imports, ctx.enclosing_fn, name)
+                    .is_some());
+        if pkg == StdPkg::Core || taken {
+            continue;
+        }
+        let import = (!imported).then(|| format!("std.{name}"));
+        if !imported && matches_prefix(name, prefix) {
+            let mut module = CompletionItem::plain(
+                name,
+                "module",
+                format!("std.{name}"),
+                None,
+                format!("4_{name}"),
+            );
+            module.import.clone_from(&import);
+            items.push(module);
+        }
+        for mut item in complete_std_pkg_members(pkg, prefix) {
+            item.label = format!("{name}.{}", item.label);
+            item.sort_text = format!("4_{}", item.label);
+            item.import.clone_from(&import);
+            items.push(item);
+        }
+    }
 }
 
 fn complete_std_pkg_members(pkg: StdPkg, prefix: &str) -> Vec<CompletionItem> {
@@ -541,6 +603,7 @@ fn complete_std_pkg_members(pkg: StdPkg, prefix: &str) -> Vec<CompletionItem> {
                 sort_text: format!("0_{}", intr.name),
                 snippet: None,
                 replace_start: None,
+                import: None,
             });
         }
     }
@@ -588,6 +651,7 @@ fn collect_pub_ast_members(
                     sort_text: format!("0_{}", d.name.name),
                     snippet: None,
                     replace_start: None,
+                    import: None,
                 });
             }
             Item::Struct(d) if d.vis == Visibility::Pub && matches_prefix(&d.name.name, prefix) => {
@@ -599,6 +663,7 @@ fn collect_pub_ast_members(
                     sort_text: format!("1_{}", d.name.name),
                     snippet: None,
                     replace_start: None,
+                    import: None,
                 });
             }
             Item::Enum(d) if d.vis == Visibility::Pub && matches_prefix(&d.name.name, prefix) => {
@@ -610,6 +675,7 @@ fn collect_pub_ast_members(
                     sort_text: format!("1_{}", d.name.name),
                     snippet: None,
                     replace_start: None,
+                    import: None,
                 });
             }
             Item::Type(d) if d.vis == Visibility::Pub && matches_prefix(&d.name.name, prefix) => {
@@ -621,6 +687,7 @@ fn collect_pub_ast_members(
                     sort_text: format!("1_{}", d.name.name),
                     snippet: None,
                     replace_start: None,
+                    import: None,
                 });
             }
             Item::Const(d) if d.vis == Visibility::Pub && matches_prefix(&d.name.name, prefix) => {
@@ -632,6 +699,7 @@ fn collect_pub_ast_members(
                     sort_text: format!("1_{}", d.name.name),
                     snippet: None,
                     replace_start: None,
+                    import: None,
                 });
             }
             _ => {}
@@ -667,6 +735,7 @@ fn complete_builtin_static(recv: &str, prefix: &str) -> Option<Vec<CompletionIte
                 sort_text: format!("0_{label}"),
                 snippet: None,
                 replace_start: None,
+                import: None,
             });
         }
     }
@@ -755,6 +824,7 @@ fn complete_std_type_static(
                             sort_text: format!("0_{}", v.name.name),
                             snippet: None,
                             replace_start: None,
+                            import: None,
                         });
                     }
                 }
@@ -782,6 +852,7 @@ fn complete_std_type_static(
                         sort_text: format!("0_{}", m.name.name),
                         snippet: None,
                         replace_start: None,
+                        import: None,
                     });
                 }
             }
@@ -820,6 +891,7 @@ fn complete_hir_type_static(
                     sort_text: format!("0_{}", v.name),
                     snippet: None,
                     replace_start: None,
+                    import: None,
                 });
             }
         }
@@ -841,6 +913,7 @@ fn complete_hir_type_static(
                 sort_text: format!("1_{}", f.name),
                 snippet: None,
                 replace_start: None,
+                import: None,
             });
         }
     }
@@ -1420,6 +1493,7 @@ fn add_owner_instance_methods(
                 sort_text: format!("1_{}", f.name),
                 snippet: None,
                 replace_start: None,
+                import: None,
             });
         }
     }
@@ -1470,6 +1544,7 @@ fn add_owner_instance_methods(
                     sort_text: format!("1_{}", f.name),
                     snippet: None,
                     replace_start: None,
+                    import: None,
                 });
             }
         }
@@ -1517,6 +1592,7 @@ fn add_string_members(prefix: &str, items: &mut Vec<CompletionItem>) {
                         sort_text: format!("1_{}", m.name.name),
                         snippet: None,
                         replace_start: None,
+                        import: None,
                     });
                 }
             }
@@ -1900,6 +1976,7 @@ fn add_static_list(
                 sort_text: format!("1_{label}"),
                 snippet: None,
                 replace_start: None,
+                import: None,
             });
         }
     }
@@ -1922,6 +1999,7 @@ fn add_local_items(
                 sort_text: format!("0_{}", p.name),
                 snippet: None,
                 replace_start: None,
+                import: None,
             });
         }
     }
@@ -1940,6 +2018,7 @@ fn add_local_items(
                 sort_text: format!("0_{}", loc.name),
                 snippet: None,
                 replace_start: None,
+                import: None,
             });
         }
     }
@@ -1965,6 +2044,7 @@ fn add_import_alias_items(
                 sort_text: format!("1_{alias}"),
                 snippet: None,
                 replace_start: None,
+                import: None,
             });
         }
     }
@@ -1988,6 +2068,7 @@ fn add_root_pkg_items(
                 sort_text: format!("2_{}", f.name),
                 snippet: None,
                 replace_start: None,
+                import: None,
             });
         }
     }
@@ -2001,6 +2082,7 @@ fn add_root_pkg_items(
                 sort_text: format!("2_{}", s.name),
                 snippet: None,
                 replace_start: None,
+                import: None,
             });
         }
     }
@@ -2014,6 +2096,7 @@ fn add_root_pkg_items(
                 sort_text: format!("2_{}", e.name),
                 snippet: None,
                 replace_start: None,
+                import: None,
             });
         }
     }
@@ -2027,6 +2110,7 @@ fn add_root_pkg_items(
                 sort_text: format!("2_{}", c.name),
                 snippet: None,
                 replace_start: None,
+                import: None,
             });
         }
     }
@@ -2040,6 +2124,7 @@ fn add_root_pkg_items(
                 sort_text: format!("2_{}", g.name),
                 snippet: None,
                 replace_start: None,
+                import: None,
             });
         }
     }
@@ -2060,6 +2145,7 @@ fn add_root_pkg_items(
                         sort_text: format!("2_{}", d.name.name),
                         snippet: None,
                         replace_start: None,
+                        import: None,
                     });
                 }
             }
@@ -2229,6 +2315,7 @@ fn add_builtins_and_keywords(prefix: &str, items: &mut Vec<CompletionItem>) {
                 sort_text: format!("3_{label}"),
                 snippet: None,
                 replace_start: None,
+                import: None,
             });
         }
     }
@@ -2242,6 +2329,7 @@ fn add_builtins_and_keywords(prefix: &str, items: &mut Vec<CompletionItem>) {
                 sort_text: format!("4_{ty}"),
                 snippet: None,
                 replace_start: None,
+                import: None,
             });
         }
     }
@@ -2255,6 +2343,7 @@ fn add_builtins_and_keywords(prefix: &str, items: &mut Vec<CompletionItem>) {
                 sort_text: format!("5_{kw}"),
                 snippet: None,
                 replace_start: None,
+                import: None,
             });
         }
     }
@@ -2518,6 +2607,10 @@ fn render_items_json(items: &[CompletionItem]) -> String {
         }
         if let Some(col) = item.replace_start {
             let _ = write!(out, ",\"replaceStart\":{col}");
+        }
+        if let Some(import) = &item.import {
+            out.push_str(",\"import\":");
+            push_json_str(&mut out, import);
         }
         out.push('}');
     }

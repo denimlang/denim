@@ -2089,6 +2089,43 @@ fn check_json_complete_details_use_package_names_never_paths() {
     );
 }
 
+#[test]
+fn check_json_complete_offers_unimported_std_members() {
+    let dir = temp_dir("complete_auto_import");
+    let complete = |header: &str, line: &str| -> String {
+        let src = format!("{header}fn main() {{\n{line}\n}}\n");
+        let pos = format!("{}:{}", header.lines().count() + 2, line.len() + 1);
+        let out = run_denim_with_stdin(
+            &dir,
+            &["check", "--json", "--complete", &pos, "--stdin", "a.den"],
+            &src,
+        );
+        assert!(out.status.success());
+        String::from_utf8_lossy(&out.stdout).into_owned()
+    };
+    let item = |json: &str, label: &str| -> Option<String> {
+        let start = json.find(&format!("{{\"label\":\"{label}\","))?;
+        let rest = &json[start + 1..];
+        Some(rest[..rest.find("{\"label\"").unwrap_or(rest.len())].to_string())
+    };
+    let import = "\"import\":\"std.mem\"";
+
+    let bare = complete("", "    x := none");
+    assert!(item(&bare, "mem.none").unwrap().contains(import), "{bare}");
+
+    let dotted = complete("", "    x := mem.no");
+    assert!(item(&dotted, "none").unwrap().contains(import), "{dotted}");
+
+    let imported = complete("use std.mem\n", "    x := none");
+    assert!(
+        !item(&imported, "mem.none").unwrap().contains(import),
+        "{imported}"
+    );
+
+    let shadowed = complete("", "    mem := 1\n    x := none");
+    assert!(item(&shadowed, "mem.none").is_none(), "{shadowed}");
+}
+
 /// Editors build their highlighting from `--meta`, so every keyword and built-in type the
 /// lexer knows must be listed there.
 #[test]
