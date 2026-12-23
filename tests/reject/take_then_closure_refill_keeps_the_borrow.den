@@ -1,0 +1,17 @@
+// error-line: 13
+// error-contains: cannot mutate `xs` while it is mutably borrowed by `o`
+
+
+fn main() {
+    mut xs := [..]int{7}
+    mut o := Some(xs[..])
+    o.take()
+    mut f := mut () => {
+        o = xs[..]
+    }
+    f()
+    xs.push(1)
+    if v := o {
+        print(v[0])
+    }
+}

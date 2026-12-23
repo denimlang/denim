@@ -646,6 +646,8 @@ impl FnBuilder<'_, '_> {
                 self.expr_elem_rule(value, hir_fn)
                     .and_then(|r| self.lower_fn_elem_rule(&r, hir_fn))
             });
+        // A struct literal is this binding's own value; anything else is borrowed for the block.
+        let borrows_value = !(is_struct_lit && base_ty.needs_drop(self.structs, self.enums));
         let mir_id = self.alloc_local_full(
             info.name.clone(),
             mir_ty.clone(),
@@ -657,7 +659,7 @@ impl FnBuilder<'_, '_> {
             } else {
                 ParamMode::Read
             },
-            true,
+            borrows_value,
             None,
             info.span,
         );

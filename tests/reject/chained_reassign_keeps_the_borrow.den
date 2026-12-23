@@ -1,0 +1,27 @@
+// error-line: 26
+// error-contains: cannot mutate `xs` while it is borrowed by `p`
+
+struct Peek {
+    v: []int
+
+    fn drop(mut self) {
+        print(self.v[0])
+    }
+}
+
+fn grow(mut xs: [..]int) {
+    for i in 0..100 {
+        xs.push(i)
+    }
+}
+
+fn main() {
+    mut xs := [..]int{7}
+    ys := [..]int{8}
+    mut p := Peek{v: xs[..]}
+    mut q := Peek{v: ys[..]}
+    q = Peek{v: p.v}
+    p = Peek{v: q.v}
+    q = Peek{v: ys[..]}
+    grow(mut xs)
+}

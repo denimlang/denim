@@ -949,6 +949,7 @@ pub(super) fn collect_synthetic_view_loans(
     let mut max_loan_id = 0u32;
     let mut existing_pairs: HashMap<MirLocalId, Vec<Place>> = HashMap::new();
     let mut assign_counts = vec![0usize; func.locals.len()];
+    let mut other_writes = vec![0usize; func.locals.len()];
     for bb in &func.blocks {
         for stmt in &bb.stmts {
             match stmt {
@@ -961,11 +962,29 @@ pub(super) fn collect_synthetic_view_loans(
                     max_loan_id = max_loan_id.max(*loan_id);
                     push_unique_place(existing_pairs.entry(*holder).or_default(), target.clone());
                 }
-                MirStmt::Assign { place, .. }
+                MirStmt::Assign { place, rvalue, .. } => {
                     if place.projections.is_empty()
-                        && let PlaceBase::Local(dst) = place.base =>
+                        && let PlaceBase::Local(dst) = place.base
+                        && let Some(c) = assign_counts.get_mut(dst.0)
+                    {
+                        *c += 1;
+                    }
+                    if let Rvalue::Replace { place: lp, .. } = rvalue.as_ref()
+                        && let PlaceBase::Local(dst) = lp.base
+                        && let Some(c) = other_writes.get_mut(dst.0)
+                    {
+                        *c += 1;
+                    }
+                }
+                MirStmt::Call {
+                    dest: Some(place), ..
+                }
+                | MirStmt::CallIndirect {
+                    dest: Some(place), ..
+                } if place.projections.is_empty()
+                    && let PlaceBase::Local(dst) = place.base =>
                 {
-                    if let Some(c) = assign_counts.get_mut(dst.0) {
+                    if let Some(c) = other_writes.get_mut(dst.0) {
                         *c += 1;
                     }
                 }
@@ -999,9 +1018,13 @@ pub(super) fn collect_synthetic_view_loans(
                     rule_target = Some(target.clone());
                     target = widen_element_place(&target);
                 }
-                let already_loaned = existing_pairs
-                    .get(&holder)
-                    .is_some_and(|ps| ps.contains(&target));
+                let written_again = assign_counts.get(holder.0).copied().unwrap_or(0)
+                    + other_writes.get(holder.0).copied().unwrap_or(0)
+                    > 1;
+                let already_loaned = !written_again
+                    && existing_pairs
+                        .get(&holder)
+                        .is_some_and(|ps| ps.contains(&target));
                 if (func.locals[holder.0].is_temp
                     && !mir.drop_runs_user_code(&func.locals[holder.0].ty))
                     || same_base(target.base, PlaceBase::Local(holder))

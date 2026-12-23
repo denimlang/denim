@@ -1,0 +1,20 @@
+// error-line: 18
+// error-contains: cannot mutate `xs` while it is borrowed by `p`
+
+fn grow(mut xs: [..]int) {
+    for i in 0..100 {
+        xs.push(i)
+    }
+}
+
+struct V {
+    v: []int
+}
+
+fn main() {
+    mut xs := [..]int{7}
+    mut p := V{v: xs[..]}
+    p = V{v: p.v}
+    grow(mut xs)
+    print(p.v[0])
+}

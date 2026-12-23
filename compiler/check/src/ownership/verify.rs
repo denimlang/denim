@@ -49,6 +49,7 @@ pub(super) struct VerifyCtx<'a> {
     pub prev_span: Span,
     pub prev_line: u32,
     pub skip_loan_holder: Option<MirLocalId>,
+    pub freeing_at_scope_end: bool,
     pub access_range: Option<SliceRange>,
 }
 
@@ -385,13 +386,32 @@ fn verify_drop(
         );
         return;
     }
+    ctx.freeing_at_scope_end = !is_drop_before_write(ctx.func, place, pos);
     check_loans_for_access(ctx, place, true, span, line);
+    ctx.freeing_at_scope_end = false;
     if let Some(path) = MovePath::from_drop_place(place) {
         ctx.state
             .moved
             .entry(path)
             .or_insert(MoveInfo { span, line, pos });
     }
+}
+
+fn is_drop_before_write(func: &MirFn, place: &Place, pos: Pos) -> bool {
+    matches!(
+        func.blocks[pos.bb.0].stmts.get(pos.stmt_idx + 1),
+        Some(
+            MirStmt::Assign { place: next, .. }
+                | MirStmt::Call {
+                    dest: Some(next),
+                    ..
+                }
+                | MirStmt::CallIndirect {
+                    dest: Some(next),
+                    ..
+                }
+        ) if next == place
+    )
 }
 
 fn drop_place_is_owner(ctx: &VerifyCtx<'_>, place: &Place, ty: &MirType) -> bool {

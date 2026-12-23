@@ -1,0 +1,39 @@
+// A value dropped at the end of a loop pass borrows nothing in the next one, in a generic body too.
+// expect: 1
+// expect: 7
+// expect: 1
+// expect: 7
+// expect: 1
+// expect: 7
+// expect: 1
+// expect: 7
+// expect: 4
+
+struct Peek {
+    v: []int
+
+    fn drop(mut self) {
+        print(self.v[0])
+    }
+}
+
+fn generic[T](own t: T) {
+    mut xs := [..]int{7}
+    for i in 0..2 {
+        xs.push(i)
+        mut l := [..]Peek{}
+        l.push(Peek{v: xs[..]})
+        print(l.len)
+    }
+}
+
+fn main() {
+    mut xs := [..]int{7}
+    for i in 0..2 {
+        xs.push(i)
+        l := [..]Peek{Peek{v: xs[..]}}
+        print(l.len)
+    }
+    generic(1)
+    print(xs.len + 1)
+}

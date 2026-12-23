@@ -1250,3 +1250,71 @@ fn conversion_that_types_a_literal_is_not_redundant() {
     let err = String::from_utf8_lossy(&real.stderr);
     assert!(err.contains("`a` already has type `[2]u8`"), "{err}");
 }
+
+#[test]
+fn a_conflict_caused_by_a_drop_at_block_end_is_reported_once_and_says_what_happens() {
+    let dir = temp_dir("drop-at-block-end");
+    let peek = "\
+struct Peek {
+    v: []int
+
+    fn drop(mut self) {
+        print(self.v[0])
+    }
+}
+";
+    let check = |name: &str, body: &str| {
+        fs::write(dir.join(name), format!("{peek}\nfn main() {{\n{body}}}\n")).expect("write");
+        let out = crate::common::denim_cmd()
+            .current_dir(&dir)
+            .args(["check", name])
+            .output()
+            .expect("denim check");
+        assert!(!out.status.success());
+        String::from_utf8_lossy(&out.stderr).into_owned()
+    };
+
+    // The escape error says it all, so the drop at the closing brace adds nothing.
+    let once = check(
+        "once.den",
+        "    ys := [..]int{8}
+    mut o := Peek{v: ys[..]}
+    zs := [..]int{1}
+    o.v = zs[..]
+",
+    );
+    assert!(once.contains("once.den: 1 error"), "{once}");
+
+    // `o` got `zs` through a list, which no escape error names.
+    let through_list = check(
+        "list.den",
+        "    ys := [..]int{8}
+    mut l := [..][]int{}
+    mut o := Peek{v: ys[..]}
+    zs := [..]int{1}
+    l.push(zs[..])
+    o.v = l[0]
+",
+    );
+    assert!(
+        through_list
+            .contains("the drop of `o` uses `zs`, which is freed first at the end of the block"),
+        "{through_list}"
+    );
+    assert!(
+        !through_list.contains("cannot mutate `zs`"),
+        "{through_list}"
+    );
+
+    // One change that two records of the same borrow forbid is one error.
+    let twice = check(
+        "twice.den",
+        "    mut xs := [..]int{7}
+    mut p := xs[..]
+    p = p[0..1]
+    xs.push(1)
+    print(p[0])
+",
+    );
+    assert!(twice.contains("twice.den: 1 error"), "{twice}");
+}

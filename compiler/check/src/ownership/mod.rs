@@ -9,7 +9,7 @@ mod verify;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use denim_mir::{
-    BlockId, LoanKind, MirFn, MirLocalId, MirModule, MirStmt, Operand, PayloadKind, Place,
+    BlockId, LoanKind, MirFn, MirLocalId, MirModule, MirStmt, MirType, Operand, PayloadKind, Place,
     PlaceBase, Projection, Rvalue, Span, Terminator,
 };
 
@@ -508,6 +508,7 @@ fn verify_block_stmts(
             prev_span,
             prev_line,
             skip_loan_holder: None,
+            freeing_at_scope_end: false,
             access_range: None,
         };
         verify_and_step_stmt(&mut ctx, stmt, pos, span, use_line);
@@ -623,6 +624,7 @@ fn verify_terminator(
         prev_span: term_span,
         prev_line: term_line,
         skip_loan_holder: None,
+        freeing_at_scope_end: false,
         access_range: None,
     };
     match &bb.terminator {
@@ -757,7 +759,30 @@ fn release_moved_holders(mir: &MirModule, func: &MirFn, stmt: &MirStmt, state: &
         | MirStmt::LockSet { value, .. } => see(value),
         _ => {}
     }
-    state.loans.retain(|_, loan| !moved.contains(&loan.holder));
+    let dead = match stmt {
+        MirStmt::Drop { place, .. } if place.projections.is_empty() => match place.base {
+            PlaceBase::Local(id) => Some(id),
+            _ => None,
+        },
+        MirStmt::LiveEnd { local } => Some(*local),
+        MirStmt::Assign { rvalue, .. } => match rvalue.as_ref() {
+            Rvalue::Replace {
+                place,
+                ty: MirType::Option(_),
+                ..
+            } if place.projections.is_empty() => match place.base {
+                PlaceBase::Local(id) => Some(id),
+                _ => None,
+            },
+            _ => None,
+        },
+        _ => None,
+    };
+    state.loans.retain(|_, loan| {
+        let ended =
+            Some(loan.holder) == dead && matches!(loan.kind, LoanKind::View | LoanKind::Closure);
+        !ended && !moved.contains(&loan.holder)
+    });
 }
 
 fn is_call_like_stmt(stmt: &MirStmt) -> bool {

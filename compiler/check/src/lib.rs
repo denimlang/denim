@@ -177,6 +177,7 @@ pub fn check_module(source: &str, mir: &mut MirModule) -> Vec<CheckError> {
     }
 
     errors.sort_by_key(|e| (e.span.start, e.span.end));
+    errors.dedup_by(|a, b| a.span == b.span && a.message == b.message);
     errors
 }
 

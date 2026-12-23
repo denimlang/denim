@@ -179,9 +179,14 @@ impl FnBuilder<'_, '_> {
             | HirExprKind::ListToView(inner)
             | HirExprKind::OptionSome(inner)
             | HirExprKind::RefDeref(inner)
-            | HirExprKind::Own(inner)
             | HirExprKind::Slice { object: inner, .. } => {
                 self.collect_view_borrow_places(inner, hir_fn, out);
+            }
+            // A moved value takes its borrows with it, so the place it left is not lent.
+            HirExprKind::Own(inner) => {
+                if self.lower_ty(&inner.ty).is_copy(self.structs, self.enums) {
+                    self.collect_view_borrow_places(inner, hir_fn, out);
+                }
             }
             HirExprKind::Local(lid) => {
                 let base_ty = self.lower_ty(&hir_fn.locals[lid.0].ty);

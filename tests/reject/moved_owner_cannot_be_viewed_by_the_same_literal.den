@@ -1,0 +1,14 @@
+// error-line: 11
+// error-contains: use of moved value `l`
+
+struct H {
+    v: []int
+    l: [..]int
+}
+
+fn main() {
+    l := [..]int{1}
+    with h := H{v: l[..], l: own l} {
+        print(h.v[0])
+    }
+}

@@ -1,0 +1,37 @@
+// `take()` leaves `None`, so the local it was taken from borrows nothing afterwards.
+// expect: 7
+// expect: true
+// expect: 101
+// expect: true
+// expect: 102
+
+struct Peek {
+    v: []int
+
+    fn drop(mut self) {
+        print(self.v[0])
+    }
+}
+
+fn grow(mut xs: [..]int) {
+    for i in 0..100 {
+        xs.push(i)
+    }
+}
+
+fn eat(own p: Option[Peek]) {
+}
+
+fn main() {
+    mut xs := [..]int{7}
+    mut o := Some(Peek{v: xs[..]})
+    eat(o.take())
+    grow(mut xs)
+    print(o == None)
+    print(xs.len)
+    mut p := Some(xs[..])
+    _ := p.take()
+    xs.push(1)
+    print(p == None)
+    print(xs.len)
+}

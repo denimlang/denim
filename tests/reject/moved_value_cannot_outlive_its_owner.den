@@ -1,0 +1,27 @@
+// error-line: 24
+// error-contains: `o` cannot hold a borrow of inner local `zs`
+
+struct Peek {
+    v: []int
+
+    fn drop(mut self) {
+        print(self.v[0])
+    }
+}
+
+fn grow(mut xs: [..]int) {
+    for i in 0..100 {
+        xs.push(i)
+    }
+}
+
+fn main() {
+    ys := [..]int{8}
+    mut o := Peek{v: ys[..]}
+    if ys.len > 0 {
+        zs := [..]int{1}
+        p := Peek{v: zs[..]}
+        o = own p
+    }
+    print(o.v[0])
+}

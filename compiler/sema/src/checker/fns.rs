@@ -483,7 +483,16 @@ impl<'a> Checker<'a> {
                     format!("unused local variable `{}`", local.name),
                     local.span,
                 );
-                if !ctx.local_written[idx] && ctx.local_origins[idx] != LocalOrigin::ForMut {
+                // `_` leaves the value in the scrutinee, which drops it later than the case does.
+                if ctx
+                    .moved_case_bindings
+                    .contains(&crate::types::LocalId(idx))
+                    && self.type_runs_a_drop(&local.ty)
+                {
+                    err = err.with_hint(
+                        "its `drop` runs when the case ends; naming it `_` would run it later",
+                    );
+                } else if !ctx.local_written[idx] && ctx.local_origins[idx] != LocalOrigin::ForMut {
                     err = err.with_safe_fix(
                         ctx.local_decl_spans[idx],
                         "_",

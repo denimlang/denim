@@ -1234,3 +1234,32 @@ test "pkg test block" {
         String::from_utf8_lossy(&pkg_test.stderr)
     );
 }
+
+#[test]
+fn denim_fix_keeps_a_case_binding_whose_drop_runs_when_the_case_ends() {
+    let source = "\
+struct T {
+    n: int
+
+    fn drop(mut self) {
+        print(self.n)
+    }
+}
+
+fn make(n: int) -> Option[T] {
+    return T{n: n}
+}
+
+fn main() {
+    switch make(1) {
+        case Some(a):
+            print(100)
+        case None:
+            print(0)
+    }
+}
+";
+    let (_, ok, fixed, stderr) = fix_one_file_package("fix-drop-binding", source);
+    assert!(ok, "{stderr}");
+    assert_eq!(fixed, source);
+}

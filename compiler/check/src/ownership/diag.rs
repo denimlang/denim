@@ -453,17 +453,30 @@ pub(super) fn check_loans_for_access(
                 match places_overlap(ctx.func, &target, access_place) {
                     Overlap::Disjoint => {}
                     Overlap::Same => {
-                        report_loan_same_conflict(
-                            ctx.mir,
-                            ctx.func,
-                            loan,
-                            &target,
-                            is_write,
-                            span,
-                            line,
-                            ctx.reported,
-                            ctx.errors,
-                        );
+                        if ctx.freeing_at_scope_end {
+                            report_freed_while_borrowed(
+                                ctx.mir,
+                                ctx.func,
+                                loan,
+                                &target,
+                                span,
+                                line,
+                                ctx.reported,
+                                ctx.errors,
+                            );
+                        } else {
+                            report_loan_same_conflict(
+                                ctx.mir,
+                                ctx.func,
+                                loan,
+                                &target,
+                                is_write,
+                                span,
+                                line,
+                                ctx.reported,
+                                ctx.errors,
+                            );
+                        }
                     }
                     Overlap::IndexedPair { lhs, rhs } => {
                         if operands_statically_equal(ctx.func, &lhs, &rhs) {
@@ -574,6 +587,65 @@ fn check_loan_ranged_access(
         }
     }
     true
+}
+
+#[allow(clippy::too_many_arguments)]
+fn report_freed_while_borrowed(
+    mir: &MirModule,
+    func: &MirFn,
+    loan: &ActiveLoan,
+    target: &Place,
+    brace: Span,
+    line: u32,
+    reported: &mut std::collections::HashSet<(u32, String)>,
+    errors: &mut Vec<CheckError>,
+) {
+    let escape_already_reported = errors.iter().any(|e| match e.check_fix {
+        Some(CheckFix::InnerLocalBorrow {
+            fn_id,
+            src_id,
+            dest_id,
+        }) => fn_id == func.id && Some(src_id) == base_local(target) && dest_id == loan.holder,
+        Some(CheckFix::ReturnLocalView { fn_id, local_id }) => {
+            fn_id == func.id && Some(local_id) == base_local(target)
+        }
+        _ => false,
+    });
+    if escape_already_reported || errors.iter().any(|e| e.span == loan.span) {
+        return;
+    }
+    let is_temp = base_local(target).is_some_and(|id| func.locals[id.0].is_temp);
+    let target_name = if is_temp {
+        "a temporary value".to_string()
+    } else {
+        format!("`{}`", place_display(mir, func, target))
+    };
+    let holder_desc = describe_loan_holder(mir, func, loan);
+    let msg = if held_until_drop(mir, func, loan) {
+        format!(
+            "the drop of {holder_desc} uses {target_name}, which is freed first at the end of the block"
+        )
+    } else {
+        format!(
+            "{target_name} is freed at the end of the block while {holder_desc} still borrows it"
+        )
+    };
+    let fix = if is_temp {
+        format!("bind the value to a variable declared before {holder_desc}")
+    } else {
+        format!("declare {target_name} before {holder_desc}, so that it is freed after it")
+    };
+    let err = CheckError::new(msg, loan.span)
+        .with_label("borrowed here")
+        .with_secondary(brace, format!("{target_name} is freed here"))
+        .with_fix(fix);
+    push_unique(
+        errors,
+        reported,
+        line,
+        format!("freed_while_borrowed_{}", loan.loan_id),
+        err,
+    );
 }
 
 #[allow(clippy::too_many_arguments)]

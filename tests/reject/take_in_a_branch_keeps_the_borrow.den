@@ -1,0 +1,28 @@
+// error-line: 27
+// error-contains: cannot mutate `xs` while it is borrowed by `o`
+
+struct Peek {
+    v: []int
+
+    fn drop(mut self) {
+        print(self.v[0])
+    }
+}
+
+fn grow(mut xs: [..]int) {
+    for i in 0..100 {
+        xs.push(i)
+    }
+}
+
+fn eat(own p: Option[Peek]) {
+}
+
+fn main() {
+    mut xs := [..]int{7}
+    mut o := Some(Peek{v: xs[..]})
+    if xs.len > 1 {
+        eat(o.take())
+    }
+    grow(mut xs)
+}

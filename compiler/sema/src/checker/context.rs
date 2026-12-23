@@ -145,6 +145,8 @@ pub(super) struct FnContext {
     pub(super) readonly_view_locals: HashSet<LocalId>,
     /// Locals initialized from a place read (`r := place` without `own`).
     pub(super) read_locals: HashSet<LocalId>,
+    /// `case` bindings that take their value out of the scrutinee, so it drops when the case ends.
+    pub(super) moved_case_bindings: HashSet<LocalId>,
     /// True when checking the direct value of an `own` argument that did not already write `own`.
     pub(super) needs_own_on_unwrap: bool,
     /// True when checking the top-level expression of a `return` statement.
@@ -202,6 +204,7 @@ impl FnContext {
             allowing_make_mut_span: None,
             in_scoped_alloc: false,
             readonly_view_locals: HashSet::new(),
+            moved_case_bindings: HashSet::new(),
             read_locals: HashSet::new(),
             needs_own_on_unwrap: false,
             in_return_expr: false,

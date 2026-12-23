@@ -1,0 +1,77 @@
+// A moved value takes its borrows with it, and a `with` binding of a struct literal owns its value.
+// expect: 1
+// expect: 7
+// expect: end of with
+// expect: 1
+// expect: 7
+// expect: 8
+// expect: 1
+// expect: 7
+// expect: 7
+// expect: 7
+// expect: 1
+// expect: 9
+// expect: end
+
+struct Peek {
+    v: []int
+
+    fn drop(mut self) {
+        print(self.v[0])
+    }
+}
+
+struct Pair {
+    a: Peek
+    b: Peek
+}
+
+fn with_literal() {
+    mut xs := [..]int{7}
+    with p := Peek{v: xs[..]} {
+        print(p.v.len)
+    }
+    xs.push(2)
+    print("end of with")
+}
+
+fn moved_field() {
+    xs := [..]int{7}
+    ys := [..]int{8}
+    p := Pair{a: Peek{v: xs[..]}, b: Peek{v: ys[..]}}
+    q := own p.a
+    print(q.v.len)
+}
+
+fn moved_in_if() {
+    xs := [..]int{7}
+    p := Peek{v: xs[..]}
+    if xs.len > 0 {
+        q := own p
+        print(q.v.len)
+    }
+}
+
+fn moved_in_loop() {
+    xs := [..]int{7}
+    for q in own [..]Peek{Peek{v: xs[..]}} {
+        print(q.v[0])
+    }
+}
+
+fn moved_out_of_option() {
+    xs := [..]int{9}
+    o := Some(Peek{v: xs[..]})
+    if y := own o {
+        print(y.v.len)
+    }
+}
+
+fn main() {
+    with_literal()
+    moved_field()
+    moved_in_if()
+    moved_in_loop()
+    moved_out_of_option()
+    print("end")
+}

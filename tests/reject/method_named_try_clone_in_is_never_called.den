@@ -1,0 +1,15 @@
+// error-line: 7
+// error-contains: a method named `try_clone_in` on `E` is never called
+
+enum E {
+    A
+
+    fn try_clone_in(self) -> int {
+        return 1
+    }
+}
+
+fn main() {
+    e := E.A
+    print(e == E.A)
+}

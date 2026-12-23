@@ -1,0 +1,15 @@
+// error-line: 7
+// error-contains: a method named `clone_in` on `B` is never called
+
+struct B {
+    n: int
+
+    fn clone_in(self) -> int {
+        return self.n
+    }
+}
+
+fn main() {
+    b := B{n: 1}
+    print(b.n)
+}

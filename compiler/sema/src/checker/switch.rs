@@ -611,6 +611,7 @@ impl<'a> Checker<'a> {
                     } else if !scrutinee_is_place {
                         for lid in locals_before..ctx.locals.len() {
                             ctx.local_origins[lid] = LocalOrigin::LocalDecl;
+                            ctx.moved_case_bindings.insert(LocalId(lid));
                         }
                     }
                     if pats.len() > 1 {

@@ -287,6 +287,21 @@ impl<'a> Checker<'a> {
                         )),
                     );
                 }
+                // `.clone_in(a)` always means the built-in copy, so a method of this name is dead.
+                "clone_in" | "try_clone_in" if sig.receiver.is_some() => {
+                    let msg = format!(
+                        "a method named `{}` on `{owner_name}` is never called: `.{}()` is built in",
+                        sig.name, sig.name
+                    );
+                    let fix = if matches!(owner, TypeOwner::Distinct(_)) {
+                        "rename the method".to_string()
+                    } else {
+                        format!(
+                            "write `fn clone(self) -> {owner_name}` to choose how it copies, which `clone_in` and the `try_` forms use, or rename the method"
+                        )
+                    };
+                    self.errors.push(SemaError::new(msg, f.span).with_fix(fix));
+                }
                 _ => {}
             }
         }
@@ -708,7 +723,14 @@ impl<'a> Checker<'a> {
     pub(super) fn collect_drop_fns_in_type(&self, ty: &Type, out: &mut Vec<FnId>) {
         let mut vs = HashSet::new();
         let mut ve = HashSet::new();
-        self.collect_drop_fns_inner(ty, &mut vs, &mut ve, out);
+        self.collect_drop_fns_inner(ty, &mut vs, &mut ve, false, out);
+    }
+
+    /// Whether dropping a value of type `ty` runs any `drop` method, the standard library's too.
+    pub(super) fn type_runs_a_drop(&self, ty: &Type) -> bool {
+        let mut out = Vec::new();
+        self.collect_drop_fns_inner(ty, &mut HashSet::new(), &mut HashSet::new(), true, &mut out);
+        !out.is_empty()
     }
 
     fn collect_drop_fns_inner(
@@ -716,6 +738,7 @@ impl<'a> Checker<'a> {
         ty: &Type,
         vs: &mut HashSet<StructId>,
         ve: &mut HashSet<EnumId>,
+        with_std: bool,
         out: &mut Vec<FnId>,
     ) {
         match ty.peel_alias() {
@@ -727,12 +750,12 @@ impl<'a> Checker<'a> {
                     return;
                 };
                 if let Some(fid) = s.drop_fn
-                    && !s.pkg.as_deref().is_some_and(|p| p.starts_with("std_"))
+                    && (with_std || !s.pkg.as_deref().is_some_and(|p| p.starts_with("std_")))
                 {
                     out.push(fid);
                 }
                 for f in &s.fields {
-                    self.collect_drop_fns_inner(&f.ty, vs, ve, out);
+                    self.collect_drop_fns_inner(&f.ty, vs, ve, with_std, out);
                 }
             }
             Type::Enum(eid) => {
@@ -743,19 +766,19 @@ impl<'a> Checker<'a> {
                     return;
                 };
                 if let Some(fid) = e.drop_fn
-                    && !e.pkg.as_deref().is_some_and(|p| p.starts_with("std_"))
+                    && (with_std || !e.pkg.as_deref().is_some_and(|p| p.starts_with("std_")))
                 {
                     out.push(fid);
                 }
                 for v in &e.variants {
                     for f in &v.fields {
-                        self.collect_drop_fns_inner(&f.ty, vs, ve, out);
+                        self.collect_drop_fns_inner(&f.ty, vs, ve, with_std, out);
                     }
                 }
             }
             Type::Distinct(did) => {
                 if let Some(d) = self.distinct_defs.get(did.0) {
-                    self.collect_drop_fns_inner(&d.base_ty, vs, ve, out);
+                    self.collect_drop_fns_inner(&d.base_ty, vs, ve, with_std, out);
                 }
             }
             Type::Array { elem, .. }
@@ -763,11 +786,11 @@ impl<'a> Checker<'a> {
             | Type::Option(elem)
             | Type::Ref(elem)
             | Type::Lock(elem) => {
-                self.collect_drop_fns_inner(elem, vs, ve, out);
+                self.collect_drop_fns_inner(elem, vs, ve, with_std, out);
             }
             Type::Result { ok, err } => {
-                self.collect_drop_fns_inner(ok, vs, ve, out);
-                self.collect_drop_fns_inner(err, vs, ve, out);
+                self.collect_drop_fns_inner(ok, vs, ve, with_std, out);
+                self.collect_drop_fns_inner(err, vs, ve, with_std, out);
             }
             _ => {}
         }
