@@ -1,0 +1,21 @@
+// error-line: 18
+// error-contains: cannot mutate `xs` while it is borrowed
+
+// A `for` over an `if` value borrows what either branch views.
+fn grow(mut xs: [..]int) {
+    for i in 0..1000 {
+        xs.push(i)
+    }
+}
+fn id(v: []int) -> []int {
+    return v
+}
+fn main() {
+    mut xs := [..]int{7, 8}
+    a := xs[..]
+    ys := [..]int{1}
+    for x in if a.len > 0 then id(a) else ys[..] {
+        grow(mut xs)
+        print(x)
+    }
+}

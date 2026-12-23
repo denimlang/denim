@@ -1,0 +1,23 @@
+// error-line: 16
+// error-contains: cannot mutate `xs` while it is borrowed
+
+// A `for` over a `?` result borrows what the value views.
+fn grow(mut xs: [..]int) {
+    for i in 0..1000 {
+        xs.push(i)
+    }
+}
+fn some(v: []int) -> Option[[]int] {
+    return Some(v)
+}
+fn run() -> Option[int] {
+    mut xs := [..]int{7, 8}
+    for x in some(xs[..])? {
+        grow(mut xs)
+        print(x)
+    }
+    return None
+}
+fn main() {
+    print(run() != None)
+}

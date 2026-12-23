@@ -1,0 +1,114 @@
+// expect: 15
+// expect: 3
+// expect: 17
+// expect: 3
+// expect: 3
+// expect: 2
+// expect: 2
+// expect: 3
+
+// Valid code around a `for` over a temporary: the borrow ends with the loop, and owned
+// temporaries leave their source free to change.
+struct Counter {
+    v: []int
+    i: int
+
+    fn start(self) -> Counter {
+        return self
+    }
+
+    fn next(mut self) -> Option[int] {
+        if self.i < 0 || self.i >= self.v.len {
+            return None
+        }
+        n := self.v[self.i]
+        self.i += 1
+        return n
+    }
+}
+struct Bag {
+    items: [..]int
+
+    fn start(self) -> Counter {
+        return Counter{v: self.items[..], i: 0}
+    }
+}
+struct Held {
+    items: [..]int
+    seen: []int
+}
+fn id(v: []int) -> []int {
+    return v
+}
+fn copy(v: []int) -> [..]int {
+    return v.clone()
+}
+fn hold(v: []int) -> Held {
+    return Held{items: v.clone(), seen: v}
+}
+fn readers(v: []int) -> [..]fn() -> int {
+    n := v[0]
+    return [..]fn() -> int{own () => n}
+}
+fn main() {
+    mut xs := [..]int{7, 8}
+    mut total := 0
+    for x in id(xs[..]) {
+        total += x
+    }
+    xs.push(1)
+    print(total)
+
+    mut other := [..]int{}
+    for x in id(xs[..]) {
+        other.push(x)
+    }
+    print(other.len)
+
+    for x in copy(xs[..]) {
+        if x > 7 {
+            xs.push(x + 9)
+        }
+    }
+    print(xs[3])
+
+    mut count := 0
+    for _ in xs.clone()[0..3] {
+        xs.push(0)
+        count += 1
+    }
+    print(count)
+
+    count = 0
+    for _ in hold(xs[0..3]).items {
+        xs.push(0)
+        count += 1
+    }
+    print(count)
+
+    count = 0
+    for _ in (Bag{items: xs[0..2].clone()}) {
+        xs.push(0)
+        count += 1
+    }
+    print(count)
+
+    count = 0
+    for f in readers(xs[..]) {
+        xs.push(f())
+        count += f() - 5
+    }
+    print(count)
+
+    for i in 0..id(xs[..]).len {
+        if i < 3 {
+            xs.push(i)
+        }
+    }
+    mut last := 0
+    for x in (Counter{v: xs[0..3], i: 0}) {
+        last = x
+    }
+    xs.push(last)
+    print(3)
+}

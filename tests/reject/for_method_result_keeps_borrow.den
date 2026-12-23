@@ -1,0 +1,25 @@
+// error-line: 22
+// error-contains: cannot mutate `xs` while it is borrowed
+
+// A `for` over a view a method returns borrows the view's owner.
+fn grow(mut xs: [..]int) {
+    for i in 0..1000 {
+        xs.push(i)
+    }
+}
+struct S {
+    v: []int
+
+    fn get(self) -> []int {
+        return self.v
+    }
+}
+fn main() {
+    mut xs := [..]int{7, 8}
+    a := xs[..]
+    s := S{v: a}
+    for x in s.get() {
+        grow(mut xs)
+        print(x)
+    }
+}

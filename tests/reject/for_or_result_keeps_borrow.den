@@ -1,0 +1,19 @@
+// error-line: 16
+// error-contains: cannot mutate `xs` while it is borrowed
+
+// Both sides of `or` stay borrowed while a `for` reads the result.
+fn grow(mut xs: [..]int) {
+    for i in 0..1000 {
+        xs.push(i)
+    }
+}
+fn main() {
+    mut xs := [..]int{7, 8}
+    a := xs[..]
+    ys := [..]int{1}
+    o := Some(a)
+    for x in o or ys[..] {
+        grow(mut xs)
+        print(x)
+    }
+}

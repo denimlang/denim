@@ -1,0 +1,14 @@
+// error-line: 12
+// error-contains: cannot mutate `s` while it is borrowed
+
+// A temporary list of string views borrows their owner until the `for` ends.
+fn twice(s: string) -> [..]string {
+    return [..]string{s[..], s[..]}
+}
+fn main() {
+    mut s := "a long enough string".clone()
+    for v in twice(s) {
+        print(v)
+        s = "other".clone()
+    }
+}

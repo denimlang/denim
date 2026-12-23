@@ -306,8 +306,39 @@ fn loan_conflict_fix(
     }
 }
 
+fn add_loop_temp_borrows(
+    mir: &MirModule,
+    func: &MirFn,
+    loan: &ActiveLoan,
+    place_borrows: &HashMap<MirLocalId, Vec<Place>>,
+    targets: &mut Vec<Place>,
+) {
+    let looped_is_temp = base_local(&loan.target).is_some_and(|id| func.locals[id.0].is_temp);
+    if looped_is_temp && !holds_its_own_elements(mir, &loan.target) {
+        collect_place_existing_borrows(mir, &loan.target, place_borrows, targets);
+    }
+    if func.locals[loan.holder.0].is_temp
+        && let Some(cursor_borrows) = place_borrows.get(&loan.holder)
+    {
+        targets.extend_from_slice(cursor_borrows);
+    }
+}
+
+fn holds_its_own_elements(mir: &MirModule, looped: &Place) -> bool {
+    let only_fields = looped
+        .projections
+        .iter()
+        .all(|p| matches!(p, Projection::Field { .. }));
+    let owned_elem = match &looped.ty {
+        MirType::List { elem } | MirType::Array { elem, .. } => !mir.ty_may_borrow(elem),
+        _ => false,
+    };
+    only_fields && owned_elem
+}
+
 fn loan_effective_targets(
     mir: &MirModule,
+    func: &MirFn,
     loan: &ActiveLoan,
     state: &FlowState,
     place_borrows: &HashMap<MirLocalId, Vec<Place>>,
@@ -324,6 +355,9 @@ fn loan_effective_targets(
         targets.push(loan.target.clone());
         if loan.kind == LoanKind::With && matches!(loan.target.ty, MirType::Cap(_)) {
             collect_place_existing_borrows(mir, &loan.target, place_borrows, &mut targets);
+        }
+        if loan.kind == LoanKind::For {
+            add_loop_temp_borrows(mir, func, loan, place_borrows, &mut targets);
         }
     }
     targets
@@ -388,7 +422,9 @@ pub(super) fn check_loans_for_access(
         }
     }
 
-    for loan in ctx.state.loans.values() {
+    let mut loans: Vec<&ActiveLoan> = ctx.state.loans.values().collect();
+    loans.sort_by_key(|loan| loan.kind == LoanKind::For);
+    for loan in loans {
         let is_loan_of_accessed = access_root.is_some_and(
             |id| matches!(loan.target.base, PlaceBase::Local(t) | PlaceBase::Deref(t) if t == id),
         );
@@ -414,7 +450,8 @@ pub(super) fn check_loans_for_access(
             PlaceBase::Global(_) => None,
         };
         let reaches_borrowed = write_reaches_borrowed(ctx.mir, ctx.func, &loan.target);
-        for target in loan_effective_targets(ctx.mir, loan, ctx.state, ctx.place_borrows) {
+        for target in loan_effective_targets(ctx.mir, ctx.func, loan, ctx.state, ctx.place_borrows)
+        {
             let is_read_only_through_target = loan.mutable
                 && target != loan.target
                 && !reaches_borrowed
@@ -666,6 +703,11 @@ fn report_loan_same_conflict(
     {
         return;
     }
+    let same_access = format!("same_access_{target_name}_{}_{is_write}", span.start);
+    let already_reported = !reported.insert((line, same_access));
+    if already_reported && loan.kind == LoanKind::For {
+        return;
+    }
     let holder_desc = describe_loan_holder(mir, func, loan);
     let msg = if is_write && loan.mutable {
         format!("cannot mutate `{target_name}` while it is mutably borrowed by {holder_desc}")
@@ -709,7 +751,7 @@ pub(super) fn find_conflicting_loan<'a>(
 ) -> Option<&'a ActiveLoan> {
     state.loans.values().find(|loan| {
         (is_write || loan.mutable)
-            && loan_effective_targets(mir, loan, state, place_borrows)
+            && loan_effective_targets(mir, func, loan, state, place_borrows)
                 .iter()
                 .any(|t| !matches!(places_overlap(func, t, place), Overlap::Disjoint))
     })

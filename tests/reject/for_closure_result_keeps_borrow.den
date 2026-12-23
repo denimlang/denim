@@ -1,0 +1,18 @@
+// error-line: 15
+// error-contains: cannot mutate `xs` while it is borrowed
+
+// A `for` over a closure result borrows what the closure captured.
+fn grow(mut xs: [..]int) {
+    for i in 0..1000 {
+        xs.push(i)
+    }
+}
+fn main() {
+    mut xs := [..]int{7, 8}
+    a := xs[..]
+    f := () => a
+    for x in f() {
+        grow(mut xs)
+        print(x)
+    }
+}

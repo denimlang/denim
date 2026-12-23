@@ -5,7 +5,7 @@ use denim_sema::{BinaryOp, IntKind, LocalId, ParamMode, Span};
 
 use crate::ir::{
     BlockId, CheckFact, CheckKind, IndexContainer, LenContainer, LoanKind, MirLocalId, MirStmt,
-    MirType, Operand, Place, PlaceBase, Projection, Rvalue, Terminator,
+    MirType, Operand, Place, Projection, Rvalue, Terminator,
 };
 
 use super::{FnBuilder, LoopTargets};
@@ -358,23 +358,16 @@ impl FnBuilder<'_, '_> {
         let mut cursor_cleanups = Vec::new();
         let cursor_borrows = self.is_view_or_opt_view(&mir_cursor_ty)
             || !mir_cursor_ty.is_copy(self.structs, self.enums);
-        if let Some(ref iter_place) = borrowed_iter_place
-            && cursor_borrows
-            && !matches!(iter.kind, denim_sema::hir::HirExprKind::Const(_))
-        {
-            let extra_view_targets = if matches!(iter_place.base, PlaceBase::Local(id) if self.locals[id.0].is_temp)
-                || self.is_view_or_opt_view(&iter_place.ty)
-            {
-                self.extract_view_borrow_places(iter, hir_fn)
-            } else {
-                Vec::new()
+        if cursor_borrows {
+            let lent_place = match borrowed_iter_place {
+                Some(place) if !matches!(iter.kind, denim_sema::hir::HirExprKind::Const(_)) => {
+                    place
+                }
+                // An `own self` start leaves no place behind, but the cursor still borrows.
+                _ => Place::local(cur_id, mir_cursor_ty.clone()),
             };
-            let (for_loan_id, extra_for_loans) =
-                self.start_for_each_loans(cur_id, iter_place, extra_view_targets, false, span);
+            let for_loan_id = self.start_for_loan(cur_id, &lent_place, false, span);
             cursor_cleanups.push(super::ScopeCleanup::LoanEnd(for_loan_id));
-            for lid in extra_for_loans {
-                cursor_cleanups.push(super::ScopeCleanup::LoanEnd(lid));
-            }
         }
         cursor_cleanups.push(super::ScopeCleanup::LiveEnd(cur_id));
         self.defer_scopes.push(super::DeferScope {
@@ -476,13 +469,6 @@ impl FnBuilder<'_, '_> {
         hir_fn: &HirFn,
     ) {
         let iter_place = self.lower_as_addressable_place(iter, hir_fn);
-        let extra_view_targets = if matches!(iter_place.base, PlaceBase::Local(id) if self.locals[id.0].is_temp)
-            || matches!(iter_place.ty, MirType::View { .. })
-        {
-            self.extract_view_borrow_places(iter, hir_fn)
-        } else {
-            Vec::new()
-        };
         let iter_is_dirty = self.place_touches_dirty(&iter_place);
         let (container, len_container, elem_ty) = for_each_container_info(&iter_place.ty);
 
@@ -513,20 +499,10 @@ impl FnBuilder<'_, '_> {
         let has_for_loan_scope = if matches!(iter.kind, denim_sema::hir::HirExprKind::Const(_)) {
             false
         } else {
-            let (for_loan_id, extra_for_loans) = self.start_for_each_loans(
-                bind_id.unwrap_or(len_id),
-                &iter_place,
-                extra_view_targets,
-                mutable,
-                span,
-            );
-            let mut cleanups = Vec::with_capacity(1 + extra_for_loans.len());
-            cleanups.push(super::ScopeCleanup::LoanEnd(for_loan_id));
-            for lid in extra_for_loans {
-                cleanups.push(super::ScopeCleanup::LoanEnd(lid));
-            }
+            let for_loan_id =
+                self.start_for_loan(bind_id.unwrap_or(len_id), &iter_place, mutable, span);
             self.defer_scopes.push(super::DeferScope {
-                cleanups,
+                cleanups: vec![super::ScopeCleanup::LoanEnd(for_loan_id)],
                 depth: self.current_scope_depth(),
             });
             true
@@ -746,17 +722,16 @@ impl FnBuilder<'_, '_> {
         Some(id)
     }
 
-    fn start_for_each_loans(
+    fn start_for_loan(
         &mut self,
         holder_id: MirLocalId,
         iter_place: &Place,
-        extra_view_targets: Vec<Place>,
         mutable: bool,
         span: Span,
-    ) -> (u32, Vec<u32>) {
-        let for_loan_id = self.fresh_loan_id();
+    ) -> u32 {
+        let loan_id = self.fresh_loan_id();
         self.emit(MirStmt::LoanStart {
-            loan_id: for_loan_id,
+            loan_id,
             holder: holder_id,
             target: iter_place.clone(),
             mutable,
@@ -764,23 +739,7 @@ impl FnBuilder<'_, '_> {
             span,
             line: self.current_line,
         });
-        let mut extra_for_loans = Vec::new();
-        for target in extra_view_targets {
-            if target != *iter_place {
-                let lid = self.fresh_loan_id();
-                self.emit(MirStmt::LoanStart {
-                    loan_id: lid,
-                    holder: holder_id,
-                    target,
-                    mutable,
-                    kind: LoanKind::For,
-                    span,
-                    line: self.current_line,
-                });
-                extra_for_loans.push(lid);
-            }
-        }
-        (for_loan_id, extra_for_loans)
+        loan_id
     }
 
     #[allow(clippy::too_many_arguments)]

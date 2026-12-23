@@ -1,0 +1,22 @@
+// error-line: 19
+// error-contains: cannot mutate `xs` while it is borrowed
+
+// An `own` argument gives its views to the result, which the `for` reads.
+fn grow(mut xs: [..]int) {
+    for i in 0..1000 {
+        xs.push(i)
+    }
+}
+struct V {
+    v: []int
+}
+fn eat(own w: V) -> []int {
+    return w.v
+}
+fn main() {
+    mut xs := [..]int{7, 8}
+    for x in eat(V{v: xs[..]}) {
+        grow(mut xs)
+        print(x)
+    }
+}

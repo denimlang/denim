@@ -1,0 +1,23 @@
+// error-line: 20
+// error-contains: cannot mutate `xs` while it is borrowed
+
+// A `for` over a view field of a temporary borrows the view's owner.
+fn grow(mut xs: [..]int) {
+    for i in 0..1000 {
+        xs.push(i)
+    }
+}
+struct V {
+    v: []int
+}
+fn wrap(v: []int) -> V {
+    return V{v: v}
+}
+fn main() {
+    mut xs := [..]int{7, 8}
+    a := xs[..]
+    for x in wrap(a).v {
+        grow(mut xs)
+        print(x)
+    }
+}

@@ -1,0 +1,19 @@
+// error-line: 17
+// error-contains: cannot mutate `xs` while it is borrowed
+
+// A temporary list of views borrows their owner until the `for` ends.
+fn grow(mut xs: [..]int) {
+    for i in 0..1000 {
+        xs.push(i)
+    }
+}
+fn twice(v: []int) -> [..][]int {
+    return [..][]int{v, v}
+}
+fn main() {
+    mut xs := [..]int{7, 8}
+    for v in twice(xs[..]) {
+        print(v[0])
+        grow(mut xs)
+    }
+}
