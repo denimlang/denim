@@ -68,7 +68,7 @@ pub enum StdPkg {
     Rand,
     Fmt,
     Math,
-    Args,
+    Cli,
 }
 
 impl StdPkg {
@@ -87,7 +87,7 @@ impl StdPkg {
         Self::Rand,
         Self::Fmt,
         Self::Math,
-        Self::Args,
+        Self::Cli,
     ];
 
     /// Looks up a built-in `std.<name>` package by its short name.
@@ -106,7 +106,7 @@ impl StdPkg {
             "rand" => Some(Self::Rand),
             "fmt" => Some(Self::Fmt),
             "math" => Some(Self::Math),
-            "args" => Some(Self::Args),
+            "cli" => Some(Self::Cli),
             _ => None,
         }
     }
@@ -128,7 +128,7 @@ impl StdPkg {
             Self::Rand => "rand",
             Self::Fmt => "fmt",
             Self::Math => "math",
-            Self::Args => "args",
+            Self::Cli => "cli",
         }
     }
 
@@ -149,7 +149,7 @@ impl StdPkg {
             Self::Rand => "std_rand",
             Self::Fmt => "std_fmt",
             Self::Math => "std_math",
-            Self::Args => "std_args",
+            Self::Cli => "std_cli",
         }
     }
 
@@ -170,7 +170,7 @@ impl StdPkg {
             Self::Rand => "std/rand/rand.den",
             Self::Fmt => "std/fmt/fmt.den",
             Self::Math => "std/math/math.den",
-            Self::Args => "std/args/args.den",
+            Self::Cli => "std/cli/cli.den",
         }
     }
 
@@ -191,7 +191,7 @@ impl StdPkg {
             Self::Rand => include_str!("../../../std/rand/rand.den"),
             Self::Fmt => include_str!("../../../std/fmt/fmt.den"),
             Self::Math => include_str!("../../../std/math/math.den"),
-            Self::Args => include_str!("../../../std/args/args.den"),
+            Self::Cli => include_str!("../../../std/cli/cli.den"),
         }
     }
 
@@ -234,10 +234,7 @@ impl StdPkg {
                 "std/math/math.den",
                 include_str!("../../../std/math/math.den"),
             )],
-            Self::Args => &[(
-                "std/args/args.den",
-                include_str!("../../../std/args/args.den"),
-            )],
+            Self::Cli => &[("std/cli/cli.den", include_str!("../../../std/cli/cli.den"))],
         }
     }
 

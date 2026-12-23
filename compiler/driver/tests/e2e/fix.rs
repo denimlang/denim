@@ -1263,3 +1263,84 @@ fn main() {
     assert!(ok, "{stderr}");
     assert_eq!(fixed, source);
 }
+
+#[test]
+fn denim_fix_renames_std_args_to_std_cli_and_leaves_locals_alone() {
+    let dir = temp_dir("fix-std-cli");
+    let path = dir.join("old.den");
+    let old = "\
+use std.args
+use std.os
+
+struct Opts {
+    of: int
+}
+
+fn first(mut a: args.Args) -> Result[Option[args.Arg], args.Error] {
+    return a.next()
+}
+
+fn zero(_: args.Args) -> int {
+    return 0
+}
+
+fn count(args: Opts) -> int {
+    return args.of
+}
+
+fn main() {
+    mut a := args.of(os.args())
+    switch first(mut a) {
+        case Ok(Some(.Flag(name))):
+            print(name)
+        case Err(.Missing(flag)):
+            print(flag)
+        default:
+            print(\"{zero(args.of([..]string{}))}\")
+    }
+    word := args.Arg.Word(\"w\")
+    failed := args.Error.Unexpected(\"x\")
+    print(word == word)
+    print(\"{failed}\")
+    args := os.args()
+    print(args.len)
+    print(count(Opts{of: 1}))
+}
+";
+    fs::write(&path, old).expect("write old.den");
+    let denim = |command: &str| {
+        crate::common::denim_cmd()
+            .current_dir(&dir)
+            .args([command, "old.den"])
+            .output()
+            .expect("run denim")
+    };
+
+    let before = denim("check");
+    assert!(!before.status.success());
+    let stderr = String::from_utf8_lossy(&before.stderr);
+    assert!(stderr.contains("`std.args` is now `std.cli`"), "{stderr}");
+
+    let fix_out = denim("fix");
+    assert!(
+        fix_out.status.success(),
+        "denim fix failed: {}",
+        String::from_utf8_lossy(&fix_out.stderr)
+    );
+    let expected = old
+        .replace("use std.args", "use std.cli")
+        .replace("args.of(", "cli.parser(")
+        .replace("args.Args", "cli.Parser")
+        .replace("args.Arg", "cli.Arg")
+        .replace("args.Error", "cli.Error");
+    let fixed = fs::read_to_string(&path).expect("read fixed file");
+    assert_eq!(fixed, expected);
+    assert!(fixed.contains("return args.of\n") && fixed.contains("os.args()"));
+
+    let after = denim("check");
+    assert!(
+        after.status.success(),
+        "fixed file does not check:\n{}",
+        String::from_utf8_lossy(&after.stderr)
+    );
+}

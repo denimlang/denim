@@ -484,6 +484,14 @@ impl<'a> Checker<'a> {
         out_fns: &mut Vec<HirFn>,
     ) {
         let pkg_name = &decl.path[1].name;
+        if pkg_name == "args" {
+            self.errors.push(
+                SemaError::new("`std.args` is now `std.cli`", decl.span)
+                    .with_fix("run `denim fix`, which rewrites `use std.args` and `args.of`"),
+            );
+            insert_error_pkg(imports, pkg_name);
+            return;
+        }
         let Some(std_pkg) = StdPkg::from_name(pkg_name) else {
             self.errors.push(
                 SemaError::new(

@@ -1,10 +1,10 @@
 // error-line: 10
 // error-contains: borrowed
-use std.args
+use std.cli
 
 fn main() {
     mut argv := [..]string{"prog-{0}", "--os=macos"}
-    mut a := args.of(argv)
+    mut a := cli.parser(argv)
     opt := a.next() or None
     arg := opt or .Word("")
     argv.push("extra-{1}")

@@ -1,10 +1,10 @@
 // expect: parsed=h:true|copy:true|os1:macos|os2:linux|dash:-|w1:--x|w2:pos1|rest:r1,r2
 // expect: errs=missing value for --os|unexpected value: --copy=yes
-use std.args
+use std.cli
 use std.mem
 
-fn run_parse(argv: []string) -> Result[string, args.Error] {
-    mut a := args.of(argv)
+fn run_parse(argv: []string) -> Result[string, cli.Error] {
+    mut a := cli.parser(argv)
     mut saw_h := false
     mut saw_copy := false
     mut os1 := ""
@@ -50,7 +50,7 @@ fn run_parse(argv: []string) -> Result[string, args.Error] {
 
 fn check_errors(argv_missing: []string, argv_unexp: []string) -> string {
     mut m_msg := ""
-    mut a1 := args.of(argv_missing)
+    mut a1 := cli.parser(argv_missing)
     switch a1.next() {
         case Ok(Some(.Flag(_))):
             switch a1.value() {
@@ -62,7 +62,7 @@ fn check_errors(argv_missing: []string, argv_unexp: []string) -> string {
     }
 
     mut u_msg := ""
-    mut a2 := args.of(argv_unexp)
+    mut a2 := cli.parser(argv_unexp)
     switch a2.next() {
         case Ok(Some(.Flag(_))):
             switch a2.next() {
@@ -103,7 +103,7 @@ fn main() {
     argv.push(own p11)
 
     with Alloc = mem.none {
-        mut check_no_alloc := args.of(argv)
+        mut check_no_alloc := cli.parser(argv)
         _ := check_no_alloc.next()
     }
 

@@ -2098,9 +2098,10 @@ fn apply_pkg_syntax_fixes(
     Ok(syntax_changed)
 }
 
-/// Moves old `impl` blocks into their types across `paths`, which form one package.
+/// The rewrites for old code, which work on tokens: moves old `impl` blocks into their
+/// types across `paths`, which form one package, and renames `std.args` to `std.cli`.
 /// Returns `false` when a file cannot be read or written.
-fn move_impl_blocks(paths: &[PathBuf], applied_log: &mut Vec<(String, u32, String)>) -> bool {
+fn rewrite_old_code(paths: &[PathBuf], applied_log: &mut Vec<(String, u32, String)>) -> bool {
     let mut sources = Vec::with_capacity(paths.len());
     for path in paths {
         match fs::read_to_string(path) {
@@ -2112,8 +2113,14 @@ fn move_impl_blocks(paths: &[PathBuf], applied_log: &mut Vec<(String, u32, Strin
         }
     }
     let (updated, moved) = denim_syntax::impl_fix::move_impl_blocks_into_types(&sources);
-    for ((path, old), new) in paths.iter().zip(&sources).zip(&updated) {
-        if old != new
+    for ((path, old), moved_source) in paths.iter().zip(&sources).zip(&updated) {
+        let (new, renamed_lines) = denim_syntax::std_cli_fix::rename_std_args(moved_source);
+        for line in renamed_lines {
+            let label = target::normalize_display_path(path);
+            let desc = "renamed `std.args` to `std.cli`".to_string();
+            applied_log.push((label, line, desc));
+        }
+        if *old != new
             && let Err(e) = fs::write(path, new)
         {
             eprintln!("denim fix: cannot write `{}`: {e}", path.display());
@@ -2202,7 +2209,7 @@ fn fix_package_dir(dir: &Path) -> bool {
         }
     };
     let mut applied_log: Vec<(String, u32, String)> = Vec::new();
-    if !move_impl_blocks(&pk_paths, &mut applied_log) {
+    if !rewrite_old_code(&pk_paths, &mut applied_log) {
         return false;
     }
     let mut had_syntax_error = false;
@@ -2294,7 +2301,7 @@ fn fix_package_dir(dir: &Path) -> bool {
 
 fn fix_single_file(path: &Path) -> bool {
     let mut moved_log = Vec::new();
-    if !move_impl_blocks(&[path.to_path_buf()], &mut moved_log) {
+    if !rewrite_old_code(&[path.to_path_buf()], &mut moved_log) {
         return false;
     }
     for (label, line, desc) in moved_log {

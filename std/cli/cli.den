@@ -1,6 +1,6 @@
 // Command-line argument cursor over `[]string`.
 //
-// `of(argv)` skips `argv[0]`. `next()` yields `Arg.Flag(name)` or `Arg.Word(text)`
+// `parser(argv)` skips `argv[0]`. `next()` yields `Arg.Flag(name)` or `Arg.Word(text)`
 // as views of `argv` without allocating; `--` ends flag parsing and a lone `-` is a word.
 // `value()` returns the `=` part of the last flag if present, or takes the next argument
 // as-is even if it looks like a flag (`--os --copy` gives `"--copy"`), as getopt does.
@@ -33,7 +33,7 @@ pub enum Error: Key, fmt.Format {
     }
 }
 
-pub struct Args {
+pub struct Parser {
     items: []string
     i: int >= 0
     pending: Option[string]
@@ -116,9 +116,9 @@ pub struct Args {
     }
 }
 
-pub fn of(argv: []string) -> Args {
+pub fn parser(argv: []string) -> Parser {
     if argv.len > 0 {
-        return Args{
+        return Parser{
             items: argv,
             i: 1,
             pending: None,
@@ -127,7 +127,7 @@ pub fn of(argv: []string) -> Args {
             literal: false,
         }
     }
-    return Args{
+    return Parser{
         items: argv,
         i: 0,
         pending: None,

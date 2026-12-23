@@ -11,7 +11,7 @@ Each standard library package has its own folder under `std/` with a matching `.
 | Package | Path | Role |
 |---|---|---|
 | `std.core` | `std/core/core.den` | Prelude loaded automatically (core helpers and traits/concepts) |
-| `std.args` | `std/args/args.den` | Command-line argument parsing |
+| `std.cli` | `std/cli/cli.den` | Command-line argument parsing |
 | `std.fmt` | `std/fmt/fmt.den` | `fmt.Writer` and custom formatting support |
 | `std.fs` | `std/fs/fs.den` | Filesystem operations and directory iteration |
 | `std.io` | `std/io/io.den` | Readers, writers, buffered I/O, and I/O errors |
@@ -39,7 +39,7 @@ Standard library sources are embedded at compile time rather than read from disk
 
 ## Pure Denim vs runtime intrinsics
 
-Most standard library code is plain Denim (for example `std/path/path.den`, `std/args/args.den`, `std/utf8/utf8.den`). When a package needs OS calls, allocator hooks, or low-level hardware operations, it delegates to an internal `__rt_*` intrinsic:
+Most standard library code is plain Denim (for example `std/path/path.den`, `std/cli/cli.den`, `std/utf8/utf8.den`). When a package needs OS calls, allocator hooks, or low-level hardware operations, it delegates to an internal `__rt_*` intrinsic:
 
 - Intrinsic names start with `__rt_` (for example `__rt_fs_dir_next` in `std/fs/fs.den` or `__rt_int_checked_add` in `std/math/math.den`).
 - Only `std/` packages may call `__rt_*` intrinsics; user code cannot call them directly.

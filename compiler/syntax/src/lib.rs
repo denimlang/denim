@@ -9,6 +9,7 @@ pub mod parser;
 pub mod render;
 pub mod source_map;
 pub mod span;
+pub mod std_cli_fix;
 pub mod token;
 
 pub use fmt::format_source;

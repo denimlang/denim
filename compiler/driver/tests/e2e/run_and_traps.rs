@@ -5113,11 +5113,11 @@ fn panic_interpolating_std_error_emits_format_fn_under_san() {
     let pk = dir.0.join("cli_panic.den");
     fs::write(
         &pk,
-        r#"use std.args
+        r#"use std.cli
 use std.os
 
-fn parse_cli(argv: []string) -> Result[string, args.Error] {
-    mut a := args.of(argv)
+fn parse_cli(argv: []string) -> Result[string, cli.Error] {
+    mut a := cli.parser(argv)
     mut verbose := false
     for arg := a.next()? {
         switch arg {
@@ -5158,7 +5158,7 @@ fn main() {
     let stderr = String::from_utf8_lossy(&bad_run.stderr);
     assert!(
         stderr.contains("trap:") && stderr.contains("--nope"),
-        "expected formatted args.Error in panic trap, got:\n{stderr}"
+        "expected formatted cli.Error in panic trap, got:\n{stderr}"
     );
 }
 
