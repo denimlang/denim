@@ -72,6 +72,7 @@ pub(crate) fn format_overview(color: bool) -> String {
         color,
     );
     write_footer_row(&mut out, "denim version", "which compiler this is", color);
+    write_footer_row(&mut out, "-q, --quiet", "print errors only", color);
     write_footer_row(
         &mut out,
         "-v, --verbose",
@@ -147,6 +148,7 @@ fn command_help_page(cmd: &str) -> Option<HelpPage> {
                 ),
                 ("--release", "build in release mode with -O2"),
                 ("--short", "print compact one-line diagnostics"),
+                ("-q, --quiet", "print errors only"),
                 ("-v, --verbose", "print each compiler stage to stderr"),
                 ("--profile", "print time per compiler stage to stderr"),
             ],
@@ -161,6 +163,7 @@ fn command_help_page(cmd: &str) -> Option<HelpPage> {
                 ("-o <path>", "write the binary to <path> instead of out/"),
                 ("--emit-c <path>", "also write the emitted C file to <path>"),
                 ("--short", "print compact one-line diagnostics"),
+                ("-q, --quiet", "print errors only"),
                 ("-v, --verbose", "print each compiler stage to stderr"),
                 ("--profile", "print time per compiler stage to stderr"),
             ],
@@ -176,6 +179,7 @@ fn command_help_page(cmd: &str) -> Option<HelpPage> {
                 ),
                 ("--release", "build in release mode with -O2"),
                 ("--short", "print compact one-line diagnostics"),
+                ("-q, --quiet", "print errors only"),
                 ("-v, --verbose", "print each compiler stage to stderr"),
                 ("--profile", "print time per compiler stage to stderr"),
             ],
@@ -188,6 +192,7 @@ fn command_help_page(cmd: &str) -> Option<HelpPage> {
                 ("--short", "print compact one-line diagnostics"),
                 ("--json", "emit structured JSON diagnostics and checks"),
                 ("--stdin", "read the file's contents from stdin"),
+                ("-q, --quiet", "print errors only"),
                 ("-v, --verbose", "print each compiler stage to stderr"),
                 ("--profile", "print time per compiler stage to stderr"),
             ],

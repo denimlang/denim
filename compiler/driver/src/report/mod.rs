@@ -414,6 +414,15 @@ pub(crate) fn format_counts(counts: ProofCounts) -> String {
     } else {
         "checks"
     };
+    format!(
+        "{} {checks_word}, {} proved, {}",
+        counts.total_checks,
+        counts.proved_checks,
+        format_runtime(counts)
+    )
+}
+
+fn format_runtime(counts: ProofCounts) -> String {
     let runs_word = if counts.runtime_checks == 1 {
         "runs"
     } else {
@@ -425,15 +434,34 @@ pub(crate) fn format_counts(counts: ProofCounts) -> String {
         n => format!(" ({n} walk a list)"),
     };
     format!(
-        "{} {checks_word}, {} proved, {} {runs_word} at runtime{walks_suffix}",
-        counts.total_checks, counts.proved_checks, counts.runtime_checks
+        "{} {runs_word} at runtime{walks_suffix}",
+        counts.runtime_checks
     )
 }
 
 pub(crate) use c_ffi::{assumed_section, c_call_diagnostics, short_calls_section, with_c_calls};
 
 pub(crate) fn format_counts_with_unsafe(counts: ProofCounts, unsafe_count: usize) -> String {
-    let base = format_counts(counts);
+    with_unsafe(format_counts(counts), unsafe_count)
+}
+
+/// The same facts, worded for the `proved` line of the record a progress panel leaves.
+pub(crate) fn format_proved_with_unsafe(counts: ProofCounts, unsafe_count: usize) -> String {
+    let checks_word = if counts.total_checks == 1 {
+        "check"
+    } else {
+        "checks"
+    };
+    let line = format!(
+        "{} of {} {checks_word}, {}",
+        counts.proved_checks,
+        counts.total_checks,
+        format_runtime(counts)
+    );
+    with_unsafe(line, unsafe_count)
+}
+
+fn with_unsafe(base: String, unsafe_count: usize) -> String {
     if unsafe_count == 0 {
         base
     } else {

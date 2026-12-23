@@ -106,6 +106,17 @@ pub struct CheckReportEntry {
     pub report_hidden: bool,
 }
 
+/// What the prover is about to work on, for a caller that shows progress.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ProveStep<'a> {
+    /// The next function, or `None` once every function is finished.
+    pub name: Option<&'a str>,
+    /// How many more functions are proved together with it (mutual recursion).
+    pub others: usize,
+    pub done: usize,
+    pub total: usize,
+}
+
 /// Module-wide summary returned by [`prove_module`].
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ProofSummary {
@@ -302,13 +313,13 @@ impl ProofSummary {
 /// (private function summaries), marking provably safe `MirStmt::Check`
 /// nodes as `proved = true` in place (`certified` stays `false` until `denim-certify` runs).
 pub fn prove_module(mir: &mut MirModule) -> ProofSummary {
-    prove_module_inner(mir, false, None, true).0
+    prove_module_inner(mir, false, None, true, &mut |_| {}).0
 }
 
 /// Runs the Layer 1 prover over `mir` and returns both the [`ProofSummary`] and
 /// the unverified [`LinearModuleCert`] to be checked by `denim-certify`.
 pub fn prove_module_with_cert(mir: &mut MirModule) -> (ProofSummary, LinearModuleCert) {
-    let (summary, _, module_cert) = prove_module_inner(mir, true, None, true);
+    let (summary, _, module_cert) = prove_module_inner(mir, true, None, true, &mut |_| {});
     (summary, module_cert)
 }
 
@@ -322,7 +333,19 @@ pub fn prove_module_with_store(
     store: &mut ProofStore,
     need_evidence: bool,
 ) -> (ProofSummary, LinearModuleCert) {
-    let (summary, _, module_cert) = prove_module_inner(mir, true, Some(store), need_evidence);
+    prove_module_with_progress(mir, store, need_evidence, &mut |_| {})
+}
+
+/// [`prove_module_with_store`], telling `on_step` which functions come next. The calls only
+/// observe: they change neither the results nor the order of the work.
+pub fn prove_module_with_progress(
+    mir: &mut MirModule,
+    store: &mut ProofStore,
+    need_evidence: bool,
+    on_step: &mut dyn FnMut(&ProveStep<'_>),
+) -> (ProofSummary, LinearModuleCert) {
+    let (summary, _, module_cert) =
+        prove_module_inner(mir, true, Some(store), need_evidence, on_step);
     (summary, module_cert)
 }
 
@@ -331,7 +354,7 @@ pub fn prove_module_with_store(
 pub fn prove_module_with_summaries(
     mir: &mut MirModule,
 ) -> (ProofSummary, BTreeMap<usize, FnSummary>) {
-    let (summary, summaries, _) = prove_module_inner(mir, false, None, true);
+    let (summary, summaries, _) = prove_module_inner(mir, false, None, true, &mut |_| {});
     (summary, summaries)
 }
 
@@ -411,6 +434,7 @@ fn prove_module_inner(
     build_certs: bool,
     mut store: Option<&mut ProofStore>,
     need_evidence: bool,
+    on_step: &mut dyn FnMut(&ProveStep<'_>),
 ) -> (ProofSummary, BTreeMap<usize, FnSummary>, LinearModuleCert) {
     let static_barriers = analyze::qualify::compute_barrier_fns(mir);
     let fn_names: Vec<String> = mir
@@ -431,7 +455,16 @@ fn prove_module_inner(
     let mut fn_times: Vec<(String, std::time::Duration)> = Vec::with_capacity(functions.len());
     let mut cached_fns = 0usize;
     let total_fns = functions.len();
+    let mut done = 0usize;
     for scc_i in 0..ps.sccs.len() {
+        let members = &ps.sccs[scc_i].members;
+        on_step(&ProveStep {
+            name: Some(&ps.fn_names[members[0]]),
+            others: members.len() - 1,
+            done,
+            total: total_fns,
+        });
+        done += members.len();
         if !ps.sccs[scc_i].is_cyclic {
             let idx = ps.sccs[scc_i].members[0];
             if let Some(elapsed) = prove_single_scc_with_inference(
@@ -465,6 +498,12 @@ fn prove_module_inner(
             cached_fns += ps.sccs[scc_i].members.len();
         }
     }
+    on_step(&ProveStep {
+        name: None,
+        others: 0,
+        done,
+        total: total_fns,
+    });
 
     let ProveState {
         mut entries_by_fn,

@@ -13,7 +13,7 @@ use crate::target::{LoadedTarget, find_current_package_root, load_target_for_tes
 use crate::verbose::{self, StageLog};
 use crate::{
     BuildMode, ProvedModule, apply_mode_flag, compile_c_with_clang, has_help_flag, line_col_of,
-    prepare_out_dir, trap,
+    prepare_out_dir, reject_quiet_with_output, trap,
 };
 
 struct TestArgs {
@@ -22,6 +22,7 @@ struct TestArgs {
     short_mode: bool,
     verbose: bool,
     profile: bool,
+    quiet: bool,
     mode: BuildMode,
 }
 
@@ -109,7 +110,7 @@ pub(crate) fn cmd_test(args: &[String]) -> ExitCode {
     }
 
     let (c_source, test_names, proved, lower_dur) =
-        match compile_tests_to_c(&target, parsed.short_mode, &mut stages) {
+        match compile_tests_to_c(&target, parsed.short_mode, parsed.quiet, &mut stages) {
             Ok(v) => v,
             Err(diag) => {
                 stages.print_only();
@@ -131,7 +132,9 @@ pub(crate) fn cmd_test(args: &[String]) -> ExitCode {
             verbose::print_closing_stdout(&format!("0 tests matched `{f}`"), parsed.verbose);
             return ExitCode::from(1);
         }
-        verbose::print_closing_stdout("0 tests found", parsed.verbose);
+        if !parsed.quiet {
+            verbose::print_closing_stdout("0 tests found", parsed.verbose);
+        }
         return ExitCode::SUCCESS;
     }
 
@@ -180,6 +183,7 @@ pub(crate) fn cmd_test(args: &[String]) -> ExitCode {
         &selected,
         &mut stages,
         parsed.verbose,
+        parsed.quiet,
     )
 }
 
@@ -187,6 +191,7 @@ fn parse_test_args(args: &[String]) -> Result<TestArgs, ExitCode> {
     let mut short_mode = false;
     let mut verbose = false;
     let mut profile = false;
+    let mut quiet = false;
     let mut mode_opt: Option<BuildMode> = None;
     let mut positionals: Vec<&str> = Vec::new();
     for arg in args {
@@ -194,6 +199,7 @@ fn parse_test_args(args: &[String]) -> Result<TestArgs, ExitCode> {
             "--short" => short_mode = true,
             "-v" | "--verbose" => verbose = true,
             "--profile" => profile = true,
+            "-q" | "--quiet" => quiet = true,
             "--debug" => {
                 apply_mode_flag("denim test", "test", &mut mode_opt, BuildMode::Debug)?;
             }
@@ -222,7 +228,9 @@ fn parse_test_args(args: &[String]) -> Result<TestArgs, ExitCode> {
             return Err(ExitCode::from(2));
         }
     };
+    reject_quiet_with_output("denim test", "test", quiet, verbose, profile)?;
     Ok(TestArgs {
+        quiet,
         target_arg,
         filter,
         short_mode,
@@ -244,6 +252,7 @@ fn render_test_errors(target: &LoadedTarget, errs: &[SyntaxError], short_mode: b
 fn compile_tests_to_c(
     target: &LoadedTarget,
     short_mode: bool,
+    quiet: bool,
     stages: &mut StageLog,
 ) -> Result<(String, Vec<String>, ProvedModule, std::time::Duration), String> {
     if !target.parse_errors.is_empty() {
@@ -302,7 +311,7 @@ fn compile_tests_to_c(
     if !post_errors.is_empty() {
         return Err(render_test_errors(target, &post_errors, short_mode));
     }
-    if !checked.hints.is_empty() {
+    if !quiet && !checked.hints.is_empty() {
         let hints: Vec<SyntaxError> = checked
             .hints
             .iter()
@@ -347,6 +356,7 @@ fn run_selected_tests(
     selected: &[(usize, &str)],
     stages: &mut StageLog,
     verbose: bool,
+    quiet: bool,
 ) -> ExitCode {
     let ((passed, failed, trapped), test_dur) = verbose::measure(|| {
         let mut passed = 0usize;
@@ -368,7 +378,9 @@ fn run_selected_tests(
                 }
             };
             if out.status.success() {
-                println!("ok   {name}");
+                if !quiet {
+                    println!("ok   {name}");
+                }
                 passed += 1;
             } else if out.status.code() == Some(trap_code) {
                 println!("TRAP {name}");
@@ -390,10 +402,12 @@ fn run_selected_tests(
     } else {
         format!("{passed} passed, {failed} failed")
     };
-    println!(
-        "\n{}",
-        verbose::format_closing_line_stdout(&summary, verbose, help::stdout_color())
-    );
+    if !quiet {
+        println!(
+            "\n{}",
+            verbose::format_closing_line_stdout(&summary, verbose, help::stdout_color())
+        );
+    }
     if failed == 0 && trapped == 0 {
         ExitCode::SUCCESS
     } else {

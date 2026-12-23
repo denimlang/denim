@@ -11,6 +11,7 @@ mod hover;
 mod json_out;
 mod lock;
 mod package_file;
+mod panel;
 mod pkg_cmds;
 mod profile;
 mod report;
@@ -21,10 +22,11 @@ mod trap;
 mod verbose;
 
 use std::fs;
-use std::io::{Read as _, Write as _};
+use std::io::{IsTerminal as _, Read as _, Write as _};
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
+use std::time::Instant;
 
 use denim_mir::MirModule;
 use denim_prove::{CheckReportEntry, ProofCounts, ProofSummary};
@@ -190,6 +192,7 @@ pub(crate) fn run_sema_checked(
     let type_count =
         checked.module.structs.len() + checked.module.enums.len() + checked.module.distincts.len();
     stages.record_checked(checked.module.functions.len(), type_count, check_dur);
+    panel::checked(checked.module.functions.len());
     checked
 }
 
@@ -348,6 +351,7 @@ fn check_and_prove_target_with_hints(
     short_mode: bool,
     enforce_unproved: bool,
     not_built: bool,
+    quiet: bool,
     stages: &mut verbose::StageLog,
 ) -> Result<(ProvedModule, Option<String>), String> {
     let outcome = run_check_pipeline(
@@ -359,15 +363,19 @@ fn check_and_prove_target_with_hints(
         stages,
     )
     .map_err(|e| e.render_text())?;
-    let (hints_out, errors_out) = render_stderr_outcome(
-        target,
-        &outcome.hints,
-        &outcome.errors,
-        short_mode,
-        not_built,
-    );
-    if let Some(ref h) = hints_out {
-        eprint!("{h}");
+    // `-q` leaves hints out of an error report. Without errors they are still rendered,
+    // unprinted, so that `run` can cache them for a later run that is not quiet.
+    let hints = if quiet && !outcome.errors.is_empty() {
+        &[][..]
+    } else {
+        &outcome.hints
+    };
+    let (hints_out, errors_out) =
+        render_stderr_outcome(target, hints, &outcome.errors, short_mode, not_built);
+    if let Some(ref h) = hints_out
+        && !quiet
+    {
+        panel::print_above(|| eprint!("{h}"));
     }
     if let Some(e) = errors_out {
         return Err(e);
@@ -385,6 +393,7 @@ fn check_and_prove_target(
     short_mode: bool,
     enforce_unproved: bool,
     not_built: bool,
+    quiet: bool,
 ) -> Result<ProvedModule, String> {
     let mut stages = verbose::StageLog::disabled();
     check_and_prove_target_opts(
@@ -393,6 +402,7 @@ fn check_and_prove_target(
         enforce_unproved,
         lock::LockMode::VerifyOrCreate,
         not_built,
+        quiet,
         &mut stages,
     )
 }
@@ -403,19 +413,16 @@ fn check_and_prove_target_opts(
     enforce_unproved: bool,
     lock_mode: lock::LockMode,
     not_built: bool,
+    quiet: bool,
     stages: &mut verbose::StageLog,
 ) -> Result<ProvedModule, String> {
     let outcome = run_check_pipeline(target, enforce_unproved, lock_mode, false, false, stages)
         .map_err(|e| e.render_text())?;
-    let (hints_out, errors_out) = render_stderr_outcome(
-        target,
-        &outcome.hints,
-        &outcome.errors,
-        short_mode,
-        not_built,
-    );
+    let hints = if quiet { &[][..] } else { &outcome.hints };
+    let (hints_out, errors_out) =
+        render_stderr_outcome(target, hints, &outcome.errors, short_mode, not_built);
     if let Some(h) = hints_out {
-        eprint!("{h}");
+        panel::print_above(|| eprint!("{h}"));
     }
     if let Some(e) = errors_out {
         return Err(e);
@@ -453,8 +460,12 @@ pub(crate) fn prove_and_certify(
     need_evidence: bool,
 ) -> Result<denim_prove::ProofSummary, String> {
     let mut store = denim_prove::ProofStore::open_default();
-    let (mut summary, mut cert) =
-        denim_prove::prove_module_with_store(mir, &mut store, need_evidence);
+    let (mut summary, mut cert) = denim_prove::prove_module_with_progress(
+        mir,
+        &mut store,
+        need_evidence,
+        &mut panel::prove_step,
+    );
     if std::env::var_os("DENIM_TEST_CORRUPT_CERT").is_some() {
         denim_certify::corrupt_first_fact(&mut cert);
     }
@@ -493,10 +504,11 @@ struct CompiledC {
 fn compile_target_to_c(
     target: &LoadedTarget,
     short_mode: bool,
+    quiet: bool,
     stages: &mut verbose::StageLog,
 ) -> Result<CompiledC, String> {
     let (mut proved, hints) =
-        check_and_prove_target_with_hints(target, short_mode, true, true, stages)?;
+        check_and_prove_target_with_hints(target, short_mode, true, true, quiet, stages)?;
     if proved.mir.entry_fn.is_none() {
         return Err(format!(
             "{}:1:1: no `main` function\n  hint: add `fn main() {{ ... }}`\n",
@@ -506,6 +518,7 @@ fn compile_target_to_c(
     let opts = denim_lower::LowerOptions {
         is_test_build: false,
     };
+    panel::compiling();
     let (c_source, lower_dur) = verbose::measure(|| {
         if safety_net_enabled() {
             denim_lower::lower_module_safety_net(&mut proved.mir, opts);
@@ -569,6 +582,7 @@ struct OptionalFileArgs<'a> {
     short_mode: bool,
     verbose: bool,
     profile: bool,
+    quiet: bool,
     mode: BuildMode,
 }
 
@@ -582,6 +596,7 @@ fn parse_optional_file_args<'a>(
     let mut short_mode = false;
     let mut verbose = false;
     let mut profile = false;
+    let mut quiet = false;
     let mut mode_opt: Option<BuildMode> = None;
     let mut file_arg: Option<&'a str> = None;
     for arg in args {
@@ -589,6 +604,8 @@ fn parse_optional_file_args<'a>(
             "--short" => short_mode = true,
             "-v" | "--verbose" => verbose = true,
             "--profile" => profile = true,
+            // `report` shares this parser and has no quiet form; only `run` sets a mode.
+            "-q" | "--quiet" if default_mode.is_some() => quiet = true,
             "--debug" | "--release" => {
                 if default_mode.is_none() {
                     return Err(reject_mode_flag(cmd, arg));
@@ -617,7 +634,9 @@ fn parse_optional_file_args<'a>(
             }
         }
     }
+    reject_quiet_with_output(cmd, help_cmd, quiet, verbose, profile)?;
     Ok(OptionalFileArgs {
+        quiet,
         raw_path: file_arg,
         short_mode,
         verbose,
@@ -634,6 +653,7 @@ struct CheckArgs<'a> {
     from_stdin: bool,
     verbose: bool,
     profile: bool,
+    quiet: bool,
     complete_pos: Option<(usize, usize)>,
     definition_pos: Option<(usize, usize)>,
     hover_pos: Option<(usize, usize)>,
@@ -654,6 +674,7 @@ fn parse_check_args<'a>(args: &'a [String]) -> Result<CheckArgs<'a>, ExitCode> {
     let mut from_stdin = false;
     let mut verbose = false;
     let mut profile = false;
+    let mut quiet = false;
     let mut complete_pos: Option<(usize, usize)> = None;
     let mut definition_pos: Option<(usize, usize)> = None;
     let mut hover_pos: Option<(usize, usize)> = None;
@@ -668,6 +689,7 @@ fn parse_check_args<'a>(args: &'a [String]) -> Result<CheckArgs<'a>, ExitCode> {
             "--stdin" => from_stdin = true,
             "-v" | "--verbose" => verbose = true,
             "--profile" => profile = true,
+            "-q" | "--quiet" => quiet = true,
             "--complete" => {
                 i += 1;
                 let Some(pos_raw) = args.get(i) else {
@@ -733,7 +755,9 @@ fn parse_check_args<'a>(args: &'a [String]) -> Result<CheckArgs<'a>, ExitCode> {
         }
         i += 1;
     }
+    reject_quiet_with_output("denim check", "check", quiet, verbose, profile)?;
     Ok(CheckArgs {
+        quiet,
         raw_path: file_arg,
         short_mode,
         json_mode,
@@ -896,6 +920,7 @@ fn cmd_check(args: &[String]) -> ExitCode {
     if let Some((line, col)) = parsed.actions_pos {
         return run_check_actions(&parsed, line, col);
     }
+    let started = Instant::now();
     let (loaded, read_dur) = if parsed.from_stdin {
         let mut stdin_src = String::new();
         if let Err(e) = std::io::stdin().read_to_string(&mut stdin_src) {
@@ -954,16 +979,25 @@ fn cmd_check(args: &[String]) -> ExitCode {
     if parsed.json_mode {
         return emit_check_json_result(&target, lock_mode, &mut stages);
     }
+    let wants_panel = !(parsed.quiet || parsed.verbose || parsed.profile);
+    let _panel = panel::start(
+        wants_panel,
+        panel::Action::Check,
+        &target.display_name,
+        started,
+    );
     let proved = match check_and_prove_target_opts(
         &target,
         parsed.short_mode,
         true,
         lock_mode,
         false,
+        parsed.quiet,
         &mut stages,
     ) {
         Ok(p) => p,
         Err(diag) => {
+            panel::stop();
             stages.print_only();
             eprint!("{diag}");
             return ExitCode::from(1);
@@ -978,8 +1012,45 @@ fn cmd_check(args: &[String]) -> ExitCode {
             proved.mir.c_bindings.calls.len(),
         )
     );
-    verbose::print_closing_stdout(&closing, parsed.verbose);
+    print_closing(
+        &target.display_name,
+        &closing,
+        (
+            proved.counts,
+            proved.mir.unsafe_sites.len(),
+            proved.mir.c_bindings.calls.len(),
+        ),
+        parsed.quiet,
+        parsed.verbose,
+    );
     ExitCode::SUCCESS
+}
+
+/// Ends a `build` or `check` that worked: the record when the panel was on the screen,
+/// else the one closing line.
+fn print_closing(
+    name: &str,
+    closing: &str,
+    (counts, unsafe_count, c_call_count): (ProofCounts, usize, usize),
+    quiet: bool,
+    verbose: bool,
+) {
+    let finished = panel::stop();
+    if quiet {
+        return;
+    }
+    let Some(done) = finished else {
+        verbose::print_closing_stdout(closing, verbose);
+        return;
+    };
+    let record = |color| panel::record_text(name, &done, counts, unsafe_count, c_call_count, color);
+    if std::io::stdout().is_terminal() {
+        print!("{}", record(help::stdout_color()));
+    } else {
+        // A script reads stdout, so it keeps its line and the record goes to the person.
+        eprint!("{}", record(help::stderr_color()));
+        println!("{closing}");
+    }
 }
 
 fn emit_check_json_result(
@@ -1308,6 +1379,7 @@ struct BuildArgs<'a> {
     short_mode: bool,
     verbose: bool,
     profile: bool,
+    quiet: bool,
     mode: BuildMode,
     src_arg: Option<&'a str>,
     out_arg: Option<PathBuf>,
@@ -1318,6 +1390,7 @@ fn parse_build_args<'a>(args: &'a [String]) -> Result<BuildArgs<'a>, ExitCode> {
     let mut short_mode = false;
     let mut verbose = false;
     let mut profile = false;
+    let mut quiet = false;
     let mut mode_opt: Option<BuildMode> = None;
     let mut src_arg: Option<&'a str> = None;
     let mut out_arg: Option<PathBuf> = None;
@@ -1335,6 +1408,10 @@ fn parse_build_args<'a>(args: &'a [String]) -> Result<BuildArgs<'a>, ExitCode> {
             }
             "--profile" => {
                 profile = true;
+                i += 1;
+            }
+            "-q" | "--quiet" => {
+                quiet = true;
                 i += 1;
             }
             "--debug" => {
@@ -1381,7 +1458,9 @@ fn parse_build_args<'a>(args: &'a [String]) -> Result<BuildArgs<'a>, ExitCode> {
             }
         }
     }
+    reject_quiet_with_output("denim build", "build", quiet, verbose, profile)?;
     Ok(BuildArgs {
+        quiet,
         short_mode,
         verbose,
         profile,
@@ -1405,6 +1484,7 @@ fn cmd_build(args: &[String]) -> ExitCode {
         Ok(p) => p,
         Err(code) => return code,
     };
+    let started = Instant::now();
     let path = match resolve_target_path("denim build", parsed.src_arg) {
         Ok(p) => p,
         Err(code) => return code,
@@ -1421,9 +1501,13 @@ fn cmd_build(args: &[String]) -> ExitCode {
     stages.record_read(target.user_file_count, target.packages.len(), read_dur);
     let build_paths = resolve_build_paths(&path, &target, parsed.mode, parsed.out_arg);
     let file_name = target.display_name.clone();
-    let compiled = match compile_target_to_c(&target, parsed.short_mode, &mut stages) {
+    let wants_panel = !(parsed.quiet || parsed.verbose || parsed.profile);
+    let _panel = panel::start(wants_panel, panel::Action::Build, &file_name, started);
+    let compiled = match compile_target_to_c(&target, parsed.short_mode, parsed.quiet, &mut stages)
+    {
         Ok(res) => res,
         Err(diag) => {
+            panel::stop();
             stages.print_only();
             eprint!("{diag}");
             return ExitCode::from(1);
@@ -1432,6 +1516,7 @@ fn cmd_build(args: &[String]) -> ExitCode {
     if let Some(ref dir) = build_paths.out_dir
         && let Err(e) = prepare_out_dir(dir)
     {
+        panel::stop();
         stages.print_only();
         eprintln!("denim build: cannot prepare `{}`: {e}", dir.display());
         return ExitCode::from(1);
@@ -1439,6 +1524,7 @@ fn cmd_build(args: &[String]) -> ExitCode {
     if let Some(ref dir) = build_paths.build_dir
         && let Err(e) = fs::create_dir_all(dir)
     {
+        panel::stop();
         stages.print_only();
         eprintln!("denim build: cannot prepare `{}`: {e}", dir.display());
         return ExitCode::from(1);
@@ -1450,6 +1536,7 @@ fn cmd_build(args: &[String]) -> ExitCode {
         marked.push_str(target::EMIT_C_MARKER);
         marked.push_str(&compiled.c_source);
         if let Err(e) = fs::write(emit_c, &marked) {
+            panel::stop();
             stages.print_only();
             eprintln!("denim build: cannot write `{}`: {e}", emit_c.display());
             return ExitCode::from(1);
@@ -1458,6 +1545,7 @@ fn cmd_build(args: &[String]) -> ExitCode {
             let path = c_build::shim_path(emit_c, &shim.pkg);
             let source = format!("{}{}", target::EMIT_C_MARKER, shim.source);
             if let Err(e) = fs::write(&path, source) {
+                panel::stop();
                 stages.print_only();
                 eprintln!("denim build: cannot write `{}`: {e}", path.display());
                 return ExitCode::from(1);
@@ -1468,6 +1556,7 @@ fn cmd_build(args: &[String]) -> ExitCode {
     let (write_res, write_dur) =
         verbose::measure(|| fs::write(&build_paths.c_path, &compiled.c_source));
     if let Err(e) = write_res {
+        panel::stop();
         stages.print_only();
         eprintln!(
             "denim build: cannot write `{}`: {e}",
@@ -1511,7 +1600,17 @@ fn cmd_build(args: &[String]) -> ExitCode {
             compiled.c_call_count,
         )
     );
-    verbose::print_closing_stdout(&closing, parsed.verbose);
+    print_closing(
+        &file_name,
+        &closing,
+        (
+            compiled.counts,
+            compiled.unsafe_count,
+            compiled.c_call_count,
+        ),
+        parsed.quiet,
+        parsed.verbose,
+    );
     ExitCode::SUCCESS
 }
 
@@ -1542,6 +1641,7 @@ fn cmd_run(args: &[std::ffi::OsString]) -> ExitCode {
         Ok(v) => v,
         Err(code) => return code,
     };
+    let started = Instant::now();
     let path = match resolve_target_path("denim run", parsed.raw_path) {
         Ok(p) => p,
         Err(code) => return code,
@@ -1556,7 +1656,8 @@ fn cmd_run(args: &[std::ffi::OsString]) -> ExitCode {
     };
     let mut stages = verbose::StageLog::new(parsed.verbose, parsed.profile);
     stages.record_read(target.user_file_count, target.packages.len(), read_dur);
-    if parsed.raw_path.is_some()
+    if !parsed.quiet
+        && parsed.raw_path.is_some()
         && path.is_file()
         && target.root_dir.is_some()
         && path.file_name().and_then(|s| s.to_str()) != Some("main.den")
@@ -1593,23 +1694,42 @@ fn cmd_run(args: &[std::ffi::OsString]) -> ExitCode {
     };
 
     if !cache.is_fresh() || lock::is_lockfile_missing(&target) {
-        let compiled = match compile_target_to_c(&target, parsed.short_mode, &mut stages) {
-            Ok(res) => res,
-            Err(diag) => {
-                stages.print_only();
-                eprint!("{diag}");
-                return ExitCode::from(1);
-            }
-        };
+        let wants_panel = !(parsed.quiet || parsed.verbose || parsed.profile);
+        let _panel = panel::start(
+            wants_panel,
+            panel::Action::Build,
+            &target.display_name,
+            started,
+        );
+        let compiled =
+            match compile_target_to_c(&target, parsed.short_mode, parsed.quiet, &mut stages) {
+                Ok(res) => res,
+                Err(diag) => {
+                    panel::stop();
+                    stages.print_only();
+                    eprint!("{diag}");
+                    return ExitCode::from(1);
+                }
+            };
         if let Err(code) =
             build_into_run_cache(&cache, parsed.mode, &compiled, &target, &mut stages)
         {
+            panel::stop();
             stages.print_only();
             return code;
         }
+        if let Some(done) = panel::stop() {
+            let color = help::stderr_color();
+            eprint!(
+                "{}",
+                panel::run_record_text(&target.display_name, done.total, color)
+            );
+        }
     } else {
         stages.record_reused();
-        if let Some(hints) = cache.read_cached_hints() {
+        if let Some(hints) = cache.read_cached_hints()
+            && !parsed.quiet
+        {
             eprint!("{hints}");
         }
     }
@@ -1620,6 +1740,7 @@ fn cmd_run(args: &[std::ffi::OsString]) -> ExitCode {
         parsed.raw_path,
         prog_args,
         parsed.short_mode,
+        parsed.quiet,
         &mut stages,
     )
 }
@@ -1630,6 +1751,7 @@ fn execute_cached_binary(
     raw_path: Option<&str>,
     prog_args: &[std::ffi::OsString],
     short_mode: bool,
+    quiet: bool,
     stages: &mut verbose::StageLog,
 ) -> ExitCode {
     let mut cmd = Command::new(&cache.bin_path);
@@ -1665,7 +1787,7 @@ fn execute_cached_binary(
             if let Some(raw) = raw_trap
                 && raw.contains("denim-trap-frames: ")
             {
-                let proved = check_and_prove_target(target, short_mode, false, false).ok();
+                let proved = check_and_prove_target(target, short_mode, false, false, quiet).ok();
                 let suffix =
                     trap::format_trap_suffix(&cache.bin_path, target, proved.as_ref(), &raw);
                 eprint!("{suffix}");
@@ -1817,6 +1939,7 @@ fn build_into_run_cache(
     let obj_path = cache.obj_path();
     let (write_res, write_dur) = verbose::measure(|| fs::write(&c_path, &compiled.c_source));
     if let Err(e) = write_res {
+        panel::stop();
         eprintln!("denim run: cannot write `{}`: {e}", c_path.display());
         return Err(ExitCode::from(1));
     }
@@ -1832,6 +1955,7 @@ fn build_into_run_cache(
     )?;
     stages.record_compiled_all(cmds);
     if let Err(e) = cache.write_stamp(compiled.hints.as_deref()) {
+        panel::stop();
         eprintln!("denim run: cannot update cached binary: {e}");
         return Err(ExitCode::from(1));
     }
@@ -2426,6 +2550,24 @@ pub(crate) fn reject_mode_flag(cmd: &str, flag: &str) -> ExitCode {
     ExitCode::from(2)
 }
 
+/// `-q` asks for no output and `-v` and `--profile` ask for more, so they cannot be combined.
+pub(crate) fn reject_quiet_with_output(
+    cmd: &str,
+    help_cmd: &str,
+    quiet: bool,
+    verbose: bool,
+    profile: bool,
+) -> Result<(), ExitCode> {
+    let other = if verbose { "--verbose" } else { "--profile" };
+    if quiet && (verbose || profile) {
+        eprintln!(
+            "{cmd}: cannot pass both `--quiet` and `{other}`\n\n  hint: run `denim help {help_cmd}`"
+        );
+        return Err(ExitCode::from(2));
+    }
+    Ok(())
+}
+
 pub(crate) fn apply_mode_flag(
     cmd: &str,
     help_cmd: &str,
@@ -2618,6 +2760,7 @@ fn check_clang_output(
     match format_clang_output_error(cmd_name, c_path, output) {
         Ok(()) => Ok(()),
         Err(msg) => {
+            panel::stop();
             eprintln!("{msg}");
             Err(ExitCode::from(1))
         }

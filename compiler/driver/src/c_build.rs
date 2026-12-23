@@ -14,7 +14,7 @@ use denim_syntax::SyntaxError;
 
 use crate::BuildMode;
 use crate::target::{self, LoadedTarget};
-use crate::{help, run_cache, verbose};
+use crate::{help, panel, run_cache, verbose};
 
 /// The C parts of one build, made while the module is at hand.
 #[derive(Debug, Clone, Default)]
@@ -228,6 +228,7 @@ pub(crate) fn compile(
         ]);
         let (cmd, out, dur) = run_clang(cmd_name, &args)?;
         if !out.status.success() {
+            panel::stop();
             eprint!("{}", String::from_utf8_lossy(&out.stderr));
             eprintln!(
                 "{cmd_name}: `{}` did not compile",
@@ -245,6 +246,7 @@ pub(crate) fn compile(
         };
         let path = shim_path(c_path, &shim.pkg);
         if let Err(e) = fs::write(&path, &shim.source) {
+            panel::stop();
             eprintln!("{cmd_name}: cannot write `{}`: {e}", path.display());
             return Err(ExitCode::from(1));
         }
@@ -263,6 +265,7 @@ pub(crate) fn compile(
         ]);
         let (cmd, out, dur) = run_clang(cmd_name, &args)?;
         if !out.status.success() {
+            panel::stop();
             report_shim_error(native, target, shim, &String::from_utf8_lossy(&out.stderr));
             return Err(ExitCode::from(1));
         }
@@ -287,6 +290,7 @@ fn run_clang(
     match out {
         Ok(out) => Ok((cmd, out, dur)),
         Err(e) => {
+            panel::stop();
             eprintln!("{cmd_name}: failed to invoke `clang`: {e}");
             Err(ExitCode::from(1))
         }

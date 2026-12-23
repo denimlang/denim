@@ -5023,3 +5023,140 @@ fn closure_number_difference_changes_binary_uuid_reproducibly() {
         );
     }
 }
+
+#[test]
+fn quiet_prints_errors_only_and_keeps_exit_codes() {
+    if !clang_available() {
+        eprintln!("skipping `-q` test: clang not found");
+        return;
+    }
+    let dir = temp_dir("quiet");
+    // An unused variable is a hint, which `-q` leaves out.
+    let hinted = dir.join("hinted.den");
+    fs::write(
+        &hinted,
+        "fn main() {\n    spare := 1\n    print(\"out\")\n}\n",
+    )
+    .unwrap();
+    let broken = dir.join("broken.den");
+    fs::write(
+        &broken,
+        "fn main() {\n    spare := 1\n    print(\"{nope}\")\n}\n",
+    )
+    .unwrap();
+    let tested = dir.join("tested.den");
+    fs::write(
+        &tested,
+        "test \"good\" {\n    assert(true)\n}\n\ntest \"bad\" {\n    panic(\"no\")\n}\n",
+    )
+    .unwrap();
+    let denim = |args: &[&str]| {
+        let out = crate::common::denim_cmd()
+            .args(args)
+            .current_dir(&*dir)
+            .output()
+            .expect("invoke denim");
+        (
+            out.status.code(),
+            String::from_utf8(out.stdout).unwrap(),
+            String::from_utf8(out.stderr).unwrap(),
+        )
+    };
+
+    let loud = denim(&["check", "hinted.den"]);
+    assert!(loud.2.contains("hint:"), "{loud:?}");
+    let quiet_ok = (Some(0), String::new(), String::new());
+    for flag in ["-q", "--quiet"] {
+        assert_eq!(denim(&["check", flag, "hinted.den"]), quiet_ok);
+        assert_eq!(denim(&["build", flag, "hinted.den"]), quiet_ok);
+        // The program's own output still shows, on a fresh build and on a cached one.
+        let ran = (Some(0), "out\n".to_string(), String::new());
+        assert_eq!(denim(&["run", flag, "hinted.den"]), ran);
+        assert_eq!(denim(&["run", "hinted.den", flag]), ran);
+    }
+    // A quiet build still caches the hints for a later run that is not quiet.
+    assert!(denim(&["run", "hinted.den"]).2.contains("hint:"));
+
+    for command in ["check", "build", "run", "test"] {
+        let (code, stdout, stderr) = denim(&[command, "-q", "broken.den"]);
+        assert_eq!(code, Some(1), "{command}: {stderr}");
+        assert_eq!(stdout, "", "{command}");
+        assert!(stderr.contains("nope"), "{command}: {stderr}");
+        assert!(!stderr.contains("hint: name it"), "{command}: {stderr}");
+
+        for (flag, long) in [("-v", "--verbose"), ("--profile", "--profile")] {
+            let (code, stdout, stderr) = denim(&[command, "-q", flag, "hinted.den"]);
+            assert_eq!(code, Some(2), "{command} {flag}");
+            assert_eq!(stdout, "");
+            assert_eq!(
+                stderr,
+                format!(
+                    "denim {command}: cannot pass both `--quiet` and `{long}`\n\n  hint: run `denim help {command}`\n"
+                )
+            );
+        }
+    }
+
+    let (code, stdout, stderr) = denim(&["test", "-q", "tested.den"]);
+    assert_eq!(code, Some(1), "{stderr}");
+    assert!(stdout.starts_with("TRAP bad\n"), "{stdout}");
+    assert!(!stdout.contains("good"), "{stdout}");
+    assert!(!stdout.contains("passed"), "{stdout}");
+    assert_eq!(denim(&["test", "-q", "tested.den", "good"]), quiet_ok);
+
+    // `report` has no quiet form.
+    let (code, _, stderr) = denim(&["report", "-q", "hinted.den"]);
+    assert_eq!(code, Some(2));
+    assert!(stderr.contains("unknown flag `-q`"), "{stderr}");
+}
+
+#[test]
+fn quiet_after_double_dash_belongs_to_the_program() {
+    if !clang_available() {
+        eprintln!("skipping `-q` program argument test: clang not found");
+        return;
+    }
+    let dir = temp_dir("quiet-args");
+    let src = dir.join("args.den");
+    fs::write(
+        &src,
+        "use std.os\n\nfn main() {\n    args := os.args()\n    for i in 1..args.len {\n        print(args[i])\n    }\n}\n",
+    )
+    .unwrap();
+    let out = crate::common::denim_cmd()
+        .arg("run")
+        .arg(&src)
+        .args(["--", "-q", "--quiet"])
+        .output()
+        .expect("invoke denim run");
+    assert!(out.status.success());
+    assert_eq!(String::from_utf8_lossy(&out.stdout), "-q\n--quiet\n");
+}
+
+#[test]
+fn piped_output_has_no_progress_panel_or_escape_codes() {
+    if !clang_available() {
+        eprintln!("skipping piped output test: clang not found");
+        return;
+    }
+    let dir = temp_dir("piped");
+    fs::write(dir.join("p.den"), "fn main() {\n    print(\"out\")\n}\n").unwrap();
+    let counts = "0 checks, 0 proved, 0 run at runtime";
+    for (command, stdout) in [
+        ("check", format!("checked p.den: {counts}\n")),
+        ("build", format!("built p.den: {counts}\n")),
+        ("run", "out\n".to_string()),
+    ] {
+        // Slow enough for a panel on a terminal, which a pipe must never get.
+        let out = crate::common::denim_cmd()
+            .args([command, "p.den"])
+            .current_dir(&*dir)
+            .env("TERM", "xterm")
+            .env("DENIM_CACHE_DIR", dir.join("cache"))
+            .output()
+            .expect("invoke denim");
+        assert!(out.status.success(), "{command}");
+        assert_eq!(String::from_utf8_lossy(&out.stdout), stdout, "{command}");
+        assert_eq!(String::from_utf8_lossy(&out.stderr), "", "{command}");
+    }
+}
