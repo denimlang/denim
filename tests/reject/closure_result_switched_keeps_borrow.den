@@ -1,0 +1,21 @@
+// error-line: 16
+// error-contains: cannot mutate `xs` while it is borrowed by `b`
+
+// A `switch` binding of the result borrows too.
+fn grow(mut xs: [..]int) {
+    for i in 0..1000 {
+        xs.push(i)
+    }
+}
+fn main() {
+    mut xs := [..]int{7}
+    a := Some(xs[..])
+    f := () => a
+    switch f() {
+    case Some(b):
+        grow(mut xs)
+        print(b[0])
+    case None:
+        print(0)
+    }
+}

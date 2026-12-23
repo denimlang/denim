@@ -1,0 +1,18 @@
+// error-line: 16
+// error-contains: cannot mutate `xs` while it is borrowed by `l`
+
+// The list takes the borrow of the result pushed into it.
+fn grow(mut xs: [..]int) {
+    for i in 0..1000 {
+        xs.push(i)
+    }
+}
+fn main() {
+    mut xs := [..]int{7}
+    a := xs[..]
+    f := () => a
+    mut l := [..][]int{}
+    l.push(f())
+    grow(mut xs)
+    print(l[0][0])
+}

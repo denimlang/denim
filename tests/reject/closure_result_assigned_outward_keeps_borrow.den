@@ -1,0 +1,24 @@
+// error-line: 22
+// error-contains: cannot mutate `xs` while it is borrowed by `b`
+
+// The result assigned outward from an inner block keeps its borrow.
+struct V {
+    v: []int
+}
+fn grow(mut xs: [..]int) {
+    for i in 0..1000 {
+        xs.push(i)
+    }
+}
+fn main() {
+    mut xs := [..]int{7}
+    ys := [..]int{1}
+    mut b := V{v: ys[..]}
+    if xs.len > 0 {
+        a := V{v: xs[..]}
+        f := () => a
+        b = f()
+    }
+    grow(mut xs)
+    print(b.v[0])
+}

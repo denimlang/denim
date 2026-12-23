@@ -1,0 +1,21 @@
+// error-line: 19
+// error-contains: cannot mutate `xs` while it is borrowed by `b`
+
+// The returned view is a field of a captured struct.
+struct V {
+    v: []int
+}
+fn grow(mut xs: [..]int) {
+    for i in 0..1000 {
+        xs.push(i)
+    }
+}
+fn main() {
+    mut xs := [..]int{7}
+    a := xs[..]
+    s := V{v: a}
+    f := () => s.v
+    b := V{v: f()}
+    grow(mut xs)
+    print(b.v[0])
+}

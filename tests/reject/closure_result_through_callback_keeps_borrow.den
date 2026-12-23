@@ -1,0 +1,21 @@
+// error-line: 19
+// error-contains: cannot mutate `xs` while it is borrowed by `b`
+
+// The closure is called by a function it is passed to, inside another closure.
+fn apply(f: fn() -> []int) -> []int {
+    return f()
+}
+fn grow(mut xs: [..]int) {
+    for i in 0..1000 {
+        xs.push(i)
+    }
+}
+fn main() {
+    mut xs := [..]int{7}
+    a := xs[..]
+    f := () => a
+    g := () => apply(f)
+    b := g()
+    grow(mut xs)
+    print(b[0])
+}

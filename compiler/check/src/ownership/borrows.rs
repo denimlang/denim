@@ -632,8 +632,10 @@ fn collect_callee_env_places(
     written_ty: &MirType,
     out: &mut Vec<Place>,
 ) {
+    if call.mir.ty_may_borrow(written_ty) {
+        collect_operand_existing_borrows(call.mir, callee, call.borrows, out);
+    }
     if let Some(p) = callee_env_place(call.mir, call.func, callee, written_ty, info) {
-        collect_place_existing_borrows(call.mir, p, call.borrows, out);
         push_unique_place(out, p.clone());
     }
 }

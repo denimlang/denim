@@ -1,0 +1,70 @@
+// A closure result that views a captured view borrows its owner only while the result is used.
+// expect: 7
+// expect: 7
+// expect: 2
+// expect: 8
+// expect: 7
+// expect: 1001
+// expect: 7
+// expect: 7
+// expect: 1002
+// expect: 1
+// expect: 2003
+
+struct V {
+    v: []int
+}
+
+fn grow(mut xs: [..]int) {
+    for i in 0..1000 {
+        xs.push(i)
+    }
+}
+
+fn apply(f: fn() -> []int) -> []int {
+    return f()
+}
+
+fn main() {
+    mut xs := [..]int{7}
+    mut ys := [..]int{8}
+    a := V{v: xs[..]}
+    f := () => a.v
+    g := () => f()
+
+    // Used before the list changes.
+    print(f()[0])
+    b := apply(g)
+    print(b[0])
+
+    // A value that views nothing borrows nothing.
+    count := () => a.v.len + 1
+    copy := () => a.v.clone()
+    n := count()
+    c := copy()
+    ys.push(9)
+    print(n)
+    print(ys[0])
+    print(c[0])
+    grow(mut xs)
+    print(xs.len)
+    print(n + 5)
+
+    // Changing an unrelated list is fine while the result is alive.
+    d := V{v: xs[..]}
+    h := () => d
+    e := h()
+    grow(mut ys)
+    print(e.v[0])
+    print(ys.len - 1000 + 1000)
+
+    // A result of a closure that returns its argument borrows only the argument.
+    z := xs[..]
+    pick := (p: []int) -> []int => {
+        print(z.len - z.len + 1)
+        return p
+    }
+    q := pick(ys[..])
+    grow(mut xs)
+    print(xs.len + 2 + q.len - q.len)
+}

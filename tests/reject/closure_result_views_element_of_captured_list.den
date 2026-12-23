@@ -1,0 +1,19 @@
+// error-line: 17
+// error-contains: cannot mutate `xs` while it is borrowed by `b`
+
+// The captured view is an element of a captured list view.
+fn grow(mut xs: [..]int) {
+    for i in 0..1000 {
+        xs.push(i)
+    }
+}
+fn main() {
+    mut xs := [..]int{7}
+    a := xs[..]
+    s := [..][]int{a}
+    l := s[..]
+    f := () => l[0]
+    b := f()
+    grow(mut xs)
+    print(b[0])
+}

@@ -1,0 +1,20 @@
+// error-line: 16
+// error-contains: cannot mutate `xs` while it is borrowed by `b`
+
+// The captured view is inside an `Option`.
+fn grow(mut xs: [..]int) {
+    for i in 0..1000 {
+        xs.push(i)
+    }
+}
+fn main() {
+    mut xs := [..]int{7}
+    a := xs[..]
+    o := Some(a)
+    f := () => o
+    b := f()
+    grow(mut xs)
+    if y := b {
+        print(y[0])
+    }
+}

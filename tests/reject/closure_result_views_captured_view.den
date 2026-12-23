@@ -1,0 +1,17 @@
+// error-line: 15
+// error-contains: cannot mutate `xs` while it is borrowed by `b`
+
+// A closure returns a view it captured, so the result borrows the view's owner.
+fn grow(mut xs: [..]int) {
+    for i in 0..1000 {
+        xs.push(i)
+    }
+}
+fn main() {
+    mut xs := [..]int{7}
+    a := xs[..]
+    f := () => a
+    b := f()
+    grow(mut xs)
+    print(b[0])
+}

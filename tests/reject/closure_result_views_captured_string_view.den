@@ -1,0 +1,17 @@
+// error-line: 15
+// error-contains: cannot mutate `s` while it is borrowed by `b`
+
+// The captured view is a slice of a string.
+fn grow(mut xs: [..]int) {
+    for i in 0..1000 {
+        xs.push(i)
+    }
+}
+fn main() {
+    mut s := "he{1}llo"
+    a := s[0..3]
+    f := () => a
+    b := f()
+    s = "other{2}"
+    print(b)
+}

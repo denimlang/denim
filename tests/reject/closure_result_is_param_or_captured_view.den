@@ -1,0 +1,18 @@
+// error-line: 16
+// error-contains: cannot mutate `xs` while it is borrowed by `b`
+
+// The result is either the argument or a captured view.
+fn grow(mut xs: [..]int) {
+    for i in 0..1000 {
+        xs.push(i)
+    }
+}
+fn main() {
+    mut xs := [..]int{7}
+    a := xs[..]
+    ys := [..]int{1}
+    f := (p: []int) -> []int => if p.len > 0 then p else a
+    b := f(ys[0..0])
+    grow(mut xs)
+    print(b[0])
+}
