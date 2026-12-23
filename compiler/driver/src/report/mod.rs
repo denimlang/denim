@@ -11,9 +11,9 @@ mod render_check;
 pub(crate) use self::arena_fix::check_errors_to_syntax_errors;
 use self::ghosts::{format_kept_ghosts, kept_ghost_lines};
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 
-use denim_mir::{MirLocalId, MirModule};
+use denim_mir::{FnId, MirLocalId, MirModule};
 use denim_prove::{CheckHistory, CheckReportEntry, HeldQuery, ProofCounts, ProofSummary};
 use denim_syntax::SyntaxError;
 
@@ -193,6 +193,30 @@ pub(crate) fn entry_to_check_diagnostic(
     diag
 }
 
+/// The Denim function made from each `extern fn` line: it checks the line's rules and
+/// calls C. Only it can name the C function itself.
+fn c_wrapper_fns(mir: &MirModule) -> HashSet<FnId> {
+    let externs: HashSet<FnId> = mir.c_bindings.externs.iter().map(|e| e.fn_id).collect();
+    let calls_c = |stmt: &denim_mir::MirStmt| matches!(stmt, denim_mir::MirStmt::Call { callee, .. } if externs.contains(callee));
+    mir.functions
+        .iter()
+        .enumerate()
+        .filter(|(_, f)| f.blocks.iter().any(|b| b.stmts.iter().any(calls_c)))
+        .map(|(i, _)| FnId(i))
+        .collect()
+}
+
+/// A rule checked as a function returns. On a C function, nothing can prove it.
+fn is_callee_promise(fact: &denim_mir::CheckFact) -> bool {
+    matches!(
+        fact,
+        denim_mir::CheckFact::Assert {
+            origin: denim_mir::AssertOrigin::CalleePromise { .. },
+            ..
+        }
+    )
+}
+
 pub(crate) fn collect_unproved_error_diags(
     source: &str,
     summary: &ProofSummary,
@@ -203,6 +227,8 @@ pub(crate) fn collect_unproved_error_diags(
         .into_iter()
         .filter(|e| !e.proved && e.kind != denim_mir::CheckKind::TestAssert)
         .collect();
+    let wrappers = c_wrapper_fns(mir);
+    entries.retain(|e| !(wrappers.contains(&e.fn_id) && is_callee_promise(&e.fact)));
     entries.sort_by_key(|e| (e.span.start, e.span.end));
     let mut diags: Vec<SyntaxError> = Vec::new();
     let mut loop_term_idx: BTreeMap<(usize, usize, usize), usize> = BTreeMap::new();

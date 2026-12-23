@@ -69,6 +69,10 @@ fn run_sanitized(dir: &Path, c_files: &[&str], libs: &[&str]) -> String {
 }
 
 fn sanitized_output(dir: &Path, c_files: &[&str], libs: &[&str]) -> Output {
+    sanitized_output_with(dir, c_files, libs, &[])
+}
+
+fn sanitized_output_with(dir: &Path, c_files: &[&str], libs: &[&str], flags: &[&str]) -> Output {
     assert_ok(dir, &["build", "--emit-c", "san.c"]);
     let mut cc = Command::new("clang");
     cc.current_dir(dir).args([
@@ -81,6 +85,7 @@ fn sanitized_output(dir: &Path, c_files: &[&str], libs: &[&str]) -> Output {
         "-Ic",
         "san.c",
     ]);
+    cc.args(flags);
     for entry in fs::read_dir(dir).expect("read dir") {
         let name = entry
             .expect("entry")
@@ -727,17 +732,11 @@ fn c_results_and_writes_are_not_assumed() {
             "assertion failed: y <= 2147483647",
         ),
         (
-            "c_char_converted_to_unsigned",
-            "c := unsafe { lib.g() }\n    print(u8(c))",
-            "out of range for u8",
+            "c_char_above_127",
+            "c := unsafe { lib.g() }\n    assert(int(c) < 128)",
+            "assertion failed: int(c) < 128",
         ),
     ] {
-        // A `char` of -56 is 200 where `char` is unsigned, which fits in `u8`.
-        if name == "c_char_converted_to_unsigned"
-            && cfg!(not(any(target_arch = "x86_64", target_vendor = "apple")))
-        {
-            continue;
-        }
         let dir = one_function(name, header, facts, body);
         assert_fails(dir.path(), &["run"], &[expected]);
     }
@@ -1038,4 +1037,281 @@ fn main() {
     assert!(report.contains(" 0 run at runtime"), "{report}");
     assert!(report.contains("keep.poke"), "{report}");
     assert!(!report.contains("keep_keep"), "{report}");
+}
+
+const BYTE_H: &str = "\
+static inline char high(void) { return (char)0xC8; }
+static inline char low(void) { return 'A'; }
+static inline bool is_high(char c) { return (unsigned char)c == 0xC8; }
+static inline const char *text(void) { return \"\\xC8\"; }
+";
+const BYTE_FACTS: &str = "\
+extern fn high() -> c_char {
+    caps []
+}
+extern fn low() -> c_char {
+    caps []
+}
+extern fn is_high(c: c_char) -> bool {
+    caps []
+}
+extern fn text() -> RawPtr[c_char] {
+    caps []
+}
+";
+const BYTE_MAIN: &str = "\
+use lib
+
+const HIGH: c_char = 200
+const HIGH_INT: int = int(HIGH)
+
+struct Cell {
+    c: c_char
+}
+
+fn take_u8(v: u8) -> u8 {
+    return v
+}
+
+fn take_u32(v: u32) -> u32 {
+    return v
+}
+
+fn take_i16(v: i16) -> i16 {
+    return v
+}
+
+fn take_w8(v: w8) -> w8 {
+    return v
+}
+
+fn take_size(v: c_size) -> c_size {
+    return v
+}
+
+fn digest[K: Key](k: K) -> u64 {
+    mut h := Hasher.new(7)
+    k.hash(mut h)
+    return h.finish()
+}
+
+fn main() {
+    c := unsafe { lib.high() }
+    low := unsafe { lib.low() }
+    read := unsafe { lib.text().read() }
+    print(c)
+    cell := Cell { c: c }
+    print(\"{c} {c=} {c:x} {c:05} {cell=}\")
+    print(int(c))
+    print(\"{take_u8(c)} {take_u32(c)} {take_i16(c)} {take_w8(c)} {take_size(c)}\")
+    print(\"{u8(c)} {u32(c)} {w32(c)} {c_long(c)} {HIGH_INT}\")
+    print(f64(c))
+    print(\"{low < c} {c < low} {c > 100} {c <= HIGH} {c >= read}\")
+    print(\"{c == 200} {c != 200} {c == HIGH} {c == read} {c == u8(200)}\")
+    print(\"{digest(c) == digest(u8(200))} {digest(c) == digest(int(c))}\")
+    mut xs := [..]c_char{c, low, 0, read}
+    sort(mut xs)
+    print(\"{xs=}\")
+    sort_by(mut xs, (a, b) => b < a)
+    print(\"{xs=}\")
+    print(unsafe { lib.is_high(c_char(u8(c))) })
+    mut table := [..]int{}
+    for i in 0..256 {
+        table.push(i)
+    }
+    print(table[c])
+    print(i8(c))
+}
+";
+const BYTE_OUTPUT: &str = "\
+200
+200 c = 200 c8 00200 cell = app.Cell{c: 200}
+200
+200 200 200 200 200
+200 200 200 200 200
+200
+true false true true true
+true false true true true
+true true
+xs = [0, 65, 200, 200]
+xs = [200, 200, 65, 0]
+true
+200
+";
+
+/// A byte above 127 from C reads the same whatever sign the target gives `char`:
+/// `-funsigned-char` stands in for linux-arm64.
+#[test]
+fn c_char_is_a_byte_whatever_sign_char_has() {
+    if !clang_available() {
+        return;
+    }
+    let toml = format!("{ROOT_TOML}\n[c.lib]\nheaders = [\"h.h\"]\n");
+    let header = format!("#include <stdbool.h>\n{BYTE_H}");
+    let dir = write_tree(
+        "c_char_byte",
+        &[
+            ("package.toml", &toml),
+            ("c/h.h", &header),
+            ("facts/lib.facts", BYTE_FACTS),
+            ("src/main.den", BYTE_MAIN),
+        ],
+    );
+    for mode in ["--debug", "--release"] {
+        let out = denim(dir.path(), &["run", mode]);
+        assert_eq!(String::from_utf8_lossy(&out.stdout), BYTE_OUTPUT, "{mode}");
+        assert!(text(&out).contains("out of range for i8"), "{}", text(&out));
+    }
+    for flags in [["-fsigned-char"], ["-funsigned-char"]] {
+        let out = sanitized_output_with(dir.path(), &[], &[], &flags);
+        assert_eq!(
+            String::from_utf8_lossy(&out.stdout),
+            BYTE_OUTPUT,
+            "{flags:?}"
+        );
+        let all = text(&out);
+        assert!(
+            all.contains("integer conversion 200 is out of range for i8"),
+            "{all}"
+        );
+    }
+}
+
+/// A shift count is the one integer operand that is not widened first.
+#[test]
+fn c_char_shift_counts_and_conversions_see_the_byte() {
+    if !clang_available() {
+        return;
+    }
+    let header = "static inline char g(void) { return (char)0xC8; }";
+    let facts = "extern fn g() -> c_char {\n    caps []\n}";
+    for (name, body, expected) in [
+        (
+            "c_char_shift",
+            "c := unsafe { lib.g() }\n    print(u64(1) << c)",
+            "shift count 200 is out of range for u64",
+        ),
+        (
+            "c_char_shift_assign",
+            "c := unsafe { lib.g() }\n    mut bits := u64(1)\n    bits <<= c\n    print(bits)",
+            "shift count 200 is out of range for u64",
+        ),
+    ] {
+        let dir = one_function(name, header, facts, body);
+        assert_fails(dir.path(), &["run"], &[expected]);
+    }
+}
+
+/// The prover and the certifier take a `c_char` to be `0..=255`: no more, so the checks
+/// that need less stay, and no less.
+#[test]
+fn c_char_proofs_assume_the_whole_byte_and_nothing_more() {
+    if !clang_available() {
+        return;
+    }
+    let header = "static inline char g(void) { return (char)0xC8; }";
+    let facts = "extern fn g() -> c_char {\n    caps []\n}";
+    let toml =
+        format!("{ROOT_TOML}\n[checks]\nunproved = \"error\"\n\n[c.lib]\nheaders = [\"h.h\"]\n");
+    let proved = "use lib\n\nfn main() {\n    c := unsafe { lib.g() }\n    table := [256]int{}\n    assert(int(c) >= 0)\n    assert(int(c) <= 255)\n    assert(c <= 255)\n    print(table[c])\n    print(u8(c))\n}\n";
+    let dir = write_tree(
+        "c_char_proved",
+        &[
+            ("package.toml", &toml),
+            ("c/h.h", header),
+            ("facts/lib.facts", facts),
+            ("src/main.den", proved),
+        ],
+    );
+    assert_eq!(assert_ok(dir.path(), &["run"]), "0\n200\n");
+    for (body, expected) in [
+        ("assert(int(c) < 128)", "int(c) < 128"),
+        ("table := [128]int{}\n    print(table[c])", "table[c]"),
+        ("print(i8(c))", "i8(c)"),
+    ] {
+        let main =
+            format!("use lib\n\nfn main() {{\n    c := unsafe {{ lib.g() }}\n    {body}\n}}\n");
+        fs::write(dir.path().join("src/main.den"), main).expect("write main");
+        assert_fails(dir.path(), &["check"], &["unproved = \"error\"", expected]);
+    }
+}
+
+#[test]
+fn c_char_values_outside_a_byte_are_rejected() {
+    let header = "static inline char g(void) { return 0; }";
+    let facts = "extern fn g() -> c_char {\n    caps []\n}";
+    for (name, body, expected) in [
+        ("c_char_too_big", "c := c_char(256)\n    print(c)", "c_char"),
+        ("c_char_negative", "c := c_char(-1)\n    print(c)", "c_char"),
+        (
+            "c_char_arithmetic",
+            "c := c_char(200)\n    print(c + 1)",
+            "arithmetic is not allowed on `c_char`",
+        ),
+    ] {
+        let dir = one_function(name, header, facts, body);
+        assert_fails(dir.path(), &["check"], &[expected]);
+    }
+}
+
+/// `unproved = "error"` lets through what only a runtime check can tell about C.
+#[test]
+fn c_promises_are_allowed_to_stay_unproved_but_requirements_are_not() {
+    if !clang_available() {
+        return;
+    }
+    let toml =
+        format!("{ROOT_TOML}\n[checks]\nunproved = \"error\"\n\n[c.lib]\nheaders = [\"h.h\"]\n");
+    let header =
+        "static inline int f(int x) { return x; }\nstatic inline int g(int x) { return -x; }";
+    let facts = "extern fn f(x: c_int) -> c_int in 0..=10 {\n    assert(x >= 0)\n    caps []\n}\n\
+                 extern fn g(x: c_int) -> c_int {\n    defer assert(x == 0)\n    caps []\n}\n";
+    let main = "use lib\n\nfn main() {\n    print(unsafe { lib.f(5) })\n    print(unsafe { lib.g(1) })\n}\n";
+    let dir = write_tree(
+        "c_promises_unproved",
+        &[
+            ("package.toml", &toml),
+            ("c/h.h", header),
+            ("facts/lib.facts", facts),
+            ("src/main.den", main),
+        ],
+    );
+    assert_ok(dir.path(), &["check"]);
+    let out = denim(dir.path(), &["run"]);
+    let all = text(&out);
+    assert!(
+        all.starts_with("5\n") && all.contains("promise failed: x == 0"),
+        "{all}"
+    );
+    let report = assert_ok(dir.path(), &["report", "--short"]);
+    assert!(report.contains("2 run at runtime"), "{report}");
+
+    // A value from C may be anything, so it does not meet `x >= 0`.
+    let unproved =
+        "use lib\n\nfn main() {\n    n := unsafe { lib.g(0) }\n    print(unsafe { lib.f(n) })\n}\n";
+    fs::write(dir.path().join("src/main.den"), unproved).expect("write main");
+    assert_fails(dir.path(), &["check"], &["unproved = \"error\"", "x >= 0"]);
+}
+
+/// Without a `caps` line a C function may use every gated capability.
+#[test]
+fn c_function_without_caps_needs_every_gated_capability() {
+    if !clang_available() {
+        return;
+    }
+    let dir = size_tree("c_dep_no_caps", ", allow = [\"fs\"]");
+    fs::write(
+        dir.path().join("fsz/facts/sys.facts"),
+        "extern fn file_size(path: RawPtr[c_char]) -> i64\n",
+    )
+    .expect("write facts");
+    let app = dir.path().join("app");
+    assert_fails(&app, &["check"], &["uses `net`, `proc`, and `vars`"]);
+    let all = ", allow = [\"fs\", \"net\", \"proc\", \"vars\"]";
+    fs::write(
+        app.join("package.toml"),
+        format!("{ROOT_TOML}\n[deps]\nfsz = {{ path = \"../fsz\"{all} }}\n"),
+    )
+    .expect("write manifest");
+    assert_eq!(assert_ok(&app, &["run"]), "size=5\n");
 }

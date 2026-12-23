@@ -35,8 +35,8 @@ impl Emitter<'_> {
                 operand_ty,
                 result_ty,
             } => self.emit_binary_rvalue(f, *op, lhs, rhs, operand_ty, result_ty),
-            Rvalue::Widen { operand, to, .. } => CExpr::IntCast {
-                expr: Box::new(self.emit_operand(f, operand)),
+            Rvalue::Widen { operand, from, to } => CExpr::IntCast {
+                expr: Box::new(CExpr::read_int(self.emit_operand(f, operand), *from)),
                 to: *to,
             },
             Rvalue::Convert { operand, from, to } => {
@@ -45,7 +45,7 @@ impl Emitter<'_> {
                     inner
                 } else {
                     CExpr::IntCast {
-                        expr: Box::new(inner),
+                        expr: Box::new(CExpr::read_int(inner, *from)),
                         to: *to,
                     }
                 }
@@ -228,7 +228,7 @@ impl Emitter<'_> {
         self.helpers.insert(RuntimeHelper::ConvertFits { from, to });
         CExpr::Call {
             callee: format!("denim_rt_int_fits_{}_{}", from.name(), to.name()),
-            args: vec![self.emit_operand(f, operand)],
+            args: vec![CExpr::read_int(self.emit_operand(f, operand), from)],
         }
     }
 
@@ -316,8 +316,16 @@ impl Emitter<'_> {
         operand_ty: &MirType,
         result_ty: &MirType,
     ) -> CExpr {
-        let lhs_c = self.emit_operand(f, lhs);
-        let rhs_c = self.emit_operand(f, rhs);
+        let mut lhs_c = self.emit_operand(f, lhs);
+        let mut rhs_c = self.emit_operand(f, rhs);
+        // `c_char` is only ever compared, as the byte it holds.
+        let byte_ty = MirType::Int(IntKind::U8);
+        let mut operand_ty = operand_ty;
+        if *operand_ty == MirType::Int(IntKind::CChar) {
+            lhs_c = CExpr::read_int(lhs_c, IntKind::CChar);
+            rhs_c = CExpr::read_int(rhs_c, IntKind::CChar);
+            operand_ty = &byte_ty;
+        }
         match op {
             BinaryOp::Eq | BinaryOp::NotEq => {
                 let cmp = self.emit_eq_rvalue(op == BinaryOp::NotEq, operand_ty, lhs_c, rhs_c);

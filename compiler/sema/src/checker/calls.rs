@@ -14,7 +14,7 @@ use crate::types::{FloatKind, IntKind, StdIntrinsic, Type};
 
 use super::Checker;
 use super::context::{FnContext, ParamSig};
-use super::expr::{hir_error, is_untyped_float_expr, is_untyped_int_expr};
+use super::expr::{hir_error, is_untyped_float_expr, is_untyped_int_expr, wrap_widen};
 use super::lift::{expr_has_top_level_wrapper, peel_for_ok, peel_lift_target};
 use super::raw_ptr::layout_builtin_name;
 use super::types::contains_capability;
@@ -544,7 +544,7 @@ impl<'a> Checker<'a> {
             return lit;
         }
 
-        let hir_arg = self.check_expr(&arg.value, None, ctx);
+        let mut hir_arg = self.check_expr(&arg.value, None, ctx);
         if hir_arg.ty.is_error() {
             return hir_error(span);
         }
@@ -577,7 +577,12 @@ impl<'a> Checker<'a> {
                 span,
             };
         }
-        if let Some(from_i) = repr.as_int() {
+        if let Some(mut from_i) = repr.as_int() {
+            // A float takes the byte value of a `c_char`, so read it as a `u8` first.
+            if from_i == IntKind::CChar {
+                hir_arg = wrap_widen(hir_arg, from_i, IntKind::U8);
+                from_i = IntKind::U8;
+            }
             return HirExpr {
                 kind: HirExprKind::FloatConv {
                     expr: Box::new(hir_arg),

@@ -982,7 +982,7 @@ impl Emitter<'_> {
                     to: *to,
                 });
                 CCheck::ConvRange {
-                    expr: self.emit_operand(f, value),
+                    expr: CExpr::read_int(self.emit_operand(f, value), *from),
                     from: *from,
                     to: *to,
                     file,
@@ -1242,7 +1242,7 @@ fn push_int_fmt_part(
         fmt_parts.push(CFmtPart::Literal("%".to_string()));
         fmt_parts.push(CFmtPart::Macro(macro_name));
         args.push(CExpr::IntCast {
-            expr: Box::new(expr),
+            expr: Box::new(CExpr::read_int(expr, k)),
             to,
         });
         return;

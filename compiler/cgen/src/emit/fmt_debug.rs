@@ -1059,6 +1059,7 @@ impl Emitter<'_> {
         let left_c = CExpr::BoolLit(spec.align == FormatAlign::Left);
         match ty {
             MirType::Int(k) => {
+                let val_c = CExpr::read_int(val_c, *k);
                 let (helper, callee, cast_to) = if k.is_signed() {
                     (
                         StdRuntimeHelper::FmtI64Spec,

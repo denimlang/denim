@@ -140,6 +140,22 @@ pub enum RuntimeHelper {
     SignedRem(IntKind),
 }
 
+impl CExpr {
+    /// A value of type `kind` as Denim sees it. C keeps `char` for `c_char`, whose sign
+    /// differs between targets, so its byte is read here and nowhere else.
+    #[must_use]
+    pub fn read_int(expr: Self, kind: IntKind) -> Self {
+        if kind == IntKind::CChar {
+            Self::IntCast {
+                expr: Box::new(expr),
+                to: IntKind::U8,
+            }
+        } else {
+            expr
+        }
+    }
+}
+
 /// A C11 `typedef struct { ... } Name;` or `struct Name { ... };` declaration.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CTypedef {

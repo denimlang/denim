@@ -352,6 +352,10 @@ pub(super) fn print_int_lit(out: &mut String, val: i128, k: IntKind) {
         IntKind::I64 => {
             let _ = write!(out, "{val}LL");
         }
+        // Also where `char` is signed and `val` is above 127.
+        IntKind::CChar => {
+            let _ = write!(out, "(char){val}");
+        }
         IntKind::U32 | IntKind::W32 => {
             let _ = write!(out, "{val}U");
         }

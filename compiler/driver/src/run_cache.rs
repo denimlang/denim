@@ -109,7 +109,7 @@ impl RunCacheEntry {
     }
 }
 
-fn resolve_cache_dir(mode: crate::BuildMode) -> std::io::Result<PathBuf> {
+pub(crate) fn resolve_cache_dir(mode: crate::BuildMode) -> std::io::Result<PathBuf> {
     if let Ok(override_dir) = env::var("DENIM_CACHE_DIR")
         && !override_dir.is_empty()
     {
@@ -167,7 +167,7 @@ fn compiler_exe_stamp() -> String {
 }
 
 /// Deterministic 128-bit FNV-1a hash formatted as 32 lowercase hex digits.
-fn fnv1a_128_hex(chunks: &[&[u8]]) -> String {
+pub(crate) fn fnv1a_128_hex(chunks: &[&[u8]]) -> String {
     const OFFSET: u128 = 0x6c62_272e_07bb_0142_62b8_2175_6295_c58d;
     const PRIME: u128 = 0x0000_0000_0100_0000_0000_0000_0000_013b;
     let mut hash = OFFSET;

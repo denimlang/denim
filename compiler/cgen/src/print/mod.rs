@@ -719,16 +719,16 @@ fn print_shl_overflow_helper(out: &mut String, k: IntKind) {
 }
 
 fn print_check_convert_helper(out: &mut String, from: IntKind, to: IntKind) {
-    let from_ty = c_int_type(from);
+    let from_ty = c_int_type(byte_kind(from));
     let from_s = c_type_suffix(from);
     let to_s = c_type_suffix(to);
-    let (fmt, cast) = int_fmt_cast(from);
+    let (fmt, cast) = int_fmt_cast(byte_kind(from));
     let to_name = to.name();
     let trap = format!(
         "denim_rt_trap(file, line, check_id, \"integer conversion %\" {fmt} \" is out of range for {to_name}\", {cast}v)"
     );
     let mut checks = String::new();
-    for condition in convert_range_conditions(from, to) {
+    for condition in convert_range_conditions(byte_kind(from), to) {
         let _ = writeln!(checks, "    if ({condition}) {{ {trap}; }}");
     }
     let _ = write!(
@@ -740,10 +740,10 @@ fn print_check_convert_helper(out: &mut String, from: IntKind, to: IntKind) {
 }
 
 fn print_convert_fits_helper(out: &mut String, from: IntKind, to: IntKind) {
-    let from_ty = c_int_type(from);
+    let from_ty = c_int_type(byte_kind(from));
     let from_s = c_type_suffix(from);
     let to_s = c_type_suffix(to);
-    let conditions = convert_range_conditions(from, to);
+    let conditions = convert_range_conditions(byte_kind(from), to);
     let mut checks = String::new();
     for condition in &conditions {
         let _ = writeln!(checks, "    if ({condition}) {{ return false; }}");
@@ -760,6 +760,16 @@ fn print_convert_fits_helper(out: &mut String, from: IntKind, to: IntKind) {
     );
 }
 
+/// The conversion helpers take the byte of a `c_char` (`CExpr::read_int`), so they
+/// treat it as the `u8` it is.
+fn byte_kind(from: IntKind) -> IntKind {
+    if from == IntKind::CChar {
+        IntKind::U8
+    } else {
+        from
+    }
+}
+
 /// Conditions that are false exactly when `v` of type `from` lies outside `to`'s range.
 fn convert_range_conditions(from: IntKind, to: IntKind) -> Vec<String> {
     let mut conditions = Vec::new();
@@ -768,10 +778,7 @@ fn convert_range_conditions(from: IntKind, to: IntKind) -> Vec<String> {
         // comparing it with a constant that can never be reached on some of them.
         let fits = |c_type: &str| format!("__builtin_add_overflow(v, 0, &({c_type}){{0}})");
         match to {
-            IntKind::CChar => {
-                conditions.push(fits("int8_t"));
-                conditions.push(fits("uint8_t"));
-            }
+            IntKind::CChar => conditions.push(fits("uint8_t")),
             IntKind::CLong | IntKind::CSSize => conditions.push(fits("int32_t")),
             IntKind::CULong | IntKind::CSize => conditions.push(fits("uint32_t")),
             _ => conditions.push(fits(c_int_type(to))),
@@ -826,8 +833,8 @@ pub(crate) fn int_max_expr(k: IntKind) -> &'static str {
         IntKind::U16 | IntKind::W16 => "UINT16_MAX",
         IntKind::U32 | IntKind::W32 => "UINT32_MAX",
         IntKind::U64 | IntKind::W64 => "UINT64_MAX",
+        IntKind::CChar => "UINT8_MAX",
         // The largest value that fits on every target.
-        IntKind::CChar => "INT8_MAX",
         IntKind::CLong | IntKind::CSSize => "INT32_MAX",
         IntKind::CULong | IntKind::CSize => "UINT32_MAX",
     }
@@ -835,7 +842,7 @@ pub(crate) fn int_max_expr(k: IntKind) -> &'static str {
 
 pub(crate) fn signed_min_expr(k: IntKind) -> Option<&'static str> {
     match k {
-        IntKind::I8 | IntKind::CChar => Some("INT8_MIN"),
+        IntKind::I8 => Some("INT8_MIN"),
         IntKind::I16 => Some("INT16_MIN"),
         IntKind::I32 => Some("INT32_MIN"),
         IntKind::Int => Some("INTPTR_MIN"),

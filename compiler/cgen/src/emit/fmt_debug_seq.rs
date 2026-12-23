@@ -323,6 +323,7 @@ pub(super) fn call_fmt_cstr(w_ptr: &CExpr, s: &str) -> CStmt {
 }
 
 pub(super) fn call_fmt_int(w_ptr: &CExpr, val_c: CExpr, kind: IntKind) -> CStmt {
+    let val_c = CExpr::read_int(val_c, kind);
     if kind.is_signed() {
         CStmt::Expr(CExpr::Call {
             callee: "denim_rt_fmt_i64".to_string(),

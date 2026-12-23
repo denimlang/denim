@@ -14,7 +14,7 @@ use denim_syntax::SyntaxError;
 
 use crate::BuildMode;
 use crate::target::{self, LoadedTarget};
-use crate::{help, verbose};
+use crate::{help, run_cache, verbose};
 
 /// The C parts of one build, made while the module is at hand.
 #[derive(Debug, Clone, Default)]
@@ -79,23 +79,66 @@ fn choose_lto(wanted: bool, os: &str, lld_links: impl FnOnce() -> bool) -> Lto {
 }
 
 /// Whether this `clang` can do LTO with `lld`: an `lld` that is installed but too old
-/// for the `clang` fails here too.
+/// for the `clang` fails here too. The probe compiles and links a program, so its
+/// answer is remembered per compiler: the `clang` and `ld.lld` that `PATH` finds.
 fn lld_links_with_lto(c_path: &Path) -> bool {
+    let probe = || probe_lld(c_path);
+    let Ok(dir) = run_cache::resolve_cache_dir(BuildMode::Release) else {
+        return probe() == Some(true);
+    };
+    let key = format!("{}\n{}", tool_stamp("clang"), tool_stamp("ld.lld"));
+    let name = format!("lld-probe-{}", run_cache::fnv1a_128_hex(&[key.as_bytes()]));
+    remembered(&dir.join(name), probe)
+}
+
+/// The answer stored in `file`, or else `probe`'s, which is stored if there is one.
+fn remembered(file: &Path, probe: impl FnOnce() -> Option<bool>) -> bool {
+    match fs::read_to_string(file).as_deref() {
+        Ok("yes") => return true,
+        Ok("no") => return false,
+        _ => {}
+    }
+    let Some(answer) = probe() else {
+        return false;
+    };
+    let tmp = file.with_extension(format!("tmp-{}", std::process::id()));
+    if fs::write(&tmp, if answer { "yes" } else { "no" }).is_ok() {
+        let _ = fs::rename(&tmp, file);
+    }
+    answer
+}
+
+/// Which file `PATH` runs as `name`: a new install or upgrade changes it.
+fn tool_stamp(name: &str) -> String {
+    let found = std::env::var_os("PATH").and_then(|path| {
+        std::env::split_paths(&path)
+            .map(|dir| dir.join(name))
+            .find(|file| file.is_file())
+    });
+    let Some(file) = found else {
+        return String::new();
+    };
+    let (len, changed) = fs::metadata(&file)
+        .map(|meta| (meta.len(), meta.modified().ok()))
+        .unwrap_or_default();
+    format!("{}:{len}:{changed:?}", file.display())
+}
+
+/// `None` when the probe could not be run at all.
+fn probe_lld(c_path: &Path) -> Option<bool> {
     let source = c_path.with_extension("lto_probe.c");
     let binary = c_path.with_extension("lto_probe");
-    if fs::write(&source, "int main(void) { return 0; }\n").is_err() {
-        return false;
-    }
+    fs::write(&source, "int main(void) { return 0; }\n").ok()?;
     let linked = Command::new("clang")
         .args(Lto::Lld.link_flags())
         .arg(&source)
         .arg("-o")
         .arg(&binary)
         .output()
-        .is_ok_and(|out| out.status.success());
+        .map(|out| out.status.success());
     let _ = fs::remove_file(&source);
     let _ = fs::remove_file(&binary);
-    linked
+    linked.ok()
 }
 
 pub(crate) fn plan(mir: &MirModule, target: &LoadedTarget) -> NativeBuild {
@@ -350,7 +393,23 @@ fn denim_type_name(ty: &MirType) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{Lto, choose_lto};
+    use super::{Lto, choose_lto, remembered};
+
+    #[test]
+    fn the_lld_probe_runs_once_and_is_remembered() {
+        let dir = std::env::temp_dir().join(format!("denim-lld-probe-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        for (name, answer) in [("yes", true), ("no", false)] {
+            let file = dir.join(name);
+            assert_eq!(remembered(&file, || Some(answer)), answer);
+            assert_eq!(remembered(&file, || panic!("asked twice")), answer);
+        }
+        // A probe that could not run is asked again.
+        let file = dir.join("unrun");
+        assert!(!remembered(&file, || None));
+        assert!(remembered(&file, || Some(true)));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 
     #[test]
     fn linux_uses_lto_only_with_a_working_lld() {

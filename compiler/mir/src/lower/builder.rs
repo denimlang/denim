@@ -636,6 +636,10 @@ impl<'a, 'b> FnBuilder<'a, 'b> {
         operand_ty: MirType,
         span: Span,
     ) {
+        let rhs = match op {
+            BinaryOp::Shl | BinaryOp::Shr => self.read_shift_count(rhs),
+            _ => rhs,
+        };
         let result_ty = dest.ty.clone();
         let eff_int_kind = result_ty.as_int().or_else(|| {
             matches!(result_ty, MirType::TypeParam { is_copy: true, .. }).then_some(IntKind::Int)
@@ -720,6 +724,28 @@ impl<'a, 'b> FnBuilder<'a, 'b> {
                 result_ty,
             },
         );
+    }
+
+    /// The one integer operand that sema does not widen is a shift count. A `c_char`
+    /// one is widened here, so the check and the shift read its byte.
+    fn read_shift_count(&mut self, count: Operand) -> Operand {
+        let c_char = MirType::Int(IntKind::CChar);
+        match &count {
+            Operand::Copy(p) | Operand::Move(p) if p.ty == c_char => {
+                let ty = MirType::Int(IntKind::U8);
+                let tmp = Place::local(self.alloc_temp(ty.clone()), ty);
+                self.emit_assign(
+                    tmp.clone(),
+                    Rvalue::Widen {
+                        operand: count,
+                        from: IntKind::CChar,
+                        to: IntKind::U8,
+                    },
+                );
+                Operand::Copy(tmp)
+            }
+            _ => count,
+        }
     }
 
     pub(super) fn container_len_operand(

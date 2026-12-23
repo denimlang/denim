@@ -2170,7 +2170,7 @@ impl Emitter<'_> {
                         CFmtPart::Macro(int_fmt_macro(*k)),
                         CFmtPart::Literal("\n".to_string()),
                     ],
-                    args: vec![err_val],
+                    args: vec![CExpr::read_int(err_val, *k)],
                 });
             }
             MirType::Bool => {
@@ -2256,11 +2256,11 @@ fn int_fmt_macro(k: IntKind) -> &'static str {
         IntKind::I16 => "PRId16",
         IntKind::I32 => "PRId32",
         IntKind::I64 => "PRId64",
-        IntKind::U8 | IntKind::W8 => "PRIu8",
+        IntKind::U8 | IntKind::W8 | IntKind::CChar => "PRIu8",
         IntKind::U16 | IntKind::W16 => "PRIu16",
         IntKind::U32 | IntKind::W32 => "PRIu32",
         IntKind::U64 | IntKind::W64 | IntKind::CULong | IntKind::CSize => "PRIu64",
-        IntKind::CChar | IntKind::CLong | IntKind::CSSize => "PRId64",
+        IntKind::CLong | IntKind::CSSize => "PRId64",
     }
 }
 
