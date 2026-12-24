@@ -1,0 +1,13 @@
+// error-line: 9
+// error-contains: cannot format
+use std.fmt
+
+concept Show {
+    unsafe fn format(self, mut w: fmt.Writer)
+}
+fn show[T: Show](x: T) {
+    print("{x}")
+}
+
+fn main() {
+}

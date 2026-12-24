@@ -1,0 +1,15 @@
+// error-line: 11
+// error-contains: value cannot leave the arena block
+use std.mem
+
+fn main() {
+    mut xs := [..]mem.Limit{}
+    if true {
+        a := mem.Arena.new(64)
+        with Alloc = a.alloc() {
+            l := mem.Limit.new(32)
+            xs.push(own l) // BAD
+        }
+    }
+    print(xs.len)
+}

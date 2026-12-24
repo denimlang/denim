@@ -787,7 +787,7 @@ fn main() {
     t1 := v.try_clone() or [..]int{}
     arena := mem.Arena.new(4096)
     mut k2 := [..]int{}
-    with Alloc = arena {
+    with Alloc = arena.alloc() {
         k2 = v.clone_in(mem.heap)
     }
     ok := try_ok() or 0
@@ -834,7 +834,7 @@ use std.mem
 fn main() {
     lim := mem.Limit.new(64)
     mut failed := false
-    with Alloc = lim {
+    with Alloc = lim.alloc() {
         a := [..]int{1, 2, 3}
         b := [..]int{4, 5}
         mut xs := [..][..]int{}
@@ -2410,7 +2410,7 @@ fn main() {
 
     lim := mem.Limit.new(0)
     mut oom_hit := false
-    with Alloc = lim {
+    with Alloc = lim.alloc() {
         mut empty := [..]string{}
         r := empty.try_insert(0, \"drop_me\")
         switch r {
@@ -3908,7 +3908,7 @@ fn main() {
     arena := mem.Arena.new(4096)
     mut c3 := make_buf(0, "init")
     mut c4 := make_buf(0, "init2")
-    with Alloc = arena {
+    with Alloc = arena.alloc() {
         c3 = buf.clone_in(mem.heap)
         switch buf.try_clone_in(mem.heap) {
             case Ok(v): c4 = own v
@@ -3958,7 +3958,7 @@ fn main() {
     // 6. Tight mem.Limit causes try_clone to return Err(Oom) with zero leaks
     lim := mem.Limit.new(0)
     mut oom_ok := false
-    with Alloc = lim {
+    with Alloc = lim.alloc() {
         tc := buf.try_clone()
         switch tc {
             case Ok(_): oom_ok = false
@@ -3968,7 +3968,7 @@ fn main() {
 
     // 7. std resource types (Arena, FixedBuf, Limit) work and drop cleanly
     fb := mem.FixedBuf.new(256)
-    with Alloc = fb {
+    with Alloc = fb.alloc() {
         tmp := [..]int{10, 20}
         assert(tmp.len == 2)
     }
@@ -4309,7 +4309,7 @@ fn main() {
     arena := mem.Arena.new(8192)
     mut arena_g1 := -1
     mut arena_g2 := -1
-    with Alloc = arena {
+    with Alloc = arena.alloc() {
         r1 := ref(Tracked{ gen: 1, xs: [..]int{10, 20, 30} })
         mut r2 := r1.clone()
         mut r3 := r1.clone()
@@ -4323,7 +4323,7 @@ fn main() {
     lim := mem.Limit.new(4096)
     mut lim_grew := false
     mut lim_gen := -1
-    with Alloc = lim {
+    with Alloc = lim.alloc() {
         r1 := ref(Tracked{ gen: 2, xs: [..]int{1, 2, 3, 4} })
         mut r2 := r1.clone()
         before := lim.used()
@@ -4337,7 +4337,7 @@ fn main() {
     // 4. Tight mem.Limit causes try_make_mut on a shared ref to fail cleanly with zero leaks.
     tight := mem.Limit.new(192)
     mut tight_oom := false
-    with Alloc = tight {
+    with Alloc = tight.alloc() {
         r1 := ref(Tracked{ gen: 3, xs: [..]int{1, 2, 3, 4, 5, 6, 7, 8} })
         mut r2 := r1.clone()
         switch try_tracked_gen(mut r2) {

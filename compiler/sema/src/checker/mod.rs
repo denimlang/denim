@@ -41,6 +41,7 @@ mod prelude_ops;
 mod ptr;
 mod purity;
 mod raw_ptr;
+mod std_fs;
 mod std_pkgs;
 mod stmt;
 mod switch;
@@ -243,6 +244,7 @@ struct Checker<'a> {
     std_sources: HashMap<StdPkg, Vec<(usize, String)>>,
     deferred_std_fns: Vec<crate::hir::HirFn>,
     deferred_std_consts: Vec<crate::hir::HirConst>,
+    deferred_std_globals: Vec<crate::hir::HirGlobal>,
     defer_concept_bounds: bool,
     deferred_concept_checks: Vec<(crate::ConceptBound, Type, Span)>,
     compiled_pkg_exports: HashMap<String, PkgExports>,
@@ -265,6 +267,8 @@ struct Checker<'a> {
     shown_pkgs: HashMap<String, String>,
     /// The `unsafe fn`s made for them, which source code calls.
     c_wrappers: HashSet<FnId>,
+    /// How many `.den` files the std package being checked has; its facts files follow them.
+    std_den_files: usize,
 }
 
 impl<'a> Checker<'a> {
@@ -306,6 +310,7 @@ impl<'a> Checker<'a> {
             std_sources: HashMap::new(),
             deferred_std_fns: Vec::new(),
             deferred_std_consts: Vec::new(),
+            deferred_std_globals: Vec::new(),
             defer_concept_bounds: false,
             deferred_concept_checks: Vec::new(),
             compiled_pkg_exports: HashMap::new(),
@@ -327,6 +332,7 @@ impl<'a> Checker<'a> {
             c_externs: Vec::new(),
             shown_pkgs: HashMap::new(),
             c_wrappers: HashSet::new(),
+            std_den_files: 0,
         }
     }
 
@@ -643,6 +649,7 @@ impl<'a> Checker<'a> {
             TypeOwner::Enum(eid) => Type::Enum(eid),
             TypeOwner::Distinct(did) => Type::Distinct(did),
             TypeOwner::BuiltinString => Type::String,
+            TypeOwner::BuiltinAlloc => Type::Cap(crate::types::CapKind::Alloc),
             TypeOwner::BuiltinBytes => Type::View(Box::new(Type::Int(IntKind::U8))),
             TypeOwner::BuiltinInt(k) => Type::Int(k),
         }

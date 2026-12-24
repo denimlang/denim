@@ -10,6 +10,7 @@ use crate::hir::{
     HirCallArg, HirExpr, HirExprKind, HirFn, HirMethod, HirOrFallback, HirStringPart,
 };
 use crate::hir_walk::{walk_block_exprs, walk_expr};
+use crate::std_lib::{StdCLib, StdPkg};
 use crate::types::{FnId, StdIntrinsic};
 
 use super::Checker;
@@ -23,7 +24,7 @@ impl<'a> Checker<'a> {
         hir_fns: &[HirFn],
         fn_caps: &HashMap<FnId, InferredCaps>,
     ) {
-        let io_fns = collect_io_acting_fns(hir_fns);
+        let io_fns = collect_io_acting_fns(hir_fns, self.std_system_calls());
         for f in hir_fns {
             if f.pkg.as_deref().is_some_and(|p| p.starts_with("std_")) {
                 continue;
@@ -50,6 +51,20 @@ impl<'a> Checker<'a> {
                 }
             });
         }
+    }
+
+    /// The C functions through which `std.fs`, `std.io` and `std.os` act on the world, whatever
+    /// capability they need: reading a stream is an action too.
+    fn std_system_calls(&self) -> HashSet<FnId> {
+        let acts = |pkg: &str| {
+            StdCLib::from_name(pkg)
+                .is_some_and(|lib| matches!(lib.pkg, StdPkg::Fs | StdPkg::Io | StdPkg::Os))
+        };
+        self.c_externs
+            .iter()
+            .filter(|c| acts(&c.pkg))
+            .map(|c| c.fn_id)
+            .collect()
     }
 
     fn check_interp_expr(
@@ -195,37 +210,21 @@ fn is_cap_acting_intrinsic(kind: StdIntrinsic) -> bool {
             | StdIntrinsic::FsRead
             | StdIntrinsic::FsWrite
             | StdIntrinsic::FsOpen
-            | StdIntrinsic::FsCreate
-            | StdIntrinsic::FsOpenAppend
             | StdIntrinsic::FsDir
             | StdIntrinsic::FsDirNext
-            | StdIntrinsic::FsDirClose
-            | StdIntrinsic::FsMkdir
-            | StdIntrinsic::FsRemove
-            | StdIntrinsic::FsRename
             | StdIntrinsic::FsLink
             | StdIntrinsic::FsReadLink
             | StdIntrinsic::FsSetMode
             | StdIntrinsic::FsSetLen
-            | StdIntrinsic::FsRealPath
             | StdIntrinsic::FsTempDir
-            | StdIntrinsic::FsMakeTempDir
-            | StdIntrinsic::ProcRun
-            | StdIntrinsic::ProcStatus
             | StdIntrinsic::OsExit
-            | StdIntrinsic::OsCwd
-            | StdIntrinsic::OsVar
-            | StdIntrinsic::OsVars
-            | StdIntrinsic::OsEuid
             | StdIntrinsic::StreamWrite
             | StdIntrinsic::StreamRead
             | StdIntrinsic::StreamClose
-            | StdIntrinsic::StreamIsTty
     )
 }
 
-fn collect_io_acting_fns(hir_fns: &[HirFn]) -> HashSet<FnId> {
-    let mut io_fns: HashSet<FnId> = HashSet::new();
+fn collect_io_acting_fns(hir_fns: &[HirFn], mut io_fns: HashSet<FnId>) -> HashSet<FnId> {
     let mut edges: HashMap<FnId, Vec<FnId>> = HashMap::new();
     for f in hir_fns {
         let mut callees = Vec::new();

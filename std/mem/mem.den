@@ -8,72 +8,61 @@
 // - `FixedBuf`: a fixed number of bytes, then out of memory.
 // - `Limit`: caps how many bytes the current allocator may hand out.
 //
+// To write your own, give a type the methods of `Allocator` and wrap it: `Root.new(state)` stands
+// alone on the heap, `Child.new(state)` draws on the allocator current at `new`, its `parent`.
+//
 // Values made in an arena block cannot leave it; copy one out with `.clone_in(mem.heap)`.
 // `read_*` and `write_*` take an offset that must be in bounds and never allocate.
 
-pub struct Arena {
-    handle: int
+// The allocator in use: the one of the innermost `with Alloc` block.
+pub fn current() -> Alloc {
+    return __rt_alloc_current()
+}
 
-    pub fn new(cap: int) -> Arena {
-        return Arena{handle: __rt_mem_arena_new(cap)}
-    }
+// Stops the program as out of memory. For the plain form of a container method, such as `push`.
+pub fn oom() -> never {
+    // operation 4 traps and does not come back
+    __rt_alloc_through(__rt_mem_heap(), 4, None, 0, 0, 1)
+}
 
-    pub fn alloc(self) -> Alloc {
-        return __rt_mem_arena_alloc(self.handle)
-    }
-
-    pub fn reset(mut self) {
-        __rt_mem_arena_reset(self.handle)
-    }
-
-    fn drop(mut self) {
+// Moves `count` values from `src` to `dst`, first to last. Raw memory is moved this way and not
+// as bytes, which would lose what the values borrow.
+pub unsafe fn copy[T](dst: RawMutPtr[T], src: RawPtr[T], count: int >= 0) {
+    for i in 0..count {
+        unsafe {
+            v := src.add(i).read()
+            dst.add(i).write(own v)
+        }
     }
 }
 
-pub struct FixedBuf {
-    handle: int
-
-    pub fn new(cap: int) -> FixedBuf {
-        return FixedBuf{handle: __rt_mem_fixed_new(cap)}
+// Memory straight from an allocator, for authors of allocators and raw-memory containers.
+// `None` means out of memory; after a failed `resize` the old block is still valid.
+builtin Alloc {
+    pub unsafe fn allocate(self, len: int > 0, align: int > 0) -> Option[RawMutPtr[u8]] {
+        return __rt_alloc_through(self, 0, None, 0, len, align)
     }
 
-    pub fn alloc(self) -> Alloc {
-        return __rt_mem_fixed_alloc(self.handle)
+    pub unsafe fn resize(self, p: RawMutPtr[u8], old: int > 0, new: int > 0, align: int > 0) -> Option[RawMutPtr[u8]] {
+        return __rt_alloc_through(self, 1, Some(p), old, new, align)
     }
 
-    pub fn reset(mut self) {
-        __rt_mem_fixed_reset(self.handle)
-    }
-
-    fn drop(mut self) {
-    }
-}
-
-pub struct Limit {
-    handle: int
-
-    pub fn new(max_bytes: int) -> Limit {
-        return Limit{handle: __rt_mem_limit_new(max_bytes)}
-    }
-
-    pub fn alloc(self) -> Alloc {
-        return __rt_mem_limit_alloc(self.handle)
-    }
-
-    pub fn used(self) -> int {
-        return __rt_mem_limit_used(self.handle)
-    }
-
-    fn drop(mut self) {
+    pub unsafe fn free(self, p: RawMutPtr[u8], len: int > 0, align: int > 0) {
+        _ := __rt_alloc_through(self, 2, Some(p), len, 0, align)
     }
 }
 
 pub concept Allocator {
-    fn allocate(mut self, parent: Alloc, len: int > 0, align: int > 0) -> Option[RawMutPtr[u8]]
-    fn resize(mut self, parent: Alloc, p: RawMutPtr[u8], old: int > 0, new: int > 0, align: int > 0) -> Option[RawMutPtr[u8]]
-    fn free(mut self, parent: Alloc, p: RawMutPtr[u8], len: int > 0, align: int > 0)
+    unsafe fn allocate(mut self, parent: Alloc, len: int > 0, align: int > 0) -> Option[RawMutPtr[u8]]
+    unsafe fn resize(mut self, parent: Alloc, p: RawMutPtr[u8], old: int > 0, new: int > 0, align: int > 0) -> Option[RawMutPtr[u8]]
+    unsafe fn free(mut self, parent: Alloc, p: RawMutPtr[u8], len: int > 0, align: int > 0)
 }
 
+// The start of a state's block. The runtime calls the three functions through `vt`, and sets
+// `busy` around each call. The state follows at `state_off`.
+//
+// A method runs with the heap current, not `parent`: the compiler cannot see this call, so it
+// could not stop a method from keeping a list made under `parent` in a global or a `Lock`.
 struct AllocHeader {
     vt: Option[RawPtr[void]]
     alloc_fn: fn(RawMutPtr[u8], int, int) -> Option[RawMutPtr[u8]]
@@ -81,6 +70,8 @@ struct AllocHeader {
     free_fn: fn(RawMutPtr[u8], RawMutPtr[u8], int, int)
     busy: bool
     state_off: int
+    parent: Alloc
+    home: Alloc
 }
 
 fn call_alloc[S: Allocator](raw: RawMutPtr[u8], len: int, align: int) -> Option[RawMutPtr[u8]] {
@@ -90,9 +81,10 @@ fn call_alloc[S: Allocator](raw: RawMutPtr[u8], len: int, align: int) -> Option[
     unsafe {
         h := raw.cast[AllocHeader]().slice(1)
         off := h[0].state_off
+        parent := h[0].parent.clone()
         mut st := raw.add(off).cast[S]().slice(1)
         with Alloc = __rt_mem_heap() {
-            return st[0].allocate(__rt_mem_heap(), len, align)
+            return st[0].allocate(parent, len, align)
         }
     }
 }
@@ -104,9 +96,10 @@ fn call_resize[S: Allocator](raw: RawMutPtr[u8], p: RawMutPtr[u8], old: int, new
     unsafe {
         h := raw.cast[AllocHeader]().slice(1)
         off := h[0].state_off
+        parent := h[0].parent.clone()
         mut st := raw.add(off).cast[S]().slice(1)
         with Alloc = __rt_mem_heap() {
-            return st[0].resize(__rt_mem_heap(), p, old, new, align)
+            return st[0].resize(parent, p, old, new, align)
         }
     }
 }
@@ -118,37 +111,58 @@ fn call_free[S: Allocator](raw: RawMutPtr[u8], p: RawMutPtr[u8], len: int, align
     unsafe {
         h := raw.cast[AllocHeader]().slice(1)
         off := h[0].state_off
+        parent := h[0].parent.clone()
         mut st := raw.add(off).cast[S]().slice(1)
         with Alloc = __rt_mem_heap() {
-            st[0].free(__rt_mem_heap(), p, len, align)
+            st[0].free(parent, p, len, align)
         }
     }
 }
 
-pub struct Owner[S: Allocator] {
-    block: Option[RawMutPtr[u8]]
+// Where a state starts in its block: after the header, at its own alignment. `None` if no
+// block can hold it.
+fn state_offset[S]() -> Option[int] {
+    hdr_size := size_of[AllocHeader]()
+    s_align := align_of[S]()
+    if hdr_size < 0 || hdr_size > 268435456 || s_align <= 0 || s_align > 16 {
+        return None
+    }
+    rem := hdr_size % s_align
+    pad := if rem == 0 then 0 else s_align - rem
+    if pad < 0 || pad > 16 {
+        return None
+    }
+    return Some(hdr_size + pad)
+}
+
+fn block_size[S]() -> Option[int] {
+    off := state_offset[S]() or { return None }
+    s_size := size_of[S]()
+    if off < 0 || off > 268435472 || s_size < 0 || s_size > 268435456 {
+        return None
+    }
+    return Some(off + s_size)
+}
+
+// Drops the value at `p`, here and not at the end of the caller's block.
+unsafe fn drop_at[T](p: RawMutPtr[T]) {
+    unsafe {
+        _ := p.read()
+    }
+}
+
+// The block of memory that holds a state, which `Root` and `Child` wrap. `raw` is `None` if
+// there was no memory for it.
+struct StateBlock[S: Allocator] {
+    raw: Option[RawMutPtr[u8]]
     total: int
 
-    pub fn new(own state: S) -> Owner[S] {
-        hdr_size := size_of[AllocHeader]()
-        s_size := size_of[S]()
-        s_align := align_of[S]()
-        if hdr_size < 0 || s_size < 0 || s_align <= 0 || s_align > 16 {
-            return Owner[S]{block: None, total: 0}
-        }
-        if hdr_size > 268435456 || s_size > 268435456 {
-            return Owner[S]{block: None, total: 0}
-        }
-        rem := hdr_size % s_align
-        pad := if rem == 0 then 0 else s_align - rem
-        if pad < 0 || pad > 16 {
-            return Owner[S]{block: None, total: 0}
-        }
-        state_off := hdr_size + pad
-        total := state_off + s_size
-        raw := __rt_alloc_through(__rt_mem_heap(), 0, None, 0, total, 16) or {
-            return Owner[S]{block: None, total: 0}
-        }
+    // Writes the header and the state into `block`, which has `block_size` bytes. The header
+    // names the heap as parent; `Child` changes it. Without a block the state is dropped here.
+    fn fill(block: Option[RawMutPtr[u8]], own state: S) -> StateBlock[S] {
+        raw := block or { return StateBlock[S]{raw: None, total: 0} }
+        state_off := state_offset[S]() or { return StateBlock[S]{raw: None, total: 0} }
+        total := block_size[S]() or { return StateBlock[S]{raw: None, total: 0} }
         hdr := AllocHeader{
             vt: None,
             alloc_fn: (r: RawMutPtr[u8], len: int, align: int) -> Option[RawMutPtr[u8]] => call_alloc[S](r, len, align),
@@ -158,52 +172,512 @@ pub struct Owner[S: Allocator] {
             },
             busy: false,
             state_off: state_off,
+            parent: __rt_mem_heap(),
+            home: __rt_mem_heap(),
         }
         unsafe {
             raw.cast[AllocHeader]().write(own hdr)
             raw.add(state_off).cast[S]().write(own state)
         }
-        return Owner[S]{block: Some(raw), total: total}
+        return StateBlock[S]{raw: Some(raw), total: total}
     }
 
-    pub fn alloc(self) -> Alloc {
-        return __rt_alloc_from(self.block)
+    fn alloc(self) -> Alloc {
+        return __rt_alloc_from(self.raw)
     }
 
-    pub unsafe fn state(self) -> Option[RawMutPtr[S]] {
-        raw := self.block or { return None }
-        h := raw.cast[AllocHeader]().slice(1)
-        if h[0].busy {
-            _ := __rt_alloc_through(__rt_mem_heap(), 3, None, 0, 0, 16)
-            return None
-        }
-        return Some(raw.add(h[0].state_off).cast[S]())
-    }
-
-    pub fn state_mut(mut self) -> Option[MutPtr[S]] {
-        raw := self.block or { return None }
+    // Where the state is. Traps while one of the allocator's methods runs.
+    fn address(self) -> Option[RawMutPtr[S]] {
+        raw := self.raw or { return None }
         unsafe {
             h := raw.cast[AllocHeader]().slice(1)
             if h[0].busy {
+                // operation 3 traps: the state is in use
                 _ := __rt_alloc_through(__rt_mem_heap(), 3, None, 0, 0, 16)
                 return None
             }
-            mut st := raw.add(h[0].state_off).cast[S]().slice(1)
+            return Some(raw.add(h[0].state_off).cast[S]())
+        }
+    }
+
+    // The state is dropped first, then its block is freed.
+    fn drop(mut self) {
+        raw := self.raw or { return }
+        total := self.total
+        if total <= 0 {
+            return
+        }
+        unsafe {
+            h := raw.cast[AllocHeader]().slice(1)
+            off := h[0].state_off
+            home := h[0].home.clone()
+            drop_at[S](raw.add(off).cast[S]())
+            _ := raw.cast[AllocHeader]().read()
+            home.free(raw, total, 16)
+        }
+        self.raw = None
+        self.total = 0
+    }
+}
+
+// Owns the state of an allocator, in a block on the heap. Dropping it drops the state.
+pub struct Root[S: Allocator] {
+    block: StateBlock[S]
+
+    pub fn new(own state: S) -> Root[S] {
+        mut raw := Option[RawMutPtr[u8]](None)
+        if size := block_size[S]() {
+            if size > 0 {
+                raw = __rt_alloc_through(__rt_mem_heap(), 0, None, 0, size, 16)
+            }
+        }
+        return Root[S]{block: StateBlock[S].fill(raw, own state)}
+    }
+
+    pub fn alloc(self) -> Alloc {
+        return self.block.alloc()
+    }
+
+    // `None` if there was no memory for the state. Traps while one of its methods runs.
+    pub unsafe fn state(self) -> Option[RawMutPtr[S]] {
+        return self.block.address()
+    }
+
+    pub fn state_mut(mut self) -> Option[MutPtr[S]] {
+        raw := self.block.address() or { return None }
+        unsafe {
+            mut st := raw.slice(1)
             return Some(MutPtr(st[0]))
+        }
+    }
+}
+
+// The same, for an allocator that draws on the one in use at `new`. It cannot leave the
+// `with Alloc` block it was made in.
+pub struct Child[S: Allocator] {
+    parent: Alloc
+    block: StateBlock[S]
+
+    pub fn new(own state: S) -> Child[S] {
+        mut raw := Option[RawMutPtr[u8]](None)
+        if size := block_size[S]() {
+            if size > 0 {
+                raw = __rt_alloc_through(current(), 0, None, 0, size, 16)
+            }
+        }
+        block := StateBlock[S].fill(raw, own state)
+        if at := block.raw {
+            unsafe {
+                mut h := at.cast[AllocHeader]().slice(1)
+                h[0].parent = current()
+                h[0].home = current()
+            }
+        }
+        return Child[S]{parent: current(), block: own block}
+    }
+
+    // As `new`, but with the block on the heap. For `Limit`.
+    fn new_on_heap(own state: S) -> Child[S] {
+        mut raw := Option[RawMutPtr[u8]](None)
+        if size := block_size[S]() {
+            if size > 0 {
+                raw = __rt_alloc_through(__rt_mem_heap(), 0, None, 0, size, 16)
+            }
+        }
+        block := StateBlock[S].fill(raw, own state)
+        if at := block.raw {
+            unsafe {
+                mut h := at.cast[AllocHeader]().slice(1)
+                h[0].parent = current()
+            }
+        }
+        return Child[S]{parent: current(), block: own block}
+    }
+
+    pub fn alloc(self) -> Alloc {
+        return self.block.alloc()
+    }
+
+    pub unsafe fn state(self) -> Option[RawMutPtr[S]] {
+        return self.block.address()
+    }
+
+    pub fn state_mut(mut self) -> Option[MutPtr[S]] {
+        raw := self.block.address() or { return None }
+        unsafe {
+            mut st := raw.slice(1)
+            return Some(MutPtr(st[0]))
+        }
+    }
+}
+
+// Grows as needed and frees everything at once, on `reset` or when dropped.
+pub struct Arena {
+    root: Root[ArenaState]
+
+    pub fn new(cap: int) -> Arena {
+        first := arena_chunk(if cap > 0 then cap else 64)
+        return Arena{root: Root.new(ArenaState{first: first})}
+    }
+
+    pub fn alloc(self) -> Alloc {
+        return self.root.alloc()
+    }
+
+    pub fn reset(mut self) {
+        if mut st := self.root.state_mut() {
+            st.reset()
         }
     }
 
     fn drop(mut self) {
-        raw := self.block or { return }
-        unsafe {
-            h := raw.cast[AllocHeader]().slice(1)
-            off := h[0].state_off
-            _ := raw.add(off).cast[S]().read()
-            _ := raw.cast[AllocHeader]().read()
+    }
+}
+
+pub struct FixedBuf {
+    root: Root[FixedState]
+
+    pub fn new(cap: int) -> FixedBuf {
+        buf := heap_bytes(cap)
+        size := if buf == None then 0 else cap
+        return FixedBuf{root: Root.new(FixedState{buf: buf, cap: size, used: 0})}
+    }
+
+    pub fn alloc(self) -> Alloc {
+        return self.root.alloc()
+    }
+
+    pub fn reset(mut self) {
+        if mut st := self.root.state_mut() {
+            st.reset()
         }
-        _ := __rt_alloc_through(__rt_mem_heap(), 2, Some(raw), self.total, 0, 16)
-        self.block = None
-        self.total = 0
+    }
+
+    fn drop(mut self) {
+    }
+}
+
+pub struct Limit {
+    child: Child[LimitState]
+
+    // The block of its own state comes from the heap, so that it does not count against
+    // the allocator it limits.
+    pub fn new(max_bytes: int) -> Limit {
+        max := if max_bytes > 0 then max_bytes else 0
+        return Limit{child: Child.new_on_heap(LimitState{max: max, used: 0})}
+    }
+
+    pub fn alloc(self) -> Alloc {
+        return self.child.alloc()
+    }
+
+    pub fn used(self) -> int {
+        unsafe {
+            raw := self.child.state() or { return 0 }
+            st := raw.slice(1)
+            return st[0].used
+        }
+    }
+
+    fn drop(mut self) {
+    }
+}
+
+// Bytes from the address `at` to the next multiple of `align`.
+fn padding(at: u64, align: int > 0) -> int {
+    a := u64(align)
+    if a == 0 {
+        return 0
+    }
+    rem := at % a
+    if rem == 0 || rem >= a {
+        return 0
+    }
+    pad := a - rem
+    if pad > a || pad > u64(int.MAX) {
+        return 0
+    }
+    return int(pad)
+}
+
+// Where `len` bytes at `align` start in a buffer that has `cap` bytes from its first 16-aligned
+// address, of which `used` are taken. `None` if they do not fit.
+fn place(data: RawMutPtr[u8], cap: int, used: int, len: int > 0, align: int > 0) -> Option[int >= 0] {
+    if used < 0 || used > cap {
+        return None
+    }
+    lead := padding(unsafe { data.addr() }, 16)
+    if lead < 0 || used > int.MAX - lead {
+        return None
+    }
+    pad := padding(unsafe { data.add(lead + used).addr() }, align)
+    if pad < 0 || pad > cap - used {
+        return None
+    }
+    off := used + pad
+    if len > cap - off {
+        return None
+    }
+    return Some(off)
+}
+
+// The first 16-aligned address of `data`, `off` bytes on.
+unsafe fn aligned_at(data: RawMutPtr[u8], off: int >= 0) -> Option[RawMutPtr[u8]] {
+    unsafe {
+        lead := padding(data.addr(), 16)
+        if lead < 0 || off > int.MAX - lead {
+            return None
+        }
+        return Some(data.add(lead + off))
+    }
+}
+
+// The alignment a request is served at, or `None` if it cannot be.
+fn served_align(align: int > 0) -> Option[int > 0] {
+    al := if align < 16 then 16 else align
+    if al > int.MAX / 2 || (al & (al - 1)) != 0 {
+        return None
+    }
+    return Some(al)
+}
+
+// `cap` bytes from the heap, with room to align them to 16.
+fn heap_bytes(cap: int) -> Option[RawMutPtr[u8]] {
+    if cap <= 0 || cap > int.MAX - 16 {
+        return None
+    }
+    // the intrinsic, not `.allocate`, so that the block borrows nothing
+    return __rt_alloc_through(__rt_mem_heap(), 0, None, 0, cap + 16, 8)
+}
+
+// The start of each block of an arena. Its bytes follow. `next` is the block made after this
+// one. `last` is the newest block, kept in the first block only; `None` means the first.
+struct ArenaChunk {
+    next: Option[RawMutPtr[u8]]
+    last: Option[RawMutPtr[u8]]
+    cap: int
+    used: int
+}
+
+// The size of a chunk with `cap` bytes: the header, the bytes and room to align them.
+fn chunk_size(cap: int) -> Option[int > 0] {
+    hdr := size_of[ArenaChunk]()
+    if hdr <= 0 || hdr > 64 {
+        return None
+    }
+    extra := hdr + 16
+    if cap <= 0 || cap > int.MAX - extra {
+        return None
+    }
+    return Some(cap + extra)
+}
+
+fn arena_chunk(cap: int > 0) -> Option[RawMutPtr[u8]] {
+    c := if cap < 64 then 64 else cap
+    size := chunk_size(c) or { return None }
+    unsafe {
+        at := __rt_alloc_through(__rt_mem_heap(), 0, None, 0, size, 8) or { return None }
+        at.cast[ArenaChunk]().write(own ArenaChunk{next: None, last: None, cap: c, used: 0})
+        return Some(at)
+    }
+}
+
+// Takes `len` bytes from one chunk, if they fit.
+fn chunk_take(chunk: RawMutPtr[u8], len: int > 0, align: int > 0) -> Option[RawMutPtr[u8]] {
+    hdr := size_of[ArenaChunk]()
+    if hdr <= 0 || hdr > 64 {
+        return None
+    }
+    unsafe {
+        mut h := chunk.cast[ArenaChunk]().slice(1)
+        data := chunk.add(hdr)
+        off := place(data, h[0].cap, h[0].used, len, align) or { return None }
+        if off > int.MAX - len {
+            return None
+        }
+        h[0].used = off + len
+        return aligned_at(data, off)
+    }
+}
+
+// Links a new chunk after `tail`, twice as big and big enough for `len`, and takes from it.
+fn grow(first: RawMutPtr[u8], tail: RawMutPtr[u8], len: int > 0, align: int > 0) -> Option[RawMutPtr[u8]] {
+    unsafe {
+        mut t := tail.cast[ArenaChunk]().slice(1)
+        cap := t[0].cap
+        if cap <= 0 || len > int.MAX - align {
+            return None
+        }
+        if cap > int.MAX - cap {
+            return None
+        }
+        doubled := cap + cap
+        next_cap := if doubled < len + align then len + align else doubled
+        if next_cap <= 0 {
+            return None
+        }
+        chunk := arena_chunk(next_cap) or { return None }
+        t[0].next = Some(chunk)
+        mut f := first.cast[ArenaChunk]().slice(1)
+        f[0].last = Some(chunk)
+        return chunk_take(chunk, len, align)
+    }
+}
+
+// Frees `at` and every chunk after it. Each is at least twice the one before, so they are few.
+fn free_chunks(at: Option[RawMutPtr[u8]]) {
+    chunk := at or { return }
+    unsafe {
+        h := chunk.cast[ArenaChunk]().slice(1)
+        free_chunks(h[0].next)
+        size := chunk_size(h[0].cap) or { return }
+        __rt_mem_heap().free(chunk, size, 8)
+    }
+}
+
+struct ArenaState: Allocator {
+    first: Option[RawMutPtr[u8]]
+
+    unsafe fn allocate(mut self, parent: Alloc, len: int > 0, align: int > 0) -> Option[RawMutPtr[u8]] {
+        first := self.first or { return None }
+        al := served_align(align) or { return None }
+        if len > int.MAX / 2 {
+            return None
+        }
+        unsafe {
+            h := first.cast[ArenaChunk]().slice(1)
+            tail := h[0].last or first
+            if p := chunk_take(tail, len, al) {
+                return Some(p)
+            }
+            return grow(first, tail, len, al)
+        }
+    }
+
+    unsafe fn resize(mut self, parent: Alloc, p: RawMutPtr[u8], old: int > 0, new: int > 0, align: int > 0) -> Option[RawMutPtr[u8]] {
+        if new <= old {
+            return Some(p)
+        }
+        unsafe {
+            q := self.allocate(parent, new, align) or { return None }
+            copy[u8](q, p.as_const(), old)
+            return Some(q)
+        }
+    }
+
+    unsafe fn free(mut self, parent: Alloc, p: RawMutPtr[u8], len: int > 0, align: int > 0) {
+    }
+
+    // Keeps the first chunk, empty, and frees the others.
+    fn reset(mut self) {
+        first := self.first or { return }
+        unsafe {
+            mut h := first.cast[ArenaChunk]().slice(1)
+            free_chunks(h[0].next)
+            h[0].next = None
+            h[0].last = None
+            h[0].used = 0
+        }
+    }
+
+    fn drop(mut self) {
+        free_chunks(self.first)
+        self.first = None
+    }
+}
+
+struct FixedState: Allocator {
+    buf: Option[RawMutPtr[u8]]
+    cap: int
+    used: int
+
+    unsafe fn allocate(mut self, parent: Alloc, len: int > 0, align: int > 0) -> Option[RawMutPtr[u8]] {
+        buf := self.buf or { return None }
+        al := served_align(align) or { return None }
+        off := place(buf, self.cap, self.used, len, al) or { return None }
+        if off > int.MAX - len {
+            return None
+        }
+        self.used = off + len
+        unsafe {
+            return aligned_at(buf, off)
+        }
+    }
+
+    unsafe fn resize(mut self, parent: Alloc, p: RawMutPtr[u8], old: int > 0, new: int > 0, align: int > 0) -> Option[RawMutPtr[u8]] {
+        if new <= old {
+            return Some(p)
+        }
+        unsafe {
+            q := self.allocate(parent, new, align) or { return None }
+            copy[u8](q, p.as_const(), old)
+            return Some(q)
+        }
+    }
+
+    unsafe fn free(mut self, parent: Alloc, p: RawMutPtr[u8], len: int > 0, align: int > 0) {
+    }
+
+    fn reset(mut self) {
+        self.used = 0
+    }
+
+    fn drop(mut self) {
+        buf := self.buf or { return }
+        cap := self.cap
+        if cap <= 0 || cap > int.MAX - 16 {
+            return
+        }
+        unsafe {
+            __rt_mem_heap().free(buf, cap + 16, 8)
+        }
+        self.buf = None
+        self.cap = 0
+    }
+}
+
+struct LimitState: Allocator {
+    max: int
+    used: int
+
+    unsafe fn allocate(mut self, parent: Alloc, len: int > 0, align: int > 0) -> Option[RawMutPtr[u8]] {
+        u := self.used
+        if u < 0 || u > self.max || len > self.max - u {
+            return None
+        }
+        unsafe {
+            p := parent.allocate(len, align) or { return None }
+            self.used = u + len
+            return Some(p)
+        }
+    }
+
+    unsafe fn resize(mut self, parent: Alloc, p: RawMutPtr[u8], old: int > 0, new: int > 0, align: int > 0) -> Option[RawMutPtr[u8]] {
+        u := self.used
+        if u < 0 || (new > old && (u > self.max || new - old > self.max - u)) {
+            return None
+        }
+        unsafe {
+            q := parent.resize(p, old, new, align) or { return None }
+            if new >= old {
+                d := new - old
+                if u <= int.MAX - d {
+                    self.used = u + d
+                }
+            } else {
+                d := old - new
+                self.used = if u >= d then u - d else 0
+            }
+            return Some(q)
+        }
+    }
+
+    unsafe fn free(mut self, parent: Alloc, p: RawMutPtr[u8], len: int > 0, align: int > 0) {
+        unsafe {
+            parent.free(p, len, align)
+        }
+        u := self.used
+        self.used = if u >= len then u - len else 0
     }
 }
 

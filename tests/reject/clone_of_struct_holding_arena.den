@@ -1,0 +1,13 @@
+// error-line: 11
+// error-contains: cannot clone `H` because `mem.Arena` defines `drop`
+use std.mem
+
+struct H {
+    a: mem.Arena
+}
+
+fn main() {
+    h := H{a: mem.Arena.new(64)}
+    i := h.clone()
+    print("copied")
+}

@@ -2,7 +2,7 @@
 use std.mem
 fn main() {
     lim := mem.Limit.new(4096)
-    with Alloc = lim {
+    with Alloc = lim.alloc() {
         mut m := Map[int, int].new()
         _ := m.try_set(1, 10)
         print(m.contains(1))

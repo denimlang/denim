@@ -1,0 +1,91 @@
+// expect: failed: upgrade 10, shared true
+// expect: copied: in 10, new 99, old 10
+// expect: in place: in none, after 99
+// A failed `try_make_mut()` leaves the `ref` as it was; a successful one hides it from `weak`
+// handles for the block only.
+use std.mem
+
+struct S {
+    xs: [..]int
+}
+
+fn seen(w: weak S) -> string {
+    if r := w.upgrade() {
+        return "{r.xs[0]}"
+    }
+    return "none"
+}
+
+fn bump(mut r: ref S, w: weak S, mut inside: string) -> Result[void, _] {
+    with mut s := r.try_make_mut()? {
+        s.xs[0] = 99
+        inside = seen(w)
+    }
+    return Ok()
+}
+
+fn first(w: weak S) -> int {
+    if r := w.upgrade() {
+        return r.xs[0]
+    }
+    return -1
+}
+
+fn failing() -> Result[void, _] {
+    // Room for the block and the list, not for a second copy.
+    lim := mem.Limit.new(96)
+    with Alloc = lim.alloc() {
+        mut r := ref.try_new(S{xs: [10, 20][..].try_clone()?})?
+        w := weak r
+        keep := r.clone()
+        mut inside := ""
+        failed := switch bump(mut r, w, mut inside) {
+            case Ok: false
+            case Err(_): true
+        }
+        // Nothing is left in `lim` to format with.
+        upgraded := first(w)
+        same := ref.same(r, keep)
+        with Alloc = mem.heap {
+            if failed {
+                print("failed: upgrade {upgraded}, shared {same}")
+            }
+        }
+    }
+    return
+}
+
+fn copying() -> Result[void, _] {
+    mut r := ref S{xs: [..]int{10}}
+    keep := r.clone()
+    w := weak r
+    mut inside := ""
+    // The `weak` stays with the old value, which `keep` still holds.
+    bump(mut r, w, mut inside)?
+    print("copied: in {inside}, new {r.xs[0]}, old {seen(w)}")
+    return
+}
+
+fn in_place() -> Result[void, _] {
+    mut r := ref S{xs: [..]int{10}}
+    w := weak r
+    mut inside := ""
+    bump(mut r, w, mut inside)?
+    print("in place: in {inside}, after {seen(w)}")
+    return
+}
+
+fn main() {
+    failing() or e {
+        print("unexpected {e}")
+        return
+    }
+    copying() or e {
+        print("unexpected {e}")
+        return
+    }
+    in_place() or e {
+        print("unexpected {e}")
+        return
+    }
+}

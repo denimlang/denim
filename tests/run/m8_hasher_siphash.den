@@ -1,0 +1,43 @@
+// expect: true
+// expect: true
+// expect: true
+// expect: true
+// expect: false
+
+// The numbers are SipHash-1-3 under a zero key, as CPython's `hash` gives with `PYTHONHASHSEED=0`.
+// `Hasher.new(seed)` has the seed as the low half of its key.
+
+fn of(bytes: []u8) -> u64 {
+    mut h := Hasher.new(0)
+    h.write_bytes(bytes)
+    return h.finish()
+}
+
+fn main() {
+    print(of([]u8("a")) == 0x407448d2b89b1813)
+    print(of([]u8("hello world")) == 0xb1b1f2e707e4ac8a)
+    mut data := [..]u8{}
+    for i in 0..32 {
+        data.push(u8(i))
+    }
+    print(of(data) == 0x31ef8061c910629b)
+
+    // How the bytes are split over the writes does not matter.
+    mut h := Hasher.new(0)
+    h.write_u8(0)
+    h.write_u8(1)
+    h.write_u8(2)
+    h.write_u64(0x0a09080706050403)
+    h.write_bytes(data[11..32])
+    print(h.finish() == 0x31ef8061c910629b)
+
+    mut other := Hasher.new(1)
+    other.write_bytes(data)
+    print(other.finish() == 0x31ef8061c910629b)
+
+    // Reading a hash or a map changes nothing, so both may stand in an `assert`.
+    mut m := Map[string, int].new()
+    m.set("a", 1)
+    assert(m.contains("a"))
+    assert(h.finish() == 0x31ef8061c910629b)
+}

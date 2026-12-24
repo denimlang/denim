@@ -1,0 +1,11 @@
+// `Ptr[1]` is not a value; a pointer is made from a place.
+// error-line: 9
+// error-contains: `Ptr` is a type, not a value
+struct Box[T] {
+    val: Ptr[T]
+    n: int
+}
+fn main() {
+    b := Box[int]{val: Ptr[1], n: 4}
+    print(b.n)
+}

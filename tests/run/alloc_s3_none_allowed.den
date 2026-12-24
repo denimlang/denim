@@ -1,0 +1,25 @@
+// expect: done
+use std.mem
+
+// Asking which allocator is in use, naming one, and freeing do not allocate.
+fn release(a: Alloc, p: RawMutPtr[u8]) {
+    with Alloc = mem.none {
+        unsafe {
+            a.free(p, 8, 8)
+        }
+        _ := mem.current()
+    }
+}
+
+fn main() {
+    arena := mem.Arena.new(64)
+    with Alloc = mem.none {
+        _ := arena.alloc()
+        _ := mem.current()
+    }
+    unsafe {
+        p := mem.heap.allocate(8, 8) or { mem.oom() }
+        release(mem.heap, p)
+    }
+    print("done")
+}

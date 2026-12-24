@@ -1,0 +1,18 @@
+// error-line: 13
+// error-contains: value cannot leave the arena block
+use std.mem
+
+struct Held {
+    lim: mem.Limit
+}
+
+fn main() {
+    mut h := Held{lim: mem.Limit.new(64)}
+    arena := mem.Arena.new(1024)
+    with Alloc = arena.alloc() {
+        h.lim = mem.Limit.new(64)
+    }
+    with Alloc = h.lim.alloc() {
+        _ := [..]int{1}
+    }
+}

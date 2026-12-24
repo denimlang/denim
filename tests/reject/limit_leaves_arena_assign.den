@@ -1,0 +1,14 @@
+// error-line: 9
+// error-contains: value cannot leave the arena block
+use std.mem
+
+fn main() {
+    mut kept := mem.Limit.new(64)
+    arena := mem.Arena.new(1024)
+    with Alloc = arena.alloc() {
+        kept = mem.Limit.new(64)
+    }
+    with Alloc = kept.alloc() {
+        _ := [..]int{1}
+    }
+}

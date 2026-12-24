@@ -3,8 +3,8 @@
 use std::collections::HashSet;
 
 use denim_mir::{
-    CheckFact, IndexContainer, LenContainer, MirFn, MirLocalId, MirModule, MirPrintPart, MirStmt,
-    Operand, Place, PlaceBase, Projection, Rvalue, Terminator,
+    CheckFact, IndexContainer, LenContainer, MirFn, MirGlobal, MirLocalId, MirModule, MirPrintPart,
+    MirStmt, Operand, Place, PlaceBase, Projection, Rvalue, Terminator,
 };
 use denim_sema::FnId;
 
@@ -19,6 +19,7 @@ pub(super) fn rvalue_has_side_effect(rv: &Rvalue) -> bool {
         | Rvalue::RefMakeMut { .. }
         | Rvalue::RefTryMakeMut { .. }
         | Rvalue::AtomicAdd { .. }
+        | Rvalue::AtomicCompareExchange { .. }
         | Rvalue::LockReplace { .. }
         | Rvalue::Format {
             kind: denim_mir::FormatKind::Writer { .. },
@@ -108,6 +109,16 @@ pub(super) fn rvalue_indexes_zero_array(rv: &Rvalue) -> bool {
         Rvalue::ListTryReserve { place, cap, .. } => {
             place_indexes_zero_array(place) || operand_indexes_zero_array(cap)
         }
+        Rvalue::AtomicCompareExchange {
+            place,
+            current,
+            new,
+            ..
+        } => {
+            place_indexes_zero_array(place)
+                || operand_indexes_zero_array(current)
+                || operand_indexes_zero_array(new)
+        }
         Rvalue::AtomicAdd { place, delta, .. } => {
             place_indexes_zero_array(place) || operand_indexes_zero_array(delta)
         }
@@ -155,16 +166,56 @@ pub(super) fn rvalue_indexes_zero_array(rv: &Rvalue) -> bool {
 pub(super) fn collect_reachable_fns(mir: &MirModule, roots: &[FnId]) -> HashSet<FnId> {
     let mut reachable = HashSet::new();
     let mut stack: Vec<FnId> = roots.to_vec();
-    for g in &mir.globals {
+    for g in mir.globals.iter().filter(|g| !is_std_global(g)) {
         stack.push(g.init_fn);
         mir.push_drop_fns_in_type(&g.ty, &mut stack, &reachable);
     }
+    loop {
+        follow_fn_refs(mir, &mut stack, &mut reachable);
+        // std's own globals are emitted only for a program that uses them.
+        let used = std_globals_used_by(mir, &reachable);
+        stack.extend(used.into_iter().filter(|f| !reachable.contains(f)));
+        if stack.is_empty() {
+            return reachable;
+        }
+    }
+}
+
+fn is_std_global(g: &MirGlobal) -> bool {
+    g.pkg.as_deref().is_some_and(|p| p.starts_with("std_"))
+}
+
+/// The initializers of the std globals that a reachable function reads or writes. std
+/// globals are all `Atomic`, so `load`, `store` and `compare_exchange` are every use.
+fn std_globals_used_by(mir: &MirModule, reachable: &HashSet<FnId>) -> Vec<FnId> {
+    let mut used = Vec::new();
+    let mut mark = |place: &Place| {
+        if let PlaceBase::Global(id) = place.base
+            && let Some(g) = mir.globals.get(id.0).filter(|g| is_std_global(g))
+        {
+            used.push(g.init_fn);
+        }
+    };
+    let stmts = reachable
+        .iter()
+        .flat_map(|f| mir.functions[f.0].blocks.iter().flat_map(|bb| &bb.stmts));
+    for stmt in stmts {
+        match stmt {
+            MirStmt::Assign { rvalue, .. } => rvalue.visit_places(&mut mark),
+            MirStmt::AtomicStore { place, .. } => mark(place),
+            _ => {}
+        }
+    }
+    used
+}
+
+fn follow_fn_refs(mir: &MirModule, stack: &mut Vec<FnId>, reachable: &mut HashSet<FnId>) {
     while let Some(fid) = stack.pop() {
         if !reachable.insert(fid) {
             continue;
         }
         let f = &mir.functions[fid.0];
-        mir.push_drop_fns_in_type(&f.return_type, &mut stack, &reachable);
+        mir.push_drop_fns_in_type(&f.return_type, stack, reachable);
         for bb in &f.blocks {
             for stmt in &bb.stmts {
                 match stmt {
@@ -173,35 +224,35 @@ pub(super) fn collect_reachable_fns(mir: &MirModule, roots: &[FnId]) -> HashSet<
                             stack.push(*callee);
                         }
                         for a in args {
-                            collect_operand_fn_refs(a, &reachable, &mut stack);
+                            collect_operand_fn_refs(a, reachable, stack);
                         }
                     }
                     MirStmt::CallIndirect { callee, args, .. } => {
-                        collect_operand_fn_refs(callee, &reachable, &mut stack);
+                        collect_operand_fn_refs(callee, reachable, stack);
                         for a in args {
-                            collect_operand_fn_refs(a, &reachable, &mut stack);
+                            collect_operand_fn_refs(a, reachable, stack);
                         }
                     }
                     MirStmt::Assign { place, rvalue, .. } => {
-                        mir.push_drop_fns_in_type(&place.ty, &mut stack, &reachable);
-                        collect_rvalue_fn_refs(mir, rvalue, &reachable, &mut stack);
+                        mir.push_drop_fns_in_type(&place.ty, stack, reachable);
+                        collect_rvalue_fn_refs(mir, rvalue, reachable, stack);
                     }
                     MirStmt::Drop { place, .. } | MirStmt::ListClear { place, .. } => {
-                        mir.push_drop_fns_in_type(&place.ty, &mut stack, &reachable);
+                        mir.push_drop_fns_in_type(&place.ty, stack, reachable);
                     }
                     MirStmt::ListPush { value, .. }
                     | MirStmt::ListInsert { value, .. }
                     | MirStmt::AtomicStore { value, .. }
                     | MirStmt::LockSet { value, .. }
                     | MirStmt::RawWrite { value, .. } => {
-                        collect_operand_fn_refs(value, &reachable, &mut stack);
+                        collect_operand_fn_refs(value, reachable, stack);
                     }
                     MirStmt::ListTruncate { place, new_len, .. } => {
-                        mir.push_drop_fns_in_type(&place.ty, &mut stack, &reachable);
-                        collect_operand_fn_refs(new_len, &reachable, &mut stack);
+                        mir.push_drop_fns_in_type(&place.ty, stack, reachable);
+                        collect_operand_fn_refs(new_len, reachable, stack);
                     }
                     MirStmt::ListReserve { cap, .. } => {
-                        collect_operand_fn_refs(cap, &reachable, &mut stack);
+                        collect_operand_fn_refs(cap, reachable, stack);
                     }
                     MirStmt::Print { parts, .. } => {
                         for p in parts {
@@ -209,7 +260,7 @@ pub(super) fn collect_reachable_fns(mir: &MirModule, roots: &[FnId]) -> HashSet<
                                 operand, format_fn, ..
                             } = p
                             {
-                                collect_operand_fn_refs(operand, &reachable, &mut stack);
+                                collect_operand_fn_refs(operand, reachable, stack);
                                 if let Some(fid) = format_fn
                                     && !reachable.contains(fid)
                                 {
@@ -229,7 +280,7 @@ pub(super) fn collect_reachable_fns(mir: &MirModule, roots: &[FnId]) -> HashSet<
                                     operand, format_fn, ..
                                 } = p
                                 {
-                                    collect_operand_fn_refs(operand, &reachable, &mut stack);
+                                    collect_operand_fn_refs(operand, reachable, stack);
                                     if let Some(fid) = format_fn
                                         && !reachable.contains(fid)
                                     {
@@ -243,11 +294,10 @@ pub(super) fn collect_reachable_fns(mir: &MirModule, roots: &[FnId]) -> HashSet<
                 }
             }
             if let Terminator::Return(Some(op)) = &bb.terminator {
-                collect_operand_fn_refs(op, &reachable, &mut stack);
+                collect_operand_fn_refs(op, reachable, stack);
             }
         }
     }
-    reachable
 }
 
 fn collect_operand_fn_refs(op: &Operand, reachable: &HashSet<FnId>, stack: &mut Vec<FnId>) {
@@ -483,7 +533,9 @@ fn seed_stmt_liveness(
         MirStmt::ListClear { place, .. } | MirStmt::Drop { place, .. } => {
             visit_place(place, live);
         }
-        MirStmt::ContextPush { value, .. } => visit_operand(value, live),
+        MirStmt::ContextPush { value, .. } | MirStmt::RefMakeMutEnd { value } => {
+            visit_operand(value, live);
+        }
         MirStmt::RawWrite { ptr, value, .. } => {
             visit_operand(ptr, live);
             visit_operand(value, live);

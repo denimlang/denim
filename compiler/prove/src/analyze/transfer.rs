@@ -127,13 +127,7 @@ fn transfer_stmt_effects(
             ..
         } => {
             set_cur_line(state, *line);
-            if matches!(
-                rvalue.as_ref(),
-                Rvalue::StdIntrinsic {
-                    kind: denim_sema::StdIntrinsic::OsExit,
-                    ..
-                }
-            ) {
+            if rvalue.stops_the_program() {
                 *state = AbsState::Bottom;
                 return;
             }
@@ -251,6 +245,7 @@ fn transfer_stmt_effects(
         | MirStmt::LockSet { .. }
         | MirStmt::LoanStart { .. }
         | MirStmt::LoanEnd(_)
+        | MirStmt::RefMakeMutEnd { .. }
         | MirStmt::LiveEnd { .. }
         | MirStmt::Drop { .. } => {}
         MirStmt::RawWrite { .. } => {

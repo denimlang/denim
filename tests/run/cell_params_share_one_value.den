@@ -1,0 +1,163 @@
+// expect: method true false
+// expect: parameter 0 1 2
+// expect: global 0 1 2
+// expect: through ref true false
+// expect: field true false
+// expect: free function false
+// expect: function value 1 2
+// expect: generic 1 2
+// expect: concept 1 2
+// expect: array 11 12
+// expect: field of generic struct 1 2
+// expect: pool 2
+// expect: map 2
+// expect: pointer in a loop 1
+// expect: pointer to a field 1
+// expect: shared payload 1
+// expect: mut binding 1
+
+// A read-only parameter reads the caller's value, so a change to an `Atomic` inside it is seen
+// by the caller.
+struct Gate {
+    n: Atomic[int]
+    taken: Atomic[bool]
+
+    fn take(self) -> bool {
+        return self.taken.compare_exchange(false, true)
+    }
+
+    fn hit(self) -> int {
+        return self.n.add(1) + 1
+    }
+}
+
+struct Outer {
+    pad: [8]int
+    g: Gate
+}
+
+struct Wrap[T] {
+    v: T
+
+    fn on(self, f: fn(T) -> int) -> int {
+        return f(self.v)
+    }
+}
+
+concept Hit {
+    fn hit(self) -> int
+}
+
+mut TOTAL: Atomic[int] = Atomic.new(0)
+
+fn new_gate() -> Gate {
+    return Gate{n: Atomic.new(0), taken: Atomic.new(false)}
+}
+
+fn bump(a: Atomic[int]) -> int {
+    return a.add(1)
+}
+
+fn take_free(o: Outer) -> bool {
+    return o.g.take()
+}
+
+fn hit_gate(g: Gate) -> int {
+    return g.hit()
+}
+
+fn apply[T](x: T, f: fn(T) -> int) -> int {
+    return f(x)
+}
+
+fn hit_twice[T: Hit](x: T) -> string {
+    a := x.hit()
+    b := x.hit()
+    return "{a} {b}"
+}
+
+fn add_each(xs: [2]Atomic[int]) {
+    for i in 0..2 {
+        _ := xs[i].add(i + 1)
+    }
+}
+
+fn add_view(xs: []Atomic[int]) {
+    for i in 0..xs.len {
+        _ := xs[i].add(10)
+    }
+}
+
+fn main() {
+    g := new_gate()
+    print("method {g.take()} {g.take()}")
+
+    a := Atomic.new(0)
+    print("parameter {bump(a)} {bump(a)} {a.load()}")
+    print("global {bump(TOTAL)} {bump(TOTAL)} {TOTAL.load()}")
+
+    r := ref new_gate()
+    print("through ref {r.take()} {r.take()}")
+
+    o := Outer{pad: [8]int{}, g: new_gate()}
+    print("field {o.g.take()} {o.g.take()}")
+    print("free function {take_free(o)}")
+
+    f := hit_gate
+    v := new_gate()
+    print("function value {f(v)} {f(v)}")
+
+    t := new_gate()
+    print("generic {apply(t, x => x.hit())} {apply(t, x => x.hit())}")
+    c := new_gate()
+    print("concept {hit_twice(c)}")
+
+    cells := [Atomic.new(0), Atomic.new(0)]
+    add_each(cells)
+    add_view(cells[..])
+    print("array {cells[0].load()} {cells[1].load()}")
+
+    w := Wrap[Gate]{v: new_gate()}
+    print("field of generic struct {w.on(x => x.hit())} {w.on(x => x.hit())}")
+
+    mut p := Pool[Gate].new()
+    h := p.add(own new_gate())
+    _ := p.at(h).hit()
+    print("pool {p.at(h).hit()}")
+
+    mut m := Map[int, Gate].new()
+    m.set(1, own new_gate())
+    for e in m {
+        _ := e.value.hit()
+    }
+    if x := m.get(1) {
+        print("map {x.hit()}")
+    }
+
+    mut xs := [..]Gate{}
+    xs.push(own new_gate())
+    for i in 0..xs.len {
+        x := Ptr(xs[i])
+        _ := x.hit()
+    }
+    print("pointer in a loop {xs[0].n.load()}")
+
+    q := Ptr(o.g)
+    _ := q.hit()
+    print("pointer to a field {o.g.n.load()}")
+
+    s := Some(ref new_gate())
+    if x := s {
+        _ := x.hit()
+    }
+    if x := s {
+        print("shared payload {x.n.load()}")
+    }
+
+    mut ys := [..]Gate{}
+    ys.push(own new_gate())
+    for mut y in ys {
+        _ := y.hit()
+    }
+    print("mut binding {ys[0].n.load()}")
+}

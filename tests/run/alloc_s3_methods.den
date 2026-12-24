@@ -1,0 +1,75 @@
+// expect: heap ok
+// expect: arena ok
+// expect: fixed ok
+// expect: fixed full
+// expect: limit ok used=0
+// expect: limit over
+// expect: odd align refused
+// expect: copied 1 2 3
+use std.mem
+
+// Allocates, grows and frees one block, checking the alignment each time.
+fn round_trip(a: Alloc, align: int > 0) -> bool {
+    unsafe {
+        p := a.allocate(24, align) or { return false }
+        if p.addr() % u64(align) != 0 {
+            return false
+        }
+        mut xs := p.slice(24)
+        xs[0] = 7
+        xs[23] = 9
+        q := a.resize(p, 24, 300, align) or {
+            a.free(p, 24, align)
+            return false
+        }
+        if q.addr() % u64(align) != 0 {
+            return false
+        }
+        mut ys := q.slice(300)
+        ys[299] = 1
+        sum := int(ys[0]) + int(ys[23]) + int(ys[299])
+        a.free(q, 300, align)
+        return sum == 17
+    }
+}
+
+fn all_aligns(a: Alloc) -> bool {
+    return round_trip(a, 1) && round_trip(a, 16) && round_trip(a, 64) && round_trip(a, 4096)
+}
+
+fn main() {
+    if all_aligns(mem.heap) {
+        print("heap ok")
+    }
+    arena := mem.Arena.new(32)
+    with Alloc = arena.alloc() {
+        // the current allocator, through `mem.current`
+        if all_aligns(mem.current()) {
+            print("arena ok")
+        }
+    }
+    fixed := mem.FixedBuf.new(20000)
+    if all_aligns(fixed.alloc()) {
+        print("fixed ok")
+    }
+    if !round_trip(fixed.alloc(), 65536) {
+        print("fixed full")
+    }
+    lim := mem.Limit.new(100000)
+    if all_aligns(lim.alloc()) {
+        print("limit ok used={lim.used()}")
+    }
+    if !round_trip(mem.Limit.new(100).alloc(), 8) {
+        print("limit over")
+    }
+    if !round_trip(mem.heap, 3) {
+        print("odd align refused")
+    }
+
+    src := [..]int{1, 2, 3}
+    mut dst := [3]int{}
+    unsafe {
+        mem.copy(RawMutPtr(dst[0]), src.as_ptr(), src.len)
+    }
+    print("copied {dst[0]} {dst[1]} {dst[2]}")
+}

@@ -1,0 +1,88 @@
+// expect: before_reset=true
+// expect: after_reset=0
+// expect: after_second=true
+use std.mem
+
+struct Bump {
+    buf: [4096]u8
+    used: int
+
+    unsafe fn allocate(mut self, parent: Alloc, len: int > 0, align: int > 0) -> Option[RawMutPtr[u8]] {
+        _ := parent
+        a := if align > 16 then align else 16
+        ua := u64(a)
+        base := unsafe { RawMutPtr(self.buf[0]).addr() }
+        if self.used < 0 || self.used > 4096 { return None }
+        cur := base + u64(self.used)
+        rem := cur % ua
+        pad := if rem == 0 then 0 else int(ua - rem)
+        if pad < 0 || pad > a { return None }
+        off := self.used + pad
+        if off < 0 || off > 4096 || len > 4096 - off { return None }
+        self.used = off + len
+        unsafe {
+            return Some(RawMutPtr(self.buf[0]).add(off))
+        }
+    }
+
+    unsafe fn resize(mut self, parent: Alloc, p: RawMutPtr[u8], old: int > 0, new: int > 0, align: int > 0) -> Option[RawMutPtr[u8]] {
+        if new <= old {
+            return Some(p)
+        }
+        np := self.allocate(parent, new, align) or { return None }
+        unsafe {
+            src := p.slice(old)
+            mut dst := np.slice(new)
+            mut i := 0
+            for i < old {
+                dst[i] = src[i]
+                i += 1
+            }
+        }
+        return Some(np)
+    }
+
+    unsafe fn free(mut self, parent: Alloc, p: RawMutPtr[u8], len: int > 0, align: int > 0) {
+        _ := parent
+        _ := p
+        _ := len
+        _ := align
+    }
+}
+
+fn main() {
+    mut b := mem.Root[Bump].new(Bump{})
+    with Alloc = b.alloc() {
+        mut xs := [..]int{}
+        xs.push(1)
+        xs.push(2)
+        xs.push(3)
+    }
+
+    mut used1 := 0
+    if s := b.state_mut() {
+        used1 = s.used
+    }
+    print("before_reset={used1 > 0}")
+
+    if s := b.state_mut() {
+        s.used = 0
+    }
+
+    mut used_reset := -1
+    if s := b.state_mut() {
+        used_reset = s.used
+    }
+    print("after_reset={used_reset}")
+
+    with Alloc = b.alloc() {
+        mut ys := [..]int{}
+        ys.push(42)
+    }
+
+    mut used2 := 0
+    if s := b.state_mut() {
+        used2 = s.used
+    }
+    print("after_second={used2 > 0}")
+}

@@ -2183,3 +2183,59 @@ fn dependency_concept_claimed_in_user_package_and_fmt_format_in_dep() {
     let wrong_shape = main.replace("fn format(self, mut w", "fn format(self, w");
     assert_check_rejects(&app, &wrong_shape, "does not satisfy `Format`");
 }
+
+/// A dependency reads random bytes from the system only when `allow` says so, while the seed
+/// its own `Map` takes needs nothing.
+#[test]
+fn random_bytes_in_a_dependency_need_random() {
+    let dir = temp_dir("dep_random");
+    let app = dir.join("app");
+    let dep = dir.join("dep");
+    let manifest = |allow: &str| {
+        format!(
+            "[package]\nname = \"app\"\nversion = \"0.1.0\"\n\n[deps]\ndep = {{ path = \"../dep\"{allow} }}\n"
+        )
+    };
+    let files = [
+        (app.join("package.toml"), manifest("")),
+        (
+            app.join("src/main.den"),
+            "use dep\n\nfn main() {\n    n := dep.token_len()\n    print(n)\n}\n".to_string(),
+        ),
+        (
+            dep.join("package.toml"),
+            "[package]\nname = \"dep\"\nversion = \"0.1.0\"\n".to_string(),
+        ),
+        (
+            dep.join("src/dep.den"),
+            "use std.rand\n\npub fn token_len() -> int {\n    mut seen := Set[int].new()\n    seen.add(1)\n    mut b := [32]u8{}\n    rand.fill(mut b)\n    return b.len + seen.len()\n}\n"
+                .to_string(),
+        ),
+    ];
+    for (path, text) in &files {
+        fs::create_dir_all(path.parent().expect("parent")).expect("mkdir");
+        fs::write(path, text).expect("write package file");
+    }
+    let run = || {
+        crate::common::denim_cmd()
+            .args(["run", app.to_str().unwrap()])
+            .output()
+            .expect("denim run")
+    };
+
+    let denied = run();
+    let err = String::from_utf8_lossy(&denied.stderr);
+    assert!(!denied.status.success(), "{err}");
+    assert!(
+        err.contains("package `dep` uses `random` (reads random bytes from the system)")
+            && err.contains("allow = [\"random\"]"),
+        "{err}"
+    );
+
+    fs::write(app.join("package.toml"), manifest(", allow = [\"random\"]")).expect("write allow");
+    let allowed = run();
+    assert!(allowed.status.success(), "{allowed:?}");
+    assert_eq!(String::from_utf8_lossy(&allowed.stdout).trim(), "33");
+    let lock = fs::read_to_string(app.join("package.lock")).expect("read lock");
+    assert!(lock.contains("caps = [\"random\"]"), "{lock}");
+}

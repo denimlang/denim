@@ -1,0 +1,13 @@
+// What `std.os` asks of macOS and Linux.
+extern fn getcwd(buf: RawMutPtr[c_char], size: c_size) -> Option[RawMutPtr[c_char]] {
+    caps [vars]
+}
+extern fn getenv(name: RawPtr[c_char]) -> Option[RawMutPtr[c_char]] {
+    caps [vars]
+}
+extern fn geteuid() -> c_uint {
+    caps [vars]
+}
+extern fn strlen(s: RawPtr[c_char]) -> c_size {
+    caps []
+}

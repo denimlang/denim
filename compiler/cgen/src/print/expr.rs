@@ -102,7 +102,12 @@ pub(super) fn print_expr(out: &mut String, expr: &CExpr) {
             name,
             via_ptr,
         } => {
-            print_expr(out, base);
+            // A cast binds more loosely than `->` and `.`.
+            if matches!(**base, CExpr::Cast { .. }) {
+                print_wrapped(out, "(", base, ")");
+            } else {
+                print_expr(out, base);
+            }
             out.push_str(if *via_ptr { "->" } else { "." });
             out.push_str(name);
         }

@@ -152,6 +152,9 @@ fn append_std_files(source_map: &mut SourceMap) -> Vec<(StdPkg, usize)> {
         for &(file_name, src) in pkg.sources() {
             out.push((pkg, source_map.push_file(file_name, src)));
         }
+        for lib in pkg.c_libs() {
+            out.push((pkg, source_map.push_file(lib.file_name, lib.facts)));
+        }
     }
     out
 }
@@ -1348,6 +1351,7 @@ fn allow_set_to_caps(set: &BTreeSet<AllowCap>) -> AllowedCaps {
         net: set.contains(&AllowCap::Net),
         proc: set.contains(&AllowCap::Proc),
         vars: set.contains(&AllowCap::Vars),
+        random: set.contains(&AllowCap::Random),
     }
 }
 
@@ -1364,6 +1368,9 @@ fn caps_to_allow_set(caps: AllowedCaps) -> BTreeSet<AllowCap> {
     }
     if caps.vars {
         set.insert(AllowCap::Vars);
+    }
+    if caps.random {
+        set.insert(AllowCap::Random);
     }
     set
 }
@@ -1413,6 +1420,7 @@ fn check_transitive_grant(
             AllowCap::Net => parent_allowed.net,
             AllowCap::Proc => parent_allowed.proc,
             AllowCap::Vars => parent_allowed.vars,
+            AllowCap::Random => parent_allowed.random,
         };
         if !held {
             let cap_name = cap.as_str();

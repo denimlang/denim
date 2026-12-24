@@ -11,7 +11,7 @@ struct S {
 fn main() {
     lim := mem.Limit.new(4096)
     other_lim := mem.Limit.new(4096)
-    with Alloc = lim {
+    with Alloc = lim.alloc() {
         mut r := ref S{count: 1, xs: [..]int{10, 20}}
         used_init := lim.used()
 
@@ -42,7 +42,7 @@ fn main() {
         // Even inside another allocator block, `make_mut()` allocates in `r`'s own allocator (`lim`).
         r3 := r.clone()
         own_before := lim.used()
-        with Alloc = other_lim {
+        with Alloc = other_lim.alloc() {
             with mut s := r.make_mut() {
                 s.count = 123
             }

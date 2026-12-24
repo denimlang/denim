@@ -1,0 +1,56 @@
+// What `std.proc` asks of macOS and Linux.
+extern fn fork() -> c_int {
+    caps [proc]
+}
+extern fn execvp(file: RawPtr[c_char], argv: RawMutPtr[Option[RawMutPtr[c_char]]]) -> c_int {
+    caps [proc]
+}
+extern fn pipe(ends: RawMutPtr[c_int]) -> c_int {
+    caps []
+}
+extern fn close(fd: c_int) -> c_int {
+    caps []
+}
+extern fn dup2(from: c_int, to: c_int) -> c_int {
+    caps []
+}
+extern fn chdir(path: RawPtr[c_char]) -> c_int {
+    caps []
+}
+extern fn read(fd: c_int, buf: RawMutPtr[void], n: c_size) -> c_ssize {
+    caps []
+}
+extern fn write(fd: c_int, buf: RawPtr[void], n: c_size) -> c_ssize {
+    caps []
+}
+extern fn _exit(code: c_int) {
+    caps []
+}
+extern fn strlen(s: RawPtr[c_char]) -> c_size {
+    caps []
+}
+// Flags, variadic calls, structures and macros stay on the C side, in `proc_posix.h`.
+extern fn dproc_move_up(fd: c_int) -> c_int {
+    caps []
+}
+extern fn dproc_nonblock(fd: c_int) {
+    caps []
+}
+extern fn dproc_poll(input: c_int, out: c_int, err: c_int) -> c_int {
+    caps []
+}
+extern fn dproc_sigpipe_ignore(saved: RawMutPtr[u64]) {
+    caps []
+}
+extern fn dproc_sigpipe_restore(saved: RawPtr[u64]) {
+    caps []
+}
+extern fn dproc_sigpipe_default() {
+    caps []
+}
+extern fn dproc_environ() -> RawMutPtr[RawMutPtr[Option[RawMutPtr[c_char]]]] {
+    caps []
+}
+extern fn dproc_wait(pid: c_int, signal: RawMutPtr[c_int]) -> c_int {
+    caps []
+}

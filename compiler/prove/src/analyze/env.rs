@@ -421,6 +421,7 @@ fn step_liveness_stmt(stmt: &MirStmt, live: &mut HashSet<MirLocalId>) {
         MirStmt::ContextPop { .. }
         | MirStmt::LoanStart { .. }
         | MirStmt::LoanEnd(_)
+        | MirStmt::RefMakeMutEnd { .. }
         | MirStmt::LiveEnd { .. } => {}
     }
 }

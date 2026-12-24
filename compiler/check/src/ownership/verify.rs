@@ -153,7 +153,7 @@ pub(super) fn verify_and_step_stmt(
             check_owning_sink_operand(ctx, value, span, line);
         }
         MirStmt::Drop { place, ty } => verify_drop(ctx, place, ty, pos, span, line),
-        MirStmt::ContextPop { .. } | MirStmt::LiveEnd { .. } => {}
+        MirStmt::ContextPop { .. } | MirStmt::LiveEnd { .. } | MirStmt::RefMakeMutEnd { .. } => {}
     }
 }
 
@@ -530,6 +530,8 @@ fn verify_call_indirect(
                         slice_range: None,
                         span,
                         line,
+                        mut_arg: true,
+                        borrowed: false,
                     },
                     &Access {
                         arg_idx,
@@ -538,6 +540,8 @@ fn verify_call_indirect(
                         slice_range: None,
                         span,
                         line,
+                        mut_arg: true,
+                        borrowed: false,
                     },
                 );
             }
@@ -601,6 +605,10 @@ fn check_rvalue_uses(ctx: &mut VerifyCtx<'_>, rv: &Rvalue, pos: Pos, span: Span,
         | Rvalue::ListTryPush { value: op, .. } => {
             check_operand_use(ctx, op, pos, span, line);
             check_owning_sink_operand(ctx, op, span, line);
+        }
+        Rvalue::AtomicCompareExchange { current, new, .. } => {
+            check_operand_use(ctx, current, pos, span, line);
+            check_operand_use(ctx, new, pos, span, line);
         }
         Rvalue::ListTryInsert { index, value, .. } => {
             check_operand_use(ctx, index, pos, span, line);
@@ -716,7 +724,7 @@ fn check_closure_captures(
         if is_own && !is_view_capture {
             check_operand_use(ctx, &c.operand, pos, c.span, line);
         } else {
-            check_place_access(ctx, &c.outer_place, false, pos, c.span, line);
+            check_place_access(ctx, &c.outer_place, !is_own && c.mutated, pos, c.span, line);
         }
     }
 }
@@ -875,9 +883,14 @@ fn check_move_place(ctx: &mut VerifyCtx<'_>, p: &Place, pos: Pos, span: Span, li
                 ctx.reported,
                 line,
                 format!("move_deref_{}", id.0),
-                CheckError::new(msg, span)
-                    .with_fix(fix)
-                    .with_check_fix(crate::CheckFix::TakeOrReplace),
+                CheckError::new(msg, span).with_fix(fix).with_check_fix(
+                    crate::CheckFix::TakeOrReplace {
+                        has_take: matches!(
+                            p.ty,
+                            MirType::List { .. } | MirType::String | MirType::Option(_)
+                        ),
+                    },
+                ),
             );
         }
         PlaceBase::Local(id) => {

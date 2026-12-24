@@ -29,7 +29,7 @@ fn main() {
         print(xs.len) }}
     if true {
         arena := mem.Arena.new(4096)
-        with Alloc = arena { for _ in 0..20 { r.f() } }
+        with Alloc = arena.alloc() { for _ in 0..20 { r.f() } }
     }
     r.f()
 }

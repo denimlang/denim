@@ -14,7 +14,7 @@ fn main() {
         return n } }
     if true {
         arena := mem.Arena.new(1024)
-        with Alloc = arena { print(x.go(1)) }
+        with Alloc = arena.alloc() { print(x.go(1)) }
     }
     print(sh.name.replace("x"))
 }

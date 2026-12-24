@@ -1,0 +1,22 @@
+// error-line: 20
+// error-contains: a value entering a type parameter cannot borrow
+use std.mem
+
+struct H {
+    a: Alloc
+    n: int
+}
+
+fn make() -> H {
+    return H{a: mem.current(), n: 1}
+}
+
+fn id[T](own v: T) -> T {
+    return v
+}
+
+fn main() {
+    arena := mem.Arena.new(64)
+    h := id(H{a: arena.alloc(), n: 1}) // BAD
+    print(h.n)
+}

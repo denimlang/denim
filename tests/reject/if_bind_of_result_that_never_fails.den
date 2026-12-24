@@ -1,0 +1,5 @@
+// A `Result` that cannot fail is not named with `never`.
+// error-line: 4
+// error-contains: `g()` never fails, so there is nothing to unwrap
+fn main() { if n := g() { print(n) } }
+fn g() -> Result[int, _] { return 23 }

@@ -360,6 +360,7 @@ fn specialize_stmt(stmt: &mut MirStmt, mapping: &[(TypeParamId, IntKind)]) {
                 }
             }
         }
+        MirStmt::RefMakeMutEnd { value } => subst_operand(value, mapping),
         MirStmt::RawWrite { ptr, value, ty, .. } => {
             subst_operand(ptr, mapping);
             subst_operand(value, mapping);
@@ -508,6 +509,17 @@ fn specialize_rvalue_tail(rv: &mut Rvalue, mapping: &[(TypeParamId, IntKind)]) {
             }
         }
         Rvalue::AtomicLoad { place, .. } => subst_place(place, mapping),
+        Rvalue::AtomicCompareExchange {
+            place,
+            inner_ty,
+            current,
+            new,
+        } => {
+            subst_place(place, mapping);
+            subst_mir_type(inner_ty, mapping);
+            subst_operand(current, mapping);
+            subst_operand(new, mapping);
+        }
         Rvalue::AtomicAdd { place, delta, .. } => {
             subst_place(place, mapping);
             subst_operand(delta, mapping);

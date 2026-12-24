@@ -20,7 +20,7 @@ fn main() {
     mut keep := Set[string].new()
     if true {
         arena := mem.Arena.new(8192)
-        with Alloc = arena {
+        with Alloc = arena.alloc() {
             mut q := Set[string].new()
             q.add("k{1}")
             keep = q.clone_in(mem.heap)

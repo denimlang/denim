@@ -1137,6 +1137,18 @@ impl<'a> KeyBuilder<'a> {
                 self.hash_type(inner_ty);
                 self.hash_operand(delta);
             }
+            Rvalue::AtomicCompareExchange {
+                place,
+                inner_ty,
+                current,
+                new,
+            } => {
+                self.h.write_u8(63);
+                self.hash_place(place);
+                self.hash_type(inner_ty);
+                self.hash_operand(current);
+                self.hash_operand(new);
+            }
             Rvalue::Replace { place, ty, value } => {
                 self.h.write_u8(52);
                 self.hash_place(place);
@@ -1563,6 +1575,10 @@ impl<'a> KeyBuilder<'a> {
                 self.hash_place(place);
                 self.hash_type(elem_ty);
                 self.hash_operand(index);
+                self.hash_operand(value);
+            }
+            MirStmt::RefMakeMutEnd { value } => {
+                self.h.write_u8(23);
                 self.hash_operand(value);
             }
             MirStmt::RawWrite { ptr, value, ty, .. } => {

@@ -1,0 +1,17 @@
+// error-line: 13
+// error-contains: cannot mutate `xs` while it is borrowed by `a`
+fn grow(mut xs: [..]int) {
+    xs.push(1)
+}
+
+fn main() {
+    mut xs := [..]int{1, 2, 3}
+    a := xs[..]
+    mut f := mut () => {
+        for _ in 0..2 {
+            print(a[0])
+            grow(mut xs)
+        }
+    }
+    f()
+}

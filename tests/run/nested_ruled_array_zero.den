@@ -1,0 +1,18 @@
+// Zeroed nested arrays of a ruled number: `[4][4]Cell{}`, an omitted field and `GameState{}`.
+// expect: 5 0 7 0
+type Cell = int >= 0
+
+struct GameState {
+    board: [4][4]Cell
+    score: int
+}
+
+fn main() {
+    mut g := GameState{}
+    g.board[1][2] = 5
+    h := GameState{board: [4][4]Cell{}, score: 1}
+    mut deep := [2][3][4]Cell{}
+    deep[1][2][3] = 7
+    k := GameState{score: 2}
+    print("{g.board[1][2]} {h.board[0][0]} {deep[1][2][3]} {k.board[3][3]}")
+}

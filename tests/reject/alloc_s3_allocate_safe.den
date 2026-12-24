@@ -1,0 +1,7 @@
+// error-line: 6
+// error-contains: unsafe
+use std.mem
+
+fn main() {
+    _ := mem.heap.allocate(8, 8)
+}

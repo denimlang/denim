@@ -1,0 +1,7 @@
+# At most 6 jobs, so that a full run leaves cores free and does not heat the machine.
+# For one run: `cargo test -j 4` and `RUST_TEST_THREADS=4`.
+[build]
+jobs = 6
+
+[env]
+RUST_TEST_THREADS = "6"

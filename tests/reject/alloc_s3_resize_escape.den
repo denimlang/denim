@@ -1,0 +1,22 @@
+// error-line: 15
+// error-contains: value cannot leave the arena block
+use std.mem
+
+fn grow(a: Alloc, p: RawMutPtr[u8]) -> Option[RawMutPtr[u8]] {
+    return unsafe { a.resize(p, 8, 16, 8) }
+}
+
+fn main() {
+    mut kept := Option[RawMutPtr[u8]](None)
+    arena := mem.Arena.new(64)
+    with Alloc = arena.alloc() {
+        unsafe {
+            p := mem.current().allocate(8, 8) or { return }
+            kept = grow(mem.current(), p)
+        }
+    }
+    q := kept or { return }
+    unsafe {
+        print(q.read())
+    }
+}

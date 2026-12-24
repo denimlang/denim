@@ -1,6 +1,6 @@
 //! On-demand runtime helpers for `ref`, `weak`, `Atomic`, and `Lock` operations.
 
-use denim_mir::{EnumId, MirType};
+use denim_mir::{EnumId, MirFn, MirType, Operand};
 use denim_sema::IntKind;
 
 use crate::c_ast::{CCmpOp, CExpr, CFn, CInit, CStmt, CType, CWrapOp, RuntimeHelper};
@@ -137,6 +137,34 @@ impl Emitter<'_> {
         fn_name
     }
 
+    /// The `make_mut` helpers leave `strong` at 0, so `upgrade` gives `None` while the block
+    /// runs: the block has the only strong handle and writes the value in place.
+    pub(super) fn emit_ref_make_mut_end(
+        &mut self,
+        f: &MirFn,
+        value: &Operand,
+        out: &mut Vec<CStmt>,
+    ) {
+        let (Operand::Copy(place) | Operand::Move(place)) = value else {
+            unreachable!("make_mut ends with the block's value pointer");
+        };
+        let MirType::Ptr(inner_ty) = &place.ty else {
+            unreachable!("a make_mut binding is a pointer to the value");
+        };
+        let rc_name = self.ensure_rc_block(inner_ty);
+        let rc = CExpr::Cast {
+            ty: CType::Ptr(Box::new(CType::Named(rc_name))),
+            expr: Box::new(CExpr::Cast {
+                ty: CType::VoidPtr,
+                expr: Box::new(self.emit_operand(f, value)),
+            }),
+        };
+        out.push(CStmt::Assign {
+            lhs: field_access_ptr(rc, "strong"),
+            rhs: CExpr::IntLit(1, IntKind::I64),
+        });
+    }
+
     pub(super) fn ensure_ref_make_mut_helper(&mut self, inner_ty: &MirType) -> String {
         let fn_name = format!("denim_rt_ref_make_mut_{}", self.type_mangle(inner_ty));
         if !self.declared_rt_helpers.insert(fn_name.clone()) {
@@ -210,6 +238,10 @@ impl Emitter<'_> {
                 ),
                 then_body,
                 else_body: Vec::new(),
+            },
+            CStmt::Assign {
+                lhs: field_access_ptr(CExpr::Deref(Box::new(p_id.clone())), "strong"),
+                rhs: CExpr::IntLit(0, IntKind::I64),
             },
             CStmt::Return(Some(CExpr::AddrOf(Box::new(field_access_ptr(
                 CExpr::Deref(Box::new(p_id)),
@@ -437,6 +469,54 @@ impl Emitter<'_> {
             name: fn_name.clone(),
             params,
             ret: val_c_ty,
+            locals: Vec::new(),
+            unused_params: Vec::new(),
+            body,
+        });
+        fn_name
+    }
+
+    /// A plain read and write, as every `Atomic` operation is until M9.
+    pub(super) fn ensure_atomic_cas_helper(&mut self, inner_ty: &MirType) -> String {
+        let fn_name = format!("denim_rt_atomic_cas_{}", self.type_mangle(inner_ty));
+        if !self.declared_rt_helpers.insert(fn_name.clone()) {
+            return fn_name;
+        }
+        let atomic_c_ty = self.lower_type(&MirType::Atomic {
+            inner: Box::new(inner_ty.clone()),
+        });
+        let val_c_ty = self.lower_type(inner_ty);
+        let val_f = field_access_ptr(CExpr::Ident("a".to_string()), "val");
+        let body = vec![
+            CStmt::VarDecl {
+                name: "same".to_string(),
+                ty: CType::Bool,
+                init: CInit::Expr(CExpr::Cmp {
+                    op: CCmpOp::Eq,
+                    lhs: Box::new(val_f.clone()),
+                    rhs: Box::new(CExpr::Ident("current".to_string())),
+                }),
+            },
+            CStmt::If {
+                cond: CExpr::Ident("same".to_string()),
+                then_body: vec![CStmt::Assign {
+                    lhs: val_f,
+                    rhs: CExpr::Ident("new_val".to_string()),
+                }],
+                else_body: Vec::new(),
+            },
+            CStmt::Return(Some(CExpr::Ident("same".to_string()))),
+        ];
+        self.push_rt_helper(CFn {
+            is_static: true,
+            is_inline: false,
+            name: fn_name.clone(),
+            params: vec![
+                ("a".to_string(), CType::Ptr(Box::new(atomic_c_ty))),
+                ("current".to_string(), val_c_ty.clone()),
+                ("new_val".to_string(), val_c_ty),
+            ],
+            ret: CType::Bool,
             locals: Vec::new(),
             unused_params: Vec::new(),
             body,
@@ -792,6 +872,10 @@ fn build_ref_try_make_mut_body(
             ),
             then_body,
             else_body: Vec::new(),
+        },
+        CStmt::Assign {
+            lhs: field_access_ptr(CExpr::Ident("old_rc".to_string()), "strong"),
+            rhs: CExpr::IntLit(0, IntKind::I64),
         },
         CStmt::Return(Some(ok_expr)),
     ]

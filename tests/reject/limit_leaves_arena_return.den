@@ -1,0 +1,19 @@
+// error-line: 10
+// error-contains: value cannot leave the arena block
+// A `Limit` draws on the allocator current at `new`, so it cannot leave that block.
+use std.mem
+
+fn make() -> mem.Limit {
+    arena := mem.Arena.new(1024)
+    with Alloc = arena.alloc() {
+        lim := mem.Limit.new(64)
+        return lim
+    }
+}
+
+fn main() {
+    lim := make()
+    with Alloc = lim.alloc() {
+        _ := [..]int{1}
+    }
+}

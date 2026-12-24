@@ -1,0 +1,31 @@
+// error-line: 28
+// error-contains: cannot leave the arena block
+use std.mem
+
+// Passes every request on to its parent.
+
+struct Fwd: mem.Allocator {
+    used: int
+
+    unsafe fn allocate(mut self, parent: Alloc, len: int > 0, align: int > 0) -> Option[RawMutPtr[u8]] {
+        return unsafe { parent.allocate(len, align) }
+    }
+
+    unsafe fn resize(mut self, parent: Alloc, p: RawMutPtr[u8], old: int > 0, new: int > 0, align: int > 0) -> Option[RawMutPtr[u8]] {
+        return unsafe { parent.resize(p, old, new, align) }
+    }
+
+    unsafe fn free(mut self, parent: Alloc, p: RawMutPtr[u8], len: int > 0, align: int > 0) {
+        unsafe {
+            parent.free(p, len, align)
+        }
+    }
+}
+fn main() {
+    a := mem.Arena.new(64)
+    mut r := ref mem.Child[Fwd].new(Fwd{used: 1})
+    with Alloc = a.alloc() {
+        r = ref mem.Child[Fwd].new(Fwd{used: 2})
+    }
+    _ := r
+}

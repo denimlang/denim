@@ -1,0 +1,49 @@
+// Methods a concept declares `unsafe fn`, called under `unsafe` on a concrete type, through a
+// bound, from a closure and from an `unsafe fn`.
+// expect: 3
+// expect: 7
+concept Peek {
+    unsafe fn peek(self) -> int
+    unsafe fn bump(mut self)
+    fn size(self) -> int
+}
+
+struct A: Peek {
+    n: int
+
+    unsafe fn peek(self) -> int {
+        return self.n
+    }
+
+    unsafe fn bump(mut self) {
+        if self.n < 100 {
+            self.n += 1
+        }
+    }
+
+    fn size(self) -> int {
+        return 1
+    }
+}
+
+unsafe fn bump_twice[T: Peek](mut x: T) {
+    x.bump()
+    x.bump()
+}
+
+fn read[T: Peek](x: T) -> int {
+    unsafe {
+        // a closure body needs its own `unsafe`, as with any `unsafe fn`
+        f := () => unsafe { x.peek() }
+        return f() + x.peek() + x.size()
+    }
+}
+
+fn main() {
+    mut a := A{n: 1}
+    unsafe {
+        bump_twice(mut a)
+        print(a.peek())
+    }
+    print(read(a))
+}

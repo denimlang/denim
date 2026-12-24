@@ -134,6 +134,8 @@ impl<'a> Checker<'a> {
 
         all_consts.extend(std::mem::take(&mut self.deferred_std_consts));
         all_consts.sort_by_key(|c| c.id.0);
+        all_globals.extend(std::mem::take(&mut self.deferred_std_globals));
+        all_globals.sort_by_key(|g| g.id.0);
         all_functions.extend(std::mem::take(&mut self.deferred_std_fns));
         all_functions.sort_by_key(|f| f.id.0);
 
@@ -197,6 +199,20 @@ impl<'a> Checker<'a> {
         for f in functions {
             // The declarations made from facts files are listed as C calls instead.
             if f.instantiated_from.is_some() || self.c_wrappers.contains(&f.id) {
+                continue;
+            }
+            // The `unsafe` std needs to call C for itself is not the program's to review.
+            let calls_c_for_itself = [
+                StdPkg::Core,
+                StdPkg::Fs,
+                StdPkg::Io,
+                StdPkg::Os,
+                StdPkg::Proc,
+            ];
+            if calls_c_for_itself
+                .iter()
+                .any(|p| f.pkg.as_deref() == Some(p.c_prefix()))
+            {
                 continue;
             }
             if self.c_externs.iter().any(|c| c.fn_id == f.id) {
@@ -266,17 +282,27 @@ impl<'a> Checker<'a> {
         file_imports: &[HashMap<String, PkgExports>],
     ) {
         self.resolve_all_type_decls(&decls.types, file_imports);
-        for &(f_idx, cid, decl) in &decls.concepts {
-            self.activate_file(file_imports, f_idx);
-            self.resolve_concept_methods(cid, decl);
-        }
-        for &(f_idx, sid, decl) in &decls.structs {
-            self.activate_file(file_imports, f_idx);
-            self.resolve_struct_fields(sid, decl);
-        }
-        for &(f_idx, eid, decl) in &decls.enums {
-            self.activate_file(file_imports, f_idx);
-            self.resolve_enum_variants(eid, decl);
+        // A generic struct or enum comes first: naming `B[int]`, in a concept method or an
+        // earlier struct, needs the parameters and fields of `B`.
+        for generic in [true, false] {
+            for &(f_idx, sid, decl) in &decls.structs {
+                if decl.type_params.is_empty() != generic {
+                    self.activate_file(file_imports, f_idx);
+                    self.resolve_struct_fields(sid, decl);
+                }
+            }
+            for &(f_idx, eid, decl) in &decls.enums {
+                if decl.type_params.is_empty() != generic {
+                    self.activate_file(file_imports, f_idx);
+                    self.resolve_enum_variants(eid, decl);
+                }
+            }
+            if generic {
+                for &(f_idx, cid, decl) in &decls.concepts {
+                    self.activate_file(file_imports, f_idx);
+                    self.resolve_concept_methods(cid, decl);
+                }
+            }
         }
         crate::hir::compute_copy_and_drop_flags(
             &mut self.struct_defs,

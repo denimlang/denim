@@ -1055,37 +1055,41 @@ impl<'a> Checker<'a> {
         };
         let expected_ty = Type::Cap(kind);
         let hir_val = self.check_expr(val_expr, Some(&expected_ty), ctx);
-        let hir_val = if kind == CapKind::Alloc {
-            self.coerce_alloc_provider(hir_val)
-        } else {
-            hir_val
-        };
+        let is_provider = kind == CapKind::Alloc && self.has_alloc_method(&hir_val.ty);
         let value = if !hir_val.ty.is_error() && !hir_val.ty.is_never() && hir_val.ty != expected_ty
         {
             let found = self.type_name(&hir_val.ty);
-            let hint = if kind == CapKind::Alloc {
-                "pass `mem.heap`, `mem.none`, a `mem.Arena`, `mem.FixedBuf`, or `mem.Limit`"
-                    .to_string()
+            let mut err = SemaError::new(
+                format!(
+                    "`with {} = ...` expects `{}`, got `{found}`",
+                    kind.name(),
+                    kind.name()
+                ),
+                val_expr.span,
+            );
+            err = if is_provider {
+                err.with_safe_fix(
+                    val_expr.span,
+                    self.with_alloc_call(val_expr),
+                    "added `.alloc()` to the allocator",
+                )
+            } else if kind == CapKind::Alloc {
+                err.with_fix(
+                    "pass `mem.heap`, `mem.none`, or the `.alloc()` of a `mem.Arena`, `mem.FixedBuf` or `mem.Limit`",
+                )
             } else {
                 let art = super::a_or_an(kind.name());
-                format!("pass {art} `{}` capability value", kind.name())
+                err.with_fix(format!("pass {art} `{}` capability value", kind.name()))
             };
-            self.errors.push(
-                SemaError::new(
-                    format!(
-                        "`with {} = ...` expects `{}`, got `{found}`",
-                        kind.name(),
-                        kind.name()
-                    ),
-                    val_expr.span,
-                )
-                .with_fix(hint),
-            );
+            self.errors.push(err);
             hir_error(val_expr.span)
         } else {
             hir_val
         };
         let prev_scoped = ctx.in_scoped_alloc;
+        if is_provider {
+            ctx.in_scoped_alloc = true;
+        }
         if kind == CapKind::Alloc && !value.ty.is_error() {
             ctx.in_scoped_alloc = !matches!(
                 value.kind,
@@ -1113,7 +1117,13 @@ impl<'a> Checker<'a> {
             && let [arg] = args.as_slice()
             && let Some(kind) = nearest_cap_kind(&name.name)
         {
-            let arg_src = self.slice(arg.value.span).trim().to_string();
+            let mut arg_src = self.slice(arg.value.span).trim().to_string();
+            if kind == "Alloc" {
+                let hir_arg = self.check_expr(&arg.value, None, ctx);
+                if self.has_alloc_method(&hir_arg.ty) {
+                    arg_src = self.with_alloc_call(&arg.value);
+                }
+            }
             self.errors.push(
                 SemaError::new(
                     format!("`{}` is not written as a function; a capability block is `with Kind = value`", name.name),
@@ -1128,24 +1138,12 @@ impl<'a> Checker<'a> {
                 body,
             };
         }
-        let alloc_target = if let ExprKind::MethodCall {
-            receiver,
-            method,
-            args,
-            ..
-        } = &val_expr.kind
-            && method.name == "alloc"
-            && args.is_empty()
-        {
-            let hir_recv = self.check_expr(receiver, None, ctx);
-            let coerced = self.coerce_alloc_provider(hir_recv);
-            (coerced.ty == Type::Cap(CapKind::Alloc))
-                .then(|| self.slice(receiver.span).trim().to_string())
+        let hir_val = self.check_expr(val_expr, None, ctx);
+        let alloc_target = if hir_val.ty == Type::Cap(CapKind::Alloc) {
+            Some(self.slice(val_expr.span).trim().to_string())
         } else {
-            let hir_val = self.check_expr(val_expr, None, ctx);
-            let coerced = self.coerce_alloc_provider(hir_val);
-            (coerced.ty == Type::Cap(CapKind::Alloc))
-                .then(|| self.slice(val_expr.span).trim().to_string())
+            self.has_alloc_method(&hir_val.ty)
+                .then(|| self.with_alloc_call(val_expr))
         };
         if let Some(target_src) = alloc_target {
             self.errors.push(
@@ -1174,29 +1172,58 @@ impl<'a> Checker<'a> {
         }
     }
 
-    /// Converts `mem.Arena`, `mem.FixedBuf`, or `mem.Limit` into an `Alloc` capability via `.alloc()`.
-    pub(super) fn coerce_alloc_provider(&self, val: HirExpr) -> HirExpr {
-        if let Type::Struct(sid) = val.ty {
-            let sdef = &self.struct_defs[sid.0];
-            if sdef.pkg.as_deref() == Some("std_mem")
-                && matches!(sdef.name.as_str(), "Arena" | "FixedBuf" | "Limit")
-                && let Some(&alloc_fid) = self
-                    .method_map
-                    .get(&(crate::types::TypeOwner::Struct(sid), "alloc".to_string()))
-            {
-                let span = val.span;
-                return HirExpr {
-                    kind: HirExprKind::MethodCall {
-                        receiver: Box::new(val),
-                        method: crate::hir::HirMethod::User(alloc_fid),
-                        args: Vec::new(),
-                    },
-                    ty: Type::Cap(CapKind::Alloc),
-                    span,
+    /// Whether `value.alloc()` gives an `Alloc`, so a message can say to write it.
+    pub(super) fn has_alloc_method(&self, ty: &Type) -> bool {
+        let gives_alloc = Type::Cap(CapKind::Alloc);
+        let owner = match ty.peel_alias() {
+            Type::Ref(inner) => return self.has_alloc_method(inner),
+            Type::TypeParam { id, .. } => {
+                let Some(crate::types::ConceptBound::User(cid)) = self.type_param_bound(*id) else {
+                    return false;
                 };
+                return self.concept_defs[cid.0].methods.iter().any(|m| {
+                    m.name == "alloc"
+                        && !m.is_unsafe
+                        && !m.receiver_mode.is_mut()
+                        && m.params.is_empty()
+                        && m.return_type == gives_alloc
+                });
             }
+            Type::Struct(sid) => TypeOwner::Struct(*sid),
+            Type::Enum(eid) => TypeOwner::Enum(*eid),
+            Type::Distinct(did) => TypeOwner::Distinct(*did),
+            _ => return false,
+        };
+        let lookup = self
+            .owner_type_bindings(owner)
+            .map_or(owner, |(template, _)| template);
+        let Some(fid) = self.method_map.get(&(lookup, "alloc".to_string())) else {
+            return false;
+        };
+        let sig = &self.fn_sigs[fid.0];
+        (sig.vis == denim_syntax::ast::Visibility::Pub || sig.pkg == self.active_pkg_prefix())
+            && !sig.is_unsafe
+            && sig.receiver.is_some_and(|r| !r.mutable)
+            && sig.params.is_empty()
+            && sig.return_type == gives_alloc
+    }
+
+    /// The source of `value` with `.alloc()` after it.
+    fn with_alloc_call(&self, value: &Expr) -> String {
+        let text = self.slice(value.span).trim();
+        match value.kind {
+            ExprKind::Ident(_)
+            | ExprKind::SelfExpr
+            | ExprKind::Field { .. }
+            | ExprKind::Call { .. }
+            | ExprKind::MethodCall { .. }
+            | ExprKind::Index { .. }
+            | ExprKind::StructLit { .. }
+            | ExprKind::GenericCall(_)
+            | ExprKind::Group(_)
+            | ExprKind::Try(_) => format!("{text}.alloc()"),
+            _ => format!("({text}).alloc()"),
         }
-        val
     }
 
     fn check_return_stmt(
@@ -1439,18 +1466,16 @@ impl<'a> Checker<'a> {
         if looks_like_return {
             if !ctx.reported_implicit_return {
                 ctx.reported_implicit_return = true;
-                self.errors.push(
-                    SemaError::new(
-                        format!("`{expr_text}` is computed but not returned"),
-                        expr.span,
-                    )
-                    .with_fix(format!("write `return {expr_text}`")),
-                );
+                self.errors.push(not_returned(&expr_text, expr.span));
             }
         } else if !ctx.reported_implicit_return {
+            let fix = if expr_text.contains('\n') {
+                "bind it with `_ :=` or remove it".to_string()
+            } else {
+                format!("bind it with `_ := {expr_text}` or remove it")
+            };
             self.errors.push(
-                SemaError::new("this value is computed and never used", expr.span)
-                    .with_fix(format!("bind it with `_ := {expr_text}` or remove it")),
+                SemaError::new("this value is computed and never used", expr.span).with_fix(fix),
             );
         }
     }
@@ -1483,12 +1508,10 @@ impl<'a> Checker<'a> {
         if can_return {
             if !ctx.reported_implicit_return {
                 ctx.reported_implicit_return = true;
-                let mut err =
-                    SemaError::new(format!("`{expr_text}` is computed but not returned"), span);
+                let mut err = not_returned(expr_text, span);
                 if !expr_text.contains('\n') {
+                    err.hint = None;
                     err = err.with_code_fix(span, format!("return {expr_text}"));
-                } else {
-                    err = err.with_fix(format!("write `return {expr_text}`"));
                 }
                 self.errors.push(err);
             }
@@ -1590,9 +1613,25 @@ impl<'a> Checker<'a> {
             let inner_ty = inner.as_ref().clone();
             return (hir_opt, inner_ty);
         }
+        let ok_of_never_failing = match hir_opt.ty.peel_alias() {
+            Type::Result { ok, err } if self.type_name(err) == "never" => Some(self.type_name(ok)),
+            _ => None,
+        };
         let expr_text = self.slice(expr.span).trim();
-        let found = self.type_name(&hir_opt.ty);
         let name = &bind.name.name;
+        if let Some(ok_name) = ok_of_never_failing {
+            self.errors.push(
+                SemaError::new(
+                    format!("`{expr_text}` never fails, so there is nothing to unwrap"),
+                    expr.span,
+                )
+                .with_fix(format!(
+                    "return `{ok_name}` instead of a `Result` and write `{name} := {expr_text}`"
+                )),
+            );
+            return (hir_opt, Type::Error);
+        }
+        let found = self.type_name(&hir_opt.ty);
         let fix = if hir_opt.ty == Type::Bool {
             format!("write `{kw} {expr_text} {{ ... }}` without `:=`")
         } else if matches!(hir_opt.ty.peel_alias(), Type::Result { .. }) {
@@ -2105,6 +2144,74 @@ impl<'a> Checker<'a> {
         }
     }
 
+    fn report_own_in_for(
+        &mut self,
+        own_span: Span,
+        binding: &Ident,
+        iter: &Expr,
+        hir_iter: &HirExpr,
+        ctx: &FnContext,
+    ) {
+        let label = match &iter.kind {
+            ExprKind::Ident(name) => format!("`for` borrows `{}`; remove `own`", name.name),
+            _ => "remove `own`".to_string(),
+        };
+        let mut err = SemaError::new(
+            "`for` borrows what it iterates and cannot take `own`",
+            Span::new(own_span.start, own_span.start + "own".len()),
+        )
+        .with_label(label)
+        .with_safe_fix(
+            Span::new(own_span.start, iter.span.start),
+            "",
+            "removed `own` on what `for` iterates",
+        );
+        if let Some(hint) = self.move_out_of_for_hint(binding, iter, hir_iter, ctx) {
+            err = err.with_hint(hint);
+        }
+        self.errors.push(err);
+    }
+
+    /// How to move the elements out instead, naming only what builds for this value.
+    fn move_out_of_for_hint(
+        &self,
+        binding: &Ident,
+        iter: &Expr,
+        hir_iter: &HirExpr,
+        ctx: &FnContext,
+    ) -> Option<String> {
+        let (elem, is_list) = match hir_iter.ty.peel_alias() {
+            Type::List(elem) => (elem, true),
+            Type::Array { elem, .. } => (elem, false),
+            _ => return None,
+        };
+        let name = &binding.name;
+        let source = self.slice(iter.span).trim();
+        // Both ways change the value, so a temporary or a fixed local has neither.
+        if name == "_"
+            || source.contains('\n')
+            || !crate::hir::type_needs_drop(
+                elem,
+                &self.struct_defs,
+                &self.enum_defs,
+                &self.distinct_defs,
+            )
+            || self.check_place_mutability(hir_iter, ctx).is_err()
+        {
+            return None;
+        }
+        let take = matches!(
+            elem.peel_alias(),
+            Type::String | Type::List(_) | Type::Option(_)
+        )
+        .then(|| format!("`for mut {name} in {source}` with `{name}.take()`"));
+        let pop = is_list.then(|| {
+            format!("`for {name} := {source}.pop()`, which goes from the last to the first")
+        });
+        let ways: Vec<String> = take.into_iter().chain(pop).collect();
+        (!ways.is_empty()).then(|| format!("to move the elements out, use {}", ways.join(", or ")))
+    }
+
     fn check_for_each_stmt(
         &mut self,
         mutable: bool,
@@ -2114,7 +2221,15 @@ impl<'a> Checker<'a> {
         body_ast: &Block,
         ctx: &mut FnContext,
     ) -> HirStmtKind {
+        // `for` lends what it iterates. Check the value without the `own`, so this is the one error.
+        let (own_span, iter) = match &super::first_use::strip_parens(iter).kind {
+            ExprKind::Own(inner) => (Some(super::first_use::strip_parens(iter).span), &**inner),
+            _ => (None, iter),
+        };
         let hir_iter = self.check_expr(iter, None, ctx);
+        if let Some(own_span) = own_span {
+            self.report_own_in_for(own_span, binding, iter, &hir_iter, ctx);
+        }
         if let Some(vb) = value_binding {
             self.errors.push(
                 SemaError::new("a `for` loop binds one variable", vb.span)
@@ -2303,4 +2418,15 @@ fn ascii_edit_distance(a: &str, b: &str) -> usize {
         std::mem::swap(&mut prev, &mut curr);
     }
     prev[bb.len()]
+}
+
+/// An expression over several lines is not quoted back: the excerpt already points at it.
+fn not_returned(expr_text: &str, span: Span) -> SemaError {
+    if expr_text.contains('\n') {
+        SemaError::new("this value is computed but not returned", span)
+            .with_fix("write `return` before it")
+    } else {
+        SemaError::new(format!("`{expr_text}` is computed but not returned"), span)
+            .with_fix(format!("write `return {expr_text}`"))
+    }
 }

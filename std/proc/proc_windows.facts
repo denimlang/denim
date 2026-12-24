@@ -1,0 +1,63 @@
+// What `std.proc` asks of Windows.
+extern fn CloseHandle(handle: RawMutPtr[void]) -> c_int {
+    caps []
+}
+extern fn ReadFile(file: RawMutPtr[void], buf: RawMutPtr[void], n: c_ulong, got: RawMutPtr[c_ulong], overlapped: Option[RawMutPtr[void]]) -> c_int {
+    caps []
+}
+extern fn WriteFile(file: RawMutPtr[void], buf: RawPtr[void], n: c_ulong, wrote: RawMutPtr[c_ulong], overlapped: Option[RawMutPtr[void]]) -> c_int {
+    caps []
+}
+extern fn GetLastError() -> c_ulong {
+    caps []
+}
+extern fn PeekNamedPipe(pipe: RawMutPtr[void], buf: Option[RawMutPtr[void]], size: c_ulong, got: Option[RawMutPtr[c_ulong]], waiting: RawMutPtr[c_ulong], left: Option[RawMutPtr[c_ulong]]) -> c_int {
+    caps []
+}
+extern fn WaitForSingleObject(handle: RawMutPtr[void], ms: c_ulong) -> c_ulong {
+    caps []
+}
+extern fn GetExitCodeProcess(process: RawMutPtr[void], code: RawMutPtr[c_ulong]) -> c_int {
+    caps []
+}
+extern fn Sleep(ms: c_ulong) {
+    caps []
+}
+extern fn GetStdHandle(which: c_ulong) -> Option[RawMutPtr[void]] {
+    caps []
+}
+extern fn GetEnvironmentStringsW() -> Option[RawMutPtr[u16]] {
+    caps [proc]
+}
+extern fn FreeEnvironmentStringsW(block: RawMutPtr[u16]) -> c_int {
+    caps []
+}
+// Compares without regard to case when `ignore_case` is 1; 2 means equal.
+extern fn CompareStringOrdinal(a: RawPtr[u16], a_len: c_int, b: RawPtr[u16], b_len: c_int, ignore_case: c_int) -> c_int {
+    caps []
+}
+extern fn GetFileAttributesW(path: RawPtr[u16]) -> c_ulong {
+    caps []
+}
+extern fn SearchPathW(path: RawPtr[u16], name: RawPtr[u16], extension: RawPtr[u16], size: c_ulong, buf: RawMutPtr[u16], part: Option[RawMutPtr[void]]) -> c_ulong {
+    caps []
+}
+extern fn GetEnvironmentVariableW(name: RawPtr[u16], buf: RawMutPtr[u16], size: c_ulong) -> c_ulong {
+    caps [proc]
+}
+extern fn GetFullPathNameW(path: RawPtr[u16], size: c_ulong, buf: RawMutPtr[u16], part: Option[RawMutPtr[void]]) -> c_ulong {
+    caps []
+}
+extern fn GetSystemDirectoryW(buf: RawMutPtr[u16], size: c_ulong) -> c_uint {
+    caps []
+}
+// Structures of Windows stay on the C side, in `proc_windows.h`.
+extern fn dproc_pipe(r: RawMutPtr[u64], w: RawMutPtr[u64]) -> c_int {
+    caps []
+}
+extern fn dproc_nowait(pipe: RawMutPtr[void]) -> c_int {
+    caps []
+}
+extern fn dproc_spawn(app: Option[RawPtr[u16]], line: RawMutPtr[u16], env: Option[RawMutPtr[u16]], dir: Option[RawPtr[u16]], input: u64, out: u64, err: u64, process: RawMutPtr[u64]) -> c_ulong {
+    caps [proc]
+}

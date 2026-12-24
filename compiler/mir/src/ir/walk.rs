@@ -59,6 +59,7 @@ impl Rvalue {
             | Self::WeakClone { place, .. }
             | Self::AtomicLoad { place, .. }
             | Self::AtomicAdd { place, .. }
+            | Self::AtomicCompareExchange { place, .. }
             | Self::LockGet { place, .. }
             | Self::LockReplace { place, .. }
             | Self::Replace { place, .. }

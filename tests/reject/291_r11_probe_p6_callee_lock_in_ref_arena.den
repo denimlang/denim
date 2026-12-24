@@ -12,7 +12,7 @@ fn main() {
     sh := ref Shared{ name: Lock.new("start") }
     if true {
         arena := mem.Arena.new(4096)
-        with Alloc = arena { remember(sh.clone(), 42) }
+        with Alloc = arena.alloc() { remember(sh.clone(), 42) }
     }
     print(sh.name.replace("x"))
 }

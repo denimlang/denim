@@ -5,7 +5,7 @@ fn main() {
     mut m := Map[string, int].new()
     m.set("a", 10)
     arena := mem.Arena.new(1024)
-    with Alloc = arena {
+    with Alloc = arena.alloc() {
         mut s := Set[string].new()
         s.add("k{1}")
         print("{m.contains("a")} {s.contains("k1")}")

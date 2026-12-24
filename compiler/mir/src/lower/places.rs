@@ -150,8 +150,19 @@ impl FnBuilder<'_, '_> {
     }
 
     pub(super) fn is_view_or_opt_view(&self, ty: &MirType) -> bool {
+        self.holds_view(ty, true)
+    }
+
+    /// As `is_view_or_opt_view`, but a capability such as an `Alloc` does not count. It is
+    /// not a view of the place holding it, so binding it out of that place reads it there.
+    pub(super) fn holds_slice_or_ptr(&self, ty: &MirType) -> bool {
+        self.holds_view(ty, false)
+    }
+
+    fn holds_view(&self, ty: &MirType, count_caps: bool) -> bool {
         match ty {
-            MirType::View { .. } | MirType::ViewPtr { .. } | MirType::Cap(_) => true,
+            MirType::View { .. } | MirType::ViewPtr { .. } => true,
+            MirType::Cap(_) => count_caps,
             MirType::Option(inner) => matches!(
                 inner.as_ref(),
                 MirType::View { .. } | MirType::ViewPtr { .. }
@@ -159,7 +170,7 @@ impl FnBuilder<'_, '_> {
             MirType::Struct(sid) => self.structs[sid.0]
                 .fields
                 .iter()
-                .any(|f| self.is_view_or_opt_view(&f.ty)),
+                .any(|f| self.holds_view(&f.ty, count_caps)),
             _ => false,
         }
     }

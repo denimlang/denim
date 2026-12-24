@@ -9,7 +9,7 @@ fn zero() -> int {
 fn main() {
     arena := mem.Arena.new(1024)
     mut f := own () => zero()
-    with Alloc = arena {
+    with Alloc = arena.alloc() {
         mut xs := [..]int{}
         xs.push(1)
         f = own () => xs.len

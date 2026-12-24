@@ -1,0 +1,52 @@
+// expect: 3
+// expect: 4
+// A concept method, and a struct declared earlier, may name a generic struct or enum.
+struct A {
+    e: E[int]
+}
+
+enum E[T] {
+    Value(value: T)
+    Empty
+}
+
+struct B[T] {
+    v: T
+}
+
+concept Sink {
+    fn take(self, b: B[int]) -> int
+    fn get(self, e: E[int]) -> int
+}
+
+struct S: Sink {
+    k: int
+
+    fn take(self, b: B[int]) -> int {
+        return b.v + self.k
+    }
+
+    fn get(self, e: E[int]) -> int {
+        switch e {
+            case .Value(v):
+                return v
+            case .Empty:
+                return self.k
+        }
+    }
+}
+
+fn use_take[T: Sink](s: T) -> int {
+    return s.take(B[int]{v: 2})
+}
+
+fn use_get[T: Sink](s: T, e: E[int]) -> int {
+    return s.get(e)
+}
+
+fn main() {
+    a := A{e: E[int].Value(4)}
+    s := S{k: 1}
+    print("{use_take(s)}")
+    print("{use_get(s, a.e)}")
+}

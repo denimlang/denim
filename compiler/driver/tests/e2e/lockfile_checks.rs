@@ -254,6 +254,192 @@ fn main() {
     );
 }
 
+// The table "What counts as allocating" of bare-bones-decisions.md, section 11: the lockfile
+// column, then `oom = "error"`. The `mem.none` column is in `tests/reject/alloc_s3_*`.
+const ALLOCATOR_CALLS: &str = "\
+use std.mem
+
+pub fn asks(a: Alloc) {
+    _ := mem.current()
+    _ := a
+}
+
+pub fn names() {
+    b := mem.Arena.new(64)
+    _ := b.alloc()
+}
+
+pub fn takes(a: Alloc) {
+    unsafe {
+        _ := a.allocate(8, 8)
+    }
+}
+
+pub fn grows(a: Alloc, p: RawMutPtr[u8]) {
+    unsafe {
+        _ := a.resize(p, 8, 16, 8)
+    }
+}
+
+pub fn gives_back(a: Alloc, p: RawMutPtr[u8]) {
+    unsafe {
+        a.free(p, 8, 8)
+    }
+}
+
+pub fn stops() {
+    mem.oom()
+}
+";
+
+#[test]
+fn lockfile_marks_allocator_calls_that_take_memory() {
+    let dir = temp_dir("lock-alloc");
+    let helper_dir = dir.join("helper");
+    let app_dir = dir.join("app");
+    fs::create_dir_all(helper_dir.join("src")).expect("helper/src");
+    fs::create_dir_all(app_dir.join("src")).expect("app/src");
+    fs::write(
+        helper_dir.join("package.toml"),
+        "[package]\nname = \"helper\"\nversion = \"0.1.0\"\n",
+    )
+    .expect("helper manifest");
+    fs::write(helper_dir.join("src/lib.den"), ALLOCATOR_CALLS).expect("helper lib");
+    fs::write(
+        app_dir.join("package.toml"),
+        "[package]\nname = \"app\"\nversion = \"0.1.0\"\n[deps]\nhelper = { path = \"../helper\" }\n",
+    )
+    .expect("app manifest");
+    fs::write(
+        app_dir.join("src/main.den"),
+        "use helper\nfn main() { helper.names() }\n",
+    )
+    .expect("app main");
+
+    let out = run_denim_check(&app_dir);
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let lock_raw = fs::read_to_string(app_dir.join("package.lock")).expect("lock");
+    let lock = denim_pkg::parse_lockfile(&lock_raw).expect("lockfile");
+    let helper = lock
+        .packages
+        .iter()
+        .find(|p| p.name == "helper")
+        .expect("helper");
+    let allocates = |name: &str| helper.pub_fn_allocs.get(name).copied();
+    assert_eq!(allocates("asks"), Some(false));
+    assert_eq!(allocates("takes"), Some(true));
+    assert_eq!(allocates("grows"), Some(true));
+    assert_eq!(allocates("gives_back"), Some(false));
+    assert_eq!(allocates("stops"), Some(true));
+}
+
+#[test]
+fn oom_error_refuses_a_dependency_call_that_stops_inside_unsafe() {
+    let dir = temp_dir("oom-dep-unsafe");
+    let app_dir = dir.join("app");
+    let util_dir = dir.join("util");
+    fs::create_dir_all(app_dir.join("src")).expect("app/src");
+    fs::create_dir_all(util_dir.join("src")).expect("util/src");
+    fs::write(
+        app_dir.join("package.toml"),
+        "[package]\nname = \"no_oom\"\nversion = \"0.1.0\"\n[checks]\noom = \"error\"\n[deps]\nutil = { path = \"../util\" }\n",
+    )
+    .expect("manifest");
+    fs::write(
+        util_dir.join("package.toml"),
+        "[package]\nname = \"util\"\nversion = \"0.1.0\"\n",
+    )
+    .expect("util manifest");
+    fs::write(
+        util_dir.join("src/util.den"),
+        "\
+use std.mem
+
+pub fn grow() {
+    mut xs := [..]int{}
+    unsafe {
+        xs.push(1)
+    }
+}
+
+pub fn stop() {
+    unsafe {
+        mem.oom()
+    }
+}
+",
+    )
+    .expect("util source");
+    for call in ["util.grow()", "util.stop()"] {
+        fs::write(
+            app_dir.join("src/main.den"),
+            format!("use util\n\nfn main() {{\n    {call}\n}}\n"),
+        )
+        .expect("main");
+        let bad = run_denim_check(&app_dir);
+        let err = String::from_utf8_lossy(&bad.stderr);
+        assert!(!bad.status.success(), "accepted: {call}");
+        assert!(err.contains("may stop on out-of-memory"), "{call}:\n{err}");
+    }
+}
+
+#[test]
+fn oom_error_allows_allocator_calls_and_refuses_mem_oom() {
+    let dir = temp_dir("oom-alloc");
+    let app_dir = dir.join("app");
+    fs::create_dir_all(app_dir.join("src")).expect("app/src");
+    fs::write(
+        app_dir.join("package.toml"),
+        "[package]\nname = \"no_oom\"\nversion = \"0.1.0\"\n[checks]\noom = \"error\"\n",
+    )
+    .expect("manifest");
+
+    // Running out is a `None` the caller handles, so the allocator methods are allowed.
+    fs::write(
+        app_dir.join("src/main.den"),
+        "\
+use std.mem
+
+fn main() {
+    a := mem.current()
+    unsafe {
+        p := a.allocate(8, 8) or { return }
+        q := a.resize(p, 8, 16, 8) or p
+        a.free(q, 16, 8)
+    }
+}
+",
+    )
+    .expect("oom ok");
+    let ok = run_denim_check(&app_dir);
+    assert!(
+        ok.status.success(),
+        "{}",
+        String::from_utf8_lossy(&ok.stderr)
+    );
+
+    // `mem.oom()` stops the program, also from inside an `unsafe` block, as a `push` does.
+    for body in [
+        "mem.oom()",
+        "unsafe {\n        mem.oom()\n    }",
+        "mut xs := [..]int{}\n    unsafe {\n        xs.push(1)\n    }",
+    ] {
+        fs::write(
+            app_dir.join("src/main.den"),
+            format!("use std.mem\n\nfn main() {{\n    _ := mem.current()\n    {body}\n}}\n"),
+        )
+        .expect("oom bad");
+        let bad = run_denim_check(&app_dir);
+        let err = String::from_utf8_lossy(&bad.stderr);
+        assert!(!bad.status.success(), "accepted: {body}");
+        assert!(err.contains("oom"), "{body}:\n{err}");
+    }
+}
+
 fn write_strict_unproved_pkg(app_dir: &std::path::Path, main_src: &str) {
     fs::create_dir_all(app_dir.join("src")).expect("app/src");
     fs::write(

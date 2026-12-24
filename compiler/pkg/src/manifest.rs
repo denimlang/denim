@@ -2,7 +2,7 @@
 //!
 //! Supported sections and keys:
 //! - `[package]`: `name` (valid lowercase package name) and `version`.
-//! - `[deps]` and `[test-deps]`: `<name> = { path = "<dir>", allow = ["fs", "net", "proc", "vars"] }`.
+//! - `[deps]` and `[test-deps]`: `<name> = { path = "<dir>", allow = ["fs", "net", "proc", "vars", "random"] }`.
 //! - `[checks]`: `unproved = "runtime" | "error"` (default `"runtime"`),
 //!   `oom = "stop" | "error"` (default `"stop"`).
 //!
@@ -14,17 +14,18 @@ use std::fmt;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-/// The four gated capability kinds allowed in `[deps]` `allow = [...]`.
+/// The five gated capability kinds allowed in `[deps]` `allow = [...]`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum AllowCap {
     Fs,
     Net,
     Proc,
     Vars,
+    Random,
 }
 
 impl AllowCap {
-    /// Parses a manifest `allow` string (`"fs"`, `"net"`, `"proc"`, `"vars"`).
+    /// Parses a manifest `allow` string (`"fs"`, `"net"`, `"proc"`, `"vars"`, `"random"`).
     #[must_use]
     pub fn from_name(name: &str) -> Option<Self> {
         match name {
@@ -32,6 +33,7 @@ impl AllowCap {
             "net" => Some(Self::Net),
             "proc" => Some(Self::Proc),
             "vars" => Some(Self::Vars),
+            "random" => Some(Self::Random),
             _ => None,
         }
     }
@@ -44,6 +46,7 @@ impl AllowCap {
             Self::Net => "net",
             Self::Proc => "proc",
             Self::Vars => "vars",
+            Self::Random => "random",
         }
     }
 }
@@ -654,7 +657,7 @@ fn parse_allow_list(
             return Err(ManifestError::new(path, msg, span)
                 .with_code_fix(line_span, format_dep_line(dep_name, raw_path, &valid_caps))
                 .with_hint(
-                    "valid capability kinds are \"fs\", \"net\", \"proc\", \"vars\", and \"user\" (not built yet)",
+                    "valid capability kinds are \"fs\", \"net\", \"proc\", \"vars\", \"random\", and \"user\" (not built yet)",
                 ));
         };
         caps.insert(cap);

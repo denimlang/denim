@@ -850,7 +850,7 @@ impl<'a> Checker<'a> {
                         SemaError::new(format!("list `[..]{name}` cannot store `MutPtr`"), span)
                             .with_fix("use `[..]Ptr[T]` for read-only pointers"),
                     );
-                } else if contains_capability(
+                } else if contains_unstorable_capability(
                     inner,
                     &self.struct_defs,
                     &self.enum_defs,
@@ -991,7 +991,7 @@ impl<'a> Checker<'a> {
                 )
                 .with_fix("use an owned type instead of a view"),
             );
-        } else if contains_capability(
+        } else if contains_unstorable_capability(
             inner,
             &self.struct_defs,
             &self.enum_defs,
@@ -1020,112 +1020,100 @@ impl<'a> Checker<'a> {
 
 pub(super) use denim_syntax::is_builtin_type_name;
 
+/// Which capabilities a type walk counts.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum CapWalk {
+    /// Every capability.
+    Every,
+    /// Every capability but an `Alloc` that a struct or enum keeps: a value that remembers its
+    /// allocator may be stored in a container. Where its `Alloc` came from is checked on MIR.
+    BesidesKeptAlloc,
+}
+
 pub(super) fn contains_capability(
     ty: &Type,
     structs: &[HirStruct],
     enums: &[HirEnum],
     distincts: &[HirDistinct],
 ) -> bool {
-    let mut visited_structs = HashSet::new();
-    let mut visited_enums = HashSet::new();
-    contains_capability_inner(
-        ty,
-        structs,
-        enums,
-        distincts,
-        &mut visited_structs,
-        &mut visited_enums,
-    )
+    CapSearch::new(structs, enums, distincts, CapWalk::Every).find(ty, false)
 }
 
-fn contains_capability_inner(
+/// Returns `true` if `ty` cannot be a list element, a `ref` target or a type argument because
+/// of a capability.
+pub(super) fn contains_unstorable_capability(
     ty: &Type,
     structs: &[HirStruct],
     enums: &[HirEnum],
     distincts: &[HirDistinct],
-    visited_structs: &mut HashSet<StructId>,
-    visited_enums: &mut HashSet<EnumId>,
 ) -> bool {
-    match ty.peel_alias() {
-        Type::Cap(_) => true,
-        Type::Array { elem, .. }
-        | Type::View(elem)
-        | Type::List(elem)
-        | Type::Ref(elem)
-        | Type::Weak(elem)
-        | Type::Lock(elem)
-        | Type::Atomic(elem)
-        | Type::Option(elem) => contains_capability_inner(
-            elem,
+    CapSearch::new(structs, enums, distincts, CapWalk::BesidesKeptAlloc).find(ty, false)
+}
+
+struct CapSearch<'a> {
+    structs: &'a [HirStruct],
+    enums: &'a [HirEnum],
+    distincts: &'a [HirDistinct],
+    walk: CapWalk,
+    visited_structs: HashSet<StructId>,
+    visited_enums: HashSet<EnumId>,
+}
+
+impl<'a> CapSearch<'a> {
+    fn new(
+        structs: &'a [HirStruct],
+        enums: &'a [HirEnum],
+        distincts: &'a [HirDistinct],
+        walk: CapWalk,
+    ) -> Self {
+        Self {
             structs,
             enums,
             distincts,
-            visited_structs,
-            visited_enums,
-        ),
-        Type::Result { ok, err } => {
-            contains_capability_inner(
-                ok,
-                structs,
-                enums,
-                distincts,
-                visited_structs,
-                visited_enums,
-            ) || contains_capability_inner(
-                err,
-                structs,
-                enums,
-                distincts,
-                visited_structs,
-                visited_enums,
-            )
+            walk,
+            visited_structs: HashSet::new(),
+            visited_enums: HashSet::new(),
         }
-        Type::Struct(sid) => {
-            if !visited_structs.insert(*sid) {
-                return false;
+    }
+
+    /// `kept` says that a struct or enum holds `ty`.
+    fn find(&mut self, ty: &Type, kept: bool) -> bool {
+        match ty.peel_alias() {
+            Type::Cap(cap) => {
+                !(kept && self.walk == CapWalk::BesidesKeptAlloc && *cap == CapKind::Alloc)
             }
-            structs.get(sid.0).is_some_and(|s| {
-                s.fields.iter().any(|f| {
-                    contains_capability_inner(
-                        &f.ty,
-                        structs,
-                        enums,
-                        distincts,
-                        visited_structs,
-                        visited_enums,
-                    )
-                })
-            })
-        }
-        Type::Enum(eid) => {
-            if !visited_enums.insert(*eid) {
-                return false;
+            Type::Array { elem, .. }
+            | Type::View(elem)
+            | Type::List(elem)
+            | Type::Ref(elem)
+            | Type::Weak(elem)
+            | Type::Lock(elem)
+            | Type::Atomic(elem)
+            | Type::Option(elem) => self.find(elem, kept),
+            Type::Result { ok, err } => self.find(ok, kept) || self.find(err, kept),
+            Type::Struct(sid) => {
+                let structs = self.structs;
+                self.visited_structs.insert(*sid)
+                    && structs
+                        .get(sid.0)
+                        .is_some_and(|s| s.fields.iter().any(|f| self.find(&f.ty, true)))
             }
-            enums.get(eid.0).is_some_and(|e| {
-                e.variants.iter().any(|v| {
-                    v.fields.iter().any(|f| {
-                        contains_capability_inner(
-                            &f.ty,
-                            structs,
-                            enums,
-                            distincts,
-                            visited_structs,
-                            visited_enums,
-                        )
+            Type::Enum(eid) => {
+                let enums = self.enums;
+                self.visited_enums.insert(*eid)
+                    && enums.get(eid.0).is_some_and(|e| {
+                        e.variants
+                            .iter()
+                            .any(|v| v.fields.iter().any(|f| self.find(&f.ty, true)))
                     })
-                })
-            })
+            }
+            Type::Distinct(did) => {
+                let distincts = self.distincts;
+                distincts
+                    .get(did.0)
+                    .is_some_and(|d| self.find(&d.repr_ty, kept))
+            }
+            _ => false,
         }
-        Type::Distinct(did) => distincts.get(did.0).is_some_and(|d| {
-            contains_capability_inner(
-                &d.repr_ty,
-                structs,
-                enums,
-                distincts,
-                visited_structs,
-                visited_enums,
-            )
-        }),
-        _ => false,
     }
 }

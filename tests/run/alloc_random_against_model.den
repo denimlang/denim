@@ -1,0 +1,891 @@
+// Arena, FixedBuf, Limit, nested Limits, a user Root and Child under seeded random allocate,
+// resize and free: contents, alignment, overlap and `used()` against a simple model.
+// expect: arena ok=true
+// expect: fixed ok=true
+// expect: limit ok=true
+// expect: limarena ok=true
+// expect: two ok=true
+// expect: bump ok=true
+// expect: over ok=true
+use std.mem
+
+struct Block {
+    live: bool
+    at: u64
+    len: int
+    align: int
+    mark: int
+}
+
+// The blocks in use, and what the model says about the allocator.
+struct Table {
+    b: [24]Block
+    rng: i64
+    mark: int
+    // limit model: bytes in use and the most allowed, for two nested limits
+    used: int
+    max: int
+    used2: int
+    max2: int
+    // fixed model
+    base: u64
+    fused: int
+    fcap: int
+    // 0 arena, 1 fixed, 2 limit, 3 plain (no model)
+    ok: int
+    no: int
+
+    fn next(mut self, n: int > 0) -> int {
+        self.rng = (self.rng * 1103515245 + 12345) % 2147483648
+        r := self.rng / i64(65536)
+        if r < 0 {
+            return 0
+        }
+        return int(r) % n
+    }
+}
+
+fn must(c: bool, what: string) {
+    if !c {
+        print("MODEL: {what}")
+    }
+    assert(c)
+}
+
+// Forgets where a pointer came from, by going through a number. Only the harness does this: the
+// checker refuses `p := ps[i]; ps[i] = q` when `q` came from `p` (see notes/issues.md).
+fn launder(q: RawMutPtr[u8]) -> RawMutPtr[u8] {
+    return unsafe { RawMutPtr[u8](q.addr()) }
+}
+
+fn byte_at(mark: int, j: int) -> u8 {
+    v := (mark % 251) * 31 + j % 251
+    return u8(v % 251)
+}
+
+fn fill(p: RawMutPtr[u8], len: int, mark: int) {
+    for j in 0..len {
+        unsafe {
+            p.add(j).write(byte_at(mark, j))
+        }
+    }
+}
+
+fn check(p: RawMutPtr[u8], len: int, mark: int) {
+    for j in 0..len {
+        v := unsafe { p.add(j).read() }
+        must(v == byte_at(mark, j), "contents changed")
+    }
+}
+
+fn check_all(t: Table, ps: [24]Option[RawMutPtr[u8]]) {
+    for i in 0..24 {
+        if p := ps[i] {
+            check(p, t.b[i].len, t.b[i].mark)
+        }
+    }
+}
+
+fn check_place(t: Table, slot: int, at: u64, len: int, align: int, min_align: int) {
+    al := if align < min_align then min_align else align
+    must(al > 0 && at % u64(al) == 0, "misaligned")
+    for i in 0..24 {
+        if i != slot {
+            if t.b[i].live {
+                other := t.b[i].at
+                ol := t.b[i].len
+                must(u64(w64(at) + w64(len)) <= other || u64(w64(other) + w64(ol)) <= at, "overlap")
+            }
+        }
+    }
+}
+
+fn free_all(a: Alloc, t: Table, ps: [24]Option[RawMutPtr[u8]]) {
+    for i in 0..24 {
+        if p := ps[i] {
+            len := t.b[i].len
+            align := t.b[i].align
+            if len > 0 && align > 0 {
+                unsafe {
+                    a.free(p, len, align)
+                }
+            }
+        }
+    }
+}
+
+fn pick_len(mut t: Table, big: int > 0) -> int > 0 {
+    k := t.next(10)
+    n := if k < 6 then 1 + t.next(40) else if k < 9 then 1 + t.next(300) else 1 + t.next(big)
+    if n <= 0 {
+        return 1
+    }
+    return n
+}
+
+fn pick_align(mut t: Table, top: int) -> int > 0 {
+    k := t.next(top)
+    mut a := 1
+    for _ in 0..k {
+        if a < 4096 {
+            a = a * 2
+        }
+    }
+    if a <= 0 {
+        return 1
+    }
+    return a
+}
+
+// Where the fixed model puts a request, or -1.
+fn fixed_off(t: Table, len: int, align: int) -> int {
+    al := u64(if align < 16 then 16 else align)
+    cur := u64(w64(t.base) + w64(t.fused))
+    rem := if al > 0 then cur % al else 0
+    pad := if rem == 0 then 0 else int(u64(w64(al) - w64(rem)))
+    off := t.fused + pad
+    if off < 0 || off > t.fcap || len > t.fcap - off {
+        return -1
+    }
+    return off
+}
+
+fn step_arena(a: Alloc, mut t: Table, mut ps: [24]Option[RawMutPtr[u8]]) {
+    slot := t.next(24)
+    if slot < 0 || slot >= 24 {
+        return
+    }
+    olen := t.b[slot].len
+    oal := t.b[slot].align
+    omark := t.b[slot].mark
+    if p := ps[slot] {
+        check(p, olen, omark)
+        if olen <= 0 || oal <= 0 {
+            return
+        }
+        if t.next(2) == 0 {
+            unsafe {
+                a.free(p, olen, oal)
+            }
+
+            ps[slot] = None
+            t.b[slot].live = false
+            return
+        }
+        n := pick_len(mut t, 9000)
+
+        if q := unsafe { a.resize(p, olen, n, oal) } {
+
+            keep := if n < olen then n else olen
+            check(q, keep, omark)
+            check_place(t, slot, unsafe { q.addr() }, n, oal, 16)
+            t.mark += 1
+            fill(q, n, t.mark)
+            t.b[slot] = Block{live: true, at: unsafe { q.addr() }, len: n, align: oal, mark: t.mark}
+            ps[slot] = launder(q)
+            t.ok += 1
+        } else {
+
+            // a failed resize leaves the old block
+            check(p, olen, omark)
+            t.no += 1
+        }
+        return
+    }
+    len := pick_len(mut t, 9000)
+    al := pick_align(mut t, 14)
+
+    if q := unsafe { a.allocate(len, al) } {
+
+        check_place(t, slot, unsafe { q.addr() }, len, al, 16)
+        t.mark += 1
+        fill(q, len, t.mark)
+        t.b[slot] = Block{live: true, at: unsafe { q.addr() }, len: len, align: al, mark: t.mark}
+        ps[slot] = launder(q)
+        t.ok += 1
+    } else {
+
+        t.no += 1
+    }
+}
+
+fn step_fixed(a: Alloc, mut t: Table, mut ps: [24]Option[RawMutPtr[u8]]) {
+    slot := t.next(24)
+    if slot < 0 || slot >= 24 {
+        return
+    }
+    olen := t.b[slot].len
+    oal := t.b[slot].align
+    omark := t.b[slot].mark
+    if p := ps[slot] {
+        check(p, olen, omark)
+        if olen <= 0 || oal <= 0 {
+            return
+        }
+        if t.next(2) == 0 {
+            unsafe {
+                a.free(p, olen, oal)
+            }
+
+            ps[slot] = None
+            t.b[slot].live = false
+            return
+        }
+        n := pick_len(mut t, 700)
+        want := if n <= olen then 0 else fixed_off(t, n, oal)
+        if q := unsafe { a.resize(p, olen, n, oal) } {
+            if n <= olen {
+                must(unsafe { q.addr() == p.addr() }, "fixed: shrink moved")
+            } else {
+                must(want >= 0 && unsafe { q.addr() } == u64(w64(t.base) + w64(want)), "fixed: resize place")
+                t.fused = want + n
+            }
+            keep := if n < olen then n else olen
+            check(q, keep, omark)
+            check_place(t, slot, unsafe { q.addr() }, n, oal, 16)
+            t.mark += 1
+            fill(q, n, t.mark)
+            t.b[slot] = Block{live: true, at: unsafe { q.addr() }, len: n, align: oal, mark: t.mark}
+            ps[slot] = launder(q)
+            t.ok += 1
+        } else {
+            must(want < 0, "fixed: refused a resize that fits")
+            // a failed resize leaves the old block
+            check(p, olen, omark)
+            t.no += 1
+        }
+        return
+    }
+    len := pick_len(mut t, 700)
+    al := pick_align(mut t, 14)
+    want := fixed_off(t, len, al)
+    if q := unsafe { a.allocate(len, al) } {
+        must(want >= 0 && unsafe { q.addr() } == u64(w64(t.base) + w64(want)), "fixed: place")
+        t.fused = want + len
+        check_place(t, slot, unsafe { q.addr() }, len, al, 16)
+        t.mark += 1
+        fill(q, len, t.mark)
+        t.b[slot] = Block{live: true, at: unsafe { q.addr() }, len: len, align: al, mark: t.mark}
+        ps[slot] = launder(q)
+        t.ok += 1
+    } else {
+        must(want < 0, "fixed: refused what fits")
+        t.no += 1
+    }
+}
+
+fn step_limit(a: Alloc, mut t: Table, mut ps: [24]Option[RawMutPtr[u8]]) {
+    slot := t.next(24)
+    if slot < 0 || slot >= 24 {
+        return
+    }
+    olen := t.b[slot].len
+    oal := t.b[slot].align
+    omark := t.b[slot].mark
+    if p := ps[slot] {
+        check(p, olen, omark)
+        if olen <= 0 || oal <= 0 {
+            return
+        }
+        if t.next(2) == 0 {
+            unsafe {
+                a.free(p, olen, oal)
+            }
+            t.used -= olen
+            ps[slot] = None
+            t.b[slot].live = false
+            return
+        }
+        n := pick_len(mut t, 3000)
+        want := n <= olen || (n - olen <= t.max - t.used)
+        if q := unsafe { a.resize(p, olen, n, oal) } {
+            must(want, "limit: resized past the maximum")
+            t.used += (n - olen)
+            keep := if n < olen then n else olen
+            check(q, keep, omark)
+            check_place(t, slot, unsafe { q.addr() }, n, oal, 1)
+            t.mark += 1
+            fill(q, n, t.mark)
+            t.b[slot] = Block{live: true, at: unsafe { q.addr() }, len: n, align: oal, mark: t.mark}
+            ps[slot] = launder(q)
+            t.ok += 1
+        } else {
+            must(!want, "limit: refused a resize that fits")
+            // a failed resize leaves the old block
+            check(p, olen, omark)
+            t.no += 1
+        }
+        return
+    }
+    len := pick_len(mut t, 3000)
+    al := pick_align(mut t, 13)
+    want := len <= t.max - t.used
+    if q := unsafe { a.allocate(len, al) } {
+        must(want, "limit: gave more than the maximum")
+        t.used += len
+        check_place(t, slot, unsafe { q.addr() }, len, al, 1)
+        t.mark += 1
+        fill(q, len, t.mark)
+        t.b[slot] = Block{live: true, at: unsafe { q.addr() }, len: len, align: al, mark: t.mark}
+        ps[slot] = launder(q)
+        t.ok += 1
+    } else {
+        must(!want, "limit: refused what fits")
+        t.no += 1
+    }
+}
+
+fn step_limfix(a: Alloc, mut t: Table, mut ps: [24]Option[RawMutPtr[u8]]) {
+    slot := t.next(24)
+    if slot < 0 || slot >= 24 {
+        return
+    }
+    olen := t.b[slot].len
+    oal := t.b[slot].align
+    omark := t.b[slot].mark
+    if p := ps[slot] {
+        check(p, olen, omark)
+        if olen <= 0 || oal <= 0 {
+            return
+        }
+        if t.next(2) == 0 {
+            unsafe {
+                a.free(p, olen, oal)
+            }
+            t.used -= olen
+            ps[slot] = None
+            t.b[slot].live = false
+            return
+        }
+        n := pick_len(mut t, 600)
+        want := n <= olen || (n - olen <= t.max - t.used)
+        if q := unsafe { a.resize(p, olen, n, oal) } {
+            must(want, "limit: resized past the maximum")
+            t.used += (n - olen)
+            keep := if n < olen then n else olen
+            check(q, keep, omark)
+            check_place(t, slot, unsafe { q.addr() }, n, oal, 16)
+            t.mark += 1
+            fill(q, n, t.mark)
+            t.b[slot] = Block{live: true, at: unsafe { q.addr() }, len: n, align: oal, mark: t.mark}
+            ps[slot] = launder(q)
+            t.ok += 1
+        } else {
+            must(!want, "limit: refused a resize that fits")
+            // a failed resize leaves the old block
+            check(p, olen, omark)
+            t.no += 1
+        }
+        return
+    }
+    len := pick_len(mut t, 600)
+    al := pick_align(mut t, 8)
+    want := len <= t.max - t.used
+    if q := unsafe { a.allocate(len, al) } {
+        must(want, "limit: gave more than the maximum")
+        t.used += len
+        check_place(t, slot, unsafe { q.addr() }, len, al, 16)
+        t.mark += 1
+        fill(q, len, t.mark)
+        t.b[slot] = Block{live: true, at: unsafe { q.addr() }, len: len, align: al, mark: t.mark}
+        ps[slot] = launder(q)
+        t.ok += 1
+    } else {
+        must(!want, "limit: refused what fits")
+        t.no += 1
+    }
+}
+
+fn step_two(a: Alloc, mut t: Table, mut ps: [24]Option[RawMutPtr[u8]]) {
+    slot := t.next(24)
+    if slot < 0 || slot >= 24 {
+        return
+    }
+    olen := t.b[slot].len
+    oal := t.b[slot].align
+    omark := t.b[slot].mark
+    if p := ps[slot] {
+        check(p, olen, omark)
+        if olen <= 0 || oal <= 0 {
+            return
+        }
+        if t.next(2) == 0 {
+            unsafe {
+                a.free(p, olen, oal)
+            }
+            t.used -= olen
+            t.used2 -= olen
+            ps[slot] = None
+            t.b[slot].live = false
+            return
+        }
+        n := pick_len(mut t, 2000)
+        want := n <= olen || (n - olen <= t.max - t.used && n - olen <= t.max2 - t.used2)
+        if q := unsafe { a.resize(p, olen, n, oal) } {
+            must(want, "limit: resized past the maximum")
+            t.used += (n - olen)
+            t.used2 += (n - olen)
+            keep := if n < olen then n else olen
+            check(q, keep, omark)
+            check_place(t, slot, unsafe { q.addr() }, n, oal, 1)
+            t.mark += 1
+            fill(q, n, t.mark)
+            t.b[slot] = Block{live: true, at: unsafe { q.addr() }, len: n, align: oal, mark: t.mark}
+            ps[slot] = launder(q)
+            t.ok += 1
+        } else {
+            must(!want, "limit: refused a resize that fits")
+            // a failed resize leaves the old block
+            check(p, olen, omark)
+            t.no += 1
+        }
+        return
+    }
+    len := pick_len(mut t, 2000)
+    al := pick_align(mut t, 8)
+    want := len <= t.max - t.used && len <= t.max2 - t.used2
+    if q := unsafe { a.allocate(len, al) } {
+        must(want, "limit: gave more than the maximum")
+        t.used += len
+        t.used2 += len
+        check_place(t, slot, unsafe { q.addr() }, len, al, 1)
+        t.mark += 1
+        fill(q, len, t.mark)
+        t.b[slot] = Block{live: true, at: unsafe { q.addr() }, len: len, align: al, mark: t.mark}
+        ps[slot] = launder(q)
+        t.ok += 1
+    } else {
+        must(!want, "limit: refused what fits")
+        t.no += 1
+    }
+}
+
+fn step_bump(a: Alloc, mut t: Table, mut ps: [24]Option[RawMutPtr[u8]]) {
+    slot := t.next(24)
+    if slot < 0 || slot >= 24 {
+        return
+    }
+    olen := t.b[slot].len
+    oal := t.b[slot].align
+    omark := t.b[slot].mark
+    if p := ps[slot] {
+        check(p, olen, omark)
+        if olen <= 0 || oal <= 0 {
+            return
+        }
+        if t.next(2) == 0 {
+            unsafe {
+                a.free(p, olen, oal)
+            }
+
+            ps[slot] = None
+            t.b[slot].live = false
+            return
+        }
+        n := pick_len(mut t, 300)
+
+        if q := unsafe { a.resize(p, olen, n, oal) } {
+
+            keep := if n < olen then n else olen
+            check(q, keep, omark)
+            check_place(t, slot, unsafe { q.addr() }, n, oal, 1)
+            t.mark += 1
+            fill(q, n, t.mark)
+            t.b[slot] = Block{live: true, at: unsafe { q.addr() }, len: n, align: oal, mark: t.mark}
+            ps[slot] = launder(q)
+            t.ok += 1
+        } else {
+
+            // a failed resize leaves the old block
+            check(p, olen, omark)
+            t.no += 1
+        }
+        return
+    }
+    len := pick_len(mut t, 300)
+    al := pick_align(mut t, 13)
+
+    if q := unsafe { a.allocate(len, al) } {
+
+        check_place(t, slot, unsafe { q.addr() }, len, al, 1)
+        t.mark += 1
+        fill(q, len, t.mark)
+        t.b[slot] = Block{live: true, at: unsafe { q.addr() }, len: len, align: al, mark: t.mark}
+        ps[slot] = launder(q)
+        t.ok += 1
+    } else {
+
+        t.no += 1
+    }
+}
+
+fn step_over(a: Alloc, mut t: Table, mut ps: [24]Option[RawMutPtr[u8]]) {
+    slot := t.next(24)
+    if slot < 0 || slot >= 24 {
+        return
+    }
+    olen := t.b[slot].len
+    oal := t.b[slot].align
+    omark := t.b[slot].mark
+    if p := ps[slot] {
+        check(p, olen, omark)
+        if olen <= 0 || oal <= 0 {
+            return
+        }
+        if t.next(2) == 0 {
+            unsafe {
+                a.free(p, olen, oal)
+            }
+
+            ps[slot] = None
+            t.b[slot].live = false
+            return
+        }
+        n := pick_len(mut t, 1500)
+
+        if q := unsafe { a.resize(p, olen, n, oal) } {
+
+            keep := if n < olen then n else olen
+            check(q, keep, omark)
+            check_place(t, slot, unsafe { q.addr() }, n, oal, 16)
+            t.mark += 1
+            fill(q, n, t.mark)
+            t.b[slot] = Block{live: true, at: unsafe { q.addr() }, len: n, align: oal, mark: t.mark}
+            ps[slot] = launder(q)
+            t.ok += 1
+        } else {
+
+            // a failed resize leaves the old block
+            check(p, olen, omark)
+            t.no += 1
+        }
+        return
+    }
+    len := pick_len(mut t, 1500)
+    al := pick_align(mut t, 8)
+
+    if q := unsafe { a.allocate(len, al) } {
+
+        check_place(t, slot, unsafe { q.addr() }, len, al, 16)
+        t.mark += 1
+        fill(q, len, t.mark)
+        t.b[slot] = Block{live: true, at: unsafe { q.addr() }, len: len, align: al, mark: t.mark}
+        ps[slot] = launder(q)
+        t.ok += 1
+    } else {
+
+        t.no += 1
+    }
+}
+
+// A user's bump allocator with its buffer inline, and a free that takes back the last block.
+struct Bump: mem.Allocator {
+    buf: [8192]u8
+    used: int
+
+    unsafe fn allocate(mut self, parent: Alloc, len: int > 0, align: int > 0) -> Option[RawMutPtr[u8]] {
+        if self.used < 0 || self.used > 8192 || align > 4096 {
+            return None
+        }
+        unsafe {
+            base := RawMutPtr(self.buf[0])
+            cur := u64(w64(base.addr()) + w64(self.used))
+            ua := u64(align)
+            rem := if ua > 0 then cur % ua else 0
+            pad := if rem == 0 then 0 else int(u64(w64(ua) - w64(rem)))
+            off := self.used + pad
+            if off < 0 || off > 8192 || len > 8192 - off {
+                return None
+            }
+            self.used = off + len
+            return Some(base.add(off))
+        }
+    }
+
+    unsafe fn resize(mut self, parent: Alloc, p: RawMutPtr[u8], old: int > 0, new: int > 0, align: int > 0) -> Option[RawMutPtr[u8]] {
+        if new <= old {
+            return Some(p)
+        }
+        unsafe {
+            q := self.allocate(parent, new, align) or { return None }
+            mem.copy(q, p.as_const(), old)
+            return Some(q)
+        }
+    }
+
+    unsafe fn free(mut self, parent: Alloc, p: RawMutPtr[u8], len: int > 0, align: int > 0) {
+    }
+}
+
+// Passes every request on to its parent.
+struct Forward: mem.Allocator {
+    live: int
+
+    unsafe fn allocate(mut self, parent: Alloc, len: int > 0, align: int > 0) -> Option[RawMutPtr[u8]] {
+        unsafe {
+            p := parent.allocate(len, align) or { return None }
+            self.live += len
+            return Some(p)
+        }
+    }
+
+    unsafe fn resize(mut self, parent: Alloc, p: RawMutPtr[u8], old: int > 0, new: int > 0, align: int > 0) -> Option[RawMutPtr[u8]] {
+        unsafe {
+            q := parent.resize(p, old, new, align) or { return None }
+            self.live += new - old
+            return Some(q)
+        }
+    }
+
+    unsafe fn free(mut self, parent: Alloc, p: RawMutPtr[u8], len: int > 0, align: int > 0) {
+        unsafe {
+            parent.free(p, len, align)
+        }
+        self.live -= len
+    }
+}
+
+// Lists and strings growing in the allocator, beside the raw blocks.
+fn containers(a: Alloc, seed: int) {
+    with Alloc = a {
+        mut xs := [..]int{}
+        for i in 0..40 {
+            if xs.try_push(seed + i) == Err(AllocError.OutOfMemory) {
+                break
+            }
+        }
+        for i in 0..xs.len {
+            must(xs[i] == seed + i, "list changed")
+        }
+    }
+}
+
+fn run_arena(seed: int) {
+    mut ar := mem.Arena.new(69)
+    mut first := u64(0)
+    mut ok := 0
+    mut no := 0
+    for e in 0..3 {
+        if e >= 0 {
+            mut t := Table{rng: i64(seed) * i64(1000) + i64(e)}
+            mut ps := [24]Option[RawMutPtr[u8]]{}
+
+            unsafe {
+                a0 := ar.alloc().allocate(1, 1) or { mem.oom() }
+                t.base = a0.addr()
+                t.fused = 1
+            }
+            if e == 0 {
+                first = t.base
+            }
+            must(first == t.base, "arena: reset did not start again")
+            for k in 0..80 {
+                step_arena(ar.alloc(), mut t, mut ps)
+
+                if k % 17 == 0 {
+                    check_all(t, ps)
+                }
+            }
+            check_all(t, ps)
+
+            ok += t.ok
+            no += t.no
+        }
+        ar.reset()
+    }
+    print("arena ok={ok > 0}")
+}
+
+fn run_fixed(seed: int) {
+    mut fb := mem.FixedBuf.new(4005)
+    mut first := u64(0)
+    mut ok := 0
+    mut no := 0
+    for e in 0..3 {
+        if e >= 0 {
+            mut t := Table{rng: i64(seed) * i64(1000) + i64(e)}
+            mut ps := [24]Option[RawMutPtr[u8]]{}
+            t.fcap = 4005
+            unsafe {
+                a0 := fb.alloc().allocate(1, 1) or { mem.oom() }
+                t.base = a0.addr()
+                t.fused = 1
+            }
+            if e == 0 {
+                first = t.base
+            }
+            must(first == t.base, "fixed: reset did not start again")
+            for k in 0..80 {
+                step_fixed(fb.alloc(), mut t, mut ps)
+
+                if k % 17 == 0 {
+                    check_all(t, ps)
+                }
+            }
+            check_all(t, ps)
+
+            ok += t.ok
+            no += t.no
+        }
+        fb.reset()
+    }
+    print("fixed ok={ok > 0}")
+}
+
+fn run_limit(seed: int) {
+    lim := mem.Limit.new(505)
+    mut first := u64(0)
+    mut ok := 0
+    mut no := 0
+    for e in 0..3 {
+        if e >= 0 {
+            mut t := Table{rng: i64(seed) * i64(1000) + i64(e)}
+            mut ps := [24]Option[RawMutPtr[u8]]{}
+            t.max = 505
+            for k in 0..80 {
+                step_limit(lim.alloc(), mut t, mut ps)
+                must(lim.used() == t.used, "used() differs")
+                containers(lim.alloc(), k)
+                must(lim.used() == t.used, "used() differs after containers")
+                if k % 17 == 0 {
+                    check_all(t, ps)
+                }
+            }
+            check_all(t, ps)
+            free_all(lim.alloc(), t, ps)
+            must(lim.used() == 0, "used() not zero after free")
+            ok += t.ok
+            no += t.no
+        }
+
+    }
+    print("limit ok={ok > 0}")
+}
+
+fn run_limarena(seed: int) {
+    mut ar := mem.Arena.new(64)
+    mut first := u64(0)
+    mut ok := 0
+    mut no := 0
+    for e in 0..3 {
+        if e >= 0 {
+            mut t := Table{rng: i64(seed) * i64(1000) + i64(e)}
+            mut ps := [24]Option[RawMutPtr[u8]]{}
+            t.max = 505
+            with Alloc = ar.alloc() {
+                lim := mem.Limit.new(505)
+                for k in 0..80 {
+                    step_limfix(lim.alloc(), mut t, mut ps)
+                    must(lim.used() == t.used, "used() differs")
+                    if k % 17 == 0 {
+                        check_all(t, ps)
+                    }
+                }
+                check_all(t, ps)
+
+                ok += t.ok
+                no += t.no
+            }
+        }
+        ar.reset()
+    }
+    print("limarena ok={ok > 0}")
+}
+
+fn run_two(seed: int) {
+    outer := mem.Limit.new(505)
+    mut first := u64(0)
+    mut ok := 0
+    mut no := 0
+    for e in 0..3 {
+        if e >= 0 {
+            mut t := Table{rng: i64(seed) * i64(1000) + i64(e)}
+            mut ps := [24]Option[RawMutPtr[u8]]{}
+            t.max2 = 505
+            t.max = 352
+            with Alloc = outer.alloc() {
+                inner := mem.Limit.new(352)
+                for k in 0..80 {
+                    step_two(inner.alloc(), mut t, mut ps)
+                    must(inner.used() == t.used && outer.used() == t.used2, "used() differs")
+                    if k % 17 == 0 {
+                        check_all(t, ps)
+                    }
+                }
+                check_all(t, ps)
+                free_all(inner.alloc(), t, ps)
+                must(inner.used() == 0 && outer.used() == 0, "used() not zero after free")
+                ok += t.ok
+                no += t.no
+            }
+        }
+
+    }
+    print("two ok={ok > 0}")
+}
+
+fn run_bump(seed: int) {
+    b := mem.Root[Bump].new(Bump{})
+    mut first := u64(0)
+    mut ok := 0
+    mut no := 0
+    for e in 0..3 {
+        if e >= 0 {
+            mut t := Table{rng: i64(seed) * i64(1000) + i64(e)}
+            mut ps := [24]Option[RawMutPtr[u8]]{}
+
+            for k in 0..80 {
+                step_bump(b.alloc(), mut t, mut ps)
+
+                if k % 17 == 0 {
+                    check_all(t, ps)
+                }
+            }
+            check_all(t, ps)
+
+            ok += t.ok
+            no += t.no
+        }
+
+    }
+    print("bump ok={ok > 0}")
+}
+
+fn run_over(seed: int) {
+    mut ar := mem.Arena.new(128)
+    mut first := u64(0)
+    mut ok := 0
+    mut no := 0
+    for e in 0..3 {
+        if e >= 0 {
+            mut t := Table{rng: i64(seed) * i64(1000) + i64(e)}
+            mut ps := [24]Option[RawMutPtr[u8]]{}
+            with Alloc = ar.alloc() {
+                ov := mem.Child[Forward].new(Forward{})
+                for k in 0..80 {
+                    step_over(ov.alloc(), mut t, mut ps)
+                    containers(ov.alloc(), k)
+                    if k % 17 == 0 {
+                        check_all(t, ps)
+                    }
+                }
+                check_all(t, ps)
+
+                ok += t.ok
+                no += t.no
+            }
+        }
+        ar.reset()
+    }
+    print("over ok={ok > 0}")
+}
+
+fn main() {
+    run_arena(5)
+    run_fixed(5)
+    run_limit(5)
+    run_limarena(5)
+    run_two(5)
+    run_bump(5)
+    run_over(5)
+}

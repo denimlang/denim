@@ -10,7 +10,7 @@ fn main() {
         s := "item={1}"
         outer.push(own s)
     }
-    with Alloc = arena {
+    with Alloc = arena.alloc() {
         add()
     }
     _ := outer

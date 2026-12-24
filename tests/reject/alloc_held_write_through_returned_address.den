@@ -1,0 +1,69 @@
+// error-line: 66
+// error-contains: cannot read `o` while it is mutably borrowed by `outer`
+use std.mem
+
+struct Cell {
+    p: Option[RawMutPtr[u8]]
+}
+
+struct Out {
+    a: Alloc
+    out: RawMutPtr[Cell]
+    data: Option[RawMutPtr[u8]]
+
+    fn grab(mut self) {
+        unsafe {
+            self.data = self.a.allocate(8, 1)
+        }
+    }
+
+    fn flush(mut self) {
+        unsafe {
+            self.out.write(Cell{p: self.data})
+        }
+    }
+
+    fn flush2(mut self) {
+        self.flush()
+    }
+
+    fn give(self, mut c: Cell) {
+        c.p = self.data
+    }
+
+    fn drop(mut self) {
+        if p := self.data {
+            unsafe {
+                self.a.free(p, 8, 1)
+            }
+        }
+    }
+}
+
+fn show(c: Cell) {
+    if p := c.p {
+        unsafe {
+            print(p.read())
+        }
+    }
+}
+
+fn eat(own o: Out) {
+}
+
+fn make(mut c: Cell) -> Out {
+    unsafe {
+        return Out{a: mem.current(), out: RawMutPtr(c), data: None}
+    }
+}
+
+fn main() {
+    unsafe {
+        mut outer := Cell{p: None}
+        mut o := make(mut outer)
+        o.grab()
+        o.flush()
+        eat(own o) // BAD
+        show(outer)
+    }
+}

@@ -15,7 +15,7 @@ fn make() -> [..]int {
 fn main() {
     arena := mem.Arena.new(1024)
     mut out := none_list()
-    with Alloc = arena {
+    with Alloc = arena.alloc() {
         xs := make()
         out = Some(own xs)
     }

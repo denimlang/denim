@@ -1,0 +1,57 @@
+// expect: aligned true
+// expect: list 1 2 3
+// expect: seen 64 64 64
+use std.mem
+
+// Passes every request on to its parent and notes the alignment it was asked for.
+struct Forward: mem.Allocator {
+    last_alloc: int
+    last_resize: int
+    last_free: int
+
+    unsafe fn allocate(mut self, parent: Alloc, len: int > 0, align: int > 0) -> Option[RawMutPtr[u8]] {
+        self.last_alloc = align
+        return unsafe { parent.allocate(len, align) }
+    }
+
+    unsafe fn resize(mut self, parent: Alloc, p: RawMutPtr[u8], old: int > 0, new: int > 0, align: int > 0) -> Option[RawMutPtr[u8]] {
+        self.last_resize = align
+        return unsafe { parent.resize(p, old, new, align) }
+    }
+
+    unsafe fn free(mut self, parent: Alloc, p: RawMutPtr[u8], len: int > 0, align: int > 0) {
+        self.last_free = align
+        unsafe {
+            parent.free(p, len, align)
+        }
+    }
+}
+
+fn use_block(a: Alloc) -> bool {
+    unsafe {
+        p := a.allocate(10, 64) or { return false }
+        aligned := p.addr() % 64 == 0
+        q := a.resize(p, 10, 200, 64) or { return false }
+        still := q.addr() % 64 == 0
+        a.free(q, 200, 64)
+        return aligned && still
+    }
+}
+
+fn main() {
+    b := mem.Root[Forward].new(Forward{last_alloc: 0, last_resize: 0, last_free: 0})
+    print("aligned {use_block(b.alloc())}")
+    with Alloc = b.alloc() {
+        mut xs := [..]int{}
+        xs.push(1)
+        xs.push(2)
+        xs.push(3)
+        print("list {xs[0]} {xs[1]} {xs[2]}")
+    }
+    _ := use_block(b.alloc())
+    unsafe {
+        st := b.state() or { return }
+        s := st.slice(1)
+        print("seen {s[0].last_alloc} {s[0].last_resize} {s[0].last_free}")
+    }
+}

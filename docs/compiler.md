@@ -65,7 +65,7 @@ Resolves names, checks types and rules, monomorphizes generics, loads standard l
 - Core type checking (`src/checker/`): declarations (`decls.rs`), functions (`fns.rs`), statements (`stmt.rs`), expressions (`expr.rs`), calls (`calls.rs`), methods (`methods.rs`), and switch exhaustiveness (`exhaustiveness.rs`).
 - Contracts and rules (`src/checker/contracts.rs`, `src/checker/const_eval.rs`, `src/checker/purity.rs`): checks range types, struct asserts, and compile-time constants.
 - Generics (`src/checker/generics.rs`, `src/checker/mono.rs`): checks concepts, infers type arguments, and produces monomorphized concrete definitions.
-- Capabilities and allocation policies (`src/checker/authority.rs`, `src/checker/alloc_none.rs`, `src/checker/oom_error.rs`): infers which OS capabilities (`fs:read`, `fs:write`, `net`, `proc`, `vars`) a package uses and checks manifest `allow` lists.
+- Capabilities and allocation policies (`src/checker/authority.rs`, `src/checker/alloc_none.rs`, `src/checker/oom_error.rs`): infers which OS capabilities (`fs:read`, `fs:write`, `net`, `proc`, `vars`, `random`) a package uses and checks manifest `allow` lists.
 - Standard library integration (`src/std_lib.rs`, `src/checker/std_pkgs.rs`): embeds `std/` sources and type-checks internal `__rt_*` runtime intrinsics. See [std.md](std.md).
 
 ### 3. `compiler/mir` (`denim-mir`)

@@ -1,0 +1,111 @@
+// error-line: 107
+// error-contains: `o` cannot hold values from both inside and outside the arena block
+
+// Safe, and to be accepted after M8 entry 12. The checker cannot tell yet that this `clone`
+// takes its memory from the current arena, not from where `x` lives.
+use std.mem
+
+struct Deque[T] {
+    a: Alloc
+    data: Option[RawMutPtr[u8]]
+    cap: int
+    len: int
+
+    fn new() -> Deque[T] {
+        return Deque[T]{a: mem.current(), data: None, cap: 0, len: 0}
+    }
+
+    fn push(mut self, own v: T) {
+        if self.len >= self.cap {
+            self.grow()
+        }
+        p := self.data or { mem.oom() }
+        unsafe {
+            p.cast[T]().add(self.len).write(own v)
+        }
+        self.len += 1
+    }
+
+    fn grow(mut self) {
+        n := if self.cap == 0 then 2 else self.cap * 2
+        size := size_of[T]() * n
+        al := align_of[T]()
+        if size <= 0 || al <= 0 {
+            mem.oom()
+        }
+        unsafe {
+            q := self.a.allocate(size, al) or { mem.oom() }
+            if p := self.data {
+                mem.copy[T](q.cast[T](), p.cast[T]().as_const(), self.len)
+                old := size_of[T]() * self.cap
+                if old > 0 {
+                    self.a.free(p, old, al)
+                }
+            }
+            self.data = q
+        }
+        self.cap = n
+    }
+
+    fn pop(mut self) -> Option[T] {
+        if self.len <= 0 {
+            return None
+        }
+        p := self.data or { return None }
+        self.len -= 1
+        unsafe {
+            return p.cast[T]().add(self.len).read()
+        }
+    }
+
+    fn at(self, i: int >= 0) -> T {
+        if i >= self.len {
+            panic("index")
+        }
+        p := self.data or { mem.oom() }
+        unsafe {
+            s := p.cast[T]().add(i).slice(1)
+            return s[0].clone()
+        }
+    }
+
+    fn clone(self) -> Deque[T] {
+        mut out := Deque[T].new()
+        for i in 0..self.len {
+            out.push(self.at(i))
+        }
+        return out
+    }
+
+    fn drop(mut self) {
+        for self.len > 0 {
+            _ := self.pop()
+        }
+        p := self.data or { return }
+        size := size_of[T]() * self.cap
+        al := align_of[T]()
+        if size > 0 && al > 0 {
+            unsafe {
+                self.a.free(p, size, al)
+            }
+        }
+        self.data = None
+    }
+}
+
+fn mk(n: int) -> Deque[string] {
+    mut d := Deque[string].new()
+    d.push("item {n}")
+    return d
+}
+
+fn main() {
+    x := mk(1)
+    arena := mem.Arena.new(4096)
+    with Alloc = arena.alloc() {
+        mut o := Deque[Deque[string]].new()
+        o.push(x.clone())
+        print(o.len)
+    }
+    print(x.len)
+}

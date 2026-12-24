@@ -1,0 +1,9 @@
+// reject: the C calls of `std.fs` are private, so no package reaches them without `fs`.
+// error-line: 8
+// error-contains: function `fs.unlink` is private
+
+use std.fs
+
+fn main() {
+    _ := fs.unlink("x")
+}

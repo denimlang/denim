@@ -79,7 +79,7 @@ fn main() -> Result[void, io.Error] {
         .module
         .functions
         .iter()
-        .find(|f| f.pkg.as_deref() == Some("std_io") && f.name.ends_with("read"))
+        .find(|f| f.pkg.as_deref() == Some("std_io") && f.owner.is_some() && f.name == "read")
         .expect("Stream.read lowered in HIR");
     let if_stmt = read_fn
         .body

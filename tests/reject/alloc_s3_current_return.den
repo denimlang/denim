@@ -1,0 +1,14 @@
+// error-line: 7
+// error-contains: value cannot leave the arena block
+use std.mem
+
+fn pick(a: Alloc) -> Alloc {
+    with Alloc = a {
+        return mem.current()
+    }
+    return mem.heap
+}
+
+fn main() {
+    _ := pick(mem.heap)
+}

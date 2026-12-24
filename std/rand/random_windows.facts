@@ -1,0 +1,4 @@
+// Random bytes from the system, for `rand.fill`.
+extern fn BCryptGenRandom(algorithm: Option[RawMutPtr[void]], buf: RawMutPtr[u8], n: c_ulong, flags: c_ulong) -> c_long {
+    caps [random]
+}

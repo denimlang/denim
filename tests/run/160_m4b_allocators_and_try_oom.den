@@ -12,7 +12,7 @@ fn main() {
     mut arena := mem.Arena.new(256)
     mut saved_msg := ""
     mut saved_ref := ref 0
-    with Alloc = arena {
+    with Alloc = arena.alloc() {
         n := 42
         msg := "hello {n}"
         saved_msg = msg.clone_in(mem.heap)
@@ -20,7 +20,7 @@ fn main() {
         saved_ref = r.clone_in(mem.heap)
     }
     arena.reset()
-    with Alloc = arena {
+    with Alloc = arena.alloc() {
         mut tmp := [..]int{}
         tmp.push(1)
         _ := tmp.len
@@ -31,7 +31,7 @@ fn main() {
     mut fixed := mem.FixedBuf.new(64)
     mut fixed_oom := false
     mut fixed_ref_oom := false
-    with Alloc = fixed {
+    with Alloc = fixed.alloc() {
         mut xs := [..]int{}
         r1 := xs.try_reserve(100)
         fixed_oom = switch r1 {
@@ -46,7 +46,7 @@ fn main() {
     }
     fixed.reset()
     mut fixed_after := "bad"
-    with Alloc = fixed {
+    with Alloc = fixed.alloc() {
         mut ys := [..]int{}
         r3 := ys.try_push(7)
         fixed_after = switch r3 {
@@ -61,7 +61,7 @@ fn main() {
     lim := mem.Limit.new(128)
     mut used_nonzero := false
     mut lim_oom := false
-    with Alloc = lim {
+    with Alloc = lim.alloc() {
         mut zs := [..]int{}
         _ := zs.try_push(1)
         used_nonzero = lim.used() > 0

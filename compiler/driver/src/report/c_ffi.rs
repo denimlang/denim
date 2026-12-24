@@ -3,7 +3,8 @@
 
 use std::fmt::Write as _;
 
-use denim_mir::{MirModule, MirType};
+use denim_mir::{MirExtern, MirModule, MirType};
+use denim_sema::StdCLib;
 use denim_syntax::{SourceMap, SyntaxError};
 
 use crate::c_pkg::CSource;
@@ -32,7 +33,9 @@ fn assumed_facts(
     c_sources: &[CSource],
 ) -> Vec<(String, String)> {
     let mut facts = Vec::new();
-    for ext in &mir.c_bindings.externs {
+    // What std binds for itself was reviewed with the compiler.
+    let own = |ext: &&MirExtern| StdCLib::from_name(&ext.pkg).is_none();
+    for ext in mir.c_bindings.externs.iter().filter(own) {
         let file = &source_map.file_for_offset(ext.span.start).name;
         let place = format!("{file}:{}", mir.extern_line(ext));
         let name = format!("{}.{}", ext.shown, ext.c_name);

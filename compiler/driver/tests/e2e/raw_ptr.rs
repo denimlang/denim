@@ -474,6 +474,7 @@ fn size_of_without_brackets_and_parens_gets_the_right_call() {
         ("size_of(pair)", "size_of[Pair]()"),
         ("size_of(Option[int])", "size_of[Option[int]]()"),
         ("size_of([]u8)", "size_of[[]u8]()"),
+        ("size_of([4][4]int)", "size_of[[4][4]int]()"),
         ("size_of[16 * int]()", "size_of[[16]int]()"),
         ("size_of(int * 16)", "size_of[[16]int]()"),
         ("size_of()", "write `size_of[T]()`"),
@@ -912,4 +913,27 @@ fn main() {
     let json = check_json("raw_ptr_overlap", src);
     assert!(!bounds_proved(&json, 11), "{json}");
     assert!(json.contains("\"raw_reachable\": \"a\""), "{json}");
+}
+
+#[test]
+fn a_raw_pointer_constructor_refuses_a_raw_pointer() {
+    let program = |call: &str| {
+        format!(
+            "fn main() {{\n    mut x := 1\n    unsafe {{\n        p := RawMutPtr(x)\n        q := {call}\n        print(q.read())\n        p.write(2)\n    }}\n}}\n"
+        )
+    };
+    for (idx, (wrong, fix)) in [
+        ("RawMutPtr(p)", "q := p"),
+        ("RawPtr(p)", "q := p.as_const()"),
+    ]
+    .iter()
+    .enumerate()
+    {
+        assert_check_fails(&format!("raw_of_raw_{idx}"), &program(wrong), fix);
+    }
+    assert_check_fails(
+        "raw_of_raw_call",
+        &program("RawMutPtr(p.as_const())"),
+        "write `.as_mut()` after the pointer instead",
+    );
 }

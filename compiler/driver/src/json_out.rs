@@ -6,7 +6,7 @@
 
 use std::fmt::Write as _;
 
-use denim_mir::{CheckKind, MirModule};
+use denim_mir::{AssertOrigin, CheckFact, CheckKind, MirModule};
 use denim_prove::{CheckHistory, CheckReportEntry, ProofSummary};
 use denim_sema::hir::HirModule;
 use denim_syntax::ast::{Item, SourceFile};
@@ -60,7 +60,7 @@ pub(crate) fn render_check_json(
 
     write_diagnostics_json(&mut out, target, diagnostics);
     out.push_str(",\n");
-    write_checks_json(&mut out, target, proved);
+    write_checks_json(&mut out, target, module, proved);
     out.push_str(",\n");
     if let Some(module) = module {
         write_bindings_json(&mut out, target, module);
@@ -407,6 +407,7 @@ fn write_fixes_json(out: &mut String, default_file: &str, fixes: &[ResolvedFix])
 fn write_checks_json(
     out: &mut String,
     target: &LoadedTarget,
+    module: Option<&HirModule>,
     proved: Option<(&MirModule, &ProofSummary)>,
 ) {
     let Some((mir, summary)) = proved else {
@@ -427,9 +428,31 @@ fn write_checks_json(
         if idx > 0 {
             out.push_str(",\n");
         }
-        write_one_check(out, target, combined, mir, entry, history);
+        let cond = module.and_then(|m| type_assert_text(m, entry));
+        write_one_check(out, target, combined, mir, entry, history, cond);
     }
     out.push_str("\n  ]");
+}
+
+/// The condition as written, when `entry` checks an `assert` of a type; `None` for the rule of a
+/// field and for every other check.
+fn type_assert_text<'a>(module: &'a HirModule, entry: &CheckReportEntry) -> Option<&'a str> {
+    let CheckFact::Assert {
+        origin:
+            AssertOrigin::StructInvariant {
+                struct_id,
+                rule_span,
+            },
+        ..
+    } = &entry.fact
+    else {
+        return None;
+    };
+    let invariants = &module.structs.get(struct_id.0)?.invariants;
+    invariants
+        .iter()
+        .find(|inv| inv.span == *rule_span)
+        .map(|inv| inv.text.as_str())
 }
 
 fn write_one_check(
@@ -439,6 +462,7 @@ fn write_one_check(
     mir: &MirModule,
     entry: &CheckReportEntry,
     history: &CheckHistory,
+    cond: Option<&str>,
 ) {
     let file_entry = target.source_map.file_for_offset(entry.span.start);
     let file_src = target.source_map.slice_entry(file_entry);
@@ -486,6 +510,8 @@ fn write_one_check(
     }
     out.push_str(",\n      \"raw_reachable\": ");
     push_opt_json_str(out, history.raw_reachable.as_deref());
+    out.push_str(",\n      \"cond\": ");
+    push_opt_json_str(out, cond);
     out.push_str("\n    }");
 }
 

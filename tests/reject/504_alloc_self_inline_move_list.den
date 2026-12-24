@@ -1,0 +1,104 @@
+// error-line: 101
+// error-contains: `cs` cannot hold a borrow of inner local `c`
+struct C {
+    xs: [..]int
+    arr: [4]int
+    p: Option[RawPtr[int]]
+    q: Option[RawPtr[int]]
+
+    fn new() -> C {
+        mut xs := [..]int{}
+        xs.push(11)
+        return C{xs: own xs, arr: [4]int{}, p: None, q: None}
+    }
+
+    fn aim_list(mut self) {
+        unsafe {
+            self.p = self.xs.as_ptr()
+        }
+    }
+
+    fn aim_slice(mut self) {
+        s := self.xs[..]
+        unsafe {
+            self.p = s.as_ptr()
+        }
+    }
+
+    fn aim_inline(mut self) {
+        unsafe {
+            self.p = RawPtr(self.arr[0])
+        }
+    }
+
+    fn keep(mut self) {
+        self.q = self.p
+    }
+
+    fn take_ptr(mut self) {
+        x := self.p
+        self.q = x
+    }
+
+    fn aim_twice(mut self) {
+        self.aim_list()
+    }
+
+    fn aim_inline_twice(mut self) {
+        self.aim_inline()
+        self.keep()
+    }
+
+    fn grow(mut self) {
+        for i in 0..100 {
+            self.xs.push(i)
+        }
+    }
+
+    fn read(self) -> int {
+        p := self.p or { return 0 }
+        unsafe {
+            return p.read()
+        }
+    }
+
+    fn read_q(self) -> int {
+        p := self.q or { return 0 }
+        unsafe {
+            return p.read()
+        }
+    }
+
+    fn ptr(self) -> Option[RawPtr[int]] {
+        return self.p
+    }
+}
+
+struct Holder {
+    p: Option[RawPtr[int]]
+
+    fn read(self) -> int {
+        p := self.p or { return 0 }
+        unsafe {
+            return p.read()
+        }
+    }
+
+    fn set(mut self, c: C) {
+        self.p = c.ptr()
+    }
+
+    fn set_field(mut self, c: C) {
+        self.p = c.p
+    }
+}
+
+fn main() {
+    mut cs := [..]C{}
+    if true {
+        mut c := C.new()
+        c.aim_inline()
+        cs.push(own c)
+    }
+    print(cs[0].read())
+}

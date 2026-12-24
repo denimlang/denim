@@ -989,7 +989,8 @@ const S1_RICH_EXPECTED_JSON: &str = r#"{
       "reason": "assert could fail",
       "guard": null,
       "held_until": null,
-      "raw_reachable": null
+      "raw_reachable": null,
+      "cond": null
     },
     {
       "file": "rich.den",
@@ -1004,7 +1005,8 @@ const S1_RICH_EXPECTED_JSON: &str = r#"{
       "reason": null,
       "guard": null,
       "held_until": null,
-      "raw_reachable": null
+      "raw_reachable": null,
+      "cond": null
     },
     {
       "file": "rich.den",
@@ -1019,7 +1021,8 @@ const S1_RICH_EXPECTED_JSON: &str = r#"{
       "reason": null,
       "guard": null,
       "held_until": null,
-      "raw_reachable": null
+      "raw_reachable": null,
+      "cond": null
     },
     {
       "file": "rich.den",
@@ -1034,7 +1037,8 @@ const S1_RICH_EXPECTED_JSON: &str = r#"{
       "reason": null,
       "guard": null,
       "held_until": null,
-      "raw_reachable": null
+      "raw_reachable": null,
+      "cond": null
     },
     {
       "file": "rich.den",
@@ -1049,7 +1053,8 @@ const S1_RICH_EXPECTED_JSON: &str = r#"{
       "reason": null,
       "guard": null,
       "held_until": null,
-      "raw_reachable": null
+      "raw_reachable": null,
+      "cond": null
     },
     {
       "file": "rich.den",
@@ -1064,7 +1069,8 @@ const S1_RICH_EXPECTED_JSON: &str = r#"{
       "reason": null,
       "guard": null,
       "held_until": null,
-      "raw_reachable": null
+      "raw_reachable": null,
+      "cond": null
     }
   ],
   "bindings": [
@@ -1152,7 +1158,8 @@ fn s1_check_stdin_unsaved_standalone_and_package_and_fmt_stdin() {
           "reason": "could overflow int",
           "guard": null,
           "held_until": null,
-          "raw_reachable": null
+          "raw_reachable": null,
+          "cond": null
         }
       ],
       "bindings": [
@@ -1524,7 +1531,8 @@ fn main() {
           "reason": "index could be negative, or past the end",
           "guard": "idx >= 0 && idx < a.len",
           "held_until": null,
-          "raw_reachable": null
+          "raw_reachable": null,
+          "cond": null
         }
       ],
       "bindings": [
@@ -1753,8 +1761,59 @@ fn r8_denim_cmd_disables_default_proof_store() {
                 .expect("read fake_xdg")
                 .next()
                 .is_none(),
-        "denim_cmd() must set DENIM_PROOF_STORE_DIR=off and write nothing to user cache dirs"
+        "denim_cmd() must use the shared proof store and write nothing to user cache dirs"
     );
+}
+
+/// The proof of a generic function that comes from the store still gives its callers what it
+/// proves of the result: a second program is accepted as with an empty store.
+#[test]
+fn a_stored_proof_of_a_generic_function_still_serves_its_callers() {
+    let dir = temp_dir("stored_generic_proof");
+    let pkg = dir.join("strict");
+    fs::create_dir_all(pkg.join("src")).unwrap();
+    fs::write(
+        pkg.join("package.toml"),
+        "[package]\nname = \"strict\"\nversion = \"0.1.0\"\n\n[checks]\nunproved = \"error\"\n",
+    )
+    .unwrap();
+    fs::write(
+        pkg.join("src/main.den"),
+        "\
+fn find(xs: []int, x: int) -> int {
+    if i := binary_search(xs, x) {
+        return xs[i]
+    }
+    return -1
+}
+
+fn main() {
+    print(find([1, 2, 3], 2))
+}
+",
+    )
+    .unwrap();
+    let first = dir.join("first.den");
+    fs::write(
+        &first,
+        "fn main() {\n    mut xs := [..]int{3, 1, 2}\n    sort(mut xs)\n}\n",
+    )
+    .unwrap();
+    let store = dir.join("proofs");
+    for target in [&first, &pkg] {
+        let out = crate::common::denim_cmd()
+            .env("DENIM_PROOF_STORE_DIR", &store)
+            .arg("check")
+            .arg(target)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{}: {}",
+            target.display(),
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
 }
 
 #[test]

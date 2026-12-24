@@ -1,0 +1,17 @@
+// error-line: 7
+// error-contains: `A` does not satisfy `Peek`: method `peek` is `unsafe`
+concept Peek {
+    fn peek(self) -> int
+}
+
+struct A: Peek {
+    n: int
+
+    unsafe fn peek(self) -> int {
+        return self.n
+    }
+}
+
+fn main() {
+    _ := A{n: 1}
+}

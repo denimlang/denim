@@ -6,7 +6,7 @@ struct G { f: fn() -> int }
 fn main() {
     mut keep := [..]G{G{ f: own () => 1 }}
     arena := mem.Arena.new(4096)
-    with Alloc = arena {
+    with Alloc = arena.alloc() {
         t := ref Two{ n: 2 }
         w := weak t
         g := G{ f: own () => { if s := w.upgrade() { return s.n }

@@ -3,17 +3,18 @@
 use std::collections::{BTreeSet, HashMap, HashSet};
 
 use denim_mir::{
-    BlockId, CheckFact, CheckKind, FnId, IndexContainer, LoanKind, MirFn, MirLocalId, MirModule,
-    MirStmt, MirType, Operand, ParamMode, Place, PlaceBase, Projection, Rvalue, Span,
+    BlockId, CapKind, CheckFact, CheckKind, FnId, IndexContainer, LoanKind, MirFn, MirLocalId,
+    MirModule, MirStmt, MirType, Operand, ParamMode, Place, PlaceBase, Projection, Rvalue, Span,
 };
 
 use crate::liveness::compute_view_holder_liveness;
 use crate::views::{
     CallSubst, CallbackCall, ClosureEnv, ClosureRefInfo, FlowInfo, FnEscapeSummary, Origin,
     OriginSource, arg_places, callee_env_place, collect_callback_writes, collect_mut_loan_roots,
-    collect_param_callback_writes, is_number_cast, mut_arg_places, owns_nothing, place_may_own,
-    place_traverses_view, result_may_point_into_callee, root_local_of_place, strip_ptr,
-    type_always_owns_storage, type_contains_raw_mut_ptr, type_contains_raw_ptr,
+    collect_param_callback_writes, is_number_cast, mut_arg_places, only_held, owns_nothing,
+    place_may_own, place_traverses_view, pointed_elsewhere, result_may_point_into_callee,
+    root_local_of_place, strip_ptr, type_always_owns_storage, type_contains_raw_mut_ptr,
+    type_contains_raw_ptr, without_held,
 };
 use crate::{CheckError, push_unique};
 
@@ -69,6 +70,8 @@ pub(super) struct Access {
     pub slice_range: Option<SliceRange>,
     pub span: Span,
     pub line: u32,
+    pub mut_arg: bool,
+    pub borrowed: bool,
 }
 
 pub(super) enum Overlap {
@@ -335,8 +338,17 @@ impl BorrowWrite {
             .into_iter()
             .collect();
         if let Some(info) = flow_info {
+            let written = match strip_ptr(&self.place.ty) {
+                MirType::RawMutPtr(inner) | MirType::ViewPtr { inner, .. } => inner,
+                other => other,
+            };
+            let writes_alloc = matches!(written, MirType::Cap(CapKind::Alloc));
             for id in info.pointees_written(mir, &self.place, self.is_call_arg) {
                 let ty = &func.locals[id.0].ty;
+                let is_alloc = matches!(strip_ptr(ty), MirType::Cap(CapKind::Alloc));
+                if is_alloc && !writes_alloc {
+                    continue;
+                }
                 if mir.ty_may_borrow(ty) || mir.contains_mut_ptr(ty) {
                     holders.push(id);
                 }
@@ -460,16 +472,32 @@ impl CallBorrows<'_> {
         {
             found.push(BorrowWrite::stored(d, borrowed(&csum.ret_origin)));
         }
-        for (written, arg) in csum.mut_write_origins.iter().zip(args) {
+        for (k, (written, arg)) in csum.mut_write_origins.iter().zip(args).enumerate() {
             if !written.sources.is_empty()
                 && let Some(place) = operand_place(arg)
+                && let Some(written) = without_held(written, k)
             {
-                found.push(BorrowWrite::call_arg(place.clone(), borrowed(written)));
+                found.push(BorrowWrite::call_arg(place.clone(), borrowed(&written)));
             }
         }
         let Some(info) = self.flow_info else {
             return found;
         };
+        for (k, (written, arg)) in csum.mut_write_origins.iter().zip(args).enumerate() {
+            if csum.held_through[k]
+                && let Some(place) = operand_place(arg)
+                && let Some(held) = only_held(written, k)
+            {
+                for target in pointed_elsewhere(self.mir, self.func, place, info) {
+                    let elsewhere = Place {
+                        base: PlaceBase::Local(target),
+                        projections: Vec::new(),
+                        ty: self.func.locals[target.0].ty.clone(),
+                    };
+                    found.push(BorrowWrite::stored(&elsewhere, borrowed(&held)));
+                }
+            }
+        }
         let mut env = PlaceEnv::new(self, info);
         let (values, borrows, slots) = env.args(args, &cf.param_modes);
         let no_alloc = Origin::empty();
@@ -683,7 +711,7 @@ impl<'a> PlaceEnv<'a> {
     fn places(&self, orig: &Origin) -> Vec<Place> {
         let mut out = Vec::new();
         for source in &orig.sources {
-            if let OriginSource::Param(group) = source {
+            if let OriginSource::Param(group) | OriginSource::Held(group) = source {
                 for p in &self.groups[*group] {
                     push_unique_place(&mut out, p.clone());
                 }
@@ -802,7 +830,7 @@ fn summary_origin_borrowed_places(
     let mut out = Vec::new();
     for &src in &orig.sources {
         let (j, is_slot) = match src {
-            OriginSource::Param(j) => (j, false),
+            OriginSource::Param(j) | OriginSource::Held(j) => (j, false),
             OriginSource::ParamSlot(j) => (j, true),
             _ => continue,
         };
@@ -1194,7 +1222,8 @@ fn collect_arg_borrowed_places(
             },
             |info| place_may_own(mir, func, p, info),
         );
-        if is_slot || may_own || mode == ParamMode::Mut {
+        let is_alloc_value = matches!(strip_ptr(&p.ty), MirType::Cap(CapKind::Alloc));
+        if is_slot || mode == ParamMode::Mut || (may_own && !is_alloc_value) {
             push_unique_place(out, p.clone());
         }
     }
@@ -1526,20 +1555,95 @@ fn rvalue_mut_borrowed_places(
     out
 }
 
-fn both_raw_ptr_values(
+/// The type of an argument that is a raw pointer or an `Alloc` passed by value.
+fn raw_memory_arg<'a>(
+    args: &'a [Operand],
+    param_modes: &[ParamMode],
+    access: &Access,
+) -> Option<&'a MirType> {
+    if param_modes.get(access.arg_idx) == Some(&ParamMode::Mut) {
+        return None;
+    }
+    match args.get(access.arg_idx) {
+        Some(Operand::Copy(p) | Operand::Move(p)) => matches!(
+            p.ty,
+            MirType::RawPtr(_) | MirType::RawMutPtr(_) | MirType::Cap(CapKind::Alloc)
+        )
+        .then_some(&p.ty),
+        _ => None,
+    }
+}
+
+fn both_raw_memory_values(
+    mir: &MirModule,
     args: &[Operand],
     param_modes: &[ParamMode],
     a: &Access,
     b: &Access,
 ) -> bool {
+    let (Some(first), Some(second)) = (
+        raw_memory_arg(args, param_modes, a),
+        raw_memory_arg(args, param_modes, b),
+    ) else {
+        return false;
+    };
+    let (pointee, other) = match (first, second) {
+        (MirType::RawPtr(inner) | MirType::RawMutPtr(inner), other)
+        | (other, MirType::RawPtr(inner) | MirType::RawMutPtr(inner)) => (inner, other),
+        _ => return false,
+    };
+    if !matches!(other, MirType::Cap(CapKind::Alloc)) {
+        return true;
+    }
     [a, b].iter().all(|access| {
-        param_modes.get(access.arg_idx) != Some(&ParamMode::Mut)
-            && matches!(
-                args.get(access.arg_idx),
-                Some(Operand::Copy(p) | Operand::Move(p))
-                    if matches!(p.ty, MirType::RawPtr(_) | MirType::RawMutPtr(_))
-            )
+        !holds_type(
+            mir,
+            pointee,
+            strip_ptr(&access.place.ty),
+            &mut HashSet::new(),
+        )
     })
+}
+
+/// Whether a value of type `ty` is, holds or points at a value of type `wanted`.
+fn holds_type(
+    mir: &MirModule,
+    ty: &MirType,
+    wanted: &MirType,
+    seen: &mut HashSet<MirType>,
+) -> bool {
+    if ty == wanted {
+        return true;
+    }
+    if !seen.insert(ty.clone()) {
+        return false;
+    }
+    let parts: Vec<&MirType> = match ty {
+        MirType::Ptr(inner)
+        | MirType::RawPtr(inner)
+        | MirType::RawMutPtr(inner)
+        | MirType::Array { elem: inner, .. }
+        | MirType::List { elem: inner }
+        | MirType::Option(inner)
+        | MirType::Ref { inner }
+        | MirType::Weak { inner }
+        | MirType::Lock { inner } => vec![inner],
+        MirType::Result { ok, err } => vec![ok, err],
+        MirType::Struct(id) => mir
+            .structs
+            .get(id.0)
+            .map_or_else(Vec::new, |s| s.fields.iter().map(|f| &f.ty).collect()),
+        MirType::Enum(id) => mir.enums.get(id.0).map_or_else(Vec::new, |e| {
+            e.variants
+                .iter()
+                .flat_map(|v| v.fields.iter().map(|f| &f.ty))
+                .collect()
+        }),
+        _ => Vec::new(),
+    };
+    parts
+        .into_iter()
+        .any(|part| holds_type(mir, part, wanted, seen))
 }
 
 pub(super) fn check_aggregate_aliasing(
@@ -1563,7 +1667,7 @@ pub(super) fn check_aggregate_aliasing(
         for j in (i + 1)..accesses.len() {
             if accesses[i].arg_idx != accesses[j].arg_idx
                 && (accesses[i].is_write || accesses[j].is_write)
-                && !both_raw_ptr_values(&ops, &[], &accesses[i], &accesses[j])
+                && !both_raw_memory_values(ctx.mir, &ops, &[], &accesses[i], &accesses[j])
             {
                 check_pair_conflict(ctx, &accesses[i], &accesses[j]);
             }
@@ -1586,7 +1690,7 @@ pub(super) fn check_call_aliasing_and_uses(
         for j in (i + 1)..accesses.len() {
             if accesses[i].arg_idx != accesses[j].arg_idx
                 && (accesses[i].is_write || accesses[j].is_write)
-                && !both_raw_ptr_values(args, param_modes, &accesses[i], &accesses[j])
+                && !both_raw_memory_values(ctx.mir, args, param_modes, &accesses[i], &accesses[j])
             {
                 check_pair_conflict(ctx, &accesses[i], &accesses[j]);
             }
@@ -1695,7 +1799,8 @@ fn collect_call_accesses(
             other => other,
         };
         let has_mut_ptr = ctx.mir.contains_mut_ptr(base_arg_ty);
-        let is_write = mode == ParamMode::Mut || matches!(arg, Operand::AddrOf(_)) || has_mut_ptr;
+        let mut_arg = mode == ParamMode::Mut || matches!(arg, Operand::AddrOf(_));
+        let is_write = mut_arg || has_mut_ptr;
         accesses.push(Access {
             arg_idx: idx,
             place: p.clone(),
@@ -1703,6 +1808,8 @@ fn collect_call_accesses(
             slice_range: None,
             span: arg_span,
             line,
+            mut_arg,
+            borrowed: false,
         });
         if (p.projections.is_empty() || !owns_nothing(ctx.mir, &p.ty))
             && let PlaceBase::Local(id) | PlaceBase::Deref(id) = p.base
@@ -1728,6 +1835,8 @@ fn collect_call_accesses(
                         slice_range,
                         span: arg_span,
                         line,
+                        mut_arg,
+                        borrowed: true,
                     });
                 }
             } else if let Some(borrowed) = ctx.place_borrows.get(&id) {
@@ -1753,6 +1862,8 @@ fn collect_call_accesses(
                         slice_range: holder_slice_range_for_target(ctx.slice_origins, id, bp),
                         span: arg_span,
                         line,
+                        mut_arg,
+                        borrowed: true,
                     });
                 }
             }
@@ -1769,6 +1880,8 @@ fn collect_call_accesses(
                     slice_range: None,
                     span: arg_span,
                     line,
+                    mut_arg: false,
+                    borrowed: true,
                 });
             }
         }
@@ -1792,6 +1905,10 @@ pub(super) fn check_pair_conflict(ctx: &mut VerifyCtx<'_>, a: &Access, b: &Acces
         Overlap::Disjoint => {}
         Overlap::Same => {
             let name = place_display(ctx.mir, ctx.func, &a.place);
+            if a.is_write && b.is_write && !(a.mut_arg && b.mut_arg) {
+                report_borrowed_by_argument(ctx, a, b, &name);
+                return;
+            }
             let (msg, primary, secondary, primary_label, secondary_label) =
                 if a.is_write && b.is_write {
                     (
@@ -1867,6 +1984,46 @@ pub(super) fn check_pair_conflict(ctx: &mut VerifyCtx<'_>, a: &Access, b: &Acces
                 );
             }
         }
+    }
+}
+
+fn report_borrowed_by_argument(ctx: &mut VerifyCtx<'_>, a: &Access, b: &Access, name: &str) {
+    let (first, second) = if b.borrowed && !a.borrowed {
+        (b, a)
+    } else {
+        (a, b)
+    };
+    let passed = format!("`{name}` is passed here");
+    let borrows = format!("borrows `{name}`");
+    let (msg, first_label, second_label) = match (first.borrowed, second.borrowed) {
+        (true, true) => (
+            format!("two arguments of this call borrow `{name}`, and one may write it"),
+            borrows.clone(),
+            borrows,
+        ),
+        (true, false) => (
+            format!("`{name}` is passed to this call and also borrowed by another argument"),
+            borrows,
+            passed,
+        ),
+        _ => (
+            format!("`{name}` is passed twice to this call and may be written through"),
+            passed.clone(),
+            passed,
+        ),
+    };
+    let mut err = CheckError::new(msg, first.span)
+        .with_label(first_label)
+        .with_fix("copy what you need into a local first, or pass two different places");
+    if second.span != first.span {
+        err = err.with_secondary(second.span, second_label);
+    }
+    let key = format!("alias_call_{name}");
+    let pair = format!("alias_args_{}_{}", a.arg_idx, b.arg_idx);
+    if ctx.reported.insert((first.line, pair)) {
+        push_unique(ctx.errors, ctx.reported, first.line, key, err);
+    } else {
+        ctx.reported.insert((first.line, key));
     }
 }
 

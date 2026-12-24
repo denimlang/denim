@@ -199,6 +199,7 @@ impl Emitter<'_> {
                     args: vec![CExpr::AddrOf(Box::new(p_expr))],
                 }));
             }
+            MirStmt::RefMakeMutEnd { value } => self.emit_ref_make_mut_end(f, value, out),
             MirStmt::LoanStart { .. }
             | MirStmt::LoanEnd(_)
             | MirStmt::LiveEnd { .. }

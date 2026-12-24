@@ -26,7 +26,7 @@ fn f19(mut d: string, n: int) { f18(mut d, n) }
 fn main() {
     mut outer := ""
     arena := mem.Arena.new(4096)
-    with Alloc = arena {
+    with Alloc = arena.alloc() {
         f19(mut outer, 7)
     }
     print(outer)

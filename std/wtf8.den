@@ -1,0 +1,118 @@
+// WTF-8 and UTF-16, for the packages that call Windows. Each of them gets its own copy: these
+// are not part of what a program can call.
+
+// Windows text is UTF-16. It becomes WTF-8, so that a surrogate on its own survives the trip.
+// `out` has room for three bytes for each of the `len` units.
+unsafe fn wtf8_from_wide(wide: RawPtr[u16], len: int in 0..=500000000, out: RawMutPtr[u8]) -> int >= 0 {
+    mut n := 0
+    mut i := 0
+    for _ in 0..len {
+        if i >= len || n > 1600000000 {
+            break
+        }
+        mut code := int(unsafe { wide.add(i).read() })
+        i += 1
+        if code >= 55296 && code <= 56319 && i < len {
+            low := int(unsafe { wide.add(i).read() })
+            if low >= 56320 && low <= 57343 {
+                code = 65536 + (code - 55296) * 1024 + (low - 56320)
+                i += 1
+            }
+        }
+        if code < 128 {
+            unsafe {
+                out.add(n).write(u8(code))
+            }
+            n += 1
+        } else if code < 2048 {
+            unsafe {
+                out.add(n).write(u8(192 + code / 64))
+                out.add(n + 1).write(u8(128 + code % 64))
+            }
+            n += 2
+        } else if code < 65536 {
+            unsafe {
+                out.add(n).write(u8(224 + code / 4096))
+                out.add(n + 1).write(u8(128 + code / 64 % 64))
+                out.add(n + 2).write(u8(128 + code % 64))
+            }
+            n += 3
+        } else if code <= 1114111 {
+            unsafe {
+                out.add(n).write(u8(240 + code / 262144))
+                out.add(n + 1).write(u8(128 + code / 4096 % 64))
+                out.add(n + 2).write(u8(128 + code / 64 % 64))
+                out.add(n + 3).write(u8(128 + code % 64))
+            }
+            n += 4
+        }
+    }
+    return n
+}
+
+// The next character of WTF-8 text at `i` and how many bytes it takes; `None` for bytes that
+// are not WTF-8.
+fn wtf8_next(s: []u8, i: int in 0..s.len) -> Option[Scalar] {
+    b0 := int(s[i])
+    if b0 < 128 {
+        return Scalar{code: b0, size: 1}
+    }
+    if b0 < 194 || b0 > 244 {
+        return None
+    }
+    size := if b0 < 224 then 2 else if b0 < 240 then 3 else 4
+    if size > s.len - i {
+        return None
+    }
+    mut code := if size == 2 then b0 - 192 else if size == 3 then b0 - 224 else b0 - 240
+    for k in 1..size {
+        b := int(s[i + k])
+        if b < 128 || b > 191 || code > 17407 {
+            return None
+        }
+        code = code * 64 + (b - 128)
+    }
+    if (size == 3 && code < 2048) || (size == 4 && code < 65536) {
+        return None
+    }
+    if code < 0 || code > 1114111 {
+        return None
+    }
+    return Scalar{code: code, size: size}
+}
+
+struct Scalar {
+    code: int in 0..=1114111
+    size: int in 1..=4
+}
+
+// Writes `s` as UTF-16 into `out`, which has room for `s.len` units, and gives the number of
+// units; `None` for bytes that are not WTF-8.
+unsafe fn wide_from_wtf8(s: []u8, out: RawMutPtr[u16]) -> Option[int] {
+    mut n := 0
+    mut i := 0
+    for _ in 0..s.len {
+        if i >= s.len || n > 2000000000 {
+            break
+        }
+        next := wtf8_next(s, i) or { return None }
+        if next.size > s.len - i {
+            return None
+        }
+        i += next.size
+        code := next.code
+        if code < 65536 {
+            unsafe {
+                out.add(n).write(u16(code))
+            }
+            n += 1
+        } else {
+            unsafe {
+                out.add(n).write(u16(55296 + (code - 65536) / 1024))
+                out.add(n + 1).write(u16(56320 + (code - 65536) % 1024))
+            }
+            n += 2
+        }
+    }
+    return n
+}

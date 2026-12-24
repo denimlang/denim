@@ -54,7 +54,7 @@ fn run_try_routes() -> Result[int, CopyErr] {
     arena := mem.Arena.new(2048)
     mut kept := [..]int{}
     mut sum := 0
-    with Alloc = arena {
+    with Alloc = arena.alloc() {
         xs := try_make(11)?
         kept = xs.clone_in(mem.heap)
         sum = try_copy(true)?
@@ -82,7 +82,7 @@ fn main() {
     // 6. Option cloned out.
     mut kept_opt := none_list()
 
-    with Alloc = arena {
+    with Alloc = arena.alloc() {
         kept_call = make_val(7).clone_in(mem.heap)
         fill(mut filled)
         bump()

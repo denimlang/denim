@@ -1,0 +1,32 @@
+// error-line: 23
+// error-contains: cannot both read and mutate `outer` in the same call
+struct Cell {
+    p: Option[RawPtr[u8]]
+}
+
+struct Out {
+    out: RawMutPtr[Cell]
+    p: Option[RawPtr[u8]]
+
+    fn flush(mut self) {
+        unsafe {
+            self.out.write(Cell{p: self.p})
+        }
+    }
+}
+
+fn main() {
+    mut outer := Cell{p: None}
+    if true {
+        mut b := [..]u8{4, 5, 6}
+        unsafe {
+            mut o := Out{out: RawMutPtr(outer), p: Some(b.as_ptr())}
+            o.flush()
+        }
+    }
+    if q := outer.p {
+        unsafe {
+            print(q.read())
+        }
+    }
+}

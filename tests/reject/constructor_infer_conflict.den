@@ -1,0 +1,15 @@
+// error-line: 13
+// error-contains: conflicting types for `T` in `Two.new`: `int` and `string`
+struct Two[T] {
+    a: T
+    b: T
+
+    fn new(own a: T, own b: T) -> Two[T] {
+        return Two[T]{a: own a, b: own b}
+    }
+}
+
+fn main() {
+    p := Two.new(3, "x")
+    _ := p
+}

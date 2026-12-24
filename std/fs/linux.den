@@ -1,0 +1,248 @@
+// What only Linux needs: `realpath` and `mkdtemp` are functions of the C library, so they are
+// written here over system calls.
+
+// The longest resolved path, the system's `PATH_MAX`, and the most links followed for one.
+const PATH_MAX = 4096
+const MAX_LINKS = 40
+
+fn push_all(mut out: [..]u8, bytes: []u8) -> bool {
+    out.try_append(bytes) or _ {
+        return false
+    }
+    return true
+}
+
+// What remains to be resolved and what has been.
+struct Walk {
+    done: [..]u8
+    rest: [..]u8
+    at: int in 0..=rest.len
+    links: int in 0..=MAX_LINKS
+}
+
+// Takes the last name off the resolved path, keeping the first `/`.
+fn drop_last(mut done: [..]u8) {
+    mut len := done.len
+    for _ in 0..done.len {
+        if len <= 1 || len > done.len || done[len - 1] == '/' {
+            break
+        }
+        len -= 1
+    }
+    if len > 1 {
+        len -= 1
+    }
+    if len >= 0 && len <= done.len {
+        done.truncate(len)
+    }
+}
+
+// 2 is `ENOENT`, 12 `ENOMEM`, 20 `ENOTDIR`, 36 `ENAMETOOLONG` and 40 `ELOOP`.
+fn linux_real_path(path: string) -> Result[string, Error] {
+    bytes := []u8(path)
+    if bytes.len == 0 || bytes[0] == 0 {
+        return Err(.NotFound(err_path(path)))
+    }
+    mut walk := linux_walk_start(bytes) or code {
+        return Err(posix_error(code, path))
+    }
+    linux_walk(mut walk) or code {
+        return Err(posix_error(code, path))
+    }
+    full := keep(walk.done[0..walk.done.len]) or { return Err(.Io(err_path(path))) }
+    return full
+}
+
+// The walk begins at `/`, or at the current folder for a relative path.
+fn linux_walk_start(bytes: []u8) -> Result[Walk, c_int] {
+    mut done := [..]u8{}
+    mut rest := [..]u8{}
+    mut len := 0
+    for i in 0..bytes.len {
+        if bytes[i] == 0 {
+            break
+        }
+        len = i + 1
+    }
+    if len > bytes.len || !push_all(mut rest, bytes[0..len]) {
+        return Err(c_int(12))
+    }
+    if bytes.len > 0 && bytes[0] == '/' {
+        if !push_all(mut done, []u8("/")) {
+            return Err(c_int(12))
+        }
+    } else {
+        mut here := [4096]u8{}
+        got := unsafe { getcwd(RawMutPtr(here[0]).cast[c_char](), 4096) }
+        if _ := got {
+            mut n := 0
+            for i in 0..here.len {
+                if here[i] == 0 {
+                    break
+                }
+                n = i + 1
+            }
+            if n > here.len || !push_all(mut done, here[0..n]) {
+                return Err(c_int(12))
+            }
+        } else {
+            return Err(last_errno())
+        }
+    }
+    return Walk{done: own done, rest: own rest, at: 0, links: 0}
+}
+
+fn linux_walk(mut walk: Walk) -> Result[void, c_int] {
+    for _ in 0..1000000 {
+        if walk.at >= walk.rest.len {
+            return
+        }
+        linux_step(mut walk)?
+    }
+    return Err(c_int(36))
+}
+
+// Resolves the next name of `rest`.
+fn linux_step(mut walk: Walk) -> Result[void, c_int] {
+    mut start := walk.at
+    for _ in 0..walk.rest.len {
+        if start >= walk.rest.len || walk.rest[start] != '/' {
+            break
+        }
+        start += 1
+    }
+    mut end := start
+    for _ in 0..walk.rest.len {
+        if end >= walk.rest.len || walk.rest[end] == '/' {
+            break
+        }
+        end += 1
+    }
+    if start > end || end > walk.rest.len {
+        return Err(c_int(36))
+    }
+    walk.at = end
+    name := walk.rest[start..end]
+    if name.len == 0 || (name.len == 1 && name[0] == '.') {
+        return
+    }
+    if name.len == 2 && name[0] == '.' && name[1] == '.' {
+        drop_last(mut walk.done)
+        return
+    }
+    if walk.done.len > 1 && !push_all(mut walk.done, []u8("/")) {
+        return Err(c_int(12))
+    }
+    if !push_all(mut walk.done, name) {
+        return Err(c_int(12))
+    }
+    if walk.done.len >= PATH_MAX {
+        return Err(c_int(36))
+    }
+    return linux_look(mut walk)
+}
+
+// Sees what the path resolved so far is: a link is followed, and a file must be the last.
+fn linux_look(mut walk: Walk) -> Result[void, c_int] {
+    here := c_str(walk.done[0..walk.done.len]) or { return Err(c_int(12)) }
+    so_far := keep(walk.done[0..walk.done.len]) or { return Err(c_int(12)) }
+    m := posix_meta(so_far, false)?
+    if m.kind == 2 {
+        return
+    }
+    if m.kind != 3 {
+        if walk.at < walk.rest.len {
+            return Err(c_int(20))
+        }
+        return
+    }
+    if walk.links >= MAX_LINKS {
+        return Err(c_int(40))
+    }
+    walk.links += 1
+    link := link_text(here)?
+    goal := unsafe { RawPtr[u8](link.text.at).slice(link.len) }
+    if goal.len == 0 {
+        return Err(c_int(2))
+    }
+    mut next := [..]u8{}
+    if !push_all(mut next, goal) || !push_all(mut next, walk.rest[walk.at..walk.rest.len]) {
+        return Err(c_int(12))
+    }
+    if goal.len > 0 && goal[0] == '/' {
+        walk.done.truncate(0)
+        if !push_all(mut walk.done, []u8("/")) {
+            return Err(c_int(12))
+        }
+    } else {
+        drop_last(mut walk.done)
+    }
+    walk.at = 0
+    walk.rest = own next
+    return
+}
+
+// The six `X` that end `template` become letters and digits from the system's random bytes, and
+// the folder is made with mode 0o700. 17 is `EEXIST`: the name was taken, so another is tried.
+fn linux_make_temp_dir(template: CStr, total: int in 0..=PATH_LIMIT, prefix: string) -> Result[string, Error] {
+    if total < 6 {
+        return Err(.Io(err_path(prefix)))
+    }
+    out := unsafe { RawMutPtr[u8](template.at) }
+    letters := []u8("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789")
+    if letters.len != 62 {
+        return Err(.Io(err_path(prefix)))
+    }
+    for _ in 0..100 {
+        mut bytes := [8]u8{}
+        if !linux_random(mut bytes[..]) {
+            return Err(.Io(err_path(prefix)))
+        }
+        mut value := u64(0)
+        for i in 0..bytes.len {
+            value = u64(w64(value) * w64(256) + w64(u64(bytes[i])))
+        }
+        for i in 0..6 {
+            letter := int(value % 62)
+            unsafe {
+                out.add(total - 6 + i).write(letters[letter])
+            }
+            value /= 62
+        }
+        if unsafe { dfs_mkdir(c_ptr(template), 448) } == 0 {
+            made := keep(unsafe { RawPtr[u8](template.at).slice(total) }) or {
+                return Err(.Io(err_path(prefix)))
+            }
+            return made
+        }
+        code := last_errno()
+        if code != 17 {
+            return Err(posix_error(code, prefix))
+        }
+    }
+    return Err(.Exists(err_path(prefix)))
+}
+
+fn linux_random(mut buf: []u8) -> bool {
+    mut got := 0
+    for _ in 0..1000 {
+        if got >= buf.len {
+            return true
+        }
+        rest := buf.len - got
+        if rest > 256 {
+            return false
+        }
+        n := unsafe { getrandom(RawMutPtr(buf[got]).cast[void](), c_size(rest), 0) }
+        if n > 0 && n <= 256 {
+            more := int(n)
+            if more > rest {
+                return false
+            }
+            got += more
+        } else if last_errno() != 4 {
+            return false
+        }
+    }
+    return false
+}

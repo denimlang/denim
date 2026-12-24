@@ -16,5 +16,5 @@ fn main() {
     print((g.f)(1))
     t := Table{ hash: own (n: int) => u64(n) }
     arena := mem.Arena.new(1024)
-    with Alloc = arena { print(t.slot(1)) }
+    with Alloc = arena.alloc() { print(t.slot(1)) }
 }

@@ -410,9 +410,19 @@ impl<'a> Checker<'a> {
                 "cannot clone `{outer}` because `{non_clonable}` defines `drop` and has no custom `clone` method"
             )
         };
-        self.errors.push(SemaError::new(msg, span).with_fix(format!(
-            "define `fn clone(self) -> {non_clonable}` on `{non_clonable}` or avoid cloning it"
-        )));
+        // Only the package that declares a type can give it a method.
+        let is_imported = non_clonable
+            .split('[')
+            .next()
+            .is_some_and(|n| n.contains('.'));
+        let fix = if is_imported {
+            "pass it with `mut` or move it with `own` instead of copying it".to_string()
+        } else {
+            format!(
+                "define `fn clone(self) -> {non_clonable}` on `{non_clonable}` or avoid cloning it"
+            )
+        };
+        self.errors.push(SemaError::new(msg, span).with_fix(fix));
     }
 
     /// Collects every custom `clone` / `try_clone` function that a built-in clone method can invoke.

@@ -1,0 +1,20 @@
+// expect: 1 1 2
+// A copy of a struct holding a view is its own value: repointing the original leaves it alone.
+struct W {
+    xs: []int
+}
+
+fn bump(mut w: W) {
+    w.xs = w.xs[1..]
+}
+
+fn main() {
+    v := [..]int{1, 2, 3}
+    with mut w := W{xs: v[..]} {
+        w2 := w
+        k := w2.xs[0]
+        bump(mut w)
+        assert(w2.xs[0] == k)
+        print("{k} {w2.xs[0]} {w.xs[0]}")
+    }
+}

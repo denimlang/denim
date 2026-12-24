@@ -9,7 +9,7 @@ fn main() {
     if true {
         mut add := mut (n: int) => { xs.push("v{n}") }
         arena := mem.Arena.new(1024)
-        with Alloc = arena { (h.f)(mut add) }
+        with Alloc = arena.alloc() { (h.f)(mut add) }
     }
     print(xs[0])
 }

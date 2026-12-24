@@ -1,7 +1,9 @@
-// error-line: 6
+// error-line: 8
 // error-contains: value violates rule on `Exit`
-use std.proc
+enum Exit {
+    Code(code: int in 0..=255)
+}
 
 fn main() {
-    _ := proc.Exit.Code(256)
+    _ := Exit.Code(256)
 }

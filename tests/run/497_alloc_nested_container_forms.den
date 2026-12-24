@@ -1,0 +1,324 @@
+// expect: own 1
+// expect: made 1
+// expect: assigned 2
+// expect: after 3
+// expect: field 4
+// expect: list 5
+// expect: made 1
+// expect: made 1
+// expect: popped 6
+// expect: loop 2
+// expect: second 8
+// expect: made 1
+// expect: put 9
+// expect: own 1
+// expect: made 1
+// expect: assigned 2
+// expect: after 3
+// expect: field 4
+// expect: list 5
+// expect: made 1
+// expect: made 1
+// expect: popped 6
+// expect: loop 2
+// expect: second 8
+// expect: made 1
+// expect: put 9
+// expect: made 1
+// expect: made 1
+// expect: made 1
+// expect: made 1
+use std.mem
+
+struct Deque[T] {
+    a: Alloc
+    data: Option[RawMutPtr[u8]]
+    cap: int
+    len: int
+
+    fn new() -> Deque[T] {
+        return Deque[T]{a: mem.current(), data: None, cap: 0, len: 0}
+    }
+
+    fn push(mut self, own v: T) {
+        if self.len >= self.cap {
+            self.grow()
+        }
+        p := self.data or { mem.oom() }
+        unsafe {
+            p.cast[T]().add(self.len).write(own v)
+        }
+        self.len += 1
+    }
+
+    fn grow(mut self) {
+        n := if self.cap == 0 then 2 else self.cap * 2
+        size := size_of[T]() * n
+        al := align_of[T]()
+        if size <= 0 || al <= 0 {
+            mem.oom()
+        }
+        unsafe {
+            q := self.a.allocate(size, al) or { mem.oom() }
+            if p := self.data {
+                mem.copy[T](q.cast[T](), p.cast[T]().as_const(), self.len)
+                old := size_of[T]() * self.cap
+                if old > 0 {
+                    self.a.free(p, old, al)
+                }
+            }
+            self.data = q
+        }
+        self.cap = n
+    }
+
+    fn pop(mut self) -> Option[T] {
+        if self.len <= 0 {
+            return None
+        }
+        p := self.data or { return None }
+        self.len -= 1
+        unsafe {
+            return p.cast[T]().add(self.len).read()
+        }
+    }
+
+    fn at(self, i: int >= 0) -> T {
+        if i >= self.len {
+            panic("index")
+        }
+        p := self.data or { mem.oom() }
+        unsafe {
+            s := p.cast[T]().add(i).slice(1)
+            return s[0].clone()
+        }
+    }
+
+    fn clone(self) -> Deque[T] {
+        mut out := Deque[T].new()
+        for i in 0..self.len {
+            out.push(self.at(i))
+        }
+        return out
+    }
+
+    fn drop(mut self) {
+        for self.len > 0 {
+            _ := self.pop()
+        }
+        p := self.data or { return }
+        size := size_of[T]() * self.cap
+        al := align_of[T]()
+        if size > 0 && al > 0 {
+            unsafe {
+                self.a.free(p, size, al)
+            }
+        }
+        self.data = None
+    }
+}
+
+struct Bag {
+    d: Deque[string]
+}
+
+fn mk() -> Deque[string] {
+    mut d := Deque[string].new()
+    d.push("made {1}")
+    return d
+}
+
+fn put[T](mut dst: Deque[T], own v: T) {
+    dst.push(own v)
+}
+
+fn wrap[T](own v: T) -> Deque[T] {
+    mut d := Deque[T].new()
+    d.push(own v)
+    return d
+}
+
+fn on_heap() {
+    mut nested := Deque[Deque[string]].new()
+    mut moved := Deque[string].new()
+    moved.push("own {1}")
+    nested.push(own moved)
+    print(nested.at(0).at(0))
+    nested.push(mk())
+    print(nested.at(1).at(0))
+
+    mut kept := Deque[string].new()
+    kept.push("p")
+    mut other := Deque[string].new()
+    other.push("assigned {2}")
+    kept = own other
+    kept.push("r")
+    print(kept.at(0))
+    kept = mk()
+    kept.push("after {3}")
+    print(kept.at(1))
+
+    mut inner := Deque[string].new()
+    inner.push("x")
+    mut bag := Bag{d: own inner}
+    bag.d.push("y")
+    bag.d = mk()
+    bag.d.push("field {4}")
+    print(bag.d.at(1))
+
+    mut list := [..]Deque[string]{}
+    mut first := Deque[string].new()
+    first.push("z")
+    list.push(own first)
+    list.push(mk())
+    list[0].push("list {5}")
+    print(list[0].at(1))
+    last := list.pop() or { return }
+    print(last.at(0))
+
+    mut held := Deque[string].new()
+    held.push("q")
+    mut maybe := Some(own held)
+    maybe = Some(mk())
+    switch maybe {
+        case Some(m):
+            print(m.at(0))
+        case None:
+            print("none")
+    }
+
+    mut popped := nested.pop() or { return }
+    popped.push("popped {6}")
+    print(popped.at(1))
+
+    for i in 0..3 {
+        mut item := Deque[string].new()
+        item.push("loop {i}")
+        nested.push(own item)
+    }
+    print(nested.at(3).at(0))
+
+    mut made := wrap[string]("generic {7}")
+    made.push("second {8}")
+    nested.push(own made)
+    print(nested.at(4).at(1))
+
+    mut sink := Deque[Deque[string]].new()
+    mut arg := mk()
+    put(mut sink, own arg)
+    put(mut sink, mk())
+    mut words := Deque[string].new()
+    put(mut words, "put {9}")
+    print(sink.at(1).at(0))
+    print(words.at(0))
+}
+
+fn in_arena() {
+    ar := mem.Arena.new(65536)
+    with Alloc = ar.alloc() {
+        mut nested := Deque[Deque[string]].new()
+        mut moved := Deque[string].new()
+        moved.push("own {1}")
+        nested.push(own moved)
+        print(nested.at(0).at(0))
+        nested.push(mk())
+        print(nested.at(1).at(0))
+
+        mut kept := Deque[string].new()
+        kept.push("p")
+        mut other := Deque[string].new()
+        other.push("assigned {2}")
+        kept = own other
+        kept.push("r")
+        print(kept.at(0))
+        kept = mk()
+        kept.push("after {3}")
+        print(kept.at(1))
+
+        mut inner := Deque[string].new()
+        inner.push("x")
+        mut bag := Bag{d: own inner}
+        bag.d.push("y")
+        bag.d = mk()
+        bag.d.push("field {4}")
+        print(bag.d.at(1))
+
+        mut list := [..]Deque[string]{}
+        mut first := Deque[string].new()
+        first.push("z")
+        list.push(own first)
+        list.push(mk())
+        list[0].push("list {5}")
+        print(list[0].at(1))
+        last := list.pop() or { return }
+        print(last.at(0))
+
+        mut held := Deque[string].new()
+        held.push("q")
+        mut maybe := Some(own held)
+        maybe = Some(mk())
+        switch maybe {
+            case Some(m):
+                print(m.at(0))
+            case None:
+                print("none")
+        }
+
+        mut popped := nested.pop() or { return }
+        popped.push("popped {6}")
+        print(popped.at(1))
+
+        for i in 0..3 {
+            mut item := Deque[string].new()
+            item.push("loop {i}")
+            nested.push(own item)
+        }
+        print(nested.at(3).at(0))
+
+        mut made := wrap[string]("generic {7}")
+        made.push("second {8}")
+        nested.push(own made)
+        print(nested.at(4).at(1))
+
+        mut sink := Deque[Deque[string]].new()
+        mut arg := mk()
+        put(mut sink, own arg)
+        put(mut sink, mk())
+        mut words := Deque[string].new()
+        put(mut words, "put {9}")
+        print(sink.at(1).at(0))
+        print(words.at(0))
+    }
+}
+
+fn nested_blocks() {
+    ar := mem.Arena.new(65536)
+    br := mem.Arena.new(65536)
+    with Alloc = ar.alloc() {
+        mut outer := Deque[Deque[string]].new()
+        outer.push(mk())
+        with Alloc = br.alloc() {
+            mut copy := Deque[string].new()
+            copy.push(outer.at(0).at(0))
+            print(copy.at(0))
+        }
+        outer.push(mk())
+        print(outer.at(1).at(0))
+        mut same := Deque[Deque[string]].new()
+        if true {
+            mut d := Deque[string].new()
+            d.push("made {1}")
+            same.push(own d)
+        }
+        print(same.at(0).at(0))
+        with Alloc = br.alloc() {
+            print(same.at(0).at(0))
+        }
+    }
+}
+
+fn main() {
+    on_heap()
+    in_arena()
+    nested_blocks()
+}

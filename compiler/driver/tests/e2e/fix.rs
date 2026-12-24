@@ -1344,3 +1344,195 @@ fn main() {
         String::from_utf8_lossy(&after.stderr)
     );
 }
+
+#[test]
+fn denim_fix_adds_alloc_to_an_allocator_after_with_alloc() {
+    let dir = temp_dir("denim_fix_with_allocator");
+    let path = dir.join("old_alloc.den");
+    let old = "use std.mem
+
+struct App {
+    arena: mem.Arena
+
+    fn run(self) {
+        with Alloc = self.arena {
+            print(\"field {1}\")
+        }
+    }
+}
+
+struct Wrapped {
+    arena: mem.Arena
+
+    fn alloc(self) -> Alloc {
+        return self.arena.alloc()
+    }
+}
+
+fn main() {
+    arena := mem.Arena.new(1024)
+    lim := mem.Limit.new(4096)
+    wrapped := Wrapped{arena: mem.Arena.new(64)}
+    with Alloc = arena {
+        print(\"local {2}\")
+    }
+    with Alloc = mem.Arena.new(1024) {
+        print(\"temporary {3}\")
+    }
+    with Alloc = lim {
+        with Alloc = arena {
+            print(\"nested {4}\")
+        }
+    }
+    with Alloc = wrapped {
+        print(\"own type {5}\")
+    }
+    app := App{arena: mem.Arena.new(1024)}
+    app.run()
+}
+";
+    fs::write(&path, old).expect("write old_alloc.den");
+    let denim = |command: &str| {
+        common::denim_cmd()
+            .current_dir(&dir)
+            .args([command, "old_alloc.den"])
+            .output()
+            .expect("run denim")
+    };
+
+    let chk = denim("check");
+    let stderr = String::from_utf8_lossy(&chk.stderr);
+    assert!(
+        stderr.contains("fix │ with Alloc = self.arena.alloc() {"),
+        "{stderr}"
+    );
+
+    let fix_out = denim("fix");
+    assert!(
+        fix_out.status.success(),
+        "denim fix failed: {}",
+        String::from_utf8_lossy(&fix_out.stderr)
+    );
+    let expected = old
+        .replace("= self.arena {", "= self.arena.alloc() {")
+        .replace("= arena {", "= arena.alloc() {")
+        .replace("= mem.Arena.new(1024) {", "= mem.Arena.new(1024).alloc() {")
+        .replace("= lim {", "= lim.alloc() {")
+        .replace("= wrapped {", "= wrapped.alloc() {");
+    let fixed = fs::read_to_string(&path).expect("read fixed file");
+    assert_eq!(fixed, expected);
+
+    let after = denim("check");
+    assert!(
+        after.status.success(),
+        "fixed file does not check:\n{}",
+        String::from_utf8_lossy(&after.stderr)
+    );
+    if common::clang_available() {
+        let run_out = denim("run");
+        assert!(
+            run_out.status.success(),
+            "fixed file does not run:\n{}",
+            String::from_utf8_lossy(&run_out.stderr)
+        );
+        assert_eq!(
+            String::from_utf8_lossy(&run_out.stdout),
+            "local 2\ntemporary 3\nnested 4\nown type 5\nfield 1\n"
+        );
+    }
+}
+
+#[test]
+fn with_alloc_of_a_type_without_an_alloc_method_is_a_type_error_with_no_rewrite() {
+    let dir = temp_dir("denim_fix_with_non_allocator");
+    let old = "struct S {
+    n: int
+
+    fn alloc(self) -> int {
+        return self.n
+    }
+}
+
+fn main() {
+    s := S{n: 1}
+    with Alloc = s {
+        print(\"x\")
+    }
+}
+";
+    let path = dir.join("not_alloc.den");
+    fs::write(&path, old).expect("write not_alloc.den");
+    let out = common::denim_cmd()
+        .current_dir(&dir)
+        .args(["check", "not_alloc.den"])
+        .output()
+        .expect("denim check");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(stderr.contains("expects `Alloc`, got `S`"), "{stderr}");
+    assert!(!stderr.contains("s.alloc()"), "{stderr}");
+}
+
+#[test]
+fn clone_in_of_the_arena_is_told_to_clone_inside_a_with_block_that_lacks_alloc() {
+    let dir = temp_dir("denim_fix_clone_in_provider");
+    let path = dir.join("old_alloc.den");
+    let old = "use std.mem
+
+fn main() {
+    arena := mem.Arena.new(1024)
+    text := \"a {1}\"
+    with Alloc = arena {
+        copy := text.clone_in(arena)
+        print(copy)
+    }
+}
+";
+    fs::write(&path, old).expect("write old_alloc.den");
+    let out = common::denim_cmd()
+        .current_dir(&dir)
+        .args(["check", "old_alloc.den"])
+        .output()
+        .expect("run denim");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(stderr.contains("copy := text.clone()"), "{stderr}");
+    assert!(!stderr.contains("clone_in(mem.heap)"), "{stderr}");
+}
+
+#[test]
+fn denim_fix_removes_own_from_what_for_iterates() {
+    if !clang_available() {
+        eprintln!("skipping `denim fix` e2e test: clang not found");
+        return;
+    }
+
+    let dir = temp_dir("driver-fix-for-own");
+    let path = dir.join("own_in_for.den");
+    fs::write(
+        &path,
+        "fn main() {\n    mut names := [..]string{\"a\", \"b\"}\n    for s in own names {\n        print(s)\n    }\n    for n in own [..]int{7} {\n        print(n)\n    }\n}\n",
+    )
+    .expect("write own_in_for.den");
+
+    let fix_out = crate::common::denim_cmd()
+        .current_dir(&dir)
+        .args(["fix", "own_in_for.den"])
+        .output()
+        .expect("denim fix");
+    assert!(
+        fix_out.status.success(),
+        "denim fix failed: {}",
+        String::from_utf8_lossy(&fix_out.stderr)
+    );
+    let fixed = fs::read_to_string(&path).expect("read fixed file");
+    assert_eq!(
+        fixed,
+        "fn main() {\n    mut names := [..]string{\"a\", \"b\"}\n    for s in names {\n        print(s)\n    }\n    for n in [..]int{7} {\n        print(n)\n    }\n}\n"
+    );
+
+    let run = crate::common::denim_cmd()
+        .current_dir(&dir)
+        .args(["run", "own_in_for.den"])
+        .output()
+        .expect("denim run");
+    assert_eq!(String::from_utf8_lossy(&run.stdout), "a\nb\n7\n");
+}

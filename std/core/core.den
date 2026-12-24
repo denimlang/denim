@@ -2,8 +2,8 @@
 //
 // Holds the methods on `string` and `[]u8` (`split`, `lines`, `trim`, `index_of`), the containers
 // `Map`, `Set`, `Pool` and `AddPool`, sorting and binary search over slices, and `Hasher`.
-// `Map` and `Set` iterate in insertion order. Their hash seed is fixed, so do not key them on
-// untrusted input. A `Pool` handle goes stale when its item is removed: `get` then gives `None`
+// `Map` and `Set` iterate in insertion order. Their hashes are SipHash-1-3, keyed by a seed
+// taken from the system once per run, so they may be keyed on untrusted input. A `Pool` handle goes stale when its item is removed: `get` then gives `None`
 // and `at` panics. `AddPool` never removes, so its ids stay valid.
 // `sort` is stable and may allocate; `sort_unstable` does not allocate.
 
@@ -780,8 +780,6 @@ pub struct AddPool[T] {
 }
 
 const MAP_MAX_LEN: int = 2147483646
-// Fixed until std can ask the OS for a random seed, so do not key a map on untrusted input.
-const MAP_SEED: u64 = 0x2545f4914f6cdd1d
 const MAP_MAX_INDEX: int = 1073741824
 
 fn map_target_cap(needed: int) -> Option[int] {
@@ -813,6 +811,7 @@ struct MapLink {
 
 pub struct Map[K: Key, V] {
     seed: u64
+    seed_hi: u64
     keys: [..]K
     vals: [..]V
     links: [..]MapLink
@@ -821,7 +820,7 @@ pub struct Map[K: Key, V] {
     last: u32
 
     pub fn new() -> Map[K, V] {
-        return Map[K, V]{seed: 0, keys: [..]K{}, vals: [..]V{}, links: [..]MapLink{}, index: [..]u32{}, first: 0, last: 0}
+        return Map[K, V]{seed: 0, seed_hi: 0, keys: [..]K{}, vals: [..]V{}, links: [..]MapLink{}, index: [..]u32{}, first: 0, last: 0}
     }
 
     pub fn len(self) -> int >= 0 {
@@ -833,17 +832,23 @@ pub struct Map[K: Key, V] {
     }
 
     fn key_hash(self, k: K) -> u64 {
-        mut h := Hasher.new(self.seed)
+        mut h := Hasher.keyed(self.seed, self.seed_hi)
         k.hash(mut h)
         return h.finish()
     }
 
     fn find_pos(self, k: K) -> Option[int] {
+        if self.index.len == 0 {
+            return None
+        }
+        return self.find_hashed(k, self.key_hash(k))
+    }
+
+    fn find_hashed(self, k: K, h: u64) -> Option[int] {
         cap := self.index.len
         if cap == 0 || cap > MAP_MAX_INDEX {
             return None
         }
-        h := self.key_hash(k)
         mask := u64(cap - 1)
         mut slot := 0
         start_u := h & mask
@@ -917,7 +922,7 @@ pub struct Map[K: Key, V] {
             fresh.push(0)
         }
         if self.index.len == 0 {
-            self.seed = MAP_SEED
+            self.take_run_seed()
         }
         self.index = own fresh
         for i in 0..self.links.len {
@@ -927,8 +932,19 @@ pub struct Map[K: Key, V] {
         }
     }
 
+    fn take_run_seed(mut self) {
+        seed := run_seed()
+        self.seed = seed.k0
+        self.seed_hi = seed.k1
+    }
+
     pub fn set(mut self, own k: K, own v: V) {
-        if pos := self.find_pos(k) {
+        // An empty table has no seed yet, and the hash below is stored with the key.
+        if self.index.len == 0 {
+            self.take_run_seed()
+        }
+        h := self.key_hash(k)
+        if pos := self.find_hashed(k, h) {
             if pos >= 0 && pos < self.vals.len {
                 self.vals[pos] = own v
                 return
@@ -946,7 +962,6 @@ pub struct Map[K: Key, V] {
                 panic("map is full")
             }
         }
-        h := self.key_hash(k)
         pos := self.keys.len
         if pos >= MAP_MAX_LEN {
             panic("map is full")
@@ -1130,6 +1145,7 @@ pub struct Map[K: Key, V] {
     pub fn take(mut self) -> Map[K, V] {
         out := Map[K, V]{
             seed: self.seed,
+            seed_hi: self.seed_hi,
             keys: self.keys.take(),
             vals: self.vals.take(),
             links: self.links.take(),
@@ -1191,7 +1207,7 @@ pub struct Map[K: Key, V] {
             self.vals.try_reserve(n)?
             self.links.try_reserve(n)?
             if self.index.len == 0 {
-                self.seed = MAP_SEED
+                self.take_run_seed()
             }
             self.index = own fresh
             for i in 0..self.links.len {
@@ -1208,7 +1224,12 @@ pub struct Map[K: Key, V] {
     }
 
     pub fn try_set(mut self, own k: K, own v: V) -> Result[void, AllocError] {
-        if pos := self.find_pos(k) {
+        // An empty table has no seed yet, and the hash below is stored with the key.
+        if self.index.len == 0 {
+            self.take_run_seed()
+        }
+        h := self.key_hash(k)
+        if pos := self.find_hashed(k, h) {
             if pos >= 0 && pos < self.vals.len {
                 self.vals[pos] = own v
                 return
@@ -1219,7 +1240,6 @@ pub struct Map[K: Key, V] {
         }
         needed := self.keys.len + 1
         self.try_reserve(needed)?
-        h := self.key_hash(k)
         pos := self.keys.len
         if pos >= MAP_MAX_LEN {
             return Err(.OutOfMemory)
@@ -1941,22 +1961,87 @@ pub fn try_sort[T: Ordered](mut xs: []T) -> Result[void, AllocError] {
     return try_sort_by(mut xs, (a, b) => a < b)
 }
 
+// The four words of SipHash. They are passed by value, so that `finish` changes nothing
+// and stays pure, as `Map.get` and `Map.contains` must.
+struct SipState {
+    v0: w64
+    v1: w64
+    v2: w64
+    v3: w64
+}
+
+fn sip_round(s: SipState) -> SipState {
+    mut v0 := s.v0 + s.v1
+    mut v1 := (s.v1 << w64(13)) | (s.v1 >> w64(51))
+    v1 = v1 ^ v0
+    v0 = (v0 << w64(32)) | (v0 >> w64(32))
+    mut v2 := s.v2 + s.v3
+    mut v3 := (s.v3 << w64(16)) | (s.v3 >> w64(48))
+    v3 = v3 ^ v2
+    v0 = v0 + v3
+    v3 = (v3 << w64(21)) | (v3 >> w64(43))
+    v3 = v3 ^ v0
+    v2 = v2 + v1
+    v1 = (v1 << w64(17)) | (v1 >> w64(47))
+    v1 = v1 ^ v2
+    v2 = (v2 << w64(32)) | (v2 >> w64(32))
+    return SipState{v0: v0, v1: v1, v2: v2, v3: v3}
+}
+
+// Takes one block of 8 bytes in, with one round (the 1 of 1-3).
+fn sip_block(s: SipState, m: w64) -> SipState {
+    r := sip_round(SipState{v0: s.v0, v1: s.v1, v2: s.v2, v3: s.v3 ^ m})
+    return SipState{v0: r.v0 ^ m, v1: r.v1, v2: r.v2, v3: r.v3}
+}
+
+// SipHash-1-3 over every byte written, in order, under a 128-bit key.
 pub struct Hasher {
-    state: w64
+    state: SipState
+    // The bytes written since the last whole block of 8, lowest first, and how many.
+    tail: w64
+    used: int in 0..=7
+    len: w64
 
     pub fn new(seed: u64) -> Hasher {
-        return Hasher{state: w64(seed) ^ w64(0x9e3779b97f4a7c15)}
+        return Hasher.keyed(seed, 0)
+    }
+
+    fn keyed(k0: u64, k1: u64) -> Hasher {
+        return Hasher{
+            state: SipState{
+                v0: w64(k0) ^ w64(0x736f6d6570736575),
+                v1: w64(k1) ^ w64(0x646f72616e646f6d),
+                v2: w64(k0) ^ w64(0x6c7967656e657261),
+                v3: w64(k1) ^ w64(0x7465646279746573),
+            },
+            tail: 0,
+            used: 0,
+            len: 0,
+        }
     }
 
     pub fn write_u64(mut self, v: u64) {
-        mut x := self.state ^ w64(v)
-        x = (x ^ (x >> w64(30))) * w64(0xbf58476d1ce4e5b9)
-        x = (x ^ (x >> w64(27))) * w64(0x94d049bb133111eb)
-        self.state = x ^ (x >> w64(31))
+        m := w64(v)
+        self.len = self.len + w64(8)
+        if self.used == 0 {
+            self.state = sip_block(self.state, m)
+            return
+        }
+        shift := w64(self.used) * w64(8)
+        self.state = sip_block(self.state, self.tail | (m << shift))
+        self.tail = m >> (w64(64) - shift)
     }
 
     pub fn write_u8(mut self, b: u8) {
-        self.write_u64(u64(b))
+        self.len = self.len + w64(1)
+        self.tail = self.tail | (w64(b) << (w64(self.used) * w64(8)))
+        if self.used == 7 {
+            self.state = sip_block(self.state, self.tail)
+            self.tail = 0
+            self.used = 0
+        } else {
+            self.used += 1
+        }
     }
 
     pub fn write_bytes(mut self, bs: []u8) {
@@ -1981,9 +2066,93 @@ pub struct Hasher {
     }
 
     pub fn finish(self) -> u64 {
-        mut x := self.state
-        x = (x ^ (x >> w64(30))) * w64(0xbf58476d1ce4e5b9)
-        x = (x ^ (x >> w64(27))) * w64(0x94d049bb133111eb)
-        return u64(x ^ (x >> w64(31)))
+        // The last block holds the bytes left over and the length; then 3 rounds.
+        last := sip_block(self.state, self.tail | (self.len << w64(56)))
+        marked := SipState{v0: last.v0, v1: last.v1, v2: last.v2 ^ w64(0xff), v3: last.v3}
+        s := sip_round(sip_round(sip_round(marked)))
+        return u64(s.v0 ^ s.v1 ^ s.v2 ^ s.v3)
+    }
+}
+
+// The key of this run's `Map`s and `Set`s, asked from the system when the first one needs it.
+// 0 is a word not stored yet. Each word is stored once, so every caller reads the same key
+// without waiting for another.
+mut SEED_K0: Atomic[u64] = Atomic.new(u64(0))
+mut SEED_K1: Atomic[u64] = Atomic.new(u64(0))
+
+struct Seed {
+    k0: u64
+    k1: u64
+}
+
+fn run_seed() -> Seed {
+    if SEED_K0.load() == 0 || SEED_K1.load() == 0 {
+        store_seed()
+    }
+    return Seed{k0: SEED_K0.load(), k1: SEED_K1.load()}
+}
+
+fn store_seed() {
+    mut bytes := [16]u8{}
+    os_random(mut bytes)
+    mut k0 := w64(0)
+    mut k1 := w64(0)
+    for i in 0..8 {
+        k0 = (k0 << w64(8)) | w64(bytes[i])
+        k1 = (k1 << w64(8)) | w64(bytes[i + 8])
+    }
+    if k0 == 0 {
+        k0 = 1
+    }
+    if k1 == 0 {
+        k1 = 1
+    }
+    // A word another caller stored first is kept.
+    _ := SEED_K0.compare_exchange(0, u64(k0))
+    _ := SEED_K1.compare_exchange(0, u64(k1))
+}
+
+// Cryptographic random bytes from the system.
+fn os_random(mut out: [16]u8) {
+    switch target.os {
+        case .MacOs:
+            unsafe {
+                arc4random_buf(RawMutPtr(out[0]).cast[void](), 16)
+            }
+        case .Linux:
+            unsafe {
+                linux_random(RawMutPtr(out[0]))
+            }
+        case .Windows:
+            // 2 is BCRYPT_USE_SYSTEM_PREFERRED_RNG.
+            status := unsafe { BCryptGenRandom(None, RawMutPtr(out[0]), 16, 2) }
+            // A predictable key would be worse than no program.
+            if status != 0 {
+                unsafe {
+                    abort()
+                }
+            }
+    }
+}
+
+// `getrandom` may give fewer bytes than asked, or be interrupted by a signal (`EINTR`, 4).
+// The tries are bounded because std loops must be proved to end. Giving up, like any other
+// failure, ends the program, since a predictable key would be worse.
+unsafe fn linux_random(out: RawMutPtr[u8]) {
+    // A wrapping count needs no proof; std has no inferred loop invariants to prove one with.
+    mut done := w32(0)
+    for _ in 0..1000000 {
+        n := unsafe { getrandom(out.add(i32(done)).cast[void](), u32(w32(16) - done), 0) }
+        if n > 0 {
+            done = done + w32(n)
+            if done >= w32(16) {
+                return
+            }
+        } else if unsafe { __errno_location().read() } != 4 {
+            break
+        }
+    }
+    unsafe {
+        abort()
     }
 }

@@ -1,8 +1,9 @@
-// Seeded pseudo-random numbers. There is no global generator.
+// Seeded pseudo-random numbers, and random bytes from the system. There is no global generator.
 //
 // `Pcg64.new(seed)` gives the same sequence for the same seed on every run; `with_stream` gives
 // independent sequences from one seed. `range(lo, hi)` is unbiased and excludes `hi`.
-// Not for secrets: the output is predictable.
+// Not for secrets: the output is predictable. For keys and tokens, `fill(mut buf)` fills `buf` with
+// random bytes from the system. It needs `random` in a dependency's `allow`.
 
 use std.math
 
@@ -161,4 +162,68 @@ fn add_u64_to_int(base: int, delta: u64) -> int {
         }
     }
     return res
+}
+
+// Linux gives up to this many bytes in one piece, so a signal cannot cut a request short.
+const FILL_CHUNK = 256
+
+// Fills `buf` with random bytes from the system, fit for keys and tokens.
+// If the system has none to give, the program ends, since a predictable key would be worse.
+pub fn fill(mut buf: []u8) {
+    for i in 0..buf.len {
+        lo := math.sat_mul(i, FILL_CHUNK)
+        if lo >= buf.len {
+            return
+        }
+        hi := math.sat_add(lo, FILL_CHUNK)
+        end := if hi < buf.len then hi else buf.len
+        if lo >= 0 && lo < end {
+            fill_chunk(mut buf[lo..end])
+        }
+    }
+}
+
+fn fill_chunk(mut buf: []u8) {
+    if buf.len == 0 || buf.len > FILL_CHUNK {
+        return
+    }
+    switch target.os {
+        case .MacOs:
+            unsafe {
+                arc4random_buf(RawMutPtr(buf[0]).cast[void](), c_size(buf.len))
+            }
+        case .Linux:
+            unsafe {
+                linux_fill(RawMutPtr(buf[0]), w32(buf.len))
+            }
+        case .Windows:
+            // 2 is BCRYPT_USE_SYSTEM_PREFERRED_RNG.
+            status := unsafe { BCryptGenRandom(None, RawMutPtr(buf[0]), c_ulong(buf.len), 2) }
+            if status != 0 {
+                unsafe {
+                    abort()
+                }
+            }
+    }
+}
+
+// `getrandom` may be interrupted by a signal (`EINTR`, 4) while the kernel is still collecting
+// its first random bytes. The tries are bounded because std loops must be proved to end.
+unsafe fn linux_fill(out: RawMutPtr[u8], len: w32 <= 256) {
+    // A wrapping count needs no proof; std has no inferred loop invariants to prove one with.
+    mut done := w32(0)
+    for _ in 0..1000000 {
+        if done >= len {
+            return
+        }
+        n := unsafe { getrandom(out.add(i32(done)).cast[void](), u32(len - done), 0) }
+        if n > 0 {
+            done = done + w32(n)
+        } else if unsafe { __errno_location().read() } != 4 {
+            break
+        }
+    }
+    unsafe {
+        abort()
+    }
 }

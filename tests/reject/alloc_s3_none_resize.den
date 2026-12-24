@@ -1,0 +1,14 @@
+// error-line: 8
+// error-contains: call to allocating method `resize` is not allowed inside `with Alloc = mem.none`
+use std.mem
+
+fn grow(p: RawMutPtr[u8]) {
+    with Alloc = mem.none {
+        unsafe {
+            _ := mem.heap.resize(p, 8, 16, 8)
+        }
+    }
+}
+
+fn main() {
+}

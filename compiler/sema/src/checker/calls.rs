@@ -17,7 +17,7 @@ use super::context::{FnContext, ParamSig};
 use super::expr::{hir_error, is_untyped_float_expr, is_untyped_int_expr, wrap_widen};
 use super::lift::{expr_has_top_level_wrapper, peel_for_ok, peel_lift_target};
 use super::raw_ptr::layout_builtin_name;
-use super::types::contains_capability;
+use super::types::{contains_capability, contains_unstorable_capability};
 
 const HIDDEN_BUILTIN_CALLABLES: &[&str] = &["Err", "Ok", "Some", "print", "eprint", "panic"];
 
@@ -200,8 +200,7 @@ impl<'a> Checker<'a> {
         // Compiler-internal runtime intrinsics (callable only inside `std/` packages).
         if self.checking_std_pkg.is_some()
             && let Some(kind) = StdIntrinsic::from_name(&ident.name)
-            && (!matches!(kind, StdIntrinsic::AllocFrom | StdIntrinsic::AllocThrough)
-                || self.checking_std_pkg == Some(crate::std_lib::StdPkg::Mem))
+            && self.may_use_std_intrinsic(kind)
         {
             return Some(self.check_std_intrinsic_call(kind, args, span, ctx));
         }
@@ -980,8 +979,13 @@ impl<'a> Checker<'a> {
             )?
         };
 
+        let errors_before = self.errors.len();
         for (tp_id, arg_ty) in &subst {
             self.validate_generic_type_arg(*tp_id, arg_ty, span);
+        }
+        if self.errors.len() > errors_before {
+            // Going on would report the same fault again inside the callee.
+            return None;
         }
 
         let subst_params: Vec<ParamSig> = tmpl_params
@@ -1320,7 +1324,7 @@ impl<'a> Checker<'a> {
                 .push(SemaError::new("list cannot store `void` elements", span));
             return false;
         }
-        if contains_capability(
+        if contains_unstorable_capability(
             elem,
             &self.struct_defs,
             &self.enum_defs,

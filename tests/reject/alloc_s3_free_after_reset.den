@@ -1,0 +1,14 @@
+// error-line: 11
+// error-contains: borrowed
+use std.mem
+
+fn main() {
+    mut ar := mem.Arena.new(64)
+    a := ar.alloc()
+    unsafe {
+        p := a.allocate(8, 8) or { return }
+        print("got")
+        ar.reset()
+        a.free(p, 8, 8)
+    }
+}

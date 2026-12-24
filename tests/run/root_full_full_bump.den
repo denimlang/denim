@@ -1,0 +1,101 @@
+// expect: full at 256
+// expect: list err
+// expect: string err
+// expect: ref err
+// expect: over full at 256
+use std.mem
+
+// The bump allocator of the notes: its buffer is a field of its state.
+struct Bump: mem.Allocator {
+    buf: [4096]u8
+    used: int >= 0
+
+    unsafe fn allocate(mut self, parent: Alloc, len: int > 0, align: int > 0) -> Option[RawMutPtr[u8]] {
+        // round the address of buf plus used up to align, then take len or return None
+        base := unsafe { RawMutPtr(self.buf[0]).addr() }
+        if self.used > 4096 || align > 4096 {
+            return None
+        }
+        rem := (base + u64(self.used)) % u64(align)
+        pad := if rem == 0 then 0 else align - int(rem)
+        if pad < 0 || pad > 4096 - self.used {
+            return None
+        }
+        off := self.used + pad
+        if len > 4096 - off {
+            return None
+        }
+        self.used = off + len
+        unsafe {
+            return RawMutPtr(self.buf[0]).add(off)
+        }
+    }
+
+    unsafe fn resize(mut self, parent: Alloc, p: RawMutPtr[u8], old: int > 0, new: int > 0, align: int > 0) -> Option[RawMutPtr[u8]] {
+        if new <= old {
+            return p
+        }
+        q := self.allocate(parent, new, align) or { return None }
+        mem.copy(q, p.as_const(), old)
+        return q
+    }
+
+    unsafe fn free(mut self, parent: Alloc, p: RawMutPtr[u8], len: int > 0, align: int > 0) {
+    }
+}
+
+fn fill(a: Alloc) -> int {
+    with Alloc = a {
+        mut xs := [..]int{}
+        mut n := 0
+        for n < 1000 {
+            switch xs.try_push(n) {
+                case Ok(): n += 1
+                case Err(.OutOfMemory): break
+            }
+        }
+        return n
+    }
+}
+
+fn main() {
+    b := mem.Root[Bump].new(Bump{})
+    print("full at {fill(b.alloc())}")
+    with Alloc = b.alloc() {
+        mut xs := [..]int{}
+        switch xs.try_reserve(1000) {
+            case Ok(): print("list ok")
+            case Err(.OutOfMemory): print("list err")
+        }
+        mut string_refused := false
+        for _ in 0..1000 {
+            switch "0123456789".try_clone() {
+                case Ok(_):
+                    string_refused = false
+                case Err(.OutOfMemory):
+                    string_refused = true
+            }
+            if string_refused {
+                break
+            }
+        }
+        if string_refused {
+            print("string err")
+        }
+        mut refused := false
+        for _ in 0..1000 {
+            switch ref.try_new(1) {
+                case Ok(_): refused = false
+                case Err(.OutOfMemory): refused = true
+            }
+            if refused {
+                break
+            }
+        }
+        if refused {
+            print("ref err")
+        }
+    }
+    v := mem.Child[Bump].new(Bump{})
+    print("over full at {fill(v.alloc())}")
+}

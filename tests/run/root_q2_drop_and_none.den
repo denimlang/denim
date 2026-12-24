@@ -1,0 +1,89 @@
+// expect: drop:first
+// expect: drop:moved
+// expect: drop:in-none
+// expect: done
+use std.mem
+
+struct TrackedBump {
+    label: string
+    buf: [1024]u8
+    used: int
+
+    unsafe fn allocate(mut self, parent: Alloc, len: int > 0, align: int > 0) -> Option[RawMutPtr[u8]] {
+        _ := parent
+        a := if align > 16 then align else 16
+        ua := u64(a)
+        base := unsafe { RawMutPtr(self.buf[0]).addr() }
+        if self.used < 0 || self.used > 1024 { return None }
+        cur := base + u64(self.used)
+        rem := cur % ua
+        pad := if rem == 0 then 0 else int(ua - rem)
+        if pad < 0 || pad > a { return None }
+        off := self.used + pad
+        if off < 0 || off > 1024 || len > 1024 - off { return None }
+        self.used = off + len
+        unsafe {
+            return RawMutPtr(self.buf[0]).add(off)
+        }
+    }
+
+    unsafe fn resize(mut self, parent: Alloc, p: RawMutPtr[u8], old: int > 0, new: int > 0, align: int > 0) -> Option[RawMutPtr[u8]] {
+        if new <= old {
+            return p
+        }
+        np := self.allocate(parent, new, align) or { return None }
+        unsafe {
+            src := p.slice(old)
+            mut dst := np.slice(new)
+            mut i := 0
+            for i < old {
+                dst[i] = src[i]
+                i += 1
+            }
+        }
+        return np
+    }
+
+    unsafe fn free(mut self, parent: Alloc, p: RawMutPtr[u8], len: int > 0, align: int > 0) {
+        _ := parent
+        _ := p
+        _ := len
+        _ := align
+    }
+
+    fn drop(mut self) {
+        print("drop:{self.label}")
+    }
+}
+
+fn main() {
+    // Normal scope exit drops state once
+    if true {
+        b := mem.Root[TrackedBump].new(TrackedBump{label: "first"})
+        with Alloc = b.alloc() {
+            mut xs := [..]int{}
+            xs.push(1)
+        }
+    }
+
+    // Move then drop drops state once
+    if true {
+        b := mem.Root[TrackedBump].new(TrackedBump{label: "moved"})
+        b2 := own b
+        with Alloc = b2.alloc() {
+            mut xs := [..]int{}
+            xs.push(2)
+        }
+    }
+
+    // Dropping a Root inside `with Alloc = mem.none` is accepted
+    b3 := mem.Root[TrackedBump].new(TrackedBump{label: "in-none"})
+    with Alloc = mem.none {
+        if true {
+            b4 := own b3
+            _ := b4
+        }
+    }
+
+    print("done")
+}

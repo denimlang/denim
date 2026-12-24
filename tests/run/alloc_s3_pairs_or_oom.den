@@ -1,0 +1,221 @@
+// expect: arena 60 60
+// expect: fixed 60 60
+// expect: limit 60 60
+// expect: owner 60 60
+// expect: heap 60 60
+// expect: current 60 60
+use std.mem
+
+struct Forward: mem.Allocator {
+    unsafe fn allocate(mut self, parent: Alloc, len: int > 0, align: int > 0) -> Option[RawMutPtr[u8]] {
+        return unsafe { parent.allocate(len, align) }
+    }
+
+    unsafe fn resize(mut self, parent: Alloc, p: RawMutPtr[u8], old: int > 0, new: int > 0, align: int > 0) -> Option[RawMutPtr[u8]] {
+        return unsafe { parent.resize(p, old, new, align) }
+    }
+
+    unsafe fn free(mut self, parent: Alloc, p: RawMutPtr[u8], len: int > 0, align: int > 0) {
+        unsafe {
+            parent.free(p, len, align)
+        }
+    }
+}
+
+// Runs the block once straight and three times in a loop.
+fn go(a: Alloc, name: string) {
+    mut sum := 0
+    unsafe {
+        p := a.allocate(4, 8) or { mem.oom() }
+        q := a.allocate(4, 8) or { mem.oom() }
+        p.write(7)
+        q.write(8)
+        r := a.resize(q, 4, 64, 8) or { mem.oom() }
+        sum += int(p.read()) + int(r.read())
+        a.free(r, 64, 8)
+        a.free(p, 4, 8)
+        for _ in 0..3 {
+            p2 := a.allocate(4, 8) or { mem.oom() }
+            q2 := a.allocate(4, 8) or { mem.oom() }
+            p2.write(7)
+            q2.write(8)
+            r2 := a.resize(q2, 4, 64, 8) or { mem.oom() }
+            sum += int(p2.read()) + int(r2.read())
+            a.free(r2, 64, 8)
+            a.free(p2, 4, 8)
+        }
+    }
+    print("{name} {sum}")
+}
+
+fn arena() {
+    mut sum := 0
+    ar := mem.Arena.new(4096)
+    b := ar.alloc()
+    unsafe {
+        p := b.allocate(4, 8) or { mem.oom() }
+        q := b.allocate(4, 8) or { mem.oom() }
+        p.write(7)
+        q.write(8)
+        r := b.resize(q, 4, 64, 8) or { mem.oom() }
+        sum += int(p.read()) + int(r.read())
+        b.free(r, 64, 8)
+        b.free(p, 4, 8)
+        for _ in 0..3 {
+            p2 := b.allocate(4, 8) or { mem.oom() }
+            q2 := b.allocate(4, 8) or { mem.oom() }
+            p2.write(7)
+            q2.write(8)
+            r2 := b.resize(q2, 4, 64, 8) or { mem.oom() }
+            sum += int(p2.read()) + int(r2.read())
+            b.free(r2, 64, 8)
+            b.free(p2, 4, 8)
+        }
+    }
+    go(ar.alloc(), "arena {sum}")
+}
+
+fn fixed() {
+    mut sum := 0
+    fb := mem.FixedBuf.new(4096)
+    b := fb.alloc()
+    unsafe {
+        p := b.allocate(4, 8) or { mem.oom() }
+        q := b.allocate(4, 8) or { mem.oom() }
+        p.write(7)
+        q.write(8)
+        r := b.resize(q, 4, 64, 8) or { mem.oom() }
+        sum += int(p.read()) + int(r.read())
+        b.free(r, 64, 8)
+        b.free(p, 4, 8)
+        for _ in 0..3 {
+            p2 := b.allocate(4, 8) or { mem.oom() }
+            q2 := b.allocate(4, 8) or { mem.oom() }
+            p2.write(7)
+            q2.write(8)
+            r2 := b.resize(q2, 4, 64, 8) or { mem.oom() }
+            sum += int(p2.read()) + int(r2.read())
+            b.free(r2, 64, 8)
+            b.free(p2, 4, 8)
+        }
+    }
+    go(fb.alloc(), "fixed {sum}")
+}
+
+fn limit() {
+    mut sum := 0
+    lim := mem.Limit.new(4096)
+    b := lim.alloc()
+    unsafe {
+        p := b.allocate(4, 8) or { mem.oom() }
+        q := b.allocate(4, 8) or { mem.oom() }
+        p.write(7)
+        q.write(8)
+        r := b.resize(q, 4, 64, 8) or { mem.oom() }
+        sum += int(p.read()) + int(r.read())
+        b.free(r, 64, 8)
+        b.free(p, 4, 8)
+        for _ in 0..3 {
+            p2 := b.allocate(4, 8) or { mem.oom() }
+            q2 := b.allocate(4, 8) or { mem.oom() }
+            p2.write(7)
+            q2.write(8)
+            r2 := b.resize(q2, 4, 64, 8) or { mem.oom() }
+            sum += int(p2.read()) + int(r2.read())
+            b.free(r2, 64, 8)
+            b.free(p2, 4, 8)
+        }
+    }
+    go(lim.alloc(), "limit {sum}")
+}
+
+fn owner() {
+    mut sum := 0
+    o := mem.Root[Forward].new(Forward{})
+    b := o.alloc()
+    unsafe {
+        p := b.allocate(4, 8) or { mem.oom() }
+        q := b.allocate(4, 8) or { mem.oom() }
+        p.write(7)
+        q.write(8)
+        r := b.resize(q, 4, 64, 8) or { mem.oom() }
+        sum += int(p.read()) + int(r.read())
+        b.free(r, 64, 8)
+        b.free(p, 4, 8)
+        for _ in 0..3 {
+            p2 := b.allocate(4, 8) or { mem.oom() }
+            q2 := b.allocate(4, 8) or { mem.oom() }
+            p2.write(7)
+            q2.write(8)
+            r2 := b.resize(q2, 4, 64, 8) or { mem.oom() }
+            sum += int(p2.read()) + int(r2.read())
+            b.free(r2, 64, 8)
+            b.free(p2, 4, 8)
+        }
+    }
+    go(o.alloc(), "owner {sum}")
+}
+
+fn heap() {
+    mut sum := 0
+    b := mem.heap
+    unsafe {
+        p := b.allocate(4, 8) or { mem.oom() }
+        q := b.allocate(4, 8) or { mem.oom() }
+        p.write(7)
+        q.write(8)
+        r := b.resize(q, 4, 64, 8) or { mem.oom() }
+        sum += int(p.read()) + int(r.read())
+        b.free(r, 64, 8)
+        b.free(p, 4, 8)
+        for _ in 0..3 {
+            p2 := b.allocate(4, 8) or { mem.oom() }
+            q2 := b.allocate(4, 8) or { mem.oom() }
+            p2.write(7)
+            q2.write(8)
+            r2 := b.resize(q2, 4, 64, 8) or { mem.oom() }
+            sum += int(p2.read()) + int(r2.read())
+            b.free(r2, 64, 8)
+            b.free(p2, 4, 8)
+        }
+    }
+    go(mem.heap, "heap {sum}")
+}
+
+fn current() {
+    mut sum := 0
+    ar := mem.Arena.new(4096)
+    with Alloc = ar.alloc() {
+        b := mem.current()
+        unsafe {
+            p := b.allocate(4, 8) or { mem.oom() }
+            q := b.allocate(4, 8) or { mem.oom() }
+            p.write(7)
+            q.write(8)
+            r := b.resize(q, 4, 64, 8) or { mem.oom() }
+            sum += int(p.read()) + int(r.read())
+            b.free(r, 64, 8)
+            b.free(p, 4, 8)
+            for _ in 0..3 {
+                p2 := b.allocate(4, 8) or { mem.oom() }
+                q2 := b.allocate(4, 8) or { mem.oom() }
+                p2.write(7)
+                q2.write(8)
+                r2 := b.resize(q2, 4, 64, 8) or { mem.oom() }
+                sum += int(p2.read()) + int(r2.read())
+                b.free(r2, 64, 8)
+                b.free(p2, 4, 8)
+            }
+        }
+        go(mem.current(), "current {sum}")
+    }
+}
+
+fn main() {
+    arena()
+    fixed()
+    limit()
+    owner()
+    heap()
+    current()
+}

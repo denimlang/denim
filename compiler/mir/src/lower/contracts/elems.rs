@@ -325,6 +325,32 @@ impl FnBuilder<'_, '_> {
         }
     }
 
+    /// The rule and leaf type that the zeroed numbers of a nested array must satisfy, as in
+    /// `[4][4]Cell{}`. Sema records `elem_rule` for one layer only.
+    pub(in crate::lower) fn nested_zero_elem_rule<'t>(
+        &self,
+        elem: &'t Type,
+    ) -> Option<(HirRule, &'t Type)> {
+        let mut leaf = elem;
+        let mut depth = 0;
+        while let Type::Array { elem, len } = leaf.peel_alias() {
+            if *len == 0 {
+                return None;
+            }
+            leaf = elem;
+            depth += 1;
+        }
+        if depth == 0 {
+            return None;
+        }
+        let rule = scalar_rule_for_hir_ty(
+            leaf,
+            &self.hir_mod.distincts,
+            &self.hir_mod.type_alias_rules,
+        )?;
+        Some((rule, leaf))
+    }
+
     pub(in crate::lower) fn lent_elem_hir_rule(
         &self,
         expr: &HirExpr,

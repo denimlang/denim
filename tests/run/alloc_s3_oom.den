@@ -1,0 +1,16 @@
+// trap: std.mem:
+// trap-contains: out of memory
+use std.mem
+
+// `mem.oom()` never returns, so this needs no value after it.
+fn need(a: Alloc) -> RawMutPtr[u8] {
+    unsafe {
+        return a.allocate(64, 8) or { mem.oom() }
+    }
+}
+
+fn main() {
+    f := mem.FixedBuf.new(16)
+    _ := need(f.alloc())
+    print("not reached")
+}

@@ -1,0 +1,21 @@
+// error-line: 16
+// error-contains: calling `unsafe fn peek` requires an `unsafe` block or `unsafe fn`
+concept Peek {
+    unsafe fn peek(self) -> int
+}
+
+struct A: Peek {
+    n: int
+
+    unsafe fn peek(self) -> int {
+        return self.n
+    }
+}
+
+fn read[T: Peek](x: T) -> int {
+    return x.peek()
+}
+
+fn main() {
+    print(read(A{n: 1}))
+}

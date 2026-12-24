@@ -1,0 +1,23 @@
+// error-line: 22
+// error-contains: `A` does not satisfy `Peek`: method `peek` is not `unsafe`
+concept Peek {
+    unsafe fn peek(self) -> int
+}
+
+struct A {
+    n: int
+
+    fn peek(self) -> int {
+        return self.n
+    }
+}
+
+fn read[T: Peek](x: T) -> int {
+    unsafe {
+        return x.peek()
+    }
+}
+
+fn main() {
+    print(read(A{n: 1}))
+}

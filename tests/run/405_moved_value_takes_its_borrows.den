@@ -54,7 +54,7 @@ fn moved_in_if() {
 
 fn moved_in_loop() {
     xs := [..]int{7}
-    for q in own [..]Peek{Peek{v: xs[..]}} {
+    for q in [..]Peek{Peek{v: xs[..]}} {
         print(q.v[0])
     }
 }

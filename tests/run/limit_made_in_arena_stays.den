@@ -1,0 +1,43 @@
+// The closest accepted programs: a `Limit` used inside the block it was made in, and one made
+// under the heap, which may be returned and kept in a struct.
+// expect: inside 3 24
+// expect: full true
+// expect: after 0
+// expect: returned 16
+use std.mem
+
+struct Held {
+    lim: mem.Limit
+}
+
+fn make() -> mem.Limit {
+    return mem.Limit.new(64)
+}
+
+fn main() {
+    arena := mem.Arena.new(1024)
+    with Alloc = arena.alloc() {
+        lim := mem.Limit.new(32)
+        with Alloc = lim.alloc() {
+            mut xs := [..]int{}
+            xs.reserve(3)
+            xs.push(1)
+            xs.push(2)
+            xs.push(3)
+            full := switch xs.try_reserve(100) {
+                case Ok(): false
+                case Err(.OutOfMemory): true
+            }
+            print("inside {xs.len} {lim.used()}")
+            print("full {full}")
+        }
+        print("after {lim.used()}")
+    }
+    h := Held{lim: make()}
+    with Alloc = h.lim.alloc() {
+        _ := [..]int{7}
+        mut ys := [..]int{}
+        ys.reserve(1)
+        print("returned {h.lim.used()}")
+    }
+}

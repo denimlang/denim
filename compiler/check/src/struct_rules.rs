@@ -170,6 +170,7 @@ fn stmt_span_and_line(stmt: &MirStmt) -> (Span, u32) {
         MirStmt::ContextPush { .. }
         | MirStmt::ContextPop { .. }
         | MirStmt::LoanEnd(_)
+        | MirStmt::RefMakeMutEnd { .. }
         | MirStmt::LiveEnd { .. }
         | MirStmt::Drop { .. } => (Span::new(0, 0), 0),
     }

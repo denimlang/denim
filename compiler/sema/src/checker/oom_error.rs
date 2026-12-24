@@ -14,11 +14,13 @@ use crate::hir::{
     HirBlock, HirExpr, HirExprKind, HirFn, HirForKind, HirMethod, HirOrFallback, HirStmt,
     HirStmtKind,
 };
+use crate::std_lib::StdPkg;
 use crate::types::{FnId, LocalId, Type, TypeOwner};
 
 use super::alloc_none::{collect_hir_ghost_locals, for_each_child_expr};
 use super::packages::PackageInput;
 use super::{Checker, sanitize_pkg_c_prefix};
+use crate::types::StdIntrinsic;
 
 impl<'a> Checker<'a> {
     pub(super) fn check_oom_error_mode(&mut self, packages: &[PackageInput], hir_fns: &[HirFn]) {
@@ -76,7 +78,9 @@ impl<'a> Checker<'a> {
         for _ in 0..=hir_fns.len() {
             let mut changed = false;
             for f in hir_fns {
-                if stopping.contains(&f.id) {
+                // `os.cwd`, `os.vars` and `fs.temp_dir` are results of the system, which
+                // `oom = "error"` has always let through.
+                if stopping.contains(&f.id) || is_system_result(f) {
                     continue;
                 }
                 let own_drop_stops = f.owner.is_some_and(|o| {
@@ -225,6 +229,7 @@ impl<'a> Checker<'a> {
         }
         match &expr.kind {
             HirExprKind::Closure(c) => self.block_may_stop_on_oom(&c.body, ghosts, stopping),
+            HirExprKind::Unsafe { body, .. } => self.block_may_stop_on_oom(body, ghosts, stopping),
             HirExprKind::Or { fallback, .. } | HirExprKind::BindElse { fallback, .. } => {
                 match fallback.as_ref() {
                     HirOrFallback::Block { body, .. } => {
@@ -249,6 +254,14 @@ impl<'a> Checker<'a> {
             HirExprKind::Print { parts, .. } => parts_stop_on_oom(parts, stopping),
             HirExprKind::Closure(c) => c.is_own && !c.captures.is_empty(),
             HirExprKind::Call { callee, .. } => stopping.contains(callee),
+            // Operation 4 of `__rt_alloc_through` is `mem.oom()`, which stops the program.
+            HirExprKind::StdIntrinsic {
+                kind: StdIntrinsic::AllocThrough,
+                args,
+            } => matches!(
+                args.get(1).map(|a| &a.value.kind),
+                Some(HirExprKind::IntLit(lit)) if lit.as_val() == Some(4)
+            ),
             HirExprKind::MethodCall {
                 receiver, method, ..
             } => {
@@ -601,6 +614,9 @@ impl<'a> Checker<'a> {
                     pkg_display,
                 );
             }
+            HirExprKind::Unsafe { body, .. } => {
+                self.check_block_oom(body, root_pkg, ghosts, stopping, instantiated, pkg_display);
+            }
             HirExprKind::Or { fallback, .. } | HirExprKind::BindElse { fallback, .. } => {
                 if let HirOrFallback::Block { body, .. } = fallback.as_ref() {
                     self.check_block_oom(
@@ -938,6 +954,7 @@ impl<'a> Checker<'a> {
             TypeOwner::Enum(eid) => self.enum_names[eid.0].as_str(),
             TypeOwner::Distinct(did) => self.distinct_names[did.0].as_str(),
             TypeOwner::BuiltinString => "string",
+            TypeOwner::BuiltinAlloc => "Alloc",
             TypeOwner::BuiltinBytes => "[]u8",
             TypeOwner::BuiltinInt(k) => k.name(),
         });
@@ -981,4 +998,10 @@ fn parts_oom_error(
         }
     }
     None
+}
+
+fn is_system_result(f: &HirFn) -> bool {
+    let os = f.pkg.as_deref() == Some(StdPkg::Os.c_prefix());
+    let fs = f.pkg.as_deref() == Some(StdPkg::Fs.c_prefix());
+    (os && matches!(f.name.as_str(), "cwd" | "vars")) || (fs && f.name == "temp_dir")
 }

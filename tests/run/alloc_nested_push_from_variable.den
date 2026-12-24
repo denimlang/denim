@@ -1,0 +1,186 @@
+// expect: item 5
+// expect: own copy 7
+// expect: 10
+// expect: item 5
+// expect: own copy 7
+// expect: 10
+// expect: item 1
+// expect: more 3
+// expect: item 1
+// expect: item 4
+// expect: more 3
+use std.mem
+
+struct Deque[T] {
+    a: Alloc
+    data: Option[RawMutPtr[u8]]
+    cap: int
+    len: int
+
+    fn new() -> Deque[T] {
+        return Deque[T]{a: mem.current(), data: None, cap: 0, len: 0}
+    }
+
+    fn push(mut self, own v: T) {
+        if self.len >= self.cap {
+            self.grow()
+        }
+        p := self.data or { mem.oom() }
+        unsafe {
+            p.cast[T]().add(self.len).write(own v)
+        }
+        self.len += 1
+    }
+
+    fn grow(mut self) {
+        n := if self.cap == 0 then 2 else self.cap * 2
+        size := size_of[T]() * n
+        al := align_of[T]()
+        if size <= 0 || al <= 0 {
+            mem.oom()
+        }
+        unsafe {
+            q := self.a.allocate(size, al) or { mem.oom() }
+            if p := self.data {
+                mem.copy[T](q.cast[T](), p.cast[T]().as_const(), self.len)
+                old := size_of[T]() * self.cap
+                if old > 0 {
+                    self.a.free(p, old, al)
+                }
+            }
+            self.data = q
+        }
+        self.cap = n
+    }
+
+    fn pop(mut self) -> Option[T] {
+        if self.len <= 0 {
+            return None
+        }
+        p := self.data or { return None }
+        self.len -= 1
+        unsafe {
+            return p.cast[T]().add(self.len).read()
+        }
+    }
+
+    fn at(self, i: int >= 0) -> T {
+        if i >= self.len {
+            panic("index")
+        }
+        p := self.data or { mem.oom() }
+        unsafe {
+            s := p.cast[T]().add(i).slice(1)
+            return s[0].clone()
+        }
+    }
+
+    fn clone(self) -> Deque[T] {
+        mut out := Deque[T].new()
+        for i in 0..self.len {
+            out.push(self.at(i))
+        }
+        return out
+    }
+
+    fn drop(mut self) {
+        for self.len > 0 {
+            _ := self.pop()
+        }
+        p := self.data or { return }
+        size := size_of[T]() * self.cap
+        al := align_of[T]()
+        if size > 0 && al > 0 {
+            unsafe {
+                self.a.free(p, size, al)
+            }
+        }
+        self.data = None
+    }
+}
+
+fn mk(n: int) -> Deque[string] {
+    mut d := Deque[string].new()
+    d.push("item {n}")
+    return d
+}
+
+fn add_variable(mut o: Deque[Deque[string]]) {
+    x := mk(1)
+    o.push(own x)
+}
+
+fn add_mutable(mut o: Deque[Deque[string]]) {
+    mut x := mk(2)
+    x.push("more {3}")
+    o.push(own x)
+}
+
+enum Slot {
+    Full(d: Deque[string])
+    Empty
+}
+
+struct Pinned {
+    a: Alloc
+    n: int
+}
+
+fn forms() {
+    mut slots := [..]Slot{}
+    slots.push(Slot.Full(mk(5)))
+    slots.push(Slot.Empty)
+    switch slots[0] {
+        case .Full(d):
+            print(d.at(0))
+        case .Empty:
+            print("empty")
+    }
+    shared := ref(mk(6))
+    watched := weak(shared)
+    mut back := watched.upgrade() or { return }
+    with mut d := back.make_mut() {
+        d.push("own copy {7}")
+        print(d.at(1))
+    }
+    mut pins := [..]Pinned{}
+    pins.push(Pinned{a: mem.heap.clone(), n: 8})
+    r := ref(Pinned{a: mem.heap.clone(), n: 9})
+    print(pins.len + r.n)
+}
+
+fn on_heap() {
+    forms()
+    mut o := Deque[Deque[string]].new()
+    add_variable(mut o)
+    add_mutable(mut o)
+    add_variable(mut o)
+    print(o.at(0).at(0))
+    print(o.at(1).at(1))
+    print(o.at(2).at(0))
+}
+
+fn heap_value_into_arena() {
+    made := mk(4)
+    ar := mem.Arena.new(65536)
+    with Alloc = ar.alloc() {
+        mut o := Deque[Deque[string]].new()
+        o.push(own made)
+        print(o.at(0).at(0))
+    }
+    with Alloc = ar.alloc() {
+        mut o := Deque[Deque[string]].new()
+        add_variable(mut o)
+        add_mutable(mut o)
+        print(o.at(1).at(1))
+    }
+}
+
+fn main() {
+    far := mem.Arena.new(65536)
+    with Alloc = far.alloc() {
+        forms()
+    }
+    on_heap()
+    heap_value_into_arena()
+}

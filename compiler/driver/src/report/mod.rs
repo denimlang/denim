@@ -386,8 +386,12 @@ fn build_refuted_contract_diag(entry: &CheckReportEntry, mir: &MirModule) -> Syn
                 .with_secondary(*rule_span, "rule declared here")
         }
         denim_mir::AssertOrigin::ElemRule { rule_span } => {
-            SyntaxError::new("element violates type rule", entry.span)
-                .with_secondary(*rule_span, "rule declared here")
+            let mut diag = SyntaxError::new("element violates type rule", entry.span)
+                .with_secondary(*rule_span, "rule declared here");
+            for known in format_known_facts(mir, entry, &format_entry(mir, entry).known) {
+                diag = diag.with_known(known);
+            }
+            diag
         }
         _ => SyntaxError::new("contract rule is always violated", entry.span),
     }

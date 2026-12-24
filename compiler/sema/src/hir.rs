@@ -34,6 +34,7 @@ pub struct HirConcept {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HirConceptMethod {
     pub name: String,
+    pub is_unsafe: bool,
     pub receiver_mode: ParamMode,
     pub params: Vec<(String, ParamMode, Type)>,
     pub return_type: Type,
@@ -973,6 +974,7 @@ pub enum HirMethod {
     AtomicLoad,
     AtomicStore,
     AtomicAdd,
+    AtomicCompareExchange,
     LockGet,
     LockSet,
     LockReplace,

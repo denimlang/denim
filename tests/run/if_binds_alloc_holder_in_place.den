@@ -1,0 +1,42 @@
+// expect: in the arena
+// expect: in the arena again
+// expect: used 0
+// expect: used 0
+// expect: held
+// `if x := o` reads an `Alloc`, or a value holding one, where it is: `o` keeps it.
+use std.mem
+
+struct H {
+    al: Alloc
+}
+
+fn main() {
+    a := mem.Arena.new(64)
+    q := Some(a.alloc())
+    if al := q {
+        with Alloc = al {
+            print("in the arena")
+        }
+    }
+    switch q {
+        case Some(al):
+            with Alloc = al {
+                print("in the arena again")
+            }
+        case None:
+            print("none")
+    }
+    o := Some(mem.Limit.new(64))
+    if lim := o {
+        print("used {lim.used()}")
+    }
+    if lim := o {
+        print("used {lim.used()}")
+    }
+    p := Some(H{al: a.alloc()})
+    if h := p {
+        with Alloc = h.al {
+            print("held")
+        }
+    }
+}

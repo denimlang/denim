@@ -1,0 +1,64 @@
+// expect: inner 1 2 3
+// expect: counts 1 1 1
+// expect: current is heap true
+use std.mem
+
+// Passes every request on to its parent and counts the calls.
+struct Count: mem.Allocator {
+    n: int
+    seen_heap: int
+
+    unsafe fn allocate(mut self, parent: Alloc, len: int > 0, align: int > 0) -> Option[RawMutPtr[u8]] {
+        self.n += 1
+        // a method runs with the heap current, so this does not come back through `parent`
+        mut tmp := [..]int{}
+        tmp.push(len)
+        self.seen_heap = tmp.len
+        return unsafe { parent.allocate(len, align) }
+    }
+
+    unsafe fn resize(mut self, parent: Alloc, p: RawMutPtr[u8], old: int > 0, new: int > 0, align: int > 0) -> Option[RawMutPtr[u8]] {
+        return unsafe { parent.resize(p, old, new, align) }
+    }
+
+    unsafe fn free(mut self, parent: Alloc, p: RawMutPtr[u8], len: int > 0, align: int > 0) {
+        unsafe {
+            parent.free(p, len, align)
+        }
+    }
+}
+
+fn calls(o: Option[RawMutPtr[Count]]) -> int {
+    p := o or { return -1 }
+    return unsafe { p.slice(1)[0].n }
+}
+
+fn heap_seen(o: Option[RawMutPtr[Count]]) -> bool {
+    p := o or { return false }
+    return unsafe { p.slice(1)[0].seen_heap == 1 }
+}
+
+fn main() {
+    a := mem.Root[Count].new(Count{n: 0, seen_heap: 0})
+    with Alloc = a.alloc() {
+        b := mem.Child[Count].new(Count{n: 0, seen_heap: 0})
+        with Alloc = b.alloc() {
+            c := mem.Child[Count].new(Count{n: 0, seen_heap: 0})
+            // the block of `b` came from `a`, and the block of `c` from `b`
+            before_a := calls(unsafe { a.state() })
+            before_b := calls(unsafe { b.state() })
+            with Alloc = c.alloc() {
+                mut xs := [..]int{}
+                xs.reserve(3)
+                xs.push(1)
+                xs.push(2)
+                xs.push(3)
+                print("inner {xs[0]} {xs[1]} {xs[2]}")
+            }
+            da := calls(unsafe { a.state() }) - before_a
+            db := calls(unsafe { b.state() }) - before_b
+            print("counts {da} {db} {calls(unsafe { c.state() })}")
+            print("current is heap {heap_seen(unsafe { c.state() })}")
+        }
+    }
+}

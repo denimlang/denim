@@ -22,5 +22,5 @@ pub use types::{
     MirDistinct, MirElemBoundSpec, MirElemRule, MirElemRuleSpec, MirEnum, MirEnumVariant,
     MirExtern, MirField, MirFn, MirFnParamType, MirGlobal, MirInstantiation, MirLocal, MirLocalId,
     MirModule, MirRuleBound, MirRuleCmpOp, MirSourceFile, MirStruct, MirStructBound, MirStructRule,
-    MirTest, MirType, MirUnsafeSite, MirUnsafeSiteKind,
+    MirTest, MirType, MirUnsafeSite, MirUnsafeSiteKind, holds_cell,
 };

@@ -45,7 +45,14 @@ pub fn build_shim_files(mir: &MirModule, packages: &[ShimHeaders]) -> Vec<ShimFi
             .map(|entry| liveness::collect_reachable_fns(mir, &[entry]))
     };
     let used = |id: FnId| reachable.as_ref().is_none_or(|r| r.contains(&id));
-    shims::emit_shim_files(mir, &used, packages)
+    let mut all = packages.to_vec();
+    all.extend(denim_sema::StdCLib::ALL.iter().map(|lib| ShimHeaders {
+        pkg: lib.name.to_string(),
+        headers: lib.headers.iter().map(ToString::to_string).collect(),
+        facts_file: lib.file_name.to_string(),
+        prelude: lib.prelude,
+    }));
+    shims::emit_shim_files(mir, &used, &all)
 }
 
 /// Builds a safe C11 AST (`CFile`) from a `MirModule`.
@@ -91,11 +98,14 @@ pub(super) struct Emitter<'a> {
     pub(super) const_ptr_params: Vec<Vec<bool>>,
     pub(super) const_c_names: Vec<String>,
     pub(super) global_c_names: Vec<String>,
+    /// The globals the C file declares: all but those of std that nothing reaches.
+    live_globals: HashSet<denim_mir::GlobalId>,
     pub(super) referenced_consts: HashSet<ConstId>,
     pub(super) empty_sentinels: Vec<(String, CType)>,
     pub(super) declared_empty_sentinels: HashSet<String>,
     /// Active source file for the current function / statement (`MirModule::resolve_loc`).
     pub(super) cur_file: String,
+    fn_starts: HashMap<String, (String, u32)>,
     /// Active closure context while emitting a closure function body.
     pub(super) cur_is_own_closure: bool,
     pub(super) cur_is_test_fn: bool,
@@ -130,6 +140,7 @@ impl<'a> Emitter<'a> {
                     ),
                     Some(TypeOwner::Distinct(did)) => Some(mir.distincts[did.0].name.as_str()),
                     Some(TypeOwner::BuiltinString) => Some("string"),
+                    Some(TypeOwner::BuiltinAlloc) => Some("Alloc"),
                     Some(TypeOwner::BuiltinBytes) => Some("bytes"),
                     Some(TypeOwner::BuiltinInt(k)) => Some(k.name()),
                     None => None,
@@ -206,10 +217,12 @@ impl<'a> Emitter<'a> {
             const_ptr_params,
             const_c_names,
             global_c_names,
+            live_globals: HashSet::new(),
             referenced_consts: HashSet::new(),
             empty_sentinels: Vec::new(),
             declared_empty_sentinels: HashSet::new(),
             cur_file: mir.file_name.clone(),
+            fn_starts: HashMap::new(),
             cur_is_own_closure: false,
             cur_is_test_fn: false,
             cur_captures: HashMap::new(),
@@ -235,8 +248,6 @@ impl<'a> Emitter<'a> {
             self.ensure_enum_declared(EnumId(idx));
         }
 
-        let mut_globals = self.collect_mut_globals();
-
         // When an entry point (or test harness) exists, emit only reachable functions so unused
         // functions never trigger `-Wunused-function`.
         let reachable_fns = if self.mir.test_harness {
@@ -248,10 +259,29 @@ impl<'a> Emitter<'a> {
                 .map(|entry| collect_reachable_fns(self.mir, &[entry]))
         };
 
+        self.live_globals = self
+            .mir
+            .globals
+            .iter()
+            .filter(|g| {
+                reachable_fns
+                    .as_ref()
+                    .is_none_or(|r| r.contains(&g.init_fn))
+            })
+            .map(|g| g.id)
+            .collect();
+        let mut_globals = self.collect_mut_globals();
+
         let prototypes = self.collect_fn_prototypes(reachable_fns.as_ref());
 
         // Emit reachable user functions.
         let mut functions = Vec::with_capacity(prototypes.len() + 1);
+        let line_ends: Vec<usize> = self
+            .mir
+            .source
+            .match_indices('\n')
+            .map(|(i, _)| i)
+            .collect();
         for f in &self.mir.functions {
             if f.is_generic_template || self.shim_names.contains_key(&f.id) {
                 continue;
@@ -262,6 +292,7 @@ impl<'a> Emitter<'a> {
                 continue;
             }
             functions.push(self.emit_fn(f));
+            self.record_fn_start(f, &line_ends);
         }
 
         // Emit C entry-point `int main(...)` for either `denim test` or normal `fn main`.
@@ -324,6 +355,20 @@ impl<'a> Emitter<'a> {
             eq_helpers: self.eq_helpers,
             prototypes,
             functions,
+            fn_starts: self.fn_starts,
+        }
+    }
+
+    fn record_fn_start(&mut self, f: &MirFn, line_ends: &[usize]) {
+        if f.span.end == 0 {
+            return;
+        }
+        let line_before = line_ends.partition_point(|&end| end < f.span.start);
+        let combined_line = u32::try_from(line_before + 1).unwrap_or(0);
+        let (file, line) = self.mir.resolve_loc(f.span, combined_line, f.span);
+        if line > 0 {
+            let name = self.fn_c_names[f.id.0].clone();
+            self.fn_starts.insert(name, (file.to_string(), line));
         }
     }
 
@@ -336,6 +381,9 @@ impl<'a> Emitter<'a> {
             ));
         }
         for g in &self.mir.globals {
+            if !self.live_globals.contains(&g.id) {
+                continue;
+            }
             let ty = self.lower_type(&g.ty);
             if ty.uses_null_zero_init() {
                 self.needs_stddef_h = true;
@@ -364,7 +412,7 @@ impl<'a> Emitter<'a> {
                 let loc = &f.locals[pid.0];
                 let base_ty = self.lower_type(&loc.ty);
                 let param_ty = if self.const_ptr_params[f.id.0][idx] {
-                    CType::ConstPtr(Box::new(base_ty))
+                    self.read_ptr(&loc.ty, base_ty)
                 } else {
                     base_ty
                 };
@@ -524,6 +572,9 @@ impl<'a> Emitter<'a> {
             }));
         }
         for g in &self.mir.globals {
+            if !self.live_globals.contains(&g.id) {
+                continue;
+            }
             let gname = self.global_c_names[g.id.0].clone();
             let init_fn_name = self.fn_c_names[g.init_fn.0].clone();
             body.push(CStmt::Assign {
@@ -802,7 +853,7 @@ impl<'a> Emitter<'a> {
             let base_ty = self.lower_type(&loc.ty);
             let param_ty = if self.const_ptr_params[f.id.0][idx] {
                 const_ptr_set.insert(pid);
-                CType::ConstPtr(Box::new(base_ty))
+                self.read_ptr(&loc.ty, base_ty)
             } else {
                 base_ty
             };

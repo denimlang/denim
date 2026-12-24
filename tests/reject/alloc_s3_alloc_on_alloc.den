@@ -1,0 +1,10 @@
+// error-line: 8
+// error-contains: an `Alloc` has no method `alloc`
+use std.mem
+
+fn main() {
+    a := mem.heap
+    unsafe {
+        _ := a.alloc(64, 8)
+    }
+}

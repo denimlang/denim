@@ -24,7 +24,8 @@ pub struct Cmd: Key, fmt.Format {
 }
 
 pub enum Exit: Key {
-    Code(code: int in 0..=255)
+    // 0 to 255 on macOS and Linux. Any 32-bit value on Windows, negative after a crash.
+    Code(code: int)
     Signal(signal: int)
 }
 
@@ -219,10 +220,39 @@ pub fn quote_for(system: os.Kind, cmd: Cmd) -> string {
     return "{q}"
 }
 
+// The name or folder for an `Error`.
+fn not_found(bin: string) -> Error {
+    switch bin.try_clone() {
+        case Ok(copy):
+            return .NotFound(own copy)
+        case Err(_):
+            return .OutOfMemory
+    }
+}
+
+fn bad_dir(dir: string) -> Error {
+    switch dir.try_clone() {
+        case Ok(copy):
+            return .BadDir(own copy)
+        case Err(_):
+            return .OutOfMemory
+    }
+}
+
 pub fn run(cmd: Cmd) -> Result[Output, Error] {
-    return __rt_proc_run(cmd)
+    switch target.os {
+        case .MacOs, .Linux:
+            return posix_run(cmd)
+        case .Windows:
+            return windows_run(cmd)
+    }
 }
 
 pub fn status(cmd: Cmd) -> Result[Exit, Error] {
-    return __rt_proc_status(cmd)
+    switch target.os {
+        case .MacOs, .Linux:
+            return posix_status(cmd)
+        case .Windows:
+            return windows_status(cmd)
+    }
 }

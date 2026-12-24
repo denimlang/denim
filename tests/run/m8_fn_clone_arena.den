@@ -8,7 +8,7 @@ fn main() {
     mut keep := Box{g: None}
     if true {
         arena := mem.Arena.new(4096)
-        with Alloc = arena {
+        with Alloc = arena.alloc() {
             s := "v{1}"
             r := ref Two{n: 2}
             g := G{f: own () => "{s} {r.n}"}

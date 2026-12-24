@@ -3,7 +3,7 @@
 use crate::common::{TempDir, build_emit_and_run_san, clang_available, temp_dir};
 use std::fs;
 use std::path::Path;
-use std::process::Command;
+use std::process::{Command, Output};
 
 #[test]
 fn denim_run_builds_and_runs_m1_sum_program() {
@@ -990,6 +990,182 @@ missing:NotFound
     }
 }
 
+/// Runs `bin` in `dir` allowed only `files` open descriptors, so that one left open in a loop
+/// makes a later open fail.
+fn run_with_few_descriptors(bin: &Path, dir: &Path, files: u32) -> Output {
+    Command::new("/bin/sh")
+        .args(["-c", "ulimit -n \"$1\" && exec \"$0\""])
+        .arg(bin)
+        .arg(files.to_string())
+        .current_dir(dir)
+        .output()
+        .expect("run with few descriptors")
+}
+
+#[cfg(unix)]
+#[test]
+fn fs_calls_leave_no_descriptor_open_on_success_or_failure() {
+    if !clang_available() {
+        return;
+    }
+    let dir = TempDir::new("fs_descriptors");
+    let src_path = dir.0.join("descriptors.den");
+    // Every path is under the test's folder: the plain runs start in the crate's.
+    let src = "\
+use std.fs
+
+fn once(round: int) -> Result[void, fs.Error] {
+    fs.write(\"@/f\", \"text\")?
+    _ := fs.read(\"@/f\")?
+    _ := fs.read_bytes(\"@/f\")?
+    _ := fs.open(\"@/f\")?
+    _ := fs.create(\"@/g\")?
+    _ := fs.open_append(\"@/g\")?
+    s := fs.open(\"@/f\")?
+    switch s.close() {
+        case Ok:
+        case Err(_):
+            print(\"close failed\")
+    }
+    fs.copy(\"@/f\", \"@/g\")?
+    _ := fs.list(\"@\")?
+    d := fs.dir(\"@\")?
+    for _ in d {
+        break
+    }
+    c := fs.dir(\"@\")?
+    c.close()?
+    _ := fs.real_path(\"@/f\")?
+    fs.set_len(\"@/f\", 2)?
+    switch fs.read(\"@\") {
+        case Ok(_):
+            print(\"read a folder\")
+        case Err(_):
+    }
+    switch fs.write(\"@\", \"x\") {
+        case Ok:
+            print(\"wrote a folder\")
+        case Err(_):
+    }
+    switch fs.dir(\"@/f\") {
+        case Ok(_):
+            print(\"listed a file\")
+        case Err(_):
+    }
+    switch fs.open(\"@/missing\") {
+        case Ok(_):
+            print(\"opened nothing\")
+        case Err(_):
+    }
+    switch fs.copy(\"@/f\", \"@/no/where\") {
+        case Ok:
+            print(\"copied nowhere\")
+        case Err(_):
+    }
+    return
+}
+
+fn main() {
+    for round in 0..300 {
+        switch once(round) {
+            case Ok:
+            case Err(e):
+                print(\"round {round}: {e}\")
+                return
+        }
+    }
+    print(\"done\")
+}
+";
+    let root = dir.0.to_string_lossy();
+    fs::write(&src_path, src.replace('@', &root)).expect("write descriptors.den");
+
+    let (_, run, san_run) = build_emit_and_run_san(&src_path, &dir.0, "fs_descriptors");
+    assert!(run.status.success() && san_run.status.success());
+    for bin in ["fs_descriptors", "fs_descriptors_san"] {
+        let out = run_with_few_descriptors(&dir.0.join(bin), &dir.0, 24);
+        assert!(
+            out.status.success(),
+            "{bin}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert_eq!(String::from_utf8_lossy(&out.stdout), "done\n", "{bin}");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn proc_calls_leave_no_descriptor_or_zombie_and_survive_a_closed_input() {
+    if !clang_available() {
+        return;
+    }
+    let dir = TempDir::new("proc_descriptors");
+    let src_path = dir.0.join("children.den");
+    // Nothing is printed until the end, so only `std.proc` itself keeps a closed pipe from
+    // ending the program.
+    fs::write(
+        &src_path,
+        "\
+use std.proc
+
+fn command(script: string, own input: string) -> proc.Cmd {
+    return proc.Cmd{bin: \"/bin/sh\", args: [..]string{\"-c\", script.clone()}, dir: None, env: None, input: own input}
+}
+
+fn main() {
+    mut bytes := [..]u8{}
+    for _ in 0..300000 {
+        bytes.push('k')
+    }
+    long := bytes[..].raw_str().clone()
+    mut failures := 0
+    for _ in 0..40 {
+        switch proc.status(command(\"exec 0<&-; exit 0\", long.clone())) {
+            case Ok(_):
+            case Err(_):
+                failures += 1
+        }
+        switch proc.run(command(\"exit 0\", long.clone())) {
+            case Ok(_):
+            case Err(_):
+                failures += 1
+        }
+        switch proc.run(proc.Cmd{bin: \"no-such-program\", args: [..]string{}, dir: None, env: None, input: \"x\"}) {
+            case Ok(_):
+                failures += 1
+            case Err(_):
+        }
+        switch proc.status(proc.Cmd{bin: \"/bin/sh\", args: [..]string{}, dir: \"/no-such-folder\", env: None, input: \"x\"}) {
+            case Ok(_):
+                failures += 1
+            case Err(_):
+        }
+    }
+    zombies := proc.run(command(\"ps -A -o ppid=,stat= | awk -v p=$PPID '$1 == p && $2 ~ /Z/' | wc -l | tr -d ' '\", \"\")) or _ { return }
+    print(\"failures {failures} zombies {zombies.stdout}\")
+}
+",
+    )
+    .expect("write children.den");
+
+    let (_, run, san_run) = build_emit_and_run_san(&src_path, &dir.0, "proc_descriptors");
+    assert!(run.status.success() && san_run.status.success());
+    for bin in ["proc_descriptors", "proc_descriptors_san"] {
+        let out = run_with_few_descriptors(&dir.0.join(bin), &dir.0, 40);
+        assert!(
+            out.status.success(),
+            "{bin}: {:?}\n{}",
+            out.status,
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert_eq!(
+            String::from_utf8_lossy(&out.stdout),
+            "failures 0 zombies 0\n\n",
+            "{bin}"
+        );
+    }
+}
+
 #[test]
 fn s4_proc_run_tight_limit_returns_out_of_memory_under_san() {
     if !clang_available() {
@@ -1265,6 +1441,7 @@ fn build_r14_san_binary(
     );
     let san_bin = dir.join(format!("{stem}_san"));
     let cc = Command::new("clang")
+        .args(crate::common::emitted_shims(&c_path))
         .args([
             "-std=c11",
             "-O1",
@@ -2139,6 +2316,7 @@ fn main() {
         String::from_utf8_lossy(&emit.stderr)
     );
     let cc = Command::new("clang")
+        .args(crate::common::emitted_shims(&c_path))
         .args([
             "-std=c11",
             "-Wall",
@@ -2213,6 +2391,7 @@ fn main() {
         String::from_utf8_lossy(&emit.stderr)
     );
     let cc = Command::new("clang")
+        .args(crate::common::emitted_shims(&c_path))
         .args([
             "-std=c11",
             "-Wall",
@@ -2391,6 +2570,7 @@ fn proc_env_exit_signal_and_bad_dir_vs_not_found_under_san() {
         String::from_utf8_lossy(&emit.stderr)
     );
     let cc = Command::new("clang")
+        .args(crate::common::emitted_shims(&c_path))
         .args([
             "-std=c11",
             "-Wall",
@@ -2504,6 +2684,7 @@ fn main() -> Result[void, proc.Error] {
             String::from_utf8_lossy(&emit.stderr)
         );
         let cc = Command::new("clang")
+            .args(crate::common::emitted_shims(&c_path))
             .args([
                 "-std=c11",
                 "-Wall",
@@ -2536,7 +2717,7 @@ fn main() -> Result[void, proc.Error] {
 }
 
 #[test]
-fn proc_exit_code_proves_for_os_exit() {
+fn proc_exit_code_passes_to_os_exit() {
     if !clang_available() {
         return;
     }
@@ -3850,6 +4031,12 @@ fn certain_traps_are_compile_errors_under_every_unproved_setting() {
             "type Pct = distinct int in 0..=100\n\nfn main() {\n    q := Pct(60) + Pct(50)\n    print(\"{int(q)}\")\n}\n",
             "4:10: assertion or rule fails every time it runs",
             "q == 110",
+        ),
+        (
+            "shift_overflows",
+            "fn main() {\n    big := u32(3000000000)\n    print(big << 4)\n}\n",
+            "3:11: arithmetic overflows every time it runs",
+            "big == 3000000000",
         ),
     ];
     for unproved in ["runtime", "error"] {
@@ -6225,4 +6412,301 @@ fn main() -> Result[void, _] {
         !chk_none.status.success(),
         "expected fs.read_bytes under mem.none to be rejected"
     );
+}
+
+/// Builds `src` in debug or release, compiles the emitted C under `ASan` and `UBSan`, and
+/// returns the sanitized binary.
+#[cfg(unix)]
+fn build_sanitized(dir: &Path, stem: &str, src: &str, release: bool) -> std::path::PathBuf {
+    let src_path = dir.join(format!("{stem}.den"));
+    fs::write(&src_path, src).expect("write source");
+    let c_out = dir.join(format!("{stem}.c"));
+    let mut build = crate::common::denim_cmd();
+    build
+        .arg("build")
+        .arg(&src_path)
+        .arg("--emit-c")
+        .arg(&c_out);
+    build.arg("-o").arg(dir.join(format!("{stem}_plain")));
+    if release {
+        build.arg("--release");
+    }
+    let out = build.output().expect("denim build");
+    assert!(
+        out.status.success(),
+        "denim build failed:\n{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let bin = dir.join(format!("{stem}_san"));
+    let cc = Command::new("clang")
+        .args(crate::common::CLANG_SAN_FLAGS)
+        .arg(if release { "-O2" } else { "-O0" })
+        .arg(&c_out)
+        .args(crate::common::emitted_shims(&c_out))
+        .arg("-o")
+        .arg(&bin)
+        .output()
+        .expect("clang");
+    assert!(
+        cc.status.success(),
+        "clang failed:\n{}",
+        String::from_utf8_lossy(&cc.stderr)
+    );
+    bin
+}
+
+#[cfg(unix)]
+const STD_OS_PROGRAM: &str = r#"
+use std.mem
+use std.os
+
+fn show(name: string) {
+    if v := os.var(name) {
+        if v.len > 100 {
+            print("{name}: {v.len} bytes")
+        } else {
+            print("{name}: [{v}]")
+        }
+    } else {
+        print("{name}: unset")
+    }
+}
+
+fn main() {
+    for a in os.args()[1..os.args().len] {
+        print("arg [{a}]")
+    }
+    show("P_SET")
+    show("P_EMPTY")
+    show("P_MISSING")
+    show("P_BIG")
+    show("P_RAW")
+    show("A=B")
+    show("P_SET\0tail")
+    for v in os.vars() {
+        if v.name.len > 0 && v.name.starts_with("P_") {
+            print("var {v.name} {v.value.len}")
+        }
+    }
+    home := os.home() or "none"
+    print("home {home}")
+    if _ := os.euid() {
+        print("euid")
+    }
+    cwd := os.cwd()
+    print(cwd)
+    with Alloc = mem.none {
+        _ := os.var("P_SET")
+        _ := os.args()
+        _ := os.euid()
+    }
+}
+"#;
+
+#[cfg(unix)]
+#[test]
+fn std_os_reads_the_process_the_same_under_sanitizers() {
+    use std::ffi::OsStr;
+    use std::os::unix::ffi::OsStrExt;
+
+    if !clang_available() {
+        return;
+    }
+    let dir = temp_dir("std-os");
+    let work = dir.join("run in ü");
+    fs::create_dir_all(&work).expect("work dir");
+    let work = fs::canonicalize(&work).expect("canonical work dir");
+    let big = "x".repeat(100_000);
+    for release in [false, true] {
+        let bin = build_sanitized(dir.path(), "os", STD_OS_PROGRAM, release);
+        let out = Command::new(&bin)
+            .args(["one", "", "two words"])
+            .current_dir(&work)
+            .env_clear()
+            .env("P_SET", "value")
+            .env("P_EMPTY", "")
+            .env("P_BIG", &big)
+            .env("P_RAW", OsStr::from_bytes(b"a\xffz"))
+            .env("HOME", "")
+            .output()
+            .expect("run");
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let mut want = b"arg [one]\narg []\narg [two words]\n\
+                         P_SET: [value]\nP_EMPTY: []\nP_MISSING: unset\nP_BIG: 100000 bytes\n\
+                         P_RAW: [a\xffz]\nA=B: unset\nP_SET\0tail: [value]\n\
+                         var P_BIG 100000\nvar P_EMPTY 0\nvar P_RAW 3\nvar P_SET 5\n\
+                         home none\neuid\n"
+            .to_vec();
+        want.extend_from_slice(work.as_os_str().as_bytes());
+        want.push(b'\n');
+        assert_eq!(
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&want),
+            "release = {release}"
+        );
+    }
+}
+
+#[cfg(unix)]
+const STD_IO_PROGRAM: &str = r#"
+use std.io
+
+fn copy() -> Result[int, io.Error] {
+    input := io.stdin()
+    out := io.stdout()
+    mut buf := [4096]u8{}
+    mut total := 0
+    for {
+        n := input.read(mut buf)?
+        if n == 0 {
+            return total
+        }
+        total = n
+        out.write_all(buf[0..n])?
+    }
+}
+
+fn wrong_way() -> Result[void, io.Error] {
+    mut buf := [4]u8{}
+    switch io.stdin().write(buf[..]) {
+        case Ok(_):
+            eprint("wrote to stdin")
+        case Err(e):
+            eprint(e)
+    }
+    switch io.stdout().read(mut buf) {
+        case Ok(_):
+            eprint("read from stdout")
+        case Err(e):
+            eprint(e)
+    }
+    mut none := [0]u8{}
+    empty := io.stdin().read(mut none)?
+    nothing := io.stdout().write(none[..])?
+    eprint("empty {empty} {nothing}")
+    io.stdin().close()?
+    return
+}
+
+fn main() {
+    switch copy() {
+        case Ok(_):
+            eprint("copied")
+        case Err(e):
+            eprint("copy: {e}")
+    }
+    wrong_way() or e {
+        eprint("wrong way: {e}")
+        return
+    }
+}
+"#;
+
+#[cfg(unix)]
+#[test]
+fn std_io_streams_and_pipes_under_sanitizers() {
+    use std::io::{Read, Write};
+    use std::os::unix::net::UnixStream;
+    use std::process::Stdio;
+
+    if !clang_available() {
+        return;
+    }
+    let dir = temp_dir("std-io");
+    let tail = "invalid stream operation\ninvalid stream operation\nempty 0 0\n";
+    let input: Vec<u8> = (0..3_000_000_u32).map(|i| (i % 251) as u8).collect();
+    for release in [false, true] {
+        let bin = build_sanitized(dir.path(), "io", STD_IO_PROGRAM, release);
+        let spawn = |stdin: Stdio| {
+            Command::new(&bin)
+                .stdin(stdin)
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .spawn()
+                .expect("spawn")
+        };
+
+        for given in [&input[..], &[]] {
+            let mut child = spawn(Stdio::piped());
+            let mut pipe = child.stdin.take().expect("stdin");
+            let sent = given.to_vec();
+            let writer = std::thread::spawn(move || pipe.write_all(&sent).expect("feed"));
+            let out = child.wait_with_output().expect("run");
+            writer.join().expect("writer");
+            assert!(out.status.success());
+            assert!(out.stdout == given, "release = {release}");
+            assert_eq!(
+                String::from_utf8_lossy(&out.stderr),
+                format!("copied\n{tail}")
+            );
+        }
+
+        // Nobody reads the output any more.
+        let mut child = spawn(Stdio::piped());
+        drop(child.stdout.take());
+        let mut pipe = child.stdin.take().expect("stdin");
+        let _ = pipe.write_all(b"data");
+        drop(pipe);
+        let out = child.wait_with_output().expect("run");
+        assert!(out.status.success());
+        assert_eq!(
+            String::from_utf8_lossy(&out.stderr),
+            format!("copy: stream closed\n{tail}")
+        );
+
+        // A read that would block is an error, not a retry.
+        let (mine, theirs) = UnixStream::pair().expect("pair");
+        theirs.set_nonblocking(true).expect("non-blocking");
+        let mut child = spawn(Stdio::from(std::os::fd::OwnedFd::from(theirs)));
+        let mut text = String::new();
+        child
+            .stderr
+            .take()
+            .expect("stderr")
+            .read_to_string(&mut text)
+            .expect("read stderr");
+        assert!(child.wait().expect("wait").success());
+        assert_eq!(text, format!("copy: i/o error\n{tail}"));
+        drop(mine);
+    }
+}
+
+#[test]
+fn each_emitted_function_starts_at_its_own_fn_line() {
+    let dir = temp_dir("fn_start_lines");
+    let src = dir.join("lines.den");
+    fs::write(
+        &src,
+        "fn helper() -> int {\n    return 1\n}\n\n/// Doc.\npub fn walk(n: int) -> int {\n\n    return n + helper()\n}\n\nfn main() {\n    print(walk(1))\n}\n",
+    )
+    .expect("write lines.den");
+    let c_path = dir.join("lines.c");
+    let out = crate::common::denim_cmd()
+        .args(["build", "--emit-c", c_path.to_str().unwrap(), "-o"])
+        .arg(dir.join("lines"))
+        .arg(&src)
+        .output()
+        .expect("denim build");
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let c = fs::read_to_string(&c_path).expect("read lines.c");
+    let lines: Vec<&str> = c.lines().collect();
+    for (name, fn_line) in [("helper", 1), ("walk", 6), ("main", 11)] {
+        let definition = lines
+            .iter()
+            .position(|l| l.contains(&format!("denim_fn_{name}(")) && l.ends_with('{'))
+            .unwrap_or_else(|| panic!("no definition of {name}"));
+        let before = lines[definition - 1];
+        assert!(
+            before.starts_with(&format!("#line {fn_line} ")) && before.ends_with("lines.den\""),
+            "{name}: {before}"
+        );
+    }
 }

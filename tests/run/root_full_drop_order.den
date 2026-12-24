@@ -1,0 +1,70 @@
+// expect: drop over
+// expect: free block
+// expect: moved
+// expect: drop over
+// expect: free block
+// expect: drop owner
+// expect: drop parent
+use std.mem
+
+struct Parent: mem.Allocator {
+    watch: bool
+
+    unsafe fn allocate(mut self, parent: Alloc, len: int > 0, align: int > 0) -> Option[RawMutPtr[u8]] {
+        return unsafe { parent.allocate(len, align) }
+    }
+
+    unsafe fn resize(mut self, parent: Alloc, p: RawMutPtr[u8], old: int > 0, new: int > 0, align: int > 0) -> Option[RawMutPtr[u8]] {
+        return unsafe { parent.resize(p, old, new, align) }
+    }
+
+    unsafe fn free(mut self, parent: Alloc, p: RawMutPtr[u8], len: int > 0, align: int > 0) {
+        print("free block")
+        unsafe {
+            parent.free(p, len, align)
+        }
+    }
+
+    fn drop(mut self) {
+        print("drop parent")
+    }
+}
+
+struct Child: mem.Allocator {
+    name: string
+
+    unsafe fn allocate(mut self, parent: Alloc, len: int > 0, align: int > 0) -> Option[RawMutPtr[u8]] {
+        return None
+    }
+
+    unsafe fn resize(mut self, parent: Alloc, p: RawMutPtr[u8], old: int > 0, new: int > 0, align: int > 0) -> Option[RawMutPtr[u8]] {
+        return None
+    }
+
+    unsafe fn free(mut self, parent: Alloc, p: RawMutPtr[u8], len: int > 0, align: int > 0) {
+    }
+
+    fn drop(mut self) {
+        print("drop {self.name}")
+    }
+}
+
+fn run() {
+    p := mem.Root[Parent].new(Parent{watch: true})
+    with Alloc = p.alloc() {
+        if true {
+            _ := mem.Child[Child].new(Child{name: "over".clone_in(mem.heap)})
+        }
+        v := mem.Child[Child].new(Child{name: "over".clone_in(mem.heap)})
+        w := own v
+        print("moved")
+        _ := w
+    }
+    o := mem.Root[Child].new(Child{name: "owner"})
+    o2 := own o
+    _ := o2
+}
+
+fn main() {
+    run()
+}

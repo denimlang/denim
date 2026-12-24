@@ -1,0 +1,16 @@
+// error-line: 14
+// error-contains: call to allocating function `grab`
+use std.mem
+
+fn grab() {
+    unsafe {
+        p := mem.current().allocate(8, 8) or { return }
+        mem.current().free(p, 8, 8)
+    }
+}
+
+fn main() {
+    with Alloc = mem.none {
+        grab()
+    }
+}

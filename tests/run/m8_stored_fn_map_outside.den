@@ -4,7 +4,7 @@ fn main() {
     mut m := Map[int, int].new()
     m.set(1, 10)
     arena := mem.Arena.new(1024)
-    with Alloc = arena {
+    with Alloc = arena.alloc() {
         print(m.contains(1))
     }
 }

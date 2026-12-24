@@ -209,6 +209,7 @@ fn describe_cap(cap: &str) -> &'static str {
         "net" => "uses the network",
         "proc" => "starts processes",
         "vars" => "reads environment variables",
+        "random" => "reads random bytes from the system",
         _ => "uses an extra capability",
     }
 }

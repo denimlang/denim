@@ -1023,6 +1023,7 @@ impl Parser<'_> {
     }
 
     fn parse_concept_method(&mut self) -> Option<ConceptMethod> {
+        let unsafe_span = self.eat_span(&TokenKind::Unsafe);
         let fn_span = self.expect(&TokenKind::Fn, "`fn`")?;
         let name = self.expect_ident("a method name")?;
         let lparen = self.expect(&TokenKind::LParen, "`(` after method name")?;
@@ -1059,10 +1060,11 @@ impl Parser<'_> {
         }
         Some(ConceptMethod {
             name,
+            is_unsafe: unsafe_span.is_some(),
             receiver,
             params,
             return_type,
-            span: Span::new(fn_span.start, end),
+            span: Span::new(unsafe_span.unwrap_or(fn_span).start, end),
         })
     }
 

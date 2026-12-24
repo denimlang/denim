@@ -631,7 +631,10 @@ fn refusal_hints_and_with_issues() {
         "i1.den",
         "use std.mem\nfn main() {\n    arena := mem.Arena.new(64)\n    with arena.alloc() { _ := 1 }\n}\n",
     );
-    assert!(i1.contains("fix │ with Alloc = arena { _ := 1 }"), "{i1}");
+    assert!(
+        i1.contains("fix │ with Alloc = arena.alloc() { _ := 1 }"),
+        "{i1}"
+    );
 
     let i1b = check_err_in(
         &dir,
@@ -683,7 +686,7 @@ enum Msg { Text(s: string), Empty }
 type Ints = distinct [..]int
 fn ret_ints() -> Ints {
     arena := mem.Arena.new(1024)
-    with Alloc = arena {
+    with Alloc = arena.alloc() {
         xs := [..]int{1, 2}
         return Ints(own xs)
     }
@@ -693,7 +696,7 @@ fn main() {
     mut saved := ref P{ x: 1 }
     mut words := [..]string{}
     mut m := Msg.Empty
-    with Alloc = arena {
+    with Alloc = arena.alloc() {
         r2 := ref P{ x: 2 }
         saved = r2.clone()
         s := \"a{1}\"
@@ -761,7 +764,7 @@ fn main() {
     let i17 = check_err_in(
         &dir,
         "i17.den",
-        "use std.mem\nfn run(cb: mut fn(s: string)) {\n    arena := mem.Arena.new(1024)\n    with Alloc = arena {\n        cb(\"hi {1}\")\n    }\n}\nfn inner(mut dst: string, s: string) {\n    dst = s.clone()\n}\nfn main() {\n    mut saved := \"\"\n    run(mut own (s: string) => { inner(mut saved, s) })\n}\n",
+        "use std.mem\nfn run(cb: mut fn(s: string)) {\n    arena := mem.Arena.new(1024)\n    with Alloc = arena.alloc() {\n        cb(\"hi {1}\")\n    }\n}\nfn inner(mut dst: string, s: string) {\n    dst = s.clone()\n}\nfn main() {\n    mut saved := \"\"\n    run(mut own (s: string) => { inner(mut saved, s) })\n}\n",
     );
     assert!(
         i17.contains("(stored into `saved`)")
@@ -1072,16 +1075,17 @@ fn with_call_form_and_arena_own_fix_lines_build() {
     let with_src = "use std.mem\nfn main() {\n    arena := mem.Arena.new(64)\n    with alloc(arena) { _ := 1 }\n}\n";
     let i3 = check_err_in(&dir, "i3_call.den", with_src);
     assert!(
-        i3.contains("fix │ with Alloc = arena { _ := 1 }") && !i3.contains("unknown function"),
+        i3.contains("fix │ with Alloc = arena.alloc() { _ := 1 }")
+            && !i3.contains("unknown function"),
         "{i3}"
     );
     builds(
         "i3_fixed.den",
-        &with_src.replace("with alloc(arena)", "with Alloc = arena"),
+        &with_src.replace("with alloc(arena)", "with Alloc = arena.alloc()"),
     );
 
     // I11: `own` stays in an assignment as it does in a return.
-    let own_src = "use std.mem\ntype Ints = distinct [..]int\nfn main() {\n    mut outer := Ints([..]int{0})\n    arena := mem.Arena.new(1024)\n    with Alloc = arena {\n        xs := [..]int{1, 2}\n        outer = Ints(own xs)\n    }\n    _ := outer\n}\n";
+    let own_src = "use std.mem\ntype Ints = distinct [..]int\nfn main() {\n    mut outer := Ints([..]int{0})\n    arena := mem.Arena.new(1024)\n    with Alloc = arena.alloc() {\n        xs := [..]int{1, 2}\n        outer = Ints(own xs)\n    }\n    _ := outer\n}\n";
     let i11 = check_err_in(&dir, "i11_assign.den", own_src);
     assert!(
         i11.contains("fix │ outer = Ints(own xs.clone_in(mem.heap))"),
@@ -1317,4 +1321,129 @@ struct Peek {
 ",
     );
     assert!(twice.contains("twice.den: 1 error"), "{twice}");
+}
+
+#[test]
+fn moving_out_of_a_slot_offers_take_only_where_the_type_has_it() {
+    let dir = temp_dir("slot_move_hint");
+    let without = check_err_in(
+        &dir,
+        "generic.den",
+        "struct S[T] {\n    slots: [..]T\n\n    fn a(mut self) -> T {\n        out := own self.slots[0]\n        return out\n    }\n}\nfn main() {}\n",
+    );
+    assert!(
+        without.contains("mem.replace") && !without.contains(".take()"),
+        "{without}"
+    );
+    let with = check_err_in(
+        &dir,
+        "list.den",
+        "struct S {\n    slots: [..][..]int\n\n    fn a(mut self) -> [..]int {\n        out := own self.slots[0]\n        return out\n    }\n}\nfn main() {}\n",
+    );
+    assert!(with.contains("use `.take()`"), "{with}");
+}
+
+#[test]
+fn a_value_that_cannot_be_cloned_gets_no_clone_fix_at_the_arena_edge() {
+    let dir = temp_dir("arena_no_clone");
+    let out = check_err_in(
+        &dir,
+        "limit.den",
+        "use std.mem\nfn main() {\n    mut arena := mem.Arena.new(1024)\n    mut out := Option[mem.Limit](None)\n    with Alloc = arena.alloc() {\n        l := mem.Limit.new(64)\n        out = Some(own l)\n    }\n    _ := out\n}\n",
+    );
+    assert!(
+        out.contains("outside the arena block") && !out.contains("clone_in"),
+        "{out}"
+    );
+}
+
+#[test]
+fn a_broken_element_rule_names_the_known_value() {
+    let dir = temp_dir("elem_rule_known");
+    let out = check_err_in(
+        &dir,
+        "nib.den",
+        "type SmallNib = u8 in 0..=15\nfn r() -> u8 { return 200 }\nfn main() {\n    mut xs := [..]SmallNib{1}\n    for mut e in xs { e = r() }\n}\n",
+    );
+    assert!(out.contains("e == 200"), "{out}");
+}
+
+#[test]
+fn a_distinct_string_printing_itself_gets_the_string_fix() {
+    let dir = temp_dir("distinct_self_fix");
+    let out = check_err_in(
+        &dir,
+        "secret.den",
+        "use std.fmt\ntype Secret: fmt.Format = distinct string {\n    fn format(self, mut w: fmt.Writer) {\n        w.write(\"{self}\")\n    }\n}\nfn main() {\n    s := Secret(\"a\")\n    print(\"{s}\")\n}\n",
+    );
+    assert!(out.contains("fix │ w.write(string(self))"), "{out}");
+}
+
+#[test]
+fn returning_a_view_of_a_temporary_string_gets_the_clone_fix() {
+    let dir = temp_dir("temp_view_clone_fix");
+    let out = check_err_in(
+        &dir,
+        "trim.den",
+        "fn f() -> string {\n    b := \"  a  \".clone()\n    return b.trim()\n}\nfn h() -> string {\n    return \"  a  \".clone().trim()\n}\nfn main() {\n    print(f())\n    print(h())\n}\n",
+    );
+    assert!(
+        out.contains("fix │ return b.trim().clone()")
+            && out.contains("fix │ return \"  a  \".clone().trim().clone()"),
+        "{out}"
+    );
+}
+
+#[test]
+fn own_on_what_for_iterates_is_one_error_with_a_hint_that_builds() {
+    let dir = temp_dir("for_own");
+    let message = "`for` borrows what it iterates and cannot take `own`";
+    let list = check_err_in(
+        &dir,
+        "list.den",
+        "fn main() {\n    mut names := [..]string{\"a\"}\n    mut out := [..]string{}\n    for s in own names {\n        out.push(own s)\n    }\n    print(out.len)\n}\n",
+    );
+    assert!(
+        list.contains(message) && list.contains("1 error\n"),
+        "{list}"
+    );
+    assert!(list.contains("for s in names {"), "{list}");
+    assert!(
+        list.contains("`s.take()`") && list.contains("`for s := names.pop()`"),
+        "{list}"
+    );
+
+    let structs = check_err_in(
+        &dir,
+        "structs.den",
+        "struct P {\n    name: string\n}\nfn main() {\n    mut ps := [..]P{P{name: \"a\"}}\n    for p in own ps {\n        print(p.name)\n    }\n}\n",
+    );
+    assert!(
+        structs.contains("`for p := ps.pop()`") && !structs.contains("take()"),
+        "{structs}"
+    );
+
+    // A temporary, a list that is not `mut`, a map and a user's cursor get no way to move out.
+    for (file, source) in [
+        (
+            "temporary.den",
+            "fn main() {\n    for s in own [..]string{\"a\"} {\n        print(s)\n    }\n}\n",
+        ),
+        (
+            "fixed.den",
+            "fn main() {\n    names := [..]string{\"a\"}\n    for s in own names {\n        print(s)\n    }\n}\n",
+        ),
+        (
+            "map.den",
+            "fn main() {\n    mut m := Map[string, int].new()\n    m.set(\"k\".clone(), 1)\n    for e in own m {\n        print(e.key.len)\n    }\n}\n",
+        ),
+        (
+            "cursor.den",
+            "struct Bag {\n    n: int\n\n    fn start(own self) -> Cur {\n        return Cur{left: self.n}\n    }\n}\nstruct Cur {\n    left: int\n\n    fn next(mut self) -> Option[int] {\n        if self.left == 0 {\n            return None\n        }\n        self.left -= 1\n        return self.left\n    }\n}\nfn main() {\n    bag := Bag{n: 2}\n    for i in own bag {\n        print(i)\n    }\n}\n",
+        ),
+    ] {
+        let out = check_err_in(&dir, file, source);
+        assert!(out.contains(message) && out.contains("1 error\n"), "{out}");
+        assert!(!out.contains("move the elements out"), "{out}");
+    }
 }

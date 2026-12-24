@@ -1,0 +1,4 @@
+// Ends the program where `panic` cannot be used: std's own checks must all be proved.
+extern fn abort() {
+    caps []
+}

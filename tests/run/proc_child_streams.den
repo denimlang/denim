@@ -1,0 +1,81 @@
+// run: `std.proc` hands a child its arguments, folder, environment and input, takes both outputs
+// expect: [a b][][q"uo'te]
+// expect: / 1
+// expect: code 3 out err
+// expect: signal 15
+// expect: big 300000 200000 300000
+// expect: closed early k 1
+// expect: status code 7
+// expect: nope: program not found
+// expect: no such folder: /nope-not-here
+// expect: not permitted to run programs
+
+use std.proc
+use std.os
+
+fn exit_text(e: proc.Exit) -> string {
+    switch e {
+        case .Code(c):
+            return "code {c}"
+        case .Signal(s):
+            return "signal {s}"
+    }
+}
+
+fn command(script: string, own input: string) -> proc.Cmd {
+    return proc.Cmd{bin: "/bin/sh", args: [..]string{"-c", script.clone()}, dir: None, env: None, input: own input}
+}
+
+fn run(script: string, own input: string) -> Result[void, proc.Error] {
+    r := proc.run(command(script, own input))?
+    how := exit_text(r.exit)
+    if r.stdout.len > 1000 {
+        print("big {r.stdout.len} {r.stderr.len} {r.stdout.len}")
+    } else if how == "code 3" {
+        print("{how} {r.stdout} {r.stderr}")
+    } else if how == "code 0" {
+        print("closed early {r.stdout} {r.stderr.len}")
+    } else {
+        print(how)
+    }
+    return
+}
+
+fn failed(c: proc.Cmd) {
+    switch proc.run(c) {
+        case Ok(_):
+            print("started")
+        case Err(e):
+            print("{e}")
+    }
+}
+
+fn all() -> Result[void, proc.Error] {
+    args := proc.run(proc.Cmd{bin: "printf", args: [..]string{"[%s]", "a b", "", "q\"uo'te"}, dir: None, env: None, input: ""})?
+    print(args.stdout)
+    there := proc.run(proc.Cmd{bin: "/bin/sh", args: [..]string{"-c", "printf '%s %s' \"$PWD\" $DENIM_PROBE"}, dir: "/", env: [..]os.Var{os.Var{name: "DENIM_PROBE", value: "1"}}, input: ""})?
+    print(there.stdout)
+    run("printf out; printf err >&2; exit 3", "")?
+    run("kill -TERM $$", "")?
+    run("head -c 300000 /dev/zero; head -c 200000 /dev/zero >&2", "")?
+    mut long := [..]u8{}
+    for _ in 0..400000 {
+        long.push('k')
+    }
+    run("head -c 1; printf e >&2", long[..].raw_str().clone())?
+    code := proc.status(command("exit 7", long[..].raw_str().clone()))?
+    how := exit_text(code)
+    print("status {how}")
+    failed(proc.Cmd{bin: "nope", args: [..]string{}, dir: None, env: None, input: ""})
+    failed(proc.Cmd{bin: "/bin/sh", args: [..]string{}, dir: "/nope-not-here", env: None, input: ""})
+    failed(proc.Cmd{bin: "/", args: [..]string{}, dir: None, env: None, input: ""})
+    return
+}
+
+fn main() {
+    switch all() {
+        case Ok:
+        case Err(e):
+            print("{e}")
+    }
+}

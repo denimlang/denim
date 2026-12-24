@@ -1,0 +1,17 @@
+// What `std.fs` asks of Linux alone.
+extern fn __errno_location() -> RawMutPtr[c_int] {
+    caps []
+}
+extern fn dfs_getdents(fd: c_int, buf: RawMutPtr[u8], n: c_size) -> c_ssize {
+    caps []
+}
+// The name of the record at `at`, and where the one after it starts.
+extern fn dfs_dirent(buf: RawMutPtr[u8], at: c_size, next: RawMutPtr[c_size]) -> RawMutPtr[c_char] {
+    caps []
+}
+extern fn getrandom(buf: RawMutPtr[void], n: c_size, flags: c_uint) -> c_ssize {
+    caps []
+}
+extern fn getcwd(buf: RawMutPtr[c_char], size: c_size) -> Option[RawMutPtr[c_char]] {
+    caps []
+}

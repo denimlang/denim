@@ -1,0 +1,21 @@
+// error-line: 18
+// error-contains: value cannot leave the arena block
+use std.mem
+
+struct H {
+    a: Alloc
+    n: int
+}
+
+fn make() -> H {
+    return H{a: mem.current(), n: 1}
+}
+
+fn main() {
+    mut o := Option[H](None)
+    arena := mem.Arena.new(64)
+    with Alloc = arena.alloc() {
+        o = Some(make()) // BAD
+    }
+    print(o == None)
+}

@@ -1,0 +1,769 @@
+// `std.proc` on Windows. Not yet run on Windows.
+//
+// The command line is quoted as the C runtime of the new program reads it back. A batch file goes
+// through `cmd.exe`, which reads a line by other rules: `batch_line` follows those. There are no
+// signals, so every exit status is a `Code`.
+//
+// A name on its own is looked for in `PATH` only, never in the current folder.
+
+// A handle that is closed with the value; 0 holds none.
+struct Win {
+    at: u64
+
+    fn drop(mut self) {
+        if self.at != 0 {
+            unsafe {
+                _ := CloseHandle(RawMutPtr[void](self.at))
+            }
+        }
+    }
+}
+
+fn close_win(mut h: Win) {
+    if h.at != 0 {
+        unsafe {
+            _ := CloseHandle(RawMutPtr[void](h.at))
+        }
+        h.at = 0
+    }
+}
+
+struct WinPipe {
+    r: Win
+    w: Win
+}
+
+fn win_pipe() -> Option[WinPipe] {
+    mut r := u64(0)
+    mut w := u64(0)
+    if unsafe { dproc_pipe(RawMutPtr(r), RawMutPtr(w)) } == 0 {
+        return None
+    }
+    return WinPipe{r: Win{at: r}, w: Win{at: w}}
+}
+
+// The bytes of `s` up to its first 0, where the other systems end a string.
+fn until_zero(s: []u8) -> []u8 {
+    for i in 0..s.len {
+        if s[i] == 0 {
+            return s[0..i]
+        }
+    }
+    return s
+}
+
+// Writes `bytes` as UTF-16 at `at` of `out`, which has room for `bytes.len` units, and gives
+// where they end; `None` for bytes that are not WTF-8.
+unsafe fn put_wide(out: RawMutPtr[u16], at: int in 0..=PROC_LIMIT, bytes: []u8) -> Option[int in 0..=PROC_LIMIT] {
+    if bytes.len > PROC_LIMIT - at {
+        return None
+    }
+    n := unsafe { wide_from_wtf8(bytes, out.add(at)) } or { return None }
+    if n < 0 || n > PROC_LIMIT - at {
+        return None
+    }
+    end := at + n
+    return if end >= 0 && end <= PROC_LIMIT then end else at
+}
+
+// `bytes` as UTF-16 with a 0 after them.
+fn wide(bytes: []u8) -> Option[Mem] {
+    text := until_zero(bytes)
+    if text.len >= PROC_LIMIT / 4 {
+        return None
+    }
+    block := mem_block(text.len * 2 + 2) or { return None }
+    out := unsafe { RawMutPtr[u16](block.at) }
+    end := unsafe { put_wide(out, 0, text) } or { return None }
+    unsafe {
+        out.add(end).write(0)
+    }
+    return block
+}
+
+// Whether `bin` names a batch file. Windows drops dots and spaces at the end of a name.
+fn is_batch(bin: []u8) -> bool {
+    mut len := bin.len
+    for _ in 0..bin.len {
+        if len <= 0 || len > bin.len || (bin[len - 1] != '.' && bin[len - 1] != ' ') {
+            break
+        }
+        len -= 1
+    }
+    if len < 4 || len > bin.len || bin[len - 4] != '.' {
+        return false
+    }
+    // 32 makes an upper case letter lower case.
+    a := u8(w8(bin[len - 3]) | w8(32))
+    b := u8(w8(bin[len - 2]) | w8(32))
+    c := u8(w8(bin[len - 1]) | w8(32))
+    return (a == 'b' && b == 'a' && c == 't') || (a == 'c' && b == 'm' && c == 'd')
+}
+
+fn command_line(cmd: Cmd) -> Result[string, AllocError] {
+    mut out := strings.Builder{}
+    emit_arg_windows(until_zero([]u8(cmd.bin)).raw_str(), mut out)?
+    for i in 0..cmd.args.len {
+        out.try_write_byte(' ')?
+        emit_arg_windows(until_zero([]u8(cmd.args[i])).raw_str(), mut out)?
+    }
+    return out.finish()
+}
+
+// Whether `cmd.exe` takes `b` as it is outside quotes.
+fn is_batch_safe(b: u8) -> bool {
+    if (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') {
+        return true
+    }
+    if b == '#' || b == '$' || b == '*' || b == '+' || b == '-' || b == '.' {
+        return true
+    }
+    return b == '/' || b == ':' || b == '?' || b == '@' || b == '\\' || b == '_'
+}
+
+// A `\` at the end is quoted too, since a script may put quotes of its own around the argument.
+fn needs_batch_quotes(b: []u8) -> bool {
+    if b.len == 0 || b[b.len - 1] == '\\' {
+        return true
+    }
+    for i in 0..b.len {
+        if !is_batch_safe(b[i]) {
+            return true
+        }
+    }
+    return false
+}
+
+// One argument for `cmd.exe`. A `"` is doubled, and `%cd:~,%`, which is always empty, is put into
+// every `%`, so that no variable is expanded.
+fn emit_arg_batch[S: QuoteSink](b: []u8, quote: bool, mut sink: S) -> Result[void, AllocError] {
+    if quote {
+        sink.try_write_byte('"')?
+    }
+    mut slashes := 0
+    for i in 0..b.len {
+        if b[i] == '\\' {
+            if slashes < PROC_LIMIT {
+                slashes += 1
+            }
+        } else {
+            if b[i] == '"' {
+                emit_backslashes(mut sink, slashes)?
+                sink.try_write_byte('"')?
+            } else if b[i] == '%' {
+                emit_str(mut sink, "%%cd:~,")?
+            }
+            slashes = 0
+        }
+        sink.try_write_byte(b[i])?
+    }
+    if quote {
+        emit_backslashes(mut sink, slashes)?
+        sink.try_write_byte('"')?
+    }
+    return
+}
+
+// Whether `cmd.exe` would drop part of an argument: these end or change its line.
+fn breaks_batch_line(b: []u8) -> bool {
+    for i in 0..b.len {
+        if b[i] == 0 || b[i] == 10 || b[i] == 13 {
+            return true
+        }
+    }
+    return false
+}
+
+// The line for `cmd.exe` that runs `script`. `/d` skips the user's start-up commands; `/e:ON` and
+// `/v:OFF` are what the escape of `%` relies on.
+fn batch_line(script: string, args: []string) -> Result[string, AllocError] {
+    mut out := strings.Builder{}
+    emit_str(mut out, "cmd.exe /d /e:ON /v:OFF /c \"")?
+    emit_arg_batch([]u8(script), true, mut out)?
+    for i in 0..args.len {
+        b := []u8(args[i])
+        out.try_write_byte(' ')?
+        emit_arg_batch(b, needs_batch_quotes(b), mut out)?
+    }
+    out.try_write_byte('"')?
+    return out.finish()
+}
+
+// The number of units before the first 0.
+unsafe fn units(p: RawPtr[u16]) -> int in 0..=PROC_LIMIT {
+    for i in 0..PROC_LIMIT {
+        if unsafe { p.add(i).read() } == 0 {
+            return i
+        }
+    }
+    return 0
+}
+
+// Where the name of a `NAME=value` of `len` units ends. Those that start with `=` keep the
+// folder of each drive and have no name.
+unsafe fn name_units(entry: RawPtr[u16], len: int in 0..=PROC_LIMIT) -> int in 0..=PROC_LIMIT {
+    if len == 0 || unsafe { entry.read() } == '=' {
+        return 0
+    }
+    for i in 0..len {
+        if unsafe { entry.add(i).read() } == 61 {
+            return i
+        }
+    }
+    return 0
+}
+
+// Whether `name`, in any case, is the one of `extra[i]`.
+fn names(name: RawPtr[u16], len: int in 0..=PROC_LIMIT, extra: []os.Var, i: int in 0..extra.len) -> bool {
+    other := wide([]u8(extra[i].name)) or { return false }
+    theirs := unsafe { RawPtr[u16](other.at) }
+    count := unsafe { units(theirs) }
+    if len > 100000 || count > 100000 {
+        return false
+    }
+    return unsafe { CompareStringOrdinal(name, c_int(len), theirs, c_int(count), 1) } == 2
+}
+
+fn overridden(name: RawPtr[u16], len: int in 0..=PROC_LIMIT, extra: []os.Var, from: int >= 0) -> bool {
+    for i in from..extra.len {
+        if i >= 0 && i < extra.len && names(name, len, extra, i) {
+            return true
+        }
+    }
+    return false
+}
+
+// Copies the entries of the parent's environment that `extra` leaves, each with its 0.
+unsafe fn keep_inherited(from: RawPtr[u16], extra: []os.Var, out: RawMutPtr[u16], room: int in 0..=PROC_LIMIT) -> int in 0..=PROC_LIMIT {
+    mut at := 0
+    mut n := 0
+    for _ in 0..MAX_ENTRIES {
+        if at >= PROC_LIMIT {
+            break
+        }
+        len := unsafe { units(from.add(at)) }
+        if len == 0 || len >= PROC_LIMIT - at {
+            break
+        }
+        entry := unsafe { from.add(at) }
+        name := unsafe { name_units(entry, len) }
+        if (name == 0 || !overridden(entry, name, extra, 0)) && len < room - n {
+            for i in 0..len + 1 {
+                unsafe {
+                    out.add(n + i).write(entry.add(i).read())
+                }
+            }
+            n += len + 1
+        }
+        at += len + 1
+    }
+    return if n >= 0 && n <= PROC_LIMIT then n else 0
+}
+
+// The units the parent's environment takes.
+unsafe fn inherited_units(from: RawPtr[u16]) -> int in 0..=PROC_LIMIT {
+    mut at := 0
+    for _ in 0..MAX_ENTRIES {
+        if at >= PROC_LIMIT {
+            break
+        }
+        len := unsafe { units(from.add(at)) }
+        if len == 0 || len >= PROC_LIMIT - at {
+            break
+        }
+        at += len + 1
+    }
+    return if at >= 0 && at <= PROC_LIMIT then at else 0
+}
+
+// The parent's environment with `extra` on top, as one block that two 0 end.
+fn env_block(extra: []os.Var) -> Option[Mem] {
+    from := unsafe { GetEnvironmentStringsW() } or { return None }
+    block := unsafe { env_fill(from.as_const(), extra) }
+    unsafe {
+        _ := FreeEnvironmentStringsW(from)
+    }
+    return block
+}
+
+// The units `extra` can take at most, or more than the limit when that is too many.
+fn extra_units(extra: []os.Var) -> int {
+    mut room := w64(0)
+    for i in 0..extra.len {
+        name := extra[i].name.len
+        value := extra[i].value.len
+        if u64(room) > 500000000 || name < 0 || name > PROC_LIMIT || value < 0 || value > PROC_LIMIT {
+            return PROC_LIMIT + 1
+        }
+        room += w64(u64(name)) + w64(u64(value)) + w64(2)
+    }
+    total := u64(room)
+    if total > 500000000 {
+        return PROC_LIMIT + 1
+    }
+    return int(total)
+}
+
+// Writes `NAME=value` and its 0 at `at`, and gives where they end.
+unsafe fn put_var(out: RawMutPtr[u16], at: int in 0..=PROC_LIMIT, var: os.Var) -> Option[int in 0..=PROC_LIMIT] {
+    named := unsafe { put_wide(out, at, until_zero([]u8(var.name))) } or { return None }
+    equals := unsafe { put_wide(out, named, []u8("=")) } or { return None }
+    end := unsafe { put_wide(out, equals, until_zero([]u8(var.value))) } or { return None }
+    if end >= PROC_LIMIT {
+        return None
+    }
+    unsafe {
+        out.add(end).write(0)
+    }
+    return end + 1
+}
+
+unsafe fn env_fill(from: RawPtr[u16], extra: []os.Var) -> Option[Mem] {
+    inherited := unsafe { inherited_units(from) }
+    added := extra_units(extra)
+    if inherited > PROC_LIMIT / 8 || added < 0 || added > PROC_LIMIT / 8 {
+        return None
+    }
+    room := inherited + added
+    block := mem_block((room + 2) * 2) or { return None }
+    out := unsafe { RawMutPtr[u16](block.at) }
+    mut n := unsafe { keep_inherited(from, extra, out, room) }
+    for i in 0..extra.len {
+        key := wide([]u8(extra[i].name)) or { return None }
+        first := unsafe { RawPtr[u16](key.at) }
+        // A later entry of the same name takes its place.
+        if overridden(first, unsafe { units(first) }, extra, i + 1) {
+            continue
+        }
+        n = unsafe { put_var(out, n, extra[i]) } or { return None }
+    }
+    unsafe {
+        out.add(n).write(0)
+    }
+    // An environment with no entry is two 0 as well.
+    if n == 0 {
+        unsafe {
+            out.add(1).write(0)
+        }
+    }
+    return block
+}
+
+// What `CreateProcessW` needs, in UTF-16. `app`, `env` and `dir` hold nothing when not asked for.
+struct Request {
+    program: Program
+    env: Mem
+    dir: Mem
+}
+
+// The folders of `PATH` without the empty ones, which Windows would take for the current folder.
+// It is that of `Cmd.env` when set there, as on the other systems. `None` when there is none.
+fn search_path(cmd: Cmd) -> Option[Mem] {
+    name := wide([]u8("PATH")) or { return None }
+    key := unsafe { RawPtr[u16](name.at) }
+    mut path := Mem{at: 0}
+    if extra := cmd.env {
+        for i in 0..extra.len {
+            if names(key, 4, extra[..], i) {
+                path = wide([]u8(extra[i].value)) or { return None }
+            }
+        }
+    }
+    if path.at == 0 {
+        // The most a variable can hold.
+        path = mem_block(65536) or { return None }
+        got := unsafe { GetEnvironmentVariableW(key, RawMutPtr[u16](path.at), 32768) }
+        if got == 0 || got >= 32768 {
+            return None
+        }
+    }
+    kept := unsafe { drop_empty_folders(RawMutPtr[u16](path.at)) }
+    if kept == 0 {
+        return None
+    }
+    return path
+}
+
+// Takes each `;` out of `path` that starts it, ends it or follows another, and gives its length.
+unsafe fn drop_empty_folders(path: RawMutPtr[u16]) -> int {
+    mut n := 0
+    mut last := u16(59)
+    len := unsafe { units(path.as_const()) }
+    for i in 0..len {
+        unit := unsafe { path.add(i).read() }
+        if (unit != 59 || last != 59) && n <= i {
+            unsafe {
+                path.add(n).write(unit)
+            }
+            n += 1
+        }
+        last = unit
+    }
+    if last == 59 && n > 0 {
+        n -= 1
+    }
+    unsafe {
+        path.add(n).write(0)
+    }
+    return n
+}
+
+// The file that `name` is in the folders of `path`: a program first, then a batch file.
+fn search_program(path: Mem, name: Mem) -> Option[Mem] {
+    room := mem_block(65536) or { return None }
+    out := unsafe { RawMutPtr[u16](room.at) }
+    for ending in [".exe", ".bat", ".cmd"] {
+        tail := wide([]u8(ending)) or { return None }
+        got := unsafe { SearchPathW(RawPtr[u16](path.at), RawPtr[u16](name.at), RawPtr[u16](tail.at), 32768, out, None) }
+        if got > 0 && got < 32768 {
+            return room
+        }
+    }
+    return None
+}
+
+// Whether `bin` says where it is, so that `PATH` has no part in it.
+fn has_folder(bin: []u8) -> bool {
+    for i in 0..bin.len {
+        if bin[i] == '\\' || bin[i] == '/' || bin[i] == ':' {
+            return true
+        }
+    }
+    return false
+}
+
+// UTF-16 up to its first 0, as a string.
+fn wide_text(at: u64) -> Option[string] {
+    from := unsafe { RawPtr[u16](at) }
+    len := unsafe { units(from) }
+    if len > 32768 {
+        return None
+    }
+    block := mem_block(len * 3) or { return None }
+    n := unsafe { wtf8_from_wide(from, len, RawMutPtr[u8](block.at)) }
+    if n > len * 3 {
+        return None
+    }
+    switch unsafe { RawPtr[u8](block.at).slice(n) }.raw_str().try_clone() {
+        case Ok(s):
+            return s
+        case Err(_):
+            return None
+    }
+}
+
+// The whole path of `name`, without the dots and spaces at its end that Windows drops.
+fn full_path(name: Mem) -> Option[Mem] {
+    room := mem_block(65536) or { return None }
+    got := unsafe { GetFullPathNameW(RawPtr[u16](name.at), 32768, RawMutPtr[u16](room.at), None) }
+    if got == 0 || got >= 32768 {
+        return None
+    }
+    return room
+}
+
+// `cmd.exe` of the system, never one that `PATH` names.
+fn command_prompt() -> Option[Mem] {
+    room := mem_block(65536) or { return None }
+    out := unsafe { RawMutPtr[u16](room.at) }
+    got := unsafe { GetSystemDirectoryW(out, 32000) }
+    if got == 0 || got >= 32000 {
+        return None
+    }
+    end := unsafe { put_wide(out, int(got), []u8("\\cmd.exe")) } or { return None }
+    unsafe {
+        out.add(end).write(0)
+    }
+    return room
+}
+
+// The program and its command line.
+struct Program {
+    app: Mem
+    line: Mem
+}
+
+fn batch_program(script: string, cmd: Cmd) -> Result[Program, Error] {
+    for i in 0..cmd.args.len {
+        if breaks_batch_line([]u8(cmd.args[i])) {
+            return Err(.FailedToStart)
+        }
+    }
+    text := batch_line(script, cmd.args[..]) or _ {
+        return Err(.OutOfMemory)
+    }
+    line := wide([]u8(text)) or { return Err(.FailedToStart) }
+    // `cmd.exe` takes no longer line, and one cut short could mean something else.
+    if unsafe { units(RawPtr[u16](line.at)) } > 8191 {
+        return Err(.FailedToStart)
+    }
+    app := command_prompt() or { return Err(.FailedToStart) }
+    return Program{app: own app, line: own line}
+}
+
+fn find_program(cmd: Cmd) -> Result[Program, Error] {
+    bin := until_zero([]u8(cmd.bin))
+    if bin.len == 0 {
+        return Err(not_found(cmd.bin))
+    }
+    name := wide(bin) or { return Err(not_found(cmd.bin)) }
+    mut app := Mem{at: 0}
+    if has_folder(bin) {
+        if is_batch(bin) {
+            app = full_path(name) or { return Err(not_found(cmd.bin)) }
+            // All bits set is a missing file.
+            if unsafe { GetFileAttributesW(RawPtr[u16](app.at)) } >= 4294967295 {
+                return Err(not_found(cmd.bin))
+            }
+        }
+    } else {
+        path := search_path(cmd) or { return Err(not_found(cmd.bin)) }
+        app = search_program(path, name) or { return Err(not_found(cmd.bin)) }
+    }
+    if app.at != 0 {
+        script := wide_text(app.at) or { return Err(.OutOfMemory) }
+        if is_batch([]u8(script)) {
+            return batch_program(script, cmd)
+        }
+    }
+    text := command_line(cmd) or _ {
+        return Err(.OutOfMemory)
+    }
+    line := wide([]u8(text)) or { return Err(.FailedToStart) }
+    return Program{app: own app, line: own line}
+}
+
+fn request(cmd: Cmd) -> Result[Request, Error] {
+    mut dir := Mem{at: 0}
+    if d := cmd.dir {
+        dir = wide([]u8(d)) or { return Err(bad_dir(d)) }
+        found := unsafe { GetFileAttributesW(RawPtr[u16](dir.at)) }
+        // All bits set is a missing path, and 16 a folder.
+        if found >= 4294967295 || u32(w32(u32(found)) & w32(16)) != 16 {
+            return Err(bad_dir(d))
+        }
+    }
+    mut env := Mem{at: 0}
+    if extra := cmd.env {
+        if extra.len > 0 {
+            env = env_block(extra[..]) or { return Err(.OutOfMemory) }
+        }
+    }
+    program := find_program(cmd)?
+    return Request{program: own program, env: own env, dir: own dir}
+}
+
+// 2 and 3 are a missing file, 267 a bad folder, 5, 740 and 1260 a refusal, 8 and 14 no memory.
+fn spawn_error(code: c_ulong, cmd: Cmd) -> Error {
+    if code == 2 || code == 3 {
+        return not_found(cmd.bin)
+    }
+    if code == 267 {
+        if dir := cmd.dir {
+            return bad_dir(dir)
+        }
+        return .FailedToStart
+    }
+    if code == 5 || code == 740 || code == 1260 {
+        return .NotPermitted
+    }
+    if code == 8 || code == 14 {
+        return .OutOfMemory
+    }
+    return .FailedToStart
+}
+
+// Starts the program on these three handles and gives its process.
+fn spawn(cmd: Cmd, input: u64, out: u64, err: u64) -> Result[Win, Error] {
+    made := request(cmd)?
+    app := if made.program.app.at == 0 then None else unsafe { RawPtr[u16](made.program.app.at) }
+    env := if made.env.at == 0 then None else unsafe { RawMutPtr[u16](made.env.at) }
+    dir := if made.dir.at == 0 then None else unsafe { RawPtr[u16](made.dir.at) }
+    mut process := u64(0)
+    code := unsafe { dproc_spawn(app, RawMutPtr[u16](made.program.line.at), env, dir, input, out, err, RawMutPtr(process)) }
+    if code != 0 {
+        return Err(spawn_error(code, cmd))
+    }
+    return Win{at: process}
+}
+
+// Writes what the pipe has room for of `input` from `done`, closing it when all is written or
+// nobody reads. Says whether any was.
+fn feed_pipe(mut to: Win, input: []u8, mut done: int) -> bool {
+    mut moved := false
+    if done >= 0 && done < input.len {
+        rest := input.len - done
+        ask := if rest < 4096 then rest else 4096
+        mut wrote := c_ulong(0)
+        ok := unsafe { WriteFile(RawMutPtr[void](to.at), RawPtr(input[done]).cast[void](), c_ulong(ask), RawMutPtr(wrote), None) }
+        if ok == 0 {
+            close_win(mut to)
+        } else if wrote > 0 && wrote <= 4096 {
+            done = advance(done, int(wrote), input.len)
+            moved = true
+        }
+    }
+    if done >= input.len {
+        close_win(mut to)
+    }
+    return moved
+}
+
+// What a pipe gave: nothing for now, something, or no memory.
+enum Took {
+    Nothing
+    Got
+    NoMemory
+}
+
+// Takes what waits in `end`, closing it once nobody writes to it.
+fn take_pipe(mut end: Win, mut out: Collected) -> Took {
+    mut waiting := c_ulong(0)
+    if unsafe { PeekNamedPipe(RawMutPtr[void](end.at), None, 0, None, RawMutPtr(waiting), None) } == 0 {
+        close_win(mut end)
+        return .Got
+    }
+    if waiting == 0 {
+        return .Nothing
+    }
+    if !make_room(mut out) || out.len < 0 || out.len > PROC_LIMIT - STEP {
+        return .NoMemory
+    }
+    room := unsafe { RawMutPtr[u8](out.mem.at).add(out.len).cast[void]() }
+    ask := if waiting < 65536 then waiting else c_ulong(65536)
+    mut got := c_ulong(0)
+    ok := unsafe { ReadFile(RawMutPtr[void](end.at), room, ask, RawMutPtr(got), None) }
+    if ok == 0 || got > 65536 {
+        close_win(mut end)
+        return .Got
+    }
+    n := int(got)
+    have := out.len
+    if have >= 0 && have <= PROC_LIMIT - STEP && n <= STEP {
+        out.len = have + n
+    }
+    return .Got
+}
+
+// As `pump` on the other systems. Windows cannot wait on a pipe, so this looks again after a
+// pause that grows to 10 ms while nothing moves.
+fn pump_pipes(mut to: Win, input: []u8, mut from: Win, mut from_err: Win, mut out: Collected, mut err: Collected) -> Pumped {
+    mut done := 0
+    mut pause := 0
+    if input.len == 0 {
+        close_win(mut to)
+    }
+    // Bounded only because std loops must be proved to end.
+    for _ in 0..2000000000 {
+        if to.at == 0 && from.at == 0 && from_err.at == 0 {
+            return .Done
+        }
+        mut moved := false
+        if to.at != 0 {
+            moved = feed_pipe(mut to, input, mut done)
+        }
+        if from.at != 0 {
+            switch take_pipe(mut from, mut out) {
+                case .Got:
+                    moved = true
+                case .NoMemory:
+                    return .NoMemory
+                case .Nothing:
+            }
+        }
+        if from_err.at != 0 {
+            switch take_pipe(mut from_err, mut err) {
+                case .Got:
+                    moved = true
+                case .NoMemory:
+                    return .NoMemory
+                case .Nothing:
+            }
+        }
+        if moved {
+            pause = 0
+        } else {
+            unsafe {
+                Sleep(c_ulong(pause))
+            }
+            if pause < 10 {
+                pause += 1
+            }
+        }
+    }
+    return .Failed
+}
+
+fn wait_process(process: Win) -> Exit {
+    // All bits set waits for as long as it takes.
+    unsafe {
+        _ := WaitForSingleObject(RawMutPtr[void](process.at), 4294967295)
+    }
+    mut status := c_ulong(0)
+    if unsafe { GetExitCodeProcess(RawMutPtr[void](process.at), RawMutPtr(status)) } == 0 {
+        return .Code(255)
+    }
+    // `c_ulong` is 32 bits on Windows and may be wider elsewhere.
+    if status > 4294967295 {
+        return .Code(255)
+    }
+    if status <= 2147483647 {
+        return .Code(int(status))
+    }
+    return .Code(int(i64(status) - 4294967296))
+}
+
+fn windows_run(cmd: Cmd) -> Result[Output, Error] {
+    mut input := win_pipe() or { return Err(.FailedToStart) }
+    mut out := win_pipe() or { return Err(.FailedToStart) }
+    mut err := win_pipe() or { return Err(.FailedToStart) }
+    process := spawn(cmd, input.r.at, out.w.at, err.w.at)?
+    close_win(mut input.r)
+    close_win(mut out.w)
+    close_win(mut err.w)
+    if unsafe { dproc_nowait(RawMutPtr[void](input.w.at)) } == 0 {
+        return Err(.FailedToStart)
+    }
+    mut out_text := no_output()
+    mut err_text := no_output()
+    pumped := pump_pipes(mut input.w, []u8(cmd.input), mut out.r, mut err.r, mut out_text, mut err_text)
+    close_win(mut input.w)
+    close_win(mut out.r)
+    close_win(mut err.r)
+    exit := wait_process(process)
+    if e := pump_error(pumped) {
+        return Err(own e)
+    }
+    so := output_text(out_text) or { return Err(.OutOfMemory) }
+    se := output_text(err_text) or { return Err(.OutOfMemory) }
+    return Output{exit: exit, stdout: own so, stderr: own se}
+}
+
+// The standard handle of this program: -10 is input, -11 output and -12 error, as a `DWORD`.
+fn std_handle(which: c_ulong) -> u64 {
+    found := unsafe { GetStdHandle(which) } or { return 0 }
+    return unsafe { found.addr() }
+}
+
+fn windows_status(cmd: Cmd) -> Result[Exit, Error] {
+    mut input := WinPipe{r: Win{at: 0}, w: Win{at: 0}}
+    mut given := std_handle(4294967286)
+    if cmd.input.len > 0 {
+        input = win_pipe() or { return Err(.FailedToStart) }
+        given = input.r.at
+    }
+    process := spawn(cmd, given, std_handle(4294967285), std_handle(4294967284))?
+    close_win(mut input.r)
+    if input.w.at != 0 {
+        mut done := 0
+        bytes := []u8(cmd.input)
+        // Writes here wait for the child to read, and fail once it has gone.
+        for _ in 0..2000000000 {
+            if input.w.at == 0 {
+                break
+            }
+            _ := feed_pipe(mut input.w, bytes, mut done)
+        }
+    }
+    return wait_process(process)
+}

@@ -970,3 +970,39 @@ fn expire_dead_view_loans(
     });
     expired
 }
+
+pub(crate) fn check_fn_cell_copies(
+    source: &str,
+    mir: &MirModule,
+    fn_idx: usize,
+    errors: &mut Vec<CheckError>,
+) {
+    let func = &mir.functions[fn_idx];
+    for stmt in func.blocks.iter().flat_map(|bb| &bb.stmts) {
+        let MirStmt::Assign {
+            place,
+            rvalue,
+            span,
+            line,
+        } = stmt
+        else {
+            continue;
+        };
+        let is_payload = match rvalue.as_ref() {
+            Rvalue::Use(Operand::Copy(_)) => false,
+            Rvalue::ReadPayload {
+                move_out: false, ..
+            } => true,
+            _ => continue,
+        };
+        if mir.holds_cell(&place.ty) {
+            errors.push(
+                CheckError::new(
+                    "a value holding an `Atomic` or `Lock` cannot be copied",
+                    effective_span(source, *span, *line),
+                )
+                .with_check_fix(crate::CheckFix::CellCopy { is_payload }),
+            );
+        }
+    }
+}

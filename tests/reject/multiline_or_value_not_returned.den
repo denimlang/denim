@@ -1,0 +1,14 @@
+// A value over several lines is not quoted back in the message.
+// error-line: 8
+// error-contains: this value is computed but not returned
+fn f() -> Option[int] {
+    return Some(1)
+}
+fn g() -> int {
+    f() or {
+        return 0
+    }
+}
+fn main() {
+    _ := g()
+}

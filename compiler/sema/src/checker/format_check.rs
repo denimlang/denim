@@ -87,6 +87,7 @@ impl<'a> Checker<'a> {
         };
         self.concept_defs[cid.0].methods.iter().any(|m| {
             m.name == "format"
+                && !m.is_unsafe
                 && m.receiver_mode == ParamMode::Read
                 && m.params.len() == 1
                 && m.params[0].1 == ParamMode::Mut

@@ -841,6 +841,18 @@ fn subst_mir_type_params(
     })
 }
 
+/// The SCC of the generic function `func` is a copy of, if it is one.
+fn template_scc(ps: &ProveState<'_>, func: &denim_mir::MirFn) -> Option<usize> {
+    let inst = func.instantiated_from.as_ref()?;
+    ps.fn_to_scc.get(&inst.template_fn.0).copied()
+}
+
+/// Whether the generic function `func` is a copy of has a summary to forward. It has none yet
+/// when its proof came from the store: `ensure_prereq_summaries` then makes it for a caller.
+fn template_is_analyzed(ps: &ProveState<'_>, func: &denim_mir::MirFn) -> bool {
+    template_scc(ps, func).is_none_or(|scc| ps.analyzed_sccs[scc])
+}
+
 fn forward_template_summary(
     ps: &mut ProveState<'_>,
     func: &denim_mir::MirFn,
@@ -904,7 +916,7 @@ fn prove_single_scc(
         && !has_non_template_checks(&functions[idx], functions)
     {
         forward_template_summary(ps, &functions[idx], functions);
-        ps.analyzed_sccs[scc_i] = true;
+        ps.analyzed_sccs[scc_i] = template_is_analyzed(ps, &functions[idx]);
         return Some(std::time::Duration::ZERO);
     }
     if functions[idx].is_generic_template {
@@ -1148,7 +1160,9 @@ fn prove_cyclic_scc_with_store(
         for &idx in &members {
             forward_template_summary(ps, &functions[idx], functions);
         }
-        ps.analyzed_sccs[scc_i] = true;
+        ps.analyzed_sccs[scc_i] = members
+            .iter()
+            .all(|&idx| template_is_analyzed(ps, &functions[idx]));
         return Some(std::time::Duration::ZERO);
     }
     if members.iter().any(|&idx| {
@@ -1275,6 +1289,14 @@ fn ensure_prereq_summaries(ps: &mut ProveState<'_>, functions: &[denim_mir::MirF
     visited.insert(scc_i);
     while let Some(cur) = stack.pop() {
         for &idx in &ps.sccs[cur].members {
+            if let Some(dep) = template_scc(ps, &functions[idx])
+                && dep < scc_i
+                && !ps.analyzed_sccs[dep]
+                && visited.insert(dep)
+            {
+                needed.push(dep);
+                stack.push(dep);
+            }
             for bb in &functions[idx].blocks {
                 for stmt in &bb.stmts {
                     if let MirStmt::Call { callee, .. } = stmt

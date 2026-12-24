@@ -1,0 +1,9 @@
+// `for` lends what it iterates, so `own` there is refused.
+// error-line: 6
+// error-contains: `for` borrows what it iterates and cannot take `own`
+fn main() {
+    mut names := [..]string{"a", "b"}
+    for s in own names {
+        print(s)
+    }
+}

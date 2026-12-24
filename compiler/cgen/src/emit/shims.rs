@@ -32,6 +32,8 @@ pub struct ShimHeaders {
     pub headers: Vec<String>,
     /// The facts file as errors name it.
     pub facts_file: String,
+    /// C of the standard library written before the shims; empty for any other package.
+    pub prelude: &'static str,
 }
 
 /// The generated `.c` file of one C package.
@@ -86,6 +88,7 @@ pub(super) fn emit_shim_files(
         for header in &package.headers {
             let _ = writeln!(source, "#include <{header}>");
         }
+        source.push_str(package.prelude);
         for ext in externs {
             let func = &mir.functions[ext.fn_id.0];
             let line = mir.extern_line(ext);

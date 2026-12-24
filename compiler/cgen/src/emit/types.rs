@@ -259,11 +259,13 @@ impl Emitter<'_> {
             let inner_c = self.lower_type(inner);
             self.rc_typedefs.push(CTypedef {
                 name: rc_name.clone(),
+                // `val` comes first, so a pointer to it converts back to the block
+                // (`emit_ref_make_mut_end`).
                 kind: CTypedefKind::ForwardStruct(vec![
+                    ("val".to_string(), inner_c),
                     ("strong".to_string(), CType::Int(IntKind::I64)),
                     ("weak".to_string(), CType::Int(IntKind::I64)),
                     ("alloc".to_string(), CType::VoidPtr),
-                    ("val".to_string(), inner_c),
                 ]),
             });
         }
@@ -482,6 +484,15 @@ impl Emitter<'_> {
         self.ensure_named_typedef(ty, kind)
     }
 
+    /// The C pointer a read-only parameter passes as: `const`, unless a cell inside may change.
+    pub(super) fn read_ptr(&self, ty: &MirType, c_ty: CType) -> CType {
+        if self.mir.holds_cell(ty) {
+            CType::Ptr(Box::new(c_ty))
+        } else {
+            CType::ConstPtr(Box::new(c_ty))
+        }
+    }
+
     fn lower_fn_type(&mut self, ty: &MirType, params: &[MirFnParamType], ret: &MirType) -> CType {
         let mut c_params = Vec::with_capacity(params.len());
         for p in params {
@@ -489,7 +500,7 @@ impl Emitter<'_> {
             let p_c = if p.mode == ParamMode::Mut {
                 CType::Ptr(Box::new(base))
             } else if super::opt::param_passes_by_borrow_ptr(self.mir, p.mode, &p.ty, ret) {
-                CType::ConstPtr(Box::new(base))
+                self.read_ptr(&p.ty, base)
             } else {
                 base
             };

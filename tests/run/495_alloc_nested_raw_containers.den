@@ -1,0 +1,221 @@
+// expect: 420
+// expect: 5
+// expect: word 3
+// expect: 6
+// expect: 4
+// expect: 9
+// expect: 101
+// expect: popped 2
+// expect: drop 2
+// expect: drop 1
+// expect: drop 0
+// expect: heap done
+// expect: 420
+// expect: 5
+// expect: word 3
+// expect: 6
+// expect: 4
+// expect: 9
+// expect: 101
+// expect: popped 2
+// expect: drop 2
+// expect: drop 1
+// expect: drop 0
+// expect: arena done
+// expect: 44
+use std.mem
+
+
+struct Deque[T] {
+    a: Alloc
+    data: Option[RawMutPtr[u8]]
+    cap: int
+    len: int
+
+    fn new() -> Deque[T] {
+        return Deque[T]{a: mem.current(), data: None, cap: 0, len: 0}
+    }
+
+    fn push(mut self, own v: T) {
+        if self.len >= self.cap {
+            self.grow()
+        }
+        p := self.data or { mem.oom() }
+        unsafe {
+            p.cast[T]().add(self.len).write(own v)
+        }
+        self.len += 1
+    }
+
+    fn grow(mut self) {
+        n := if self.cap == 0 then 2 else self.cap * 2
+        size := size_of[T]() * n
+        al := align_of[T]()
+        if size <= 0 || al <= 0 {
+            mem.oom()
+        }
+        unsafe {
+            q := self.a.allocate(size, al) or { mem.oom() }
+            if p := self.data {
+                mem.copy[T](q.cast[T](), p.cast[T]().as_const(), self.len)
+                old := size_of[T]() * self.cap
+                if old > 0 {
+                    self.a.free(p, old, al)
+                }
+            }
+            self.data = q
+        }
+        self.cap = n
+    }
+
+    fn pop(mut self) -> Option[T] {
+        if self.len <= 0 {
+            return None
+        }
+        p := self.data or { return None }
+        self.len -= 1
+        unsafe {
+            return p.cast[T]().add(self.len).read()
+        }
+    }
+
+    fn at(self, i: int >= 0) -> T {
+        if i >= self.len {
+            panic("index")
+        }
+        p := self.data or { mem.oom() }
+        unsafe {
+            s := p.cast[T]().add(i).slice(1)
+            return s[0].clone()
+        }
+    }
+
+    fn clone(self) -> Deque[T] {
+        mut out := Deque[T].new()
+        for i in 0..self.len {
+            out.push(self.at(i))
+        }
+        return out
+    }
+
+    fn drop(mut self) {
+        for self.len > 0 {
+            _ := self.pop()
+        }
+        p := self.data or { return }
+        size := size_of[T]() * self.cap
+        al := align_of[T]()
+        if size > 0 && al > 0 {
+            unsafe {
+                self.a.free(p, size, al)
+            }
+        }
+        self.data = None
+    }
+}
+
+struct Tag {
+    n: int
+
+    fn clone(self) -> Tag {
+        return Tag{n: self.n}
+    }
+
+    fn drop(mut self) {
+        print("drop {self.n}")
+    }
+}
+
+fn filled(from: int, count: int) -> Deque[int] {
+    mut d := Deque[int].new()
+    for i in 0..count {
+        d.push(from + i)
+    }
+    return d
+}
+
+fn words(n: int) -> Deque[string] {
+    mut d := Deque[string].new()
+    for i in 0..n {
+        d.push("word {i}")
+    }
+    return d
+}
+
+fn nested() -> Deque[Deque[int]] {
+    mut outer := Deque[Deque[int]].new()
+    for i in 0..5 {
+        inner := filled(i * 10, i + 1)
+        outer.push(own inner)
+    }
+    return outer
+}
+
+fn show() {
+    outer := nested()
+    mut total := 0
+    for i in 0..outer.len {
+        inner := outer.at(i)
+        for j in 0..inner.len {
+            total += inner.at(j)
+        }
+    }
+    print(total)
+
+    copy := outer.clone()
+    print(copy.len)
+
+    mut names := Deque[Deque[string]].new()
+    for i in 0..3 {
+        names.push(words(i + 2))
+    }
+    last := names.at(2)
+    print(last.at(3))
+
+    mut list := [..]Deque[int]{}
+    for i in 0..5 {
+        list.push(filled(i, 3))
+    }
+    print(list[4].at(2))
+
+    shared := ref(filled(7, 4))
+    other := shared.clone()
+    print(other.len)
+    mut changed := shared.clone()
+    with mut c := changed.make_mut() {
+        c.push(99)
+    }
+    print(changed.len + shared.len)
+    opt := Some(filled(100, 2))
+    switch opt {
+        case Some(o):
+            print(o.at(1))
+        case None:
+            print(0)
+    }
+
+    mut tags := Deque[Tag].new()
+    for i in 0..3 {
+        tags.push(Tag{n: i})
+    }
+    if t := tags.pop() {
+        print("popped {t.n}")
+    }
+}
+
+fn main() {
+    show()
+    print("heap done")
+    arena := mem.Arena.new(64)
+    with Alloc = arena.alloc() {
+        show()
+    }
+    print("arena done")
+    mut kept := Deque[Deque[int]].new()
+    with Alloc = arena.alloc() {
+        inside := nested()
+        kept = inside.clone_in(mem.heap)
+    }
+    x := kept.at(4)
+    print(x.at(4))
+}

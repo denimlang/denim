@@ -16,7 +16,7 @@ use crate::types::{FnId, Type};
 use super::Checker;
 
 /// The capabilities a `caps [..]` line may name.
-const C_CAPS: [&str; 4] = ["fs", "net", "proc", "vars"];
+const C_CAPS: [&str; 5] = ["fs", "net", "proc", "vars", "random"];
 
 impl<'a> Checker<'a> {
     /// The C function behind an `extern fn`: a signature and nothing to check inside.
@@ -56,7 +56,10 @@ impl<'a> Checker<'a> {
         }
         if let Some(CExtern::Function { c_name, caps }) = decl.c_extern.as_deref() {
             let caps = caps.as_ref().map(|list| self.check_c_caps(list));
-            let pkg = sig.pkg.clone().unwrap_or_default();
+            let pkg = match self.std_c_lib_of_active_file() {
+                Some(lib) => lib.name.to_string(),
+                None => sig.pkg.clone().unwrap_or_default(),
+            };
             let shown = self.shown_pkg(&pkg).to_string();
             self.c_externs.push(HirExtern {
                 fn_id: fid,
@@ -94,6 +97,12 @@ impl<'a> Checker<'a> {
         }
     }
 
+    /// std's facts files follow its `.den` files, in the order of `StdPkg::c_libs`.
+    fn std_c_lib_of_active_file(&self) -> Option<&'static crate::std_lib::StdCLib> {
+        let idx = self.active_file_idx.checked_sub(self.std_den_files)?;
+        self.checking_std_pkg?.c_libs().nth(idx)
+    }
+
     fn shown_pkg<'p>(&'p self, pkg: &'p str) -> &'p str {
         self.shown_pkgs.get(pkg).map_or(pkg, String::as_str)
     }
@@ -111,7 +120,8 @@ impl<'a> Checker<'a> {
                 format!("unknown capability `{}`", cap.name)
             };
             self.errors.push(
-                SemaError::new(message, cap.span).with_fix("use `fs`, `net`, `proc` or `vars`"),
+                SemaError::new(message, cap.span)
+                    .with_fix("use `fs`, `net`, `proc`, `vars` or `random`"),
             );
         }
         caps.sort();
@@ -223,7 +233,9 @@ impl<'a> Checker<'a> {
         let mut calls = Vec::new();
         let wrappers: &HashSet<FnId> = &self.c_wrappers;
         for f in functions {
-            if f.instantiated_from.is_some() || wrappers.contains(&f.id) {
+            // std's own calls into C are not the program's.
+            let is_std = f.pkg.as_deref().is_some_and(|p| p.starts_with("std_"));
+            if is_std || f.instantiated_from.is_some() || wrappers.contains(&f.id) {
                 continue;
             }
             walk_block_nodes(&f.body, &mut |node| {

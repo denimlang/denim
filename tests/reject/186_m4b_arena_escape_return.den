@@ -4,7 +4,7 @@ use std.mem
 
 fn bad() -> [..]int {
     arena := mem.Arena.new(1024)
-    with Alloc = arena {
+    with Alloc = arena.alloc() {
         mut xs := [..]int{}
         xs.push(1)
         return xs

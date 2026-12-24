@@ -421,7 +421,10 @@ impl<'a> Checker<'a> {
             for item in &file.items {
                 let is_builtin = matches!(item, Item::Builtin(_));
                 if let Some((name, methods)) = item.type_methods() {
-                    if self.checking_std_pkg.is_some() && CapKind::from_name(&name.name).is_some() {
+                    if !is_builtin
+                        && self.checking_std_pkg.is_some()
+                        && CapKind::from_name(&name.name).is_some()
+                    {
                         continue;
                     }
                     self.collect_type_methods(file_idx, name, is_builtin, methods, &mut method_ast);
@@ -489,7 +492,12 @@ impl<'a> Checker<'a> {
             let distinct_id = self.type_map.get(&name.name)?.distinct_id?;
             return Some(TypeOwner::Distinct(distinct_id));
         }
-        if self.checking_std_pkg != Some(crate::std_lib::StdPkg::Core) {
+        let home = if name.name == "Alloc" {
+            crate::std_lib::StdPkg::Mem
+        } else {
+            crate::std_lib::StdPkg::Core
+        };
+        if self.checking_std_pkg != Some(home) {
             self.errors.push(
                 SemaError::new(
                     format!(
@@ -504,6 +512,7 @@ impl<'a> Checker<'a> {
         }
         match name.name.as_str() {
             "string" => Some(TypeOwner::BuiltinString),
+            "Alloc" => Some(TypeOwner::BuiltinAlloc),
             "[]u8" => Some(TypeOwner::BuiltinBytes),
             other => IntKind::from_name(other).map(TypeOwner::BuiltinInt),
         }
@@ -626,6 +635,7 @@ impl<'a> Checker<'a> {
             }
             TypeOwner::Distinct(_)
             | TypeOwner::BuiltinString
+            | TypeOwner::BuiltinAlloc
             | TypeOwner::BuiltinBytes
             | TypeOwner::BuiltinInt(_) => {}
         }

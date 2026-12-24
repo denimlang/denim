@@ -1712,6 +1712,52 @@ fn main() {
     );
 }
 
+/// `cond` is an `assert` of a type as written, for each place that checks it, and null elsewhere.
+#[test]
+fn check_json_gives_the_text_of_a_types_assert() {
+    let src = "struct Cur[T] {
+    items: []T
+    i: int >= 0
+
+    assert((i + 0) <= items.len)
+    assert(i <= 1000)
+
+    fn step(mut self, n: int) {
+        self.i = n
+    }
+}
+
+fn main() {
+    xs := [1, 2, 3]
+    mut c := Cur[int]{items: xs[..], i: 0}
+    c.step(2)
+    assert(c.i == 2)
+}
+";
+    let dir = temp_dir("json_type_assert");
+    let path = dir.join("cur.den");
+    fs::write(&path, src).unwrap();
+    let out = crate::common::denim_cmd()
+        .args(["check", "--json", path.to_str().unwrap()])
+        .output()
+        .unwrap();
+    let json = String::from_utf8_lossy(&out.stdout);
+    let count = |cond: &str| json.matches(&format!("\"cond\": {cond}")).count();
+    let first = count("\"(i + 0) <= items.len\"");
+    assert!(
+        first >= 2,
+        "one where it is built and one in `step`: {json}"
+    );
+    assert_eq!(count("\"i <= 1000\""), first, "{json}");
+    // The rule of the field `i`, the `assert` in `main` and the bounds checks.
+    assert_eq!(
+        count("null") + 2 * first,
+        json.matches("\"kind\": \"").count() - json.matches("\"signature\"").count(),
+        "{json}"
+    );
+    assert!(count("null") >= 2, "{json}");
+}
+
 /// Each binding type equals what `--hover` shows for the same name.
 #[test]
 fn check_json_binding_types_match_hover() {

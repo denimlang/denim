@@ -1,0 +1,6 @@
+// error-line: 4
+// error-contains: cannot infer type argument `K` in call to `Map.new`
+fn main() {
+    mut m := Map.new()
+    m.set("a", 1)
+}

@@ -1,0 +1,80 @@
+// expect: pointer 5 7
+// expect: mut argument 5 7
+// expect: closure 5 7
+// expect: unwritten 0 7
+
+// A `switch target.os` folds its dead branches away. A local that something else writes must
+// not be taken to still hold what was first assigned to it.
+
+fn set(mut x: int) {
+    x = 5
+}
+
+unsafe fn put(p: RawMutPtr[int]) {
+    unsafe {
+        p.write(5)
+    }
+}
+
+fn through_pointer() -> int {
+    mut w := 0
+    switch target.os {
+        case .Windows, .MacOs, .Linux:
+            unsafe {
+                put(RawMutPtr(w))
+            }
+            if w == 0 {
+                return -1
+            }
+            return 7
+    }
+}
+
+fn through_mut_argument() -> int {
+    mut w := 0
+    switch target.os {
+        case .Windows, .MacOs, .Linux:
+            set(mut w)
+            if w == 0 {
+                return -1
+            }
+            return 7
+    }
+}
+
+fn through_closure() -> int {
+    mut w := 0
+    switch target.os {
+        case .Windows, .MacOs, .Linux:
+            mut write := mut () => {
+                w = 5
+            }
+            write()
+            if w == 0 {
+                return -1
+            }
+            return 7
+    }
+}
+
+fn unwritten() -> int {
+    mut w := 0
+    switch target.os {
+        case .Windows, .MacOs, .Linux:
+            if w == 0 {
+                return 7
+            }
+            return -1
+    }
+}
+
+fn main() {
+    a := through_pointer()
+    print("pointer 5 {a}")
+    b := through_mut_argument()
+    print("mut argument 5 {b}")
+    c := through_closure()
+    print("closure 5 {c}")
+    d := unwritten()
+    print("unwritten 0 {d}")
+}

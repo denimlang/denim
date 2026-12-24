@@ -608,7 +608,7 @@ impl Emitter<'_> {
                     rhs: CExpr::IntLit(0, IntKind::Int),
                 });
             }
-            (Some("std_fs"), "Dir") => {
+            (Some("std_fs"), "SimDir") => {
                 self.mark_cap_context_needed();
                 self.std_helpers
                     .insert(crate::c_ast::StdRuntimeHelper::FsDir);
@@ -629,33 +629,6 @@ impl Emitter<'_> {
                 let h_f = field_access_ptr(p_id, "f_handle");
                 body.push(CStmt::Expr(CExpr::Call {
                     callee: "denim_rt_sim_disk_drop".to_string(),
-                    args: vec![h_f.clone()],
-                }));
-                body.push(CStmt::Assign {
-                    lhs: h_f,
-                    rhs: CExpr::IntLit(0, IntKind::Int),
-                });
-            }
-            (Some("std_mem"), "Arena" | "FixedBuf" | "Limit") => {
-                self.mark_cap_context_needed();
-                let (helper, callee) = match name {
-                    "Arena" => (
-                        crate::c_ast::StdRuntimeHelper::MemArena,
-                        "denim_rt_mem_arena_drop",
-                    ),
-                    "FixedBuf" => (
-                        crate::c_ast::StdRuntimeHelper::MemFixed,
-                        "denim_rt_mem_fixed_drop",
-                    ),
-                    _ => (
-                        crate::c_ast::StdRuntimeHelper::MemLimit,
-                        "denim_rt_mem_limit_drop",
-                    ),
-                };
-                self.std_helpers.insert(helper);
-                let h_f = field_access_ptr(p_id, "f_handle");
-                body.push(CStmt::Expr(CExpr::Call {
-                    callee: callee.to_string(),
                     args: vec![h_f.clone()],
                 }));
                 body.push(CStmt::Assign {

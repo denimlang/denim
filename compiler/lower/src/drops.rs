@@ -751,6 +751,16 @@ fn rvalue_mentions_local_or_indirection(rv: &Rvalue, target: MirLocalId) -> bool
             place_mentions_local_or_indirection(place, target)
                 || operand_mentions_local_or_indirection(cap, target)
         }
+        Rvalue::AtomicCompareExchange {
+            place,
+            current,
+            new,
+            ..
+        } => {
+            place_mentions_local_or_indirection(place, target)
+                || operand_mentions_local_or_indirection(current, target)
+                || operand_mentions_local_or_indirection(new, target)
+        }
         Rvalue::AtomicAdd { place, delta, .. } => {
             place_mentions_local_or_indirection(place, target)
                 || operand_mentions_local_or_indirection(delta, target)

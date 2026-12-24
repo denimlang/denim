@@ -551,7 +551,7 @@ impl FnBuilder<'_, '_> {
         let is_borrowed_read = (src_temp.is_none() || src_is_borrowed)
             && !info.mutable
             && !ty.is_copy(self.structs, self.enums)
-            && !self.is_view_or_opt_view(&ty);
+            && !self.holds_slice_or_ptr(&ty);
         let move_out = !is_borrowed_read
             && !ty.is_copy(self.structs, self.enums)
             && !matches!(ty, MirType::ViewPtr { mutable: true, .. });
@@ -602,7 +602,9 @@ impl FnBuilder<'_, '_> {
                 });
                 self.push_loan_end(loan_id);
             }
-            self.push_live_end(mir_id);
+            if !is_borrowed_read {
+                self.push_live_end(mir_id);
+            }
         } else if !is_borrowed_read && ty.needs_drop(self.structs, self.enums) {
             self.push_live_end(mir_id);
         }
@@ -750,7 +752,7 @@ impl FnBuilder<'_, '_> {
         });
         self.push_loan_end(loan_id);
         if let Some(scope) = self.defer_scopes.last_mut() {
-            scope.cleanups.push(ScopeCleanup::WithMakeMutInvariants {
+            scope.cleanups.push(ScopeCleanup::WithMakeMutExit {
                 local: mir_id,
                 end_span,
             });

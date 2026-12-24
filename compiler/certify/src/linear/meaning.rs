@@ -141,13 +141,7 @@ pub fn step_stmt(
 ) {
     match stmt {
         MirStmt::Assign { place, rvalue, .. } => {
-            if matches!(
-                rvalue.as_ref(),
-                Rvalue::StdIntrinsic {
-                    kind: denim_sema::StdIntrinsic::OsExit,
-                    ..
-                }
-            ) {
+            if rvalue.stops_the_program() {
                 bank.add_contradiction();
             } else {
                 step_assign(bank, place, rvalue, mir);
@@ -183,6 +177,7 @@ pub fn step_stmt(
         | MirStmt::LockSet { .. }
         | MirStmt::LoanStart { .. }
         | MirStmt::LoanEnd(_)
+        | MirStmt::RefMakeMutEnd { .. }
         | MirStmt::LiveEnd { .. }
         | MirStmt::Drop { .. }
         | MirStmt::ContextPush { .. }

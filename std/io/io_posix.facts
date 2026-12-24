@@ -1,0 +1,13 @@
+// What `std.io` asks of macOS and Linux for its streams.
+extern fn read(fd: c_int, buf: RawMutPtr[void], n: c_size) -> c_ssize {
+    caps []
+}
+extern fn write(fd: c_int, buf: RawPtr[void], n: c_size) -> c_ssize {
+    caps []
+}
+extern fn close(fd: c_int) -> c_int {
+    caps []
+}
+extern fn isatty(fd: c_int) -> c_int {
+    caps []
+}

@@ -22,6 +22,7 @@ use self::decl::{
     print_zero_init,
 };
 use self::expr::print_int_lit;
+use self::stmt::print_line_directive;
 
 /// Prints a `CFile` AST as clean, warning-free C11 source code.
 #[must_use]
@@ -79,42 +80,18 @@ pub fn print_c_file(file: &CFile) -> String {
     // Function definitions
     for func in &file.functions {
         out.push('\n');
+        if let Some((fn_file, line)) = file.fn_starts.get(&func.name) {
+            print_line_directive(&mut out, fn_file, *line);
+        }
         print_fn(&mut out, func);
     }
 
     out
 }
 
-fn needs_fs_dir_hdr(file: &CFile) -> bool {
-    file.std_helpers.contains(&StdRuntimeHelper::FsDir)
-}
-
-fn needs_fs_stat_hdr(file: &CFile) -> bool {
-    file.std_helpers.contains(&StdRuntimeHelper::FsExists)
-        || file.std_helpers.contains(&StdRuntimeHelper::FsIsDir)
-        || file.std_helpers.contains(&StdRuntimeHelper::FsStat)
-        || file.std_helpers.contains(&StdRuntimeHelper::FsMkdir)
-        || file.std_helpers.contains(&StdRuntimeHelper::FsRemove)
-        || file.std_helpers.contains(&StdRuntimeHelper::FsRename)
-        || file.std_helpers.contains(&StdRuntimeHelper::FsLink)
-        || file.std_helpers.contains(&StdRuntimeHelper::FsSetMode)
-}
-
 fn needs_unistd_hdr(file: &CFile) -> bool {
-    file.needs_unistd_h
-        || file.std_helpers.contains(&StdRuntimeHelper::StreamIsTty)
-        || file.std_helpers.contains(&StdRuntimeHelper::ProcRun)
-        || file.std_helpers.contains(&StdRuntimeHelper::ProcStatus)
-        || file.std_helpers.contains(&StdRuntimeHelper::OsVars)
-        || file.std_helpers.contains(&StdRuntimeHelper::OsCwd)
-        || file.std_helpers.contains(&StdRuntimeHelper::OsEuid)
-        || file.std_helpers.contains(&StdRuntimeHelper::FsOpen)
-        || file.std_helpers.contains(&StdRuntimeHelper::FsRemove)
-        || file.std_helpers.contains(&StdRuntimeHelper::FsLink)
-        || file.std_helpers.contains(&StdRuntimeHelper::FsReadLink)
-        || file.std_helpers.contains(&StdRuntimeHelper::FsSetLen)
-        || file.std_helpers.contains(&StdRuntimeHelper::FsRealPath)
-        || file.std_helpers.contains(&StdRuntimeHelper::FsMakeTempDir)
+    // A dropped stream of a file is closed by the runtime.
+    file.needs_unistd_h || file.std_helpers.contains(&StdRuntimeHelper::FsOpen)
 }
 
 fn print_includes(out: &mut String, file: &CFile) {
@@ -127,7 +104,7 @@ fn print_includes(out: &mut String, file: &CFile) {
              #endif\n",
         );
     }
-    if needs_fs_dir_hdr(file) || needs_fs_stat_hdr(file) || needs_unistd_hdr(file) {
+    if needs_unistd_hdr(file) {
         out.push_str(
             "#if !defined(_POSIX_C_SOURCE) && !defined(__APPLE__)\n\
              #define _POSIX_C_SOURCE 200809L\n\
@@ -172,32 +149,23 @@ fn print_includes(out: &mut String, file: &CFile) {
 }
 
 fn print_posix_and_trap_includes(out: &mut String, file: &CFile) {
-    if needs_fs_dir_hdr(file) {
-        out.push_str("#include <dirent.h>\n#include <sys/stat.h>\n");
-    } else if needs_fs_stat_hdr(file) {
-        out.push_str("#include <sys/stat.h>\n");
-    }
     let needs_write_all = file.std_helpers.contains(&StdRuntimeHelper::StreamWrite)
         || file.std_helpers.contains(&StdRuntimeHelper::FmtStdout)
         || file.std_helpers.contains(&StdRuntimeHelper::FmtStderr);
-    if file.std_helpers.contains(&StdRuntimeHelper::ProcRun)
-        || file.std_helpers.contains(&StdRuntimeHelper::ProcStatus)
-    {
-        out.push_str(
-            "#include <fcntl.h>\n\
-             #include <poll.h>\n\
-             #include <signal.h>\n\
-             #include <sys/wait.h>\n",
-        );
-    } else {
-        if file.std_helpers.contains(&StdRuntimeHelper::FsOpen) {
-            out.push_str("#include <fcntl.h>\n");
-        }
-        if needs_write_all {
-            out.push_str("#include <signal.h>\n");
-        }
+    if needs_write_all {
+        out.push_str("#include <signal.h>\n");
     }
-    if needs_unistd_hdr(file) {
+    if file.std_helpers.contains(&StdRuntimeHelper::FsOpen) {
+        // A dropped stream of a file is closed by the runtime, and Windows has `close` elsewhere.
+        out.push_str(
+            "#if defined(_WIN32)\n\
+             #define _CRT_NONSTDC_NO_WARNINGS\n\
+             #include <io.h>\n\
+             #else\n\
+             #include <unistd.h>\n\
+             #endif\n",
+        );
+    } else if file.needs_unistd_h {
         out.push_str("#include <unistd.h>\n");
     }
     if file.needs_trap {

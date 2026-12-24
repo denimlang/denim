@@ -694,3 +694,14 @@ fn main() {
     let res = parse(src);
     assert!(res.errors.is_empty(), "errors: {:?}", res.errors);
 }
+
+#[test]
+fn parses_unsafe_concept_methods() {
+    let file =
+        parse_ok("concept Peek {\n    unsafe fn peek(self) -> int\n    fn size(self) -> int\n}\n");
+    let Item::Concept(concept) = &file.items[0] else {
+        panic!("expected Concept item");
+    };
+    assert!(concept.methods[0].is_unsafe);
+    assert!(!concept.methods[1].is_unsafe);
+}

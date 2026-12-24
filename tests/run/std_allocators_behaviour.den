@@ -1,0 +1,108 @@
+// How `Arena`, `FixedBuf` and `Limit` behave: sizes of zero or less, alignment, growth, a
+// resize that shrinks or grows, a failed allocation and `reset`.
+// expect: arena zero true true
+// expect: arena aligned true true true
+// expect: arena grown 1000 999 keep me
+// expect: arena resize true true 7
+// expect: arena after reset true
+// expect: fixed zero false false
+// expect: fixed full true true
+// expect: fixed after reset true
+// expect: limit zero false false 0
+// expect: limit 40 true 40 16 2
+// expect: limit after 0
+use std.mem
+
+fn got(o: Option[RawMutPtr[u8]]) -> bool {
+    return o != None
+}
+
+fn aligned(a: Alloc, align: int > 0) -> bool {
+    unsafe {
+        p := a.allocate(3, align) or { return false }
+        return p.addr() % u64(align) == 0
+    }
+}
+
+// Whether a block stays where it is when it shrinks, moves when it grows, and keeps its bytes.
+fn resized(a: Alloc) {
+    unsafe {
+        p := a.allocate(32, 8) or { return }
+        p.write(7)
+        q := a.resize(p, 32, 8, 8) or { return }
+        r := a.resize(q, 8, 64, 8) or { return }
+        print("arena resize {q.addr() == p.addr()} {r.addr() != q.addr()} {r.read()}")
+    }
+}
+
+fn arena() {
+    mut zero := mem.Arena.new(0)
+    mut below := mem.Arena.new(-5)
+    unsafe {
+        print("arena zero {got(zero.alloc().allocate(8, 8))} {got(below.alloc().allocate(100, 8))}")
+    }
+    mut a := mem.Arena.new(64)
+    print("arena aligned {aligned(a.alloc(), 1)} {aligned(a.alloc(), 64)} {aligned(a.alloc(), 4096)}")
+    mut kept := ""
+    with Alloc = a.alloc() {
+        mut xs := [..]int{}
+        first := "keep {"me"}"
+        for i in 0..1000 {
+            xs.push(i)
+        }
+        kept = first.clone_in(mem.heap)
+        print("arena grown {xs.len} {xs[999]} {first}")
+    }
+    assert(kept == "keep me")
+    resized(a.alloc())
+    a.reset()
+    a.reset()
+    unsafe {
+        print("arena after reset {got(a.alloc().allocate(64, 8))}")
+    }
+}
+
+fn fixed() {
+    zero := mem.FixedBuf.new(0)
+    below := mem.FixedBuf.new(-1)
+    unsafe {
+        print("fixed zero {got(zero.alloc().allocate(1, 1))} {got(below.alloc().allocate(1, 1))}")
+    }
+    mut f := mem.FixedBuf.new(64)
+    unsafe {
+        all := got(f.alloc().allocate(64, 8))
+        more := got(f.alloc().allocate(1, 1))
+        print("fixed full {all} {!more}")
+    }
+    f.reset()
+    unsafe {
+        print("fixed after reset {got(f.alloc().allocate(64, 8))}")
+    }
+}
+
+fn limit() {
+    zero := mem.Limit.new(0)
+    below := mem.Limit.new(-1)
+    unsafe {
+        print("limit zero {got(zero.alloc().allocate(1, 1))} {got(below.alloc().allocate(1, 1))} {zero.used()}")
+    }
+    lim := mem.Limit.new(40)
+    with Alloc = lim.alloc() {
+        mut xs := [..]int{}
+        xs.reserve(5)
+        full := switch ref.try_new(1) {
+            case Ok(_): false
+            case Err(.OutOfMemory): true
+        }
+        used := lim.used()
+        xs = [..]int{1, 2}
+        print("limit 40 {full} {used} {lim.used()} {xs[1]}")
+    }
+    print("limit after {lim.used()}")
+}
+
+fn main() {
+    arena()
+    fixed()
+    limit()
+}

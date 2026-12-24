@@ -23,7 +23,7 @@ pub use hir::{
     HirCCall, HirConcept, HirConceptMethod, HirDistinct, HirExtern, HirInstantiation, HirModule,
     HirTypeParam, is_copy_type, is_view_struct, is_view_type, type_needs_drop,
 };
-pub use std_lib::{StdPkg, StdValueIntrinsic};
+pub use std_lib::{StdCLib, StdPkg, StdValueIntrinsic};
 pub use types::{
     CapKind, ConceptBound, ConceptId, ConstId, DistinctId, EnumId, FloatKind, FnId, FnParamType,
     GlobalId, IntKind, IntWidth, LocalId, StdIntrinsic, StructId, Type, TypeOwner, TypeParamId,

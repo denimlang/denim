@@ -14,7 +14,7 @@ fn sum_only(xs: []int) -> int {
 fn main() {
     arena := mem.Arena.new(4096)
     mut kept := [..]int{}
-    with Alloc = arena {
+    with Alloc = arena.alloc() {
         mut xs := [..]int{}
         xs.push(10)
         xs.push(32)

@@ -1,0 +1,10 @@
+// error-line: 8
+// error-contains: expected `bool`
+
+mut READY: Atomic[bool] = Atomic.new(false)
+
+fn main() {
+    a := 1
+    ok := READY.compare_exchange(a, true)
+    print(ok)
+}

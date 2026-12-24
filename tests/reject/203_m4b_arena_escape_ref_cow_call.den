@@ -16,7 +16,7 @@ fn main() {
     arena := mem.Arena.new(1024)
     mut r := ref Counter{ xs: [..]int{1} }
     other := r.clone()
-    with Alloc = arena {
+    with Alloc = arena.alloc() {
         bump(mut r)
     }
     _ := r

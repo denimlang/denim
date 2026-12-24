@@ -1,0 +1,14 @@
+// What `std.os` asks of the system.
+extern fn GetEnvironmentStringsW() -> Option[RawMutPtr[u16]] {
+    caps [vars]
+}
+extern fn FreeEnvironmentStringsW(block: RawMutPtr[u16]) -> c_int {
+    caps []
+}
+// Compares without regard to case when `ignore_case` is 1; 2 means equal.
+extern fn CompareStringOrdinal(a: RawPtr[u16], a_len: c_int, b: RawPtr[u16], b_len: c_int, ignore_case: c_int) -> c_int {
+    caps []
+}
+extern fn GetCurrentDirectoryW(size: c_ulong, buf: Option[RawMutPtr[u16]]) -> c_ulong {
+    caps [vars]
+}

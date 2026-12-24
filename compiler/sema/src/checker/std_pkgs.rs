@@ -46,6 +46,16 @@ impl<'a> Checker<'a> {
         self.loading_core = false;
     }
 
+    /// The methods of `Alloc` are in std.mem, and an `Alloc` can be in hand without `use std.mem`.
+    pub(super) fn ensure_mem_loaded(&mut self) {
+        if self.checking_std_pkg == Some(StdPkg::Mem) || self.std_cache.contains_key(&StdPkg::Mem) {
+            return;
+        }
+        let mut mem_fns = Vec::new();
+        self.ensure_std_pkg_loaded(StdPkg::Mem, &mut mem_fns);
+        self.deferred_std_fns.extend(mem_fns);
+    }
+
     pub(super) fn core_exports(&mut self) -> Option<PkgExports> {
         if self.loading_core || matches!(self.checking_std_pkg, Some(StdPkg::Core | StdPkg::Utf8)) {
             return None;
@@ -88,7 +98,8 @@ impl<'a> Checker<'a> {
         } else {
             let sources = pkg.sources();
             let offsets = self.std_offsets.get(&pkg);
-            let all_in_map = offsets.is_some_and(|v| v.len() == sources.len());
+            let files = sources.len() + pkg.c_libs().count();
+            let all_in_map = offsets.is_some_and(|v| v.len() == files);
             let mut parsed_files = Vec::with_capacity(sources.len());
             for (idx, &(_name, src)) in sources.iter().enumerate() {
                 let base_offset = offsets.and_then(|v| v.get(idx).copied()).unwrap_or(0);
@@ -103,9 +114,41 @@ impl<'a> Checker<'a> {
             }
             (parsed_files, all_in_map)
         };
+        let (mut files, c_libs) = (files, self.parse_std_c_libs(pkg));
+        let den_files = files.len();
+        files.extend(c_libs);
+        let saved_den_files = std::mem::replace(&mut self.std_den_files, den_files);
         let exports = self.check_std_package(pkg, &files, source_in_map, out_fns);
+        self.std_den_files = saved_den_files;
         self.std_cache.insert(pkg, exports.clone());
         exports
+    }
+
+    /// The facts files of `pkg`. What they declare stays private to the package.
+    fn parse_std_c_libs(&mut self, pkg: StdPkg) -> Vec<SourceFile> {
+        // Their places follow those of the `.den` files, when the caller mapped them.
+        let first = pkg.sources().len();
+        let offsets = self.std_offsets.get(&pkg).cloned().unwrap_or_default();
+        pkg.c_libs()
+            .enumerate()
+            .map(|(idx, lib)| {
+                let base = offsets.get(first + idx).copied().unwrap_or(0);
+                let parsed = denim_syntax::parse_facts_with_offset(lib.facts, base);
+                debug_assert!(
+                    parsed.errors.is_empty(),
+                    "{}: {:?}",
+                    lib.name,
+                    parsed.errors
+                );
+                let mut file = parsed.file;
+                for item in &mut file.items {
+                    if let denim_syntax::ast::Item::Fn(f) = item {
+                        f.vis = Visibility::Private;
+                    }
+                }
+                file
+            })
+            .collect()
     }
 
     fn check_std_package(
@@ -181,16 +224,27 @@ impl<'a> Checker<'a> {
     ) -> PkgExports {
         self.load_std_pkg_imports(files, out_fns);
         let decls = self.collect_top_level_items(files);
-        for &(_, cid, decl) in &decls.concepts {
-            self.resolve_concept_methods(cid, decl);
-        }
         let prev_defer = std::mem::replace(&mut self.defer_concept_bounds, true);
         let prev_checks = std::mem::take(&mut self.deferred_concept_checks);
-        for &(_, sid, decl) in &decls.structs {
-            self.resolve_struct_fields(sid, decl);
+        // Generic types come first, as in `resolve_package_type_defs`.
+        for generic in [true, false] {
+            for &(_, sid, decl) in &decls.structs {
+                if decl.type_params.is_empty() != generic {
+                    self.resolve_struct_fields(sid, decl);
+                }
+            }
+            for &(_, eid, decl) in &decls.enums {
+                if decl.type_params.is_empty() != generic {
+                    self.resolve_enum_variants(eid, decl);
+                }
+            }
+            if generic {
+                for &(_, cid, decl) in &decls.concepts {
+                    self.resolve_concept_methods(cid, decl);
+                }
+            }
         }
         for &(_, eid, decl) in &decls.enums {
-            self.resolve_enum_variants(eid, decl);
             self.resolve_enum_contracts(eid, decl);
         }
         crate::hir::compute_copy_and_drop_flags(
@@ -220,6 +274,10 @@ impl<'a> Checker<'a> {
         let pkg_consts =
             self.check_all_consts(&decls.consts, &declared_const_tys, &std_file_imports);
         self.deferred_std_consts.extend(pkg_consts);
+        for &(_, gid, decl) in &decls.globals {
+            let global = self.check_global_decl(gid, decl);
+            self.deferred_std_globals.push(global);
+        }
         for &(_, sid, decl) in &decls.structs {
             self.resolve_struct_contracts(sid, decl);
         }
@@ -284,6 +342,13 @@ impl<'a> Checker<'a> {
             return hir_error(span);
         }
         let hir_args = self.check_call_args("__rt_intrinsic", &param_sigs, args, span, ctx);
+        // Operation 4 of `__rt_alloc_through` stops the program as out of memory.
+        let is_oom = kind == StdIntrinsic::AllocThrough
+            && matches!(
+                hir_args.get(1).map(|a| &a.value.kind),
+                Some(HirExprKind::IntLit(lit)) if lit.as_val() == Some(4)
+            );
+        let ret_ty = if is_oom { Type::Never } else { ret_ty };
         HirExpr {
             kind: HirExprKind::StdIntrinsic {
                 kind,
@@ -312,21 +377,12 @@ impl<'a> Checker<'a> {
                 .map_or(Type::Error, Type::Enum)
         };
         let local_err = || local_enum("Error");
-        let local_struct = |name: &str| {
-            self.struct_map
-                .get(name)
-                .copied()
-                .map_or(Type::Error, Type::Struct)
-        };
         let res = |ok: Type, err: Type| Type::Result {
             ok: Box::new(ok),
             err: Box::new(err),
         };
 
         match kind {
-            StdIntrinsic::IoStdout | StdIntrinsic::IoStderr | StdIntrinsic::IoStdin => {
-                (Vec::new(), io_stream())
-            }
             StdIntrinsic::StreamWrite => (
                 vec![
                     r("fd", int_ty.clone()),
@@ -347,17 +403,7 @@ impl<'a> Checker<'a> {
                 vec![p("stream", ParamMode::Own, io_stream())],
                 res(Type::Void, local_err()),
             ),
-            StdIntrinsic::StreamIsTty => {
-                (vec![r("fd", int_ty.clone()), r("sim", int_ty)], Type::Bool)
-            }
             StdIntrinsic::OsArgs => (Vec::new(), Type::View(Box::new(Type::String))),
-            StdIntrinsic::OsCwd => (Vec::new(), Type::String),
-            StdIntrinsic::OsVar => (
-                vec![r("name", Type::String)],
-                Type::Option(Box::new(Type::String)),
-            ),
-            StdIntrinsic::OsVars => (Vec::new(), Type::List(Box::new(local_struct("Var")))),
-            StdIntrinsic::OsEuid => (Vec::new(), Type::Option(Box::new(Type::Int(IntKind::U32)))),
             StdIntrinsic::OsExit => (vec![r("code", int_ty)], Type::Never),
             StdIntrinsic::FsExists
             | StdIntrinsic::FsIsDir
@@ -365,29 +411,13 @@ impl<'a> Checker<'a> {
             | StdIntrinsic::FsRead
             | StdIntrinsic::FsWrite
             | StdIntrinsic::FsOpen
-            | StdIntrinsic::FsCreate
-            | StdIntrinsic::FsOpenAppend
             | StdIntrinsic::FsDir
             | StdIntrinsic::FsDirNext
-            | StdIntrinsic::FsDirClose
-            | StdIntrinsic::FsMkdir
-            | StdIntrinsic::FsRemove
-            | StdIntrinsic::FsRename
             | StdIntrinsic::FsLink
             | StdIntrinsic::FsReadLink
             | StdIntrinsic::FsSetMode
             | StdIntrinsic::FsSetLen
-            | StdIntrinsic::FsRealPath
-            | StdIntrinsic::FsTempDir
-            | StdIntrinsic::FsMakeTempDir => self.std_fs_intrinsic_sig(kind, span),
-            StdIntrinsic::ProcRun => (
-                vec![r("cmd", local_struct("Cmd"))],
-                res(local_struct("Output"), local_err()),
-            ),
-            StdIntrinsic::ProcStatus => (
-                vec![r("cmd", local_struct("Cmd"))],
-                res(local_enum("Exit"), local_err()),
-            ),
+            | StdIntrinsic::FsTempDir => self.std_fs_intrinsic_sig(kind, span),
             StdIntrinsic::SimDiskNew => (Vec::new(), int_ty),
             StdIntrinsic::SimDiskAdd => (
                 vec![
@@ -402,6 +432,16 @@ impl<'a> Checker<'a> {
         }
     }
 
+    /// The allocator intrinsics stay inside the two packages that are written around them.
+    pub(super) fn may_use_std_intrinsic(&self, kind: StdIntrinsic) -> bool {
+        match kind {
+            StdIntrinsic::AllocCurrent | StdIntrinsic::AllocFrom | StdIntrinsic::AllocThrough => {
+                self.checking_std_pkg == Some(StdPkg::Mem)
+            }
+            _ => true,
+        }
+    }
+
     fn std_core_and_mem_intrinsic_sig(
         &self,
         kind: StdIntrinsic,
@@ -413,7 +453,7 @@ impl<'a> Checker<'a> {
         let bytes_view = Type::View(Box::new(Type::Int(IntKind::U8)));
         let bytes_list = Type::List(Box::new(Type::Int(IntKind::U8)));
         match kind {
-            StdIntrinsic::MemHeap | StdIntrinsic::AllocNone => {
+            StdIntrinsic::MemHeap | StdIntrinsic::AllocNone | StdIntrinsic::AllocCurrent => {
                 (Vec::new(), Type::Cap(CapKind::Alloc))
             }
             StdIntrinsic::AllocFrom => {
@@ -436,16 +476,6 @@ impl<'a> Checker<'a> {
                     opt_raw,
                 )
             }
-            StdIntrinsic::MemArenaNew | StdIntrinsic::MemFixedNew | StdIntrinsic::MemLimitNew => {
-                (vec![r("cap", int_ty.clone())], int_ty)
-            }
-            StdIntrinsic::MemArenaAlloc
-            | StdIntrinsic::MemFixedAlloc
-            | StdIntrinsic::MemLimitAlloc => (vec![r("handle", int_ty)], Type::Cap(CapKind::Alloc)),
-            StdIntrinsic::MemArenaReset | StdIntrinsic::MemFixedReset => {
-                (vec![r("handle", int_ty)], Type::Void)
-            }
-            StdIntrinsic::MemLimitUsed => (vec![r("handle", int_ty.clone())], int_ty),
             StdIntrinsic::BytesToStr => (vec![r("bytes", bytes_view)], Type::String),
             StdIntrinsic::ListCap => (vec![p("list", ParamMode::Mut, bytes_list)], int_ty),
             StdIntrinsic::FmtWriterWriteStr => {
@@ -514,32 +544,26 @@ impl<'a> Checker<'a> {
                 vec![r("path", Type::String), r("data", Type::String)],
                 res(Type::Void),
             ),
-            StdIntrinsic::FsOpen | StdIntrinsic::FsCreate | StdIntrinsic::FsOpenAppend => {
-                (vec![r("path", Type::String)], res(io_stream))
-            }
-            StdIntrinsic::FsDir => (vec![r("path", Type::String)], res(local_struct("Dir"))),
+            // `how` says to read, write or append; `fd` is the file already open, which the
+            // real filesystem only makes into a stream.
+            StdIntrinsic::FsOpen => (
+                vec![
+                    r("path", Type::String),
+                    r("how", int_ty.clone()),
+                    r("fd", int_ty.clone()),
+                ],
+                res(io_stream),
+            ),
+            StdIntrinsic::FsDir => (vec![r("path", Type::String)], res(local_struct("SimDir"))),
             StdIntrinsic::FsDirNext => (
                 vec![r("handle", int_ty)],
                 Type::Option(Box::new(local_struct("DirEntry"))),
-            ),
-            StdIntrinsic::FsDirClose => (
-                vec![p("dir", ParamMode::Own, local_struct("Dir"))],
-                res(Type::Void),
-            ),
-            StdIntrinsic::FsMkdir | StdIntrinsic::FsRemove => {
-                (vec![r("path", Type::String)], res(Type::Void))
-            }
-            StdIntrinsic::FsRename => (
-                vec![r("from", Type::String), r("to", Type::String)],
-                res(Type::Void),
             ),
             StdIntrinsic::FsLink => (
                 vec![r("target", Type::String), r("at", Type::String)],
                 res(Type::Void),
             ),
-            StdIntrinsic::FsReadLink | StdIntrinsic::FsRealPath => {
-                (vec![r("path", Type::String)], res(Type::String))
-            }
+            StdIntrinsic::FsReadLink => (vec![r("path", Type::String)], res(Type::String)),
             StdIntrinsic::FsSetMode => (
                 vec![r("path", Type::String), r("mode", Type::Int(IntKind::U32))],
                 res(Type::Void),
@@ -549,7 +573,6 @@ impl<'a> Checker<'a> {
                 res(Type::Void),
             ),
             StdIntrinsic::FsTempDir => (Vec::new(), Type::String),
-            StdIntrinsic::FsMakeTempDir => (vec![r("prefix", Type::String)], res(Type::String)),
             _ => unreachable!("unexpected fs intrinsic: {kind:?}"),
         }
     }

@@ -301,6 +301,9 @@ impl Checker<'_> {
                     site.span,
                 );
                 if is_format && site.via_format_self {
+                    if let Some(literal) = self.lone_self_literal(f.id, site.span) {
+                        err = err.with_code_fix(literal, "string(self)");
+                    }
                     err = err.with_fix(
                         "`{self}` inside `format` calls `format` again; write its fields or underlying value instead",
                     );
@@ -317,6 +320,21 @@ impl Checker<'_> {
                 self.errors.push(err);
             }
         }
+    }
+}
+
+impl Checker<'_> {
+    /// The span of a literal that is exactly `"{self}"`, in the `format` of a `distinct string`,
+    /// where `string(self)` says what was meant.
+    fn lone_self_literal(&self, fid: FnId, self_span: Span) -> Option<Span> {
+        let Some(TypeOwner::Distinct(did)) = self.fn_sigs[fid.0].owner else {
+            return None;
+        };
+        if *self.distinct_defs.get(did.0)?.base_ty.peel_alias() != Type::String {
+            return None;
+        }
+        let literal = Span::new(self_span.start.checked_sub(2)?, self_span.end + 2);
+        (self.source.get(literal.start..literal.end) == Some("\"{self}\"")).then_some(literal)
     }
 }
 

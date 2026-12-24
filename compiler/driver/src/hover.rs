@@ -652,6 +652,7 @@ fn owner_bare_name(hir: &HirModule, owner: TypeOwner) -> String {
         TypeOwner::Enum(eid) => hir.enums[eid.0].name.clone(),
         TypeOwner::Distinct(did) => hir.distincts[did.0].name.clone(),
         TypeOwner::BuiltinString => "string".to_string(),
+        TypeOwner::BuiltinAlloc => "Alloc".to_string(),
         TypeOwner::BuiltinBytes => "[]u8".to_string(),
         TypeOwner::BuiltinInt(k) => k.name().to_string(),
     }
@@ -677,6 +678,7 @@ fn hover_self(
         TypeOwner::Enum(eid) => Type::Enum(eid),
         TypeOwner::Distinct(did) => Type::Distinct(did),
         TypeOwner::BuiltinString => Type::String,
+        TypeOwner::BuiltinAlloc => Type::Cap(denim_sema::CapKind::Alloc),
         TypeOwner::BuiltinBytes => Type::View(Box::new(Type::Int(denim_sema::IntKind::U8))),
         TypeOwner::BuiltinInt(k) => Type::Int(k),
     };
@@ -1580,7 +1582,10 @@ fn parse_std_ast_for_span(target: &LoadedTarget, span: Span) -> Option<(StdPkg, 
     let mut idx_by_pkg: HashMap<StdPkg, usize> = HashMap::new();
     for &(pkg, offset) in &target.std_offsets {
         let idx = idx_by_pkg.entry(pkg).or_insert(0);
-        let src = pkg.sources().get(*idx).map_or(pkg.source(), |(_, s)| *s);
+        // A package's facts files follow its `.den` files and hold nothing to hover on.
+        let Some(&(_, src)) = pkg.sources().get(*idx) else {
+            continue;
+        };
         *idx += 1;
         let end = offset + src.len();
         if offset <= span.start && span.start < end {
@@ -1766,11 +1771,12 @@ fn format_fn_decl_sig(
         Some(owner) => format!("{owner}.{}", decl.name.name),
         None => decl.name.name.clone(),
     };
+    let unsafety = if decl.is_unsafe { "unsafe " } else { "" };
     if let Some(ret) = &decl.return_type {
         let ret_src = tctx.format_type_expr(ret, decl_pkg, &decl_uses);
-        format!("fn {fn_name}({}) -> {ret_src}", parts.join(", "))
+        format!("{unsafety}fn {fn_name}({}) -> {ret_src}", parts.join(", "))
     } else {
-        format!("fn {fn_name}({})", parts.join(", "))
+        format!("{unsafety}fn {fn_name}({})", parts.join(", "))
     }
 }
 

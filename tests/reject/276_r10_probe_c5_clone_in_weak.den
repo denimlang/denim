@@ -7,7 +7,7 @@ fn main() {
     mut kept := [..]Holder{Holder{ w: weak ref Node{ v: 0 } }}
     if true {
         arena := mem.Arena.new(4096)
-        with Alloc = arena {
+        with Alloc = arena.alloc() {
             r := ref Node{ v: 7 }
             xs := [..]Holder{Holder{ w: weak r }}
             kept = xs.clone_in(mem.heap)

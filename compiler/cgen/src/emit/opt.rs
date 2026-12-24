@@ -63,8 +63,9 @@ pub(super) fn param_passes_by_borrow_ptr(
     ret_ty: &MirType,
 ) -> bool {
     mode == denim_sema::ParamMode::Read
-        && matches!(param_ty, MirType::Struct(_) | MirType::Array { .. })
-        && mir.ty_may_borrow(ret_ty)
+        && (mir.holds_cell(param_ty)
+            || (matches!(param_ty, MirType::Struct(_) | MirType::Array { .. })
+                && mir.ty_may_borrow(ret_ty)))
 }
 
 pub(super) fn compute_const_ptr_params(mir: &MirModule) -> Vec<Vec<bool>> {
@@ -91,7 +92,7 @@ pub(super) fn compute_const_ptr_params(mir: &MirModule) -> Vec<Vec<bool>> {
                     }
                     !f.is_closure
                         && matches!(loc.ty, MirType::Struct(_))
-                        && !mir.needs_drop(&loc.ty)
+                        && (mode == denim_sema::ParamMode::Read || !mir.needs_drop(&loc.ty))
                         && approx_type_bytes(mir, &loc.ty, 0) >= CONST_PTR_PARAM_MIN_BYTES
                         && !disqualified.contains(&pid)
                 })
@@ -347,6 +348,7 @@ fn visit_stmt_for_disqualified(stmt: &MirStmt, bad: &mut HashSet<MirLocalId>) {
         }
         MirStmt::LoanStart { .. }
         | MirStmt::LoanEnd(_)
+        | MirStmt::RefMakeMutEnd { .. }
         | MirStmt::LiveEnd { .. }
         | MirStmt::ContextPop { .. } => {}
     }
@@ -396,6 +398,7 @@ fn visit_rvalue_for_disqualified(rv: &Rvalue, bad: &mut HashSet<MirLocalId>) {
         | Rvalue::WeakClone { place, .. }
         | Rvalue::AtomicLoad { place, .. }
         | Rvalue::AtomicAdd { place, .. }
+        | Rvalue::AtomicCompareExchange { place, .. }
         | Rvalue::LockGet { place, .. }
         | Rvalue::LockReplace { place, .. }
         | Rvalue::ReadPayload {

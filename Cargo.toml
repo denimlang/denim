@@ -36,12 +36,5 @@ too_many_lines = "deny"
 [profile.dev]
 debug-assertions = true
 overflow-checks = true
-
-[profile.dev.package.denim-prove]
-opt-level = 2
-
-[profile.dev.package.denim-certify]
-opt-level = 2
-
-[profile.dev.package.denim-check]
+# The tests run the compiler thousands of times: a slower build saves far more than it costs.
 opt-level = 2

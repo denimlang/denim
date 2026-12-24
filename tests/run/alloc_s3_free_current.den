@@ -1,0 +1,20 @@
+// expect: 68
+// expect: 67
+use std.mem
+
+fn main() {
+    unsafe {
+        a := mem.current()
+        p := a.allocate(4, 8) or { mem.oom() }
+        q := a.allocate(4, 8) or { mem.oom() }
+        for i in 0..4 {
+            p.add(i).write(u8(65 + i))
+        }
+        mem.copy(q, p.as_const(), 4)
+        print(q.add(3).read())
+        r := a.resize(q, 4, 64, 8) or { mem.oom() }
+        print(r.add(2).read())
+        a.free(r, 64, 8)
+        a.free(p, 4, 8)
+    }
+}

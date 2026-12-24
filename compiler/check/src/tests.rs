@@ -1617,27 +1617,27 @@ fn r11_part2_summaries_closures_locks_and_adversarial_cases() {
     let reject_cases = [
         (
             "p2b",
-            "use std.mem\nfn main() {\n    mut outer := \"ok\"\n    mut set2 := mut (own s: string) => { outer = s }\n    arena := mem.Arena.new(4096)\n    with Alloc = arena { set2(\"{99}\") }\n    print(outer)\n}\n",
+            "use std.mem\nfn main() {\n    mut outer := \"ok\"\n    mut set2 := mut (own s: string) => { outer = s }\n    arena := mem.Arena.new(4096)\n    with Alloc = arena.alloc() { set2(\"{99}\") }\n    print(outer)\n}\n",
             "value cannot leave the arena block",
         ),
         (
             "p6",
-            "use std.mem\nstruct Shared { name: Lock[string] }\nfn remember(s: ref Shared, n: int) { s.name.set(\"{n}\") }\nfn main() {\n    sh := ref Shared{ name: Lock.new(\"start\") }\n    arena := mem.Arena.new(4096)\n    with Alloc = arena { remember(sh.clone(), 42) }\n    print(sh.name.replace(\"x\"))\n}\n",
+            "use std.mem\nstruct Shared { name: Lock[string] }\nfn remember(s: ref Shared, n: int) { s.name.set(\"{n}\") }\nfn main() {\n    sh := ref Shared{ name: Lock.new(\"start\") }\n    arena := mem.Arena.new(4096)\n    with Alloc = arena.alloc() { remember(sh.clone(), 42) }\n    print(sh.name.replace(\"x\"))\n}\n",
             "value cannot leave the arena block",
         ),
         (
             "mutual_recursion_lock",
-            "use std.mem\nmut NAME: Lock[string] = Lock.new(\"a\")\nfn a(n: int) { if n > 0 { b(n - 1) } }\nfn b(n: int) { if n == 0 { NAME.set(\"{n}\") } else { a(n - 1) } }\nfn main() {\n    arena := mem.Arena.new(4096)\n    with Alloc = arena { a(2) }\n}\n",
+            "use std.mem\nmut NAME: Lock[string] = Lock.new(\"a\")\nfn a(n: int) { if n > 0 { b(n - 1) } }\nfn b(n: int) { if n == 0 { NAME.set(\"{n}\") } else { a(n - 1) } }\nfn main() {\n    arena := mem.Arena.new(4096)\n    with Alloc = arena.alloc() { a(2) }\n}\n",
             "value cannot leave the arena block",
         ),
         (
             "stored_fn_via_helper",
-            "use std.mem\nmut NAME: Lock[string] = Lock.new(\"a\")\nstruct H { cb: fn(int) }\nfn run(h: H) { h.cb(1) }\nfn keep(x: int) { NAME.set(\"{x}\") }\nfn main() {\n    h := H{ cb: keep }\n    arena := mem.Arena.new(4096)\n    with Alloc = arena { run(h) }\n}\n",
+            "use std.mem\nmut NAME: Lock[string] = Lock.new(\"a\")\nstruct H { cb: fn(int) }\nfn run(h: H) { h.cb(1) }\nfn keep(x: int) { NAME.set(\"{x}\") }\nfn main() {\n    h := H{ cb: keep }\n    arena := mem.Arena.new(4096)\n    with Alloc = arena.alloc() { run(h) }\n}\n",
             "value cannot leave the arena block",
         ),
         (
             "fnref_lock_callback",
-            "use std.mem\nmut NAME: Lock[string] = Lock.new(\"a\")\nfn remember(n: int) { NAME.set(\"{n}\") }\nfn apply(n: int, cb: fn(int)) { cb(n) }\nfn main() {\n    arena := mem.Arena.new(4096)\n    with Alloc = arena { apply(7, remember) }\n}\n",
+            "use std.mem\nmut NAME: Lock[string] = Lock.new(\"a\")\nfn remember(n: int) { NAME.set(\"{n}\") }\nfn apply(n: int, cb: fn(int)) { cb(n) }\nfn main() {\n    arena := mem.Arena.new(4096)\n    with Alloc = arena.alloc() { apply(7, remember) }\n}\n",
             "value cannot leave the arena block",
         ),
         (
@@ -1647,7 +1647,7 @@ fn r11_part2_summaries_closures_locks_and_adversarial_cases() {
         ),
         (
             "two_hop_callee_arena_callback",
-            "use std.mem\nfn inner(n: int, mut cb: mut fn(int)) {\n    arena := mem.Arena.new(4096)\n    with Alloc = arena { cb(n) }\n}\nfn outer(n: int, mut cb: mut fn(int)) { inner(n, mut cb) }\nfn main() {\n    mut saved := [..]string{\"a\"}\n    mut add := mut (i: int) => { saved.push(\"{i}\") }\n    outer(1, mut add)\n}\n",
+            "use std.mem\nfn inner(n: int, mut cb: mut fn(int)) {\n    arena := mem.Arena.new(4096)\n    with Alloc = arena.alloc() { cb(n) }\n}\nfn outer(n: int, mut cb: mut fn(int)) { inner(n, mut cb) }\nfn main() {\n    mut saved := [..]string{\"a\"}\n    mut add := mut (i: int) => { saved.push(\"{i}\") }\n    outer(1, mut add)\n}\n",
             "value cannot leave the arena block in `inner`",
         ),
         (
@@ -1662,22 +1662,22 @@ fn r11_part2_summaries_closures_locks_and_adversarial_cases() {
         ),
         (
             "captured_closure_mut_arg_callee_arena",
-            "use std.mem\nfn run(cb: mut fn()) {\n    arena := mem.Arena.new(4096)\n    with Alloc = arena {\n        cb()\n    }\n}\nfn main() {\n    mut saved := [..]string{\"start\"}\n    inner := (mut xs: [..]string) => { xs.push(\"v{1}\") }\n    run(mut () => { inner(mut saved) })\n    print(saved[1])\n}\n",
+            "use std.mem\nfn run(cb: mut fn()) {\n    arena := mem.Arena.new(4096)\n    with Alloc = arena.alloc() {\n        cb()\n    }\n}\nfn main() {\n    mut saved := [..]string{\"start\"}\n    inner := (mut xs: [..]string) => { xs.push(\"v{1}\") }\n    run(mut () => { inner(mut saved) })\n    print(saved[1])\n}\n",
             "value cannot leave the arena block in `run` (stored into `saved`)",
         ),
         (
             "captured_closure_forwarded_mut_param_caller_has_other_mut_param",
-            "use std.mem\nfn run(cb: mut fn(mut [..]string), mut dst: [..]string) {\n    arena := mem.Arena.new(4096)\n    with Alloc = arena {\n        cb(mut dst)\n    }\n}\nfn bad(mut unrelated: [..]string) {\n    _ := unrelated\n    mut saved := [..]string{\"start\"}\n    inner := (mut xs: [..]string) => { xs.push(\"v{1}\") }\n    run(mut (mut ys: [..]string) => { inner(mut ys) }, mut saved)\n}\n",
+            "use std.mem\nfn run(cb: mut fn(mut [..]string), mut dst: [..]string) {\n    arena := mem.Arena.new(4096)\n    with Alloc = arena.alloc() {\n        cb(mut dst)\n    }\n}\nfn bad(mut unrelated: [..]string) {\n    _ := unrelated\n    mut saved := [..]string{\"start\"}\n    inner := (mut xs: [..]string) => { xs.push(\"v{1}\") }\n    run(mut (mut ys: [..]string) => { inner(mut ys) }, mut saved)\n}\n",
             "value cannot leave the arena block in `run` (stored into `saved`)",
         ),
         (
             "nested_closures_with_captures_no_wrong_capture_index",
-            "use std.mem\nfn run(cb: mut fn()) {\n    arena := mem.Arena.new(4096)\n    with Alloc = arena {\n        cb()\n    }\n}\nfn main() {\n    mut decoy := [..]string{\"decoy\"}\n    mut saved := [..]string{\"start\"}\n    inner := (mut xs: [..]string) => { xs.push(\"v{1}\") }\n    mut outer := mut () => {\n        _ := decoy.len\n        run(mut () => { inner(mut saved) })\n    }\n    outer()\n}\n",
+            "use std.mem\nfn run(cb: mut fn()) {\n    arena := mem.Arena.new(4096)\n    with Alloc = arena.alloc() {\n        cb()\n    }\n}\nfn main() {\n    mut decoy := [..]string{\"decoy\"}\n    mut saved := [..]string{\"start\"}\n    inner := (mut xs: [..]string) => { xs.push(\"v{1}\") }\n    mut outer := mut () => {\n        _ := decoy.len\n        run(mut () => { inner(mut saved) })\n    }\n    outer()\n}\n",
             "value cannot leave the arena block in `run` (stored into `saved`)",
         ),
         (
             "captured_closure_mut_arg_local_then_outer_assign",
-            "use std.mem\nfn main() {\n    mut saved := [..]string{\"start\"}\n    arena := mem.Arena.new(4096)\n    with Alloc = arena {\n        mut tmp := [..]string{\"a\"}.clone_in(mem.heap)\n        inner := (mut xs: [..]string) => { xs.push(\"v{1}\") }\n        mut call_inner := mut () => { inner(mut tmp) }\n        call_inner()\n        saved = own tmp\n    }\n    print(saved[1])\n}\n",
+            "use std.mem\nfn main() {\n    mut saved := [..]string{\"start\"}\n    arena := mem.Arena.new(4096)\n    with Alloc = arena.alloc() {\n        mut tmp := [..]string{\"a\"}.clone_in(mem.heap)\n        inner := (mut xs: [..]string) => { xs.push(\"v{1}\") }\n        mut call_inner := mut () => { inner(mut tmp) }\n        call_inner()\n        saved = own tmp\n    }\n    print(saved[1])\n}\n",
             "value cannot leave the arena block",
         ),
     ];
@@ -1696,15 +1696,15 @@ fn r11_part2_summaries_closures_locks_and_adversarial_cases() {
         ),
         (
             "copy_out_and_own_closure_clone_in",
-            "use std.mem\nfn copy_out(s: string) -> string { return s.clone_in(mem.heap) }\nfn main() {\n    mut saved := \"\"\n    mut keep := [..]string{}\n    arena := mem.Arena.new(4096)\n    with Alloc = arena {\n        s := \"{1}\"\n        saved = copy_out(s)\n        f := own () => s.clone_in(mem.heap)\n        keep.push(own f())\n    }\n    _ := saved\n    _ := keep\n}\n",
+            "use std.mem\nfn copy_out(s: string) -> string { return s.clone_in(mem.heap) }\nfn main() {\n    mut saved := \"\"\n    mut keep := [..]string{}\n    arena := mem.Arena.new(4096)\n    with Alloc = arena.alloc() {\n        s := \"{1}\"\n        saved = copy_out(s)\n        f := own () => s.clone_in(mem.heap)\n        keep.push(own f())\n    }\n    _ := saved\n    _ := keep\n}\n",
         ),
         (
             "two_hop_int_callback_and_fnref_noop",
-            "use std.mem\nfn inner(n: int, mut cb: mut fn(int)) {\n    arena := mem.Arena.new(4096)\n    with Alloc = arena { cb(n) }\n}\nfn outer(n: int, mut cb: mut fn(int)) { inner(n, mut cb) }\nfn noop(x: int) { _ := x }\nfn apply(n: int, cb: fn(int)) { cb(n) }\nfn main() {\n    mut nums := [..]int{}\n    mut push_int := mut (i: int) => { nums.push(i) }\n    outer(1, mut push_int)\n    arena := mem.Arena.new(4096)\n    with Alloc = arena { apply(1, noop) }\n}\n",
+            "use std.mem\nfn inner(n: int, mut cb: mut fn(int)) {\n    arena := mem.Arena.new(4096)\n    with Alloc = arena.alloc() { cb(n) }\n}\nfn outer(n: int, mut cb: mut fn(int)) { inner(n, mut cb) }\nfn noop(x: int) { _ := x }\nfn apply(n: int, cb: fn(int)) { cb(n) }\nfn main() {\n    mut nums := [..]int{}\n    mut push_int := mut (i: int) => { nums.push(i) }\n    outer(1, mut push_int)\n    arena := mem.Arena.new(4096)\n    with Alloc = arena.alloc() { apply(1, noop) }\n}\n",
         ),
         (
             "captured_closure_mut_param_does_not_taint_caller_unrelated_mut_param",
-            "use std.mem\nfn run_on_local(cb: mut fn(mut [..]string)) {\n    arena := mem.Arena.new(4096)\n    with Alloc = arena {\n        mut local := [..]string{\"a\"}\n        cb(mut local)\n    }\n}\nfn ok_helper(mut unrelated: [..]string) {\n    _ := unrelated\n    inner := (mut xs: [..]string) => { xs.push(\"v{1}\") }\n    run_on_local(mut (mut ys: [..]string) => { inner(mut ys) })\n}\nfn main() {\n    mut keep := [..]string{\"x\"}\n    arena := mem.Arena.new(4096)\n    with Alloc = arena {\n        ok_helper(mut keep)\n    }\n    print(keep[0])\n}\n",
+            "use std.mem\nfn run_on_local(cb: mut fn(mut [..]string)) {\n    arena := mem.Arena.new(4096)\n    with Alloc = arena.alloc() {\n        mut local := [..]string{\"a\"}\n        cb(mut local)\n    }\n}\nfn ok_helper(mut unrelated: [..]string) {\n    _ := unrelated\n    inner := (mut xs: [..]string) => { xs.push(\"v{1}\") }\n    run_on_local(mut (mut ys: [..]string) => { inner(mut ys) })\n}\nfn main() {\n    mut keep := [..]string{\"x\"}\n    arena := mem.Arena.new(4096)\n    with Alloc = arena.alloc() {\n        ok_helper(mut keep)\n    }\n    print(keep[0])\n}\n",
         ),
     ];
     for (name, src) in ok_cases {

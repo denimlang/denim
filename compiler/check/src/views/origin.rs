@@ -12,7 +12,8 @@ use crate::liveness::{collect_operand_locals, collect_rvalue_locals};
 use super::IndirectCall;
 use super::summary::{
     CallArgOrigins, CallSubst, FnEscapeSummary, WriteTarget, call_arg_origins,
-    closure_capture_origins, opaque_stored_worst_case, substitute_invoke, substitute_origin,
+    closure_capture_origins, held_written_elsewhere, opaque_stored_worst_case, substitute_invoke,
+    substitute_origin, substitute_write_origin,
 };
 
 pub(super) const LOCAL_ESCAPE: u32 = u32::MAX;
@@ -23,6 +24,7 @@ pub(crate) enum OriginSource {
     ParamSlot(usize),
     ClosureParam(usize),
     CtxAlloc,
+    Held(usize),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -60,6 +62,7 @@ pub(crate) struct Origin {
     pub is_view: bool,
     pub may_own: bool,
     pub(super) min_sink: Option<u32>,
+    pub(super) lent: bool,
 }
 
 impl Origin {
@@ -71,6 +74,7 @@ impl Origin {
             is_view: false,
             may_own: false,
             min_sink: None,
+            lent: false,
         }
     }
 
@@ -95,6 +99,7 @@ impl Origin {
             is_view: self.is_view || other.is_view,
             may_own: self.may_own || other.may_own,
             min_sink,
+            lent: self.lent || other.lent,
         }
     }
 }
@@ -137,6 +142,8 @@ pub(super) enum FnTarget {
 }
 
 pub(crate) struct FlowInfo {
+    pub(super) params: Vec<MirLocalId>,
+    addressed: HashSet<MirLocalId>,
     pub(crate) origins: HashMap<MirLocalId, Origin>,
     pub(super) loan_roots: HashMap<MirLocalId, MirLocalId>,
     pub(super) owned_slot_locals: HashSet<MirLocalId>,
@@ -152,6 +159,7 @@ pub(crate) struct RawPointers {
     globals: HashSet<MirLocalId>,
     derived: HashSet<MirLocalId>,
     outside: HashSet<MirLocalId>,
+    handed_to_outside: HashMap<MirLocalId, BTreeSet<MirLocalId>>,
 }
 
 #[derive(Default)]
@@ -318,7 +326,8 @@ impl RawScan<'_> {
         let from_sources = |origin: &Origin, known: &RawPointers| {
             let mut from = Pointees::default();
             for source in &origin.sources {
-                if let OriginSource::Param(k) | OriginSource::ParamSlot(k) = source
+                if let OriginSource::Param(k) | OriginSource::ParamSlot(k) | OriginSource::Held(k) =
+                    source
                     && let Some(arg) = args.get(*k)
                 {
                     self.add_argument(arg, known, &mut from);
@@ -347,7 +356,7 @@ impl RawScan<'_> {
         modes: &[ParamMode],
         known: &mut RawPointers,
     ) -> bool {
-        let from = self.handed_in(callee, args, known);
+        let from = self.handed_in(callee, args, modes, known);
         if !from.raw {
             return false;
         }
@@ -364,9 +373,15 @@ impl RawScan<'_> {
         }
         let mut changed = false;
         for local in into.locals {
-            if !known.outside.contains(&local)
-                && type_contains_raw_ptr(self.mir, &self.func.locals[local.0].ty)
-            {
+            if !type_contains_raw_ptr(self.mir, &self.func.locals[local.0].ty) {
+                continue;
+            }
+            if known.outside.contains(&local) {
+                let handed = known.handed_to_outside.entry(local).or_default();
+                for &target in &from.locals {
+                    changed |= handed.insert(target);
+                }
+            } else {
                 changed |= self.record(local, &from, known);
             }
         }
@@ -377,14 +392,19 @@ impl RawScan<'_> {
         &self,
         callee: Option<&Operand>,
         args: &[Operand],
+        modes: &[ParamMode],
         known: &RawPointers,
     ) -> Pointees {
         let mut from = Pointees::default();
         if let Some(callee) = callee {
             self.add_operand(callee, known, &mut from);
         }
-        for arg in args {
-            self.add_argument(arg, known, &mut from);
+        for (i, arg) in args.iter().enumerate() {
+            if modes.get(i) == Some(&ParamMode::Own) {
+                self.add_operand(arg, known, &mut from);
+            } else {
+                self.add_argument(arg, known, &mut from);
+            }
         }
         from
     }
@@ -399,7 +419,7 @@ impl RawScan<'_> {
     ) -> bool {
         let mut changed = false;
         if let Some(dest) = dest {
-            let from = self.handed_in(callee, args, known);
+            let from = self.handed_in(callee, args, arg_modes, known);
             changed |= self.record_place(dest, &from, known);
         }
         changed | self.link_args(callee, args, arg_modes, known)
@@ -464,6 +484,22 @@ impl RawScan<'_> {
 }
 
 impl RawPointers {
+    pub(super) fn reached_from(&self, start: MirLocalId) -> BTreeSet<MirLocalId> {
+        let mut seen = BTreeSet::new();
+        let mut todo = vec![start];
+        while let Some(local) = todo.pop() {
+            for links in [&self.targets, &self.handed_to_outside] {
+                for &next in links.get(&local).into_iter().flatten() {
+                    if seen.insert(next) {
+                        todo.push(next);
+                    }
+                }
+            }
+        }
+        seen.remove(&start);
+        seen
+    }
+
     pub(super) fn knows_memory(
         &self,
         place: &Place,
@@ -651,6 +687,10 @@ fn operand_place(op: &Operand) -> Option<&Place> {
 }
 
 impl FlowInfo {
+    pub(super) fn is_unaddressed_temp(&self, func: &MirFn, id: MirLocalId) -> bool {
+        func.locals[id.0].is_temp && !self.addressed.contains(&id)
+    }
+
     pub(crate) fn pointees_written(
         &self,
         mir: &MirModule,
@@ -952,6 +992,7 @@ fn seed_origins(mir: &MirModule, func: &MirFn, summaries: &[FnEscapeSummary]) ->
                     is_view,
                     may_own: false,
                     min_sink,
+                    lent: false,
                 },
             );
         }
@@ -981,6 +1022,7 @@ fn seed_origins(mir: &MirModule, func: &MirFn, summaries: &[FnEscapeSummary]) ->
                     is_view,
                     may_own: false,
                     min_sink,
+                    lent: false,
                 },
             );
         }
@@ -990,6 +1032,8 @@ fn seed_origins(mir: &MirModule, func: &MirFn, summaries: &[FnEscapeSummary]) ->
     let ptr_targets = collect_mut_ptr_targets(mir, func, &loan_roots);
     let raw = collect_raw_pointers(mir, func, summaries, &loan_roots);
     FlowInfo {
+        params: func.params.clone(),
+        addressed: collect_addressed(mir, func, summaries, &loan_roots),
         origins,
         loan_roots,
         owned_slot_locals: collect_owned_slot_locals(func),
@@ -1045,6 +1089,9 @@ fn step_origin_stmt(
                 place: lp, value, ..
             }
             | Rvalue::ListTryInsert {
+                place: lp, value, ..
+            }
+            | Rvalue::Replace {
                 place: lp, value, ..
             } = rvalue.as_ref()
             {
@@ -1192,6 +1239,109 @@ fn join_write_origin(
     changed
 }
 
+pub(crate) fn pointed_elsewhere(
+    mir: &MirModule,
+    func: &MirFn,
+    place: &Place,
+    info: &FlowInfo,
+) -> Vec<MirLocalId> {
+    let own = root_local_of_place(place, &info.loan_roots);
+    let mut targets = info.pointees_written(mir, place, true);
+    if let Some((raw, _)) = info.raw_written(mir, func, place, true) {
+        targets.extend(raw);
+    }
+    targets.retain(|&t| {
+        Some(t) != own
+            && !func.locals[t.0].is_temp
+            && !owns_nothing(mir, &func.locals[t.0].ty)
+            && is_separate_place(func, t, info)
+    });
+    targets
+}
+
+fn is_separate_place(func: &MirFn, id: MirLocalId, info: &FlowInfo) -> bool {
+    let lent_param = func
+        .params
+        .iter()
+        .zip(&func.param_modes)
+        .any(|(&p, &mode)| p == id && mode != ParamMode::Own);
+    lent_param
+        || func.closure_captures.iter().any(|c| c.local == id)
+        || info.addressed.contains(&id)
+}
+
+fn collect_addressed(
+    mir: &MirModule,
+    func: &MirFn,
+    summaries: &[FnEscapeSummary],
+    loan_roots: &HashMap<MirLocalId, MirLocalId>,
+) -> HashSet<MirLocalId> {
+    let mut addressed = HashSet::new();
+    for stmt in func.blocks.iter().flat_map(|bb| &bb.stmts) {
+        for place in addresses_kept(mir, stmt, summaries) {
+            addressed.extend(root_local_of_place(place, loan_roots));
+        }
+    }
+    addressed
+}
+
+fn addresses_kept<'a>(
+    mir: &MirModule,
+    stmt: &'a MirStmt,
+    summaries: &[FnEscapeSummary],
+) -> Vec<&'a Place> {
+    match stmt {
+        MirStmt::Assign { rvalue, .. } => match rvalue.as_ref() {
+            Rvalue::ViewAddrOf { place, .. }
+            | Rvalue::ArrayToView { place, .. }
+            | Rvalue::ListToView { place, .. }
+            | Rvalue::Slice { place, .. } => vec![place],
+            Rvalue::MakeClosure { captures, .. } => {
+                captures.iter().map(|c| &c.outer_place).collect()
+            }
+            Rvalue::PtrCast { operand, .. } => operand_place(operand).into_iter().collect(),
+            _ => Vec::new(),
+        },
+        MirStmt::Call { callee, args, .. } => {
+            let Some(summary) = summaries.get(callee.0) else {
+                return Vec::new();
+            };
+            args.iter()
+                .enumerate()
+                .zip(&mir.functions[callee.0].param_modes)
+                .filter(|&((k, _), &mode)| mode != ParamMode::Own && summary.keeps_address_of(k))
+                .filter_map(|((_, a), _)| operand_place(a))
+                .collect()
+        }
+        MirStmt::CallIndirect {
+            args, arg_modes, ..
+        }
+        | MirStmt::ConceptCall {
+            args, arg_modes, ..
+        } => args
+            .iter()
+            .zip(arg_modes)
+            .filter(|&(_, &mode)| mode != ParamMode::Own)
+            .filter_map(|(a, _)| operand_place(a))
+            .collect(),
+        _ => Vec::new(),
+    }
+}
+
+fn join_elsewhere_origin(
+    mir: &MirModule,
+    func: &MirFn,
+    place: &Place,
+    orig: &Origin,
+    info: &mut FlowInfo,
+) -> bool {
+    let mut changed = false;
+    for target in pointed_elsewhere(mir, func, place, info) {
+        changed |= update_origin(func, target, orig, &mut info.origins);
+    }
+    changed
+}
+
 fn step_direct_call_origin(
     ctx: &OriginCtx<'_>,
     dest: Option<&Place>,
@@ -1235,10 +1385,15 @@ fn step_direct_call_origin(
         if *mo == Origin::empty() {
             continue;
         }
-        let written = substitute_origin(mo, &subst);
+        let written = substitute_write_origin(mo, &subst, k);
         if let Some(Operand::AddrOf(ap) | Operand::Copy(ap) | Operand::Move(ap)) = args.get(k) {
             let through = csum.writes_through_params[k] || !type_contains_raw_ptr(ctx.mir, &ap.ty);
             changed |= join_arg_write_origin(ctx.mir, ctx.func, ap, &written, through, info);
+            if csum.held_through[k]
+                && let Some(held) = held_written_elsewhere(mo, &subst, k)
+            {
+                changed |= join_elsewhere_origin(ctx.mir, ctx.func, ap, &held, info);
+            }
         }
     }
 
@@ -1419,6 +1574,7 @@ pub(super) fn indirect_result_origin(
         if owns_nothing(mir, &d.ty) {
             return result;
         }
+        result.lent |= mir.holds_cap(&d.ty);
         if mir.holds_type_param_without_view(&d.ty) {
             result.is_view = false;
             return result;
@@ -1510,6 +1666,7 @@ pub(super) fn closure_env_borrow(
         is_view: true,
         may_own: false,
         min_sink: None,
+        lent: false,
     })
 }
 
@@ -1525,6 +1682,7 @@ pub(super) fn concept_result_origin(
         result.is_view = false;
         return result;
     }
+    result.lent |= mir.holds_cap(result_ty);
     for ((ab, (asb, aty)), &mode) in arg_origins
         .borrows
         .iter()
@@ -2441,6 +2599,7 @@ pub(super) fn arena_alloc_origin(func: &MirFn, holder: MirLocalId, alloc_span: S
         is_view: false,
         may_own: true,
         min_sink: None,
+        lent: false,
     }
 }
 
@@ -2459,6 +2618,7 @@ pub(super) fn cur_alloc_origin(
             is_view: false,
             may_own: true,
             min_sink: None,
+            lent: false,
         }
     }
 }
@@ -2606,6 +2766,7 @@ pub(super) fn rvalue_origin(site: &RvalueSite<'_>, rv: &Rvalue, dest_ty: &MirTyp
         | Rvalue::AtomicNew { .. }
         | Rvalue::AtomicLoad { .. }
         | Rvalue::AtomicAdd { .. }
+        | Rvalue::AtomicCompareExchange { .. }
         | Rvalue::SizeOf(_)
         | Rvalue::AlignOf(_) => Origin::empty(),
     }
@@ -2714,58 +2875,36 @@ fn std_intrinsic_origin(
             is_view: true,
             may_own: false,
             min_sink: None,
+            lent: false,
         },
-        StdIntrinsic::OsCwd
-        | StdIntrinsic::OsVars
+        StdIntrinsic::AllocCurrent
         | StdIntrinsic::FsStat
         | StdIntrinsic::FsRead
         | StdIntrinsic::FsWrite
         | StdIntrinsic::FsOpen
-        | StdIntrinsic::FsCreate
-        | StdIntrinsic::FsOpenAppend
         | StdIntrinsic::FsDir
         | StdIntrinsic::FsDirNext
-        | StdIntrinsic::FsDirClose
-        | StdIntrinsic::FsMkdir
-        | StdIntrinsic::FsRemove
-        | StdIntrinsic::FsRename
         | StdIntrinsic::FsLink
         | StdIntrinsic::FsReadLink
         | StdIntrinsic::FsSetMode
         | StdIntrinsic::FsSetLen
-        | StdIntrinsic::FsRealPath
-        | StdIntrinsic::FsTempDir
-        | StdIntrinsic::FsMakeTempDir
-        | StdIntrinsic::ProcRun
-        | StdIntrinsic::ProcStatus => cur_alloc_origin(func, cur_arena, stmt_span),
-        StdIntrinsic::SimDiskFs
-        | StdIntrinsic::AllocFrom
-        | StdIntrinsic::MemArenaAlloc
-        | StdIntrinsic::MemFixedAlloc
-        | StdIntrinsic::MemLimitAlloc => cap_view_intrinsic_origin(func, args, info),
+        | StdIntrinsic::FsTempDir => cur_alloc_origin(func, cur_arena, stmt_span),
+        StdIntrinsic::SimDiskFs => cap_view_intrinsic_origin(func, args, info),
+        StdIntrinsic::AllocFrom => Origin {
+            lent: true,
+            ..cap_view_intrinsic_origin(func, args, info)
+        },
         StdIntrinsic::AllocThrough => args
             .first()
             .map_or_else(Origin::empty, |a| operand_origin(mir, func, a, info)),
         StdIntrinsic::BytesToStr => args
             .first()
             .map_or_else(Origin::empty, |a| arg_borrow_origin(mir, func, a, info)),
-        StdIntrinsic::IoStdout
-        | StdIntrinsic::IoStderr
-        | StdIntrinsic::IoStdin
-        | StdIntrinsic::StreamWrite
+        StdIntrinsic::StreamWrite
         | StdIntrinsic::StreamRead
         | StdIntrinsic::StreamClose
-        | StdIntrinsic::StreamIsTty
-        | StdIntrinsic::OsVar
-        | StdIntrinsic::OsEuid
         | StdIntrinsic::SimDiskNew
         | StdIntrinsic::SimDiskAdd
-        | StdIntrinsic::MemArenaNew
-        | StdIntrinsic::MemArenaReset
-        | StdIntrinsic::MemFixedNew
-        | StdIntrinsic::MemFixedReset
-        | StdIntrinsic::MemLimitNew
-        | StdIntrinsic::MemLimitUsed
         | StdIntrinsic::BytesIntoStr => join_operand_origins(mir, func, args.iter(), info),
     }
 }
@@ -2799,10 +2938,12 @@ pub(crate) fn clone_keeps_original(
         || mir.holds_cap_outside_custom_clone(ty)
         || holds_raw_ptr_outside_custom_clone(mir, ty)
         || custom_clone_summaries(mir, summaries, ty).any(|s| {
-            s.ret_origin
-                .sources
-                .iter()
-                .any(|src| matches!(src, OriginSource::Param(0) | OriginSource::ParamSlot(0)))
+            s.ret_origin.sources.iter().any(|src| {
+                matches!(
+                    src,
+                    OriginSource::Param(0) | OriginSource::ParamSlot(0) | OriginSource::Held(0)
+                )
+            })
         })
 }
 
@@ -2969,6 +3110,7 @@ fn closure_origin(
         is_view: true,
         may_own: false,
         min_sink,
+        lent: false,
     };
     for c in captures {
         orig = orig.join(&place_origin(mir, &c.outer_place, info));
@@ -2987,6 +3129,7 @@ fn closure_origin(
                 is_view: true,
                 may_own: false,
                 min_sink: None,
+                lent: false,
             };
             orig = orig.join(&cap_orig);
         }
@@ -3066,7 +3209,21 @@ fn field_raw_ptr_borrow_origin(
         projections: Vec::new(),
         ty: func.locals[base_id.0].ty.clone(),
     };
-    Some(place_borrow_origin(mir, func, &base_place, info))
+    let mut orig = place_borrow_origin(mir, func, &base_place, info);
+    mark_held_by_param(&mut orig, place.base, info);
+    Some(orig)
+}
+
+fn mark_held_by_param(orig: &mut Origin, base: PlaceBase, info: &FlowInfo) {
+    let (PlaceBase::Local(id) | PlaceBase::Deref(id)) = base else {
+        return;
+    };
+    let Some(k) = info.params.iter().position(|&p| p == id) else {
+        return;
+    };
+    if orig.sources.remove(&OriginSource::Param(k)) {
+        orig.sources.insert(OriginSource::Held(k));
+    }
 }
 
 pub(super) fn operand_origin(
@@ -3104,6 +3261,9 @@ pub(super) fn arg_borrow_origin(
     if owns_nothing(mir, &p.ty) && !type_always_owns_storage(mir, strip_ptr(&p.ty)) {
         return Origin::empty();
     }
+    if matches!(strip_ptr(&p.ty), MirType::Cap(CapKind::Alloc)) {
+        return place_origin(mir, p, info);
+    }
     place_borrow_origin(mir, func, p, info)
 }
 
@@ -3117,6 +3277,10 @@ pub(super) fn place_origin(mir: &MirModule, place: &Place, info: &FlowInfo) -> O
         }
         PlaceBase::Global(_) => Origin::empty(),
     };
+    if !place.projections.is_empty() && matches!(strip_ptr(&place.ty), MirType::Cap(CapKind::Alloc))
+    {
+        mark_held_by_param(&mut orig, place.base, info);
+    }
     if matches!(
         strip_ptr(&place.ty),
         MirType::View { .. } | MirType::ViewPtr { .. }
@@ -3281,6 +3445,7 @@ fn view_addr_of_origin(
                 is_view: true,
                 may_own: false,
                 min_sink: None,
+                lent: false,
             };
             orig = orig.join(&borrow);
         } else if is_byval_param_slot_borrow(mir, func, place, root_id, false) {
@@ -3297,6 +3462,7 @@ fn view_addr_of_origin(
                 is_view: true,
                 may_own: false,
                 min_sink: None,
+                lent: false,
             };
             orig = orig.join(&borrow);
         } else if let Some(src) = local_param_source(func, root_id) {
@@ -3366,7 +3532,7 @@ pub(crate) fn place_may_own(mir: &MirModule, func: &MirFn, place: &Place, info: 
         || orig.sources.iter().any(|s| {
             matches!(
                 s,
-                OriginSource::Param(k)
+                OriginSource::Param(k) | OriginSource::Held(k)
                     if func.params.get(*k).is_some_and(|&pid| is_own_drop_param(mir, func, pid))
             )
         })
@@ -3418,6 +3584,7 @@ pub(super) fn place_borrow_origin(
                 is_view: true,
                 may_own: false,
                 min_sink: None,
+                lent: false,
             };
             orig = orig.join(&borrow);
         } else if let Some(src) = local_param_source(func, root_id) {
@@ -3492,6 +3659,7 @@ fn fixed_array_borrow_origin(
                 is_view: true,
                 may_own: false,
                 min_sink: None,
+                lent: false,
             };
             return orig.join(&borrow);
         }
@@ -3509,6 +3677,7 @@ fn fixed_array_borrow_origin(
                 is_view: true,
                 may_own: false,
                 min_sink: None,
+                lent: false,
             };
             return orig.join(&borrow);
         }
@@ -3571,6 +3740,7 @@ pub(super) fn place_slot_borrow_origin(
                 is_view: true,
                 may_own: false,
                 min_sink: None,
+                lent: false,
             };
             orig = orig.join(&borrow);
         } else if is_byval_param_slot_borrow(mir, func, place, root_id, true) {
@@ -3587,6 +3757,7 @@ pub(super) fn place_slot_borrow_origin(
                 is_view: true,
                 may_own: false,
                 min_sink: None,
+                lent: false,
             };
             orig = orig.join(&borrow);
         } else if let Some(src) = local_param_source(func, root_id) {

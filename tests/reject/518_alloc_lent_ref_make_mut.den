@@ -1,0 +1,29 @@
+// error-line: 24
+// error-contains: an `Alloc` from `x.alloc()` cannot be stored in a list or `ref`
+use std.mem
+
+struct H {
+    a: Alloc
+    n: int
+
+    fn set(mut self, a: Alloc) {
+        self.a = a.clone()
+    }
+}
+
+fn setf(mut h: H, a: Alloc) {
+    h.a = a.clone()
+}
+
+fn mk() -> H {
+    return H{a: mem.current(), n: 1}
+}
+
+fn main() {
+    arena := mem.Arena.new(64)
+    mut r := ref(mk())
+    with mut x := r.make_mut() {
+        x.a = arena.alloc()
+    }
+    print(r.n)
+}

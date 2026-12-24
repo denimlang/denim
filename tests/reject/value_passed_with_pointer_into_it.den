@@ -1,0 +1,19 @@
+// A struct passed by value beside a pointer to it: neither argument is `mut`.
+// error-line: 17
+// error-contains: `b` is passed to this call and also borrowed by another argument
+struct Box {
+    at: RawMutPtr[int]
+}
+
+fn f(b: Box, p: RawMutPtr[Box]) {
+    unsafe { _ := p.addr() }
+    unsafe { _ := b.at.read() }
+}
+
+fn main() {
+    mut x := 1
+    unsafe {
+        mut b := Box{at: RawMutPtr(x)}
+        f(b, RawMutPtr(b))
+    }
+}

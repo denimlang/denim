@@ -306,6 +306,7 @@ pub enum Rvalue {
         inner_ty: MirType,
     },
     /// Exclusive mutable borrow of `ref T`, cloning into `r`'s allocator if shared (`with mut s := r.make_mut()`).
+    /// No `weak` handle of it can be upgraded until `MirStmt::RefMakeMutEnd`.
     RefMakeMut {
         place: Place,
         inner_ty: MirType,
@@ -362,6 +363,13 @@ pub enum Rvalue {
         place: Place,
         inner_ty: MirType,
         delta: Operand,
+    },
+    /// `a.compare_exchange(current, new)`: stores `new` if the value is `current`.
+    AtomicCompareExchange {
+        place: Place,
+        inner_ty: MirType,
+        current: Operand,
+        new: Operand,
     },
     /// `Lock.new(val)`.
     LockNew {
@@ -437,6 +445,18 @@ pub enum FormatKind {
 }
 
 impl Rvalue {
+    /// The std intrinsics that end the program: `os.exit` and `mem.oom`, the latter being
+    /// operation 4 of `__rt_alloc_through`.
+    #[must_use]
+    pub fn stops_the_program(&self) -> bool {
+        let Self::StdIntrinsic { kind, args, .. } = self else {
+            return false;
+        };
+        *kind == denim_sema::StdIntrinsic::OsExit
+            || (*kind == denim_sema::StdIntrinsic::AllocThrough
+                && matches!(args.get(1), Some(Operand::ConstInt(4, _))))
+    }
+
     /// Returns `true` when evaluating this rvalue allocates memory from `context.Alloc`.
     #[must_use]
     pub fn allocates_in_context(&self) -> bool {
@@ -451,16 +471,10 @@ impl Rvalue {
                 | Self::ValueClone { .. }
                 | Self::ValueTryClone { .. }
                 | Self::StdIntrinsic {
-                    kind: StdIntrinsic::OsCwd
-                        | StdIntrinsic::OsVars
-                        | StdIntrinsic::FsRead
+                    kind: StdIntrinsic::FsRead
                         | StdIntrinsic::FsWrite
                         | StdIntrinsic::FsReadLink
-                        | StdIntrinsic::FsRealPath
-                        | StdIntrinsic::FsTempDir
-                        | StdIntrinsic::FsMakeTempDir
-                        | StdIntrinsic::ProcRun
-                        | StdIntrinsic::ProcStatus,
+                        | StdIntrinsic::FsTempDir,
                     ..
                 }
                 | Self::MakeClosure { is_own: true, .. }
@@ -515,6 +529,10 @@ impl Rvalue {
                 elems.iter().for_each(visit)
             }
             Self::StructLit { fields, .. } => fields.iter().for_each(|(_, op)| visit(op)),
+            Self::AtomicCompareExchange { current, new, .. } => {
+                visit(current);
+                visit(new);
+            }
             Self::EnumLit { args, .. } | Self::StdIntrinsic { args, .. } => {
                 args.iter().for_each(visit);
             }
@@ -992,6 +1010,9 @@ pub enum MirStmt {
     },
     /// Marks the end of a scoped loan.
     LoanEnd(u32),
+    /// Ends the `make_mut()` block whose value pointer is `value`: the `ref` it came from
+    /// can be upgraded from its `weak` handles again.
+    RefMakeMutEnd { value: Operand },
     /// Marks the exact LIFO end-of-lifetime point for a local (interleaved with `defer`).
     /// `denim-lower` converts this into `MirStmt::Drop` for owning types.
     LiveEnd { local: MirLocalId },
@@ -1050,6 +1071,7 @@ impl MirStmt {
             | Self::Print { span, line, .. }
             | Self::RawWrite { span, line, .. } => (*span, *line),
             Self::LoanEnd(_)
+            | Self::RefMakeMutEnd { .. }
             | Self::LiveEnd { .. }
             | Self::Drop { .. }
             | Self::ContextPush { .. }

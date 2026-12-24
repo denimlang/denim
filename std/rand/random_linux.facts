@@ -1,0 +1,7 @@
+// Random bytes from the kernel, for `rand.fill`.
+extern fn getrandom(buf: RawMutPtr[void], n: c_size, flags: c_uint) -> c_ssize {
+    caps [random]
+}
+extern fn __errno_location() -> RawMutPtr[c_int] {
+    caps []
+}

@@ -9,7 +9,7 @@ fn main() {
         arena := mem.Arena.new(4096)
         r := with_arena(1)
         _ := r
-        with Alloc = arena {
+        with Alloc = arena.alloc() {
             t := ref Two{ n: 2 }
             g := G{ f: own () => t.n }
             with Alloc = mem.heap { keep.push(g.clone()) }

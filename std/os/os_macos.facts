@@ -1,0 +1,8 @@
+// What `std.os` asks of macOS alone.
+// The place where libSystem keeps the pointer to the environment.
+extern fn _NSGetEnviron() -> RawMutPtr[RawMutPtr[RawMutPtr[c_char]]] {
+    caps [vars]
+}
+extern fn __error() -> RawMutPtr[c_int] {
+    caps []
+}

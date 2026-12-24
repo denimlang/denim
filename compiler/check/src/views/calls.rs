@@ -11,12 +11,13 @@ use super::origin::{
     ClosureRefInfo, FnTarget, Origin, ScopeCause, closure_env_borrow, concept_result_origin,
     cur_alloc_origin, extract_fn_targets, indirect_result_origin, is_fn_type, is_owned_slot_place,
     mut_arg_places, needs_slot_borrow, operand_origin, owns_nothing, passed_callback_origin,
-    root_local_of_place, strip_ptr, write_dest_depth_with_origins,
+    pointed_elsewhere, root_local_of_place, strip_ptr, write_dest_depth_with_origins,
 };
 use super::origin::{concept_raw_write_origin, type_contains_raw_ptr, type_contains_view_ptr};
 use super::summary::{
     CallSubst, FnEscapeSummary, FnInvokeSummary, WriteTarget, call_arg_origins,
-    closure_capture_origins, opaque_stored_worst_case, substitute_invoke, substitute_origin,
+    closure_capture_origins, held_written_elsewhere, opaque_stored_worst_case, substitute_invoke,
+    substitute_origin, substitute_write_origin,
 };
 use super::{
     EscapeSite, IndirectCall, ViewCheckCtx, push_view_slot_error, report_scope_escape, value_ty,
@@ -27,6 +28,7 @@ use crate::{CheckError, CheckFix, effective_span, line_of_offset, push_unique};
 pub(super) enum CallEscapeKind<'a> {
     Assign(&'a Place),
     MutArg(&'a Place),
+    MixedArg(&'a Place),
     ClosureCapture(&'a Place),
     SharedLock,
     OpaqueFn,
@@ -158,8 +160,7 @@ fn check_type_param_entry_args(
         if !cf.param_enters_type_param.get(i).copied().unwrap_or(false) {
             continue;
         }
-        let ao = operand_origin(ctx.mir, ctx.func, arg, ctx.info);
-        if ao.is_view {
+        if super::borrows_for_type_param(ctx, arg) {
             let arg_span = arg_spans
                 .get(i)
                 .copied()
@@ -169,6 +170,21 @@ fn check_type_param_entry_args(
             super::report_borrow_into_type_param(ctx, arg_span, arg_line);
         }
     }
+}
+
+fn is_bare_type_param(ty: &MirType) -> bool {
+    match super::strip_ptr(ty) {
+        MirType::TypeParam { .. } => true,
+        MirType::Option(inner) => is_bare_type_param(inner),
+        MirType::List { elem } | MirType::View { elem } | MirType::Array { elem, .. } => {
+            is_bare_type_param(elem)
+        }
+        _ => false,
+    }
+}
+
+fn is_lent_alloc_value(ctx: &ViewCheckCtx<'_>, arg: &Operand) -> bool {
+    ctx.mir.holds_cap(&value_ty(arg)) && operand_origin(ctx.mir, ctx.func, arg, ctx.info).lent
 }
 
 fn check_type_param_closure_args(
@@ -187,6 +203,15 @@ fn check_type_param_closure_args(
             continue;
         };
         let param_ty = &template.locals[param.0].ty;
+        if is_bare_type_param(param_ty) && is_lent_alloc_value(ctx, arg) {
+            let arg_span = arg_spans
+                .get(i)
+                .copied()
+                .filter(|s| s.end > s.start)
+                .unwrap_or(call_span);
+            let arg_line = line_of_offset(ctx.source, arg_span.start).max(line);
+            super::report_borrow_into_type_param(ctx, arg_span, arg_line);
+        }
         let takes_a_t = param_ty.contains_type_param() && !is_fn_or_fn_pointer(param_ty);
         if !takes_a_t
             || cf.param_modes.get(i) == Some(&ParamMode::Own)
@@ -340,7 +365,7 @@ fn check_concept_call_summary(
                     }
                 }
             }
-            let dest_depth = arg_write_depth(ctx, ap, true);
+            let dest_depth = arg_write_depth(ctx, ap, true, &mw);
             if dest_depth < mw.max_scope {
                 report_call_origin_escape(
                     ctx,
@@ -404,6 +429,7 @@ pub(super) fn check_writer_fmt_summary(
         is_view: true,
         may_own: false,
         min_sink: None,
+        lent: false,
     };
     arg_origins.vals.push(chunk_orig.clone());
     arg_origins.borrows.push(chunk_orig.clone());
@@ -496,7 +522,7 @@ fn check_direct_call_summary(
     }
 }
 
-fn arg_write_depth(ctx: &ViewCheckCtx<'_>, ap: &Place, through: bool) -> u32 {
+fn arg_write_depth(ctx: &ViewCheckCtx<'_>, ap: &Place, through: bool, written: &Origin) -> u32 {
     let mut dest_depth =
         write_dest_depth_with_origins(ctx.func, ap, &ctx.info.loan_roots, &ctx.info.origins);
     let inner_ty = strip_ptr(&ap.ty);
@@ -510,17 +536,112 @@ fn arg_write_depth(ctx: &ViewCheckCtx<'_>, ap: &Place, through: bool) -> u32 {
         && ctx.info.raw.knows_memory(ap, &ctx.info.loan_roots);
     if ctx.mir.contains_mut_ptr(inner_ty) && !points_at_known {
         let base_sink = match ap.base {
-            PlaceBase::Local(id) | PlaceBase::Deref(id) => ctx
-                .info
-                .origins
-                .get(&id)
-                .and_then(|o| o.min_sink)
-                .unwrap_or(0),
+            PlaceBase::Local(id) | PlaceBase::Deref(id) => match ctx.info.origins.get(&id) {
+                Some(_) if made_in_arena(ctx, id, inner_ty, written) => u32::MAX,
+                o => o.and_then(|o| o.min_sink).unwrap_or(0),
+            },
             PlaceBase::Global(_) => 0,
         };
         dest_depth = dest_depth.min(base_sink);
     }
+    if type_contains_raw_ptr(ctx.mir, inner_ty)
+        && let PlaceBase::Local(id) | PlaceBase::Deref(id) = ap.base
+        && linked_to_older_arena(ctx, id, written)
+    {
+        dest_depth = 0;
+    }
     dest_depth.min(raw_depth)
+}
+
+fn made_in_arena(
+    ctx: &ViewCheckCtx<'_>,
+    local: MirLocalId,
+    ty: &MirType,
+    written: &Origin,
+) -> bool {
+    let Some(ScopeCause::Arena { holder, .. }) = written.cause else {
+        return false;
+    };
+    if type_contains_view_ptr(ctx.mir, ty) {
+        return false;
+    }
+    let lives_long_enough = |id: &MirLocalId| {
+        ctx.info.origins.get(id).is_some_and(|o| {
+            matches!(o.cause, Some(ScopeCause::Arena { .. }))
+                && o.sources.is_empty()
+                && o.max_scope >= written.max_scope
+        })
+    };
+    let same_arena = ctx.info.origins.get(&local).is_some_and(
+        |o| matches!(o.cause, Some(ScopeCause::Arena { holder: h, .. }) if h == holder),
+    );
+    same_arena
+        && lives_long_enough(&local)
+        && ctx
+            .info
+            .raw
+            .reached_from(local)
+            .iter()
+            .all(lives_long_enough)
+}
+
+fn linked_to_older_arena(ctx: &ViewCheckCtx<'_>, local: MirLocalId, written: &Origin) -> bool {
+    if !matches!(written.cause, Some(ScopeCause::Arena { .. })) {
+        return false;
+    }
+    ctx.info.raw.reached_from(local).iter().any(|id| {
+        ctx.info.origins.get(id).is_some_and(|o| {
+            matches!(o.cause, Some(ScopeCause::Arena { .. })) && o.max_scope < written.max_scope
+        })
+    })
+}
+
+fn check_held_written_elsewhere(
+    ctx: &mut ViewCheckCtx<'_>,
+    csum: &FnEscapeSummary,
+    args: &[Operand],
+    subst: &CallSubst<'_>,
+    span: Span,
+    line: u32,
+) {
+    for (k, mo) in csum.mut_write_origins.iter().enumerate() {
+        let Some(Operand::AddrOf(ap) | Operand::Copy(ap) | Operand::Move(ap)) = args.get(k) else {
+            continue;
+        };
+        if !csum.held_through[k] {
+            continue;
+        }
+        let Some(held) = held_written_elsewhere(mo, subst, k) else {
+            continue;
+        };
+        for target in pointed_elsewhere(ctx.mir, ctx.func, ap, ctx.info) {
+            let dest_depth = ctx.func.locals[target.0].decl_depth;
+            if dest_depth < held.max_scope {
+                report_call_origin_escape(
+                    ctx,
+                    CallEscapeKind::MutArg(ap),
+                    &held,
+                    dest_depth,
+                    span,
+                    line,
+                );
+            }
+        }
+    }
+}
+
+fn is_container_of_this_block(ctx: &ViewCheckCtx<'_>, place: &Place, written: &Origin) -> bool {
+    let Some(ScopeCause::Arena { holder, .. }) = written.cause else {
+        return false;
+    };
+    let Some(root) = root_local_of_place(place, &ctx.info.loan_roots) else {
+        return false;
+    };
+    let local = &ctx.func.locals[root.0];
+    !local.is_temp
+        && matches!(local.ty, MirType::Struct(_) | MirType::Enum(_))
+        && type_contains_raw_ptr(ctx.mir, &place.ty)
+        && local.decl_depth >= ctx.func.locals[holder.0].decl_depth
 }
 
 fn check_direct_call_mut_and_shared(
@@ -538,23 +659,23 @@ fn check_direct_call_mut_and_shared(
         let Some(Operand::AddrOf(ap) | Operand::Copy(ap) | Operand::Move(ap)) = args.get(k) else {
             continue;
         };
-        let written = substitute_origin(mo, subst);
+        let written = substitute_write_origin(mo, subst, k);
         if written.is_view && is_owned_slot_place(ctx.func, ap, &ctx.info.owned_slot_locals) {
             report_view_in_owned_slot(ctx, span, line);
         }
         let through = csum.writes_through_params[k] || !type_contains_raw_ptr(ctx.mir, &ap.ty);
-        let dest_depth = arg_write_depth(ctx, ap, through);
+        let dest_depth = arg_write_depth(ctx, ap, through, &written);
         if dest_depth < written.max_scope {
-            report_call_origin_escape(
-                ctx,
-                CallEscapeKind::MutArg(ap),
-                &written,
-                dest_depth,
-                span,
-                line,
-            );
+            let kind = if is_container_of_this_block(ctx, ap, &written) {
+                CallEscapeKind::MixedArg(ap)
+            } else {
+                CallEscapeKind::MutArg(ap)
+            };
+            report_call_origin_escape(ctx, kind, &written, dest_depth, span, line);
         }
     }
+
+    check_held_written_elsewhere(ctx, csum, args, subst, span, line);
 
     if csum.shared_write_origin != Origin::empty() {
         let shared = substitute_origin(&csum.shared_write_origin, subst);
@@ -595,7 +716,7 @@ fn check_generic_closure_param_mut_args(
                     }
                 }
             }
-            let dest_depth = arg_write_depth(ctx, ap, true);
+            let dest_depth = arg_write_depth(ctx, ap, true, &mw);
             if dest_depth < mw.max_scope {
                 report_call_origin_escape(
                     ctx,
@@ -912,7 +1033,7 @@ fn check_caller_mut_targets(
                 {
                     report_view_in_owned_slot(ctx, span, line);
                 }
-                let dest_depth = arg_write_depth(ctx, ap, through);
+                let dest_depth = arg_write_depth(ctx, ap, through, written);
                 if dest_depth < written.max_scope {
                     report_call_origin_escape(
                         ctx,
@@ -1182,7 +1303,9 @@ pub(super) fn report_call_origin_escape(
         Some(ScopeCause::Arena { holder, alloc_span }) => {
             let fix = match kind {
                 CallEscapeKind::Assign(p) => {
-                    if is_clonable_ty(&p.ty) {
+                    if ctx.mir.drops_without_clone(&p.ty) {
+                        Some(CheckFix::ArenaNoClone)
+                    } else if is_clonable_ty(&p.ty) {
                         Some(CheckFix::ArenaCloneExpr)
                     } else {
                         None
@@ -1191,6 +1314,8 @@ pub(super) fn report_call_origin_escape(
                 CallEscapeKind::MutArg(_) | CallEscapeKind::CalleeOuter => {
                     Some(CheckFix::ArenaCallMut)
                 }
+                CallEscapeKind::MixedArg(p) => root_local_of_place(p, &ctx.info.loan_roots)
+                    .map(|container| CheckFix::ArenaMixedValues { container }),
                 CallEscapeKind::ClosureCapture(_) => Some(CheckFix::ArenaCallClosure),
                 CallEscapeKind::SharedLock => Some(CheckFix::ArenaCallLock),
                 CallEscapeKind::OpaqueFn => Some(CheckFix::ArenaOpaqueFnCall),
@@ -1208,6 +1333,7 @@ pub(super) fn report_call_origin_escape(
             let site = match kind {
                 CallEscapeKind::Assign(place)
                 | CallEscapeKind::MutArg(place)
+                | CallEscapeKind::MixedArg(place)
                 | CallEscapeKind::ClosureCapture(place) => EscapeSite::Assign { place },
                 CallEscapeKind::SharedLock
                 | CallEscapeKind::OpaqueFn
@@ -1236,6 +1362,7 @@ pub(super) fn report_callee_local_escape(
     let dest_name: String = match kind {
         CallEscapeKind::Assign(p)
         | CallEscapeKind::MutArg(p)
+        | CallEscapeKind::MixedArg(p)
         | CallEscapeKind::ClosureCapture(p) => {
             if let Some(rid) = root_local_of_place(p, &ctx.info.loan_roots) {
                 let loc = &ctx.func.locals[rid.0];
@@ -1278,6 +1405,7 @@ pub(super) fn report_callee_local_escape(
         }
     } else if let CallEscapeKind::Assign(p)
     | CallEscapeKind::MutArg(p)
+    | CallEscapeKind::MixedArg(p)
     | CallEscapeKind::ClosureCapture(p) = kind
         && let Some(rid) = root_local_of_place(p, &ctx.info.loan_roots)
     {
@@ -1328,7 +1456,14 @@ pub(super) fn report_arena_escape(
     } else {
         h.decl_span
     };
-    let mut err = CheckError::new("value cannot leave the arena block", span);
+    let msg = match check_fix {
+        Some(CheckFix::ArenaMixedValues { container }) => format!(
+            "`{}` cannot hold values from both inside and outside the arena block",
+            ctx.func.locals[container.0].name
+        ),
+        _ => "value cannot leave the arena block".to_string(),
+    };
+    let mut err = CheckError::new(msg, span);
     if alloc_span.end > alloc_span.start {
         err = err.with_secondary(alloc_span, "allocated in the arena");
     }

@@ -1,0 +1,51 @@
+// What `std.fs` asks of macOS and Linux. The capability a program needs comes from the
+// `std.fs` function it calls, since `caps` cannot tell reading from writing.
+extern fn dfs_open(path: RawPtr[c_char], how: c_int) -> c_int {
+    caps []
+}
+extern fn dfs_read(fd: c_int, buf: RawMutPtr[void], n: c_size) -> c_ssize {
+    caps []
+}
+extern fn dfs_write(fd: c_int, buf: RawPtr[void], n: c_size) -> c_ssize {
+    caps []
+}
+extern fn dfs_stat(path: RawPtr[c_char], follow: c_int, kind: RawMutPtr[u8], size: RawMutPtr[i64], mode: RawMutPtr[u32], sec: RawMutPtr[i64], nsec: RawMutPtr[i64]) -> c_int {
+    caps []
+}
+extern fn dfs_mkdir(path: RawPtr[c_char], mode: c_uint) -> c_int {
+    caps []
+}
+extern fn dfs_rename(from: RawPtr[c_char], to: RawPtr[c_char]) -> c_int {
+    caps []
+}
+extern fn close(fd: c_int) -> c_int {
+    caps []
+}
+extern fn lseek(fd: c_int, offset: i64, whence: c_int) -> i64 {
+    caps []
+}
+extern fn unlink(path: RawPtr[c_char]) -> c_int {
+    caps []
+}
+extern fn rmdir(path: RawPtr[c_char]) -> c_int {
+    caps []
+}
+extern fn symlink(dest: RawPtr[c_char], at: RawPtr[c_char]) -> c_int {
+    caps []
+}
+extern fn readlink(path: RawPtr[c_char], buf: RawMutPtr[c_char], n: c_size) -> c_ssize {
+    caps []
+}
+// `mode_t` is 16 bits on macOS and 32 on Linux.
+extern fn chmod(path: RawPtr[c_char], mode: u16) -> c_int {
+    caps []
+}
+extern fn truncate(path: RawPtr[c_char], len: i64) -> c_int {
+    caps []
+}
+extern fn getenv(name: RawPtr[c_char]) -> Option[RawMutPtr[c_char]] {
+    caps []
+}
+extern fn strlen(s: RawPtr[c_char]) -> c_size {
+    caps []
+}

@@ -12,7 +12,7 @@ fn main() {
     h := H{ f: keep }
     if true {
         arena := mem.Arena.new(1024)
-        with Alloc = arena { print((h.f)(sh.clone(), 1)) }
+        with Alloc = arena.alloc() { print((h.f)(sh.clone(), 1)) }
     }
     print(sh.name.replace("x"))
 }

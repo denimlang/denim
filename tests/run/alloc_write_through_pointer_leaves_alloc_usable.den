@@ -1,0 +1,23 @@
+// Writing through a pointer an `Alloc` gave is not a write to the `Alloc`, so it can still
+// allocate while an older block is in use.
+// expect: 0 1 1
+// expect: 1 1 1
+// expect: 2 1 1
+use std.mem
+
+fn main() {
+    ar := mem.Arena.new(64)
+    a := ar.alloc()
+    unsafe {
+        first := a.allocate(8, 8) or { mem.oom() }
+        for i in 0..3 {
+            p := a.allocate(8, 8) or { mem.oom() }
+            p.write(1)
+            first.write(2)
+            mem.copy(first, p.as_const(), 1)
+            a1 := first.read()
+            b1 := p.read()
+            print("{i} {a1} {b1}")
+        }
+    }
+}

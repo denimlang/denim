@@ -1,0 +1,4 @@
+// What `std.io` asks of Linux alone.
+extern fn __errno_location() -> RawMutPtr[c_int] {
+    caps []
+}

@@ -10,7 +10,7 @@ fn remember(n: int) { NAME.set("{n}") }
 
 fn main() {
     arena := mem.Arena.new(4096)
-    with Alloc = arena { remember(42) }
+    with Alloc = arena.alloc() { remember(42) }
     _ := arena
     print(NAME.replace("x"))
 }

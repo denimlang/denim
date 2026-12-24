@@ -7,7 +7,7 @@ fn main() {
     b := "{a}-long-long-long-long-long-long-long-long-long-long-long-long-long-long"
     g := G{f: own () => a.len + b.len}
     lim := mem.Limit.new(60)
-    with Alloc = lim {
+    with Alloc = lim.alloc() {
         switch g.try_clone() {
             case Ok(_): print("copied")
             case Err(_): print("oom")

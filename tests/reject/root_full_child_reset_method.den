@@ -1,0 +1,44 @@
+// error-line: 42
+// error-contains: cannot mutate `w` while it is borrowed
+use std.mem
+
+// Passes every request on to its parent.
+
+struct Fwd: mem.Allocator {
+    used: int
+
+    unsafe fn allocate(mut self, parent: Alloc, len: int > 0, align: int > 0) -> Option[RawMutPtr[u8]] {
+        return unsafe { parent.allocate(len, align) }
+    }
+
+    unsafe fn resize(mut self, parent: Alloc, p: RawMutPtr[u8], old: int > 0, new: int > 0, align: int > 0) -> Option[RawMutPtr[u8]] {
+        return unsafe { parent.resize(p, old, new, align) }
+    }
+
+    unsafe fn free(mut self, parent: Alloc, p: RawMutPtr[u8], len: int > 0, align: int > 0) {
+        unsafe {
+            parent.free(p, len, align)
+        }
+    }
+}
+struct W {
+    o: mem.Child[Fwd]
+
+    fn alloc(self) -> Alloc {
+        return self.o.alloc()
+    }
+
+    fn reset(mut self) {
+        if st := self.o.state_mut() {
+            st.used = 0
+        }
+    }
+}
+fn main() {
+    mut w := W{o: mem.Child[Fwd].new(Fwd{used: 0})}
+    with Alloc = w.alloc() {
+        mut xs := [..]int{}
+        xs.push(1)
+        w.reset()
+    }
+}

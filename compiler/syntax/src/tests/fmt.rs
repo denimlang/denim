@@ -268,3 +268,12 @@ fn fmt_puts_no_space_before_a_dot_after_a_literal() {
     assert_eq!(once, want);
     assert_eq!(crate::format_source(&once).expect("formats again"), want);
 }
+
+#[test]
+fn formats_unsafe_concept_methods() {
+    let src = "concept Peek {\nunsafe fn peek(self) -> int\n  fn size(self) -> int\n}\n";
+    let want = "concept Peek {\n    unsafe fn peek(self) -> int\n    fn size(self) -> int\n}\n";
+    let once = crate::format_source(src).expect("formats");
+    assert_eq!(once, want);
+    assert_eq!(crate::format_source(&once).expect("formats again"), want);
+}

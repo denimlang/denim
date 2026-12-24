@@ -118,7 +118,8 @@ pub(crate) struct FnEscapeSummary {
     pub(crate) ret_origin: Origin,
     pub(crate) mut_write_origins: Vec<Origin>,
     pub(super) capture_write_origins: Vec<Origin>,
-    pub(super) writes_through_params: Vec<bool>,
+    pub(crate) writes_through_params: Vec<bool>,
+    pub(crate) held_through: Vec<bool>,
     pub(super) writes_through_captures: Vec<bool>,
     pub(super) fn_invoke_origins: Vec<Option<FnInvokeSummary>>,
     pub(super) capture_fn_invoke_origins: Vec<Option<FnInvokeSummary>>,
@@ -128,12 +129,28 @@ pub(crate) struct FnEscapeSummary {
 }
 
 impl FnEscapeSummary {
+    pub(super) fn keeps_address_of(&self, k: usize) -> bool {
+        let takes = |origin: &Origin| {
+            origin.sources.contains(&OriginSource::Param(k))
+                || origin.sources.contains(&OriginSource::ParamSlot(k))
+        };
+        takes(&self.ret_origin)
+            || takes(&self.shared_write_origin)
+            || self.capture_write_origins.iter().any(takes)
+            || self
+                .mut_write_origins
+                .iter()
+                .enumerate()
+                .any(|(into, written)| into != k && takes(written))
+    }
+
     pub(super) fn empty(func: &MirFn) -> Self {
         Self {
             ret_origin: Origin::empty(),
             mut_write_origins: vec![Origin::empty(); func.params.len()],
             capture_write_origins: vec![Origin::empty(); func.closure_captures.len()],
             writes_through_params: vec![false; func.params.len()],
+            held_through: vec![false; func.params.len()],
             writes_through_captures: vec![false; func.closure_captures.len()],
             fn_invoke_origins: vec![None; func.params.len()],
             capture_fn_invoke_origins: vec![None; func.closure_captures.len()],
@@ -164,6 +181,7 @@ impl FnEscapeSummary {
             &mut self.writes_through_params,
             &other.writes_through_params,
         );
+        changed |= join_flags(&mut self.held_through, &other.held_through);
         changed |= join_flags(
             &mut self.writes_through_captures,
             &other.writes_through_captures,
@@ -279,16 +297,7 @@ fn call_and_clone_graph(mir: &MirModule) -> Vec<Vec<usize>> {
     let mut graph = build_call_graph(&mir.functions, CallGraphEdges::CallsAndFnRefs);
     for (func, callees) in mir.functions.iter().zip(&mut graph) {
         for stmt in func.blocks.iter().flat_map(|bb| &bb.stmts) {
-            let MirStmt::Assign { rvalue, .. } = stmt else {
-                continue;
-            };
-            let (Rvalue::ValueClone { place, .. }
-            | Rvalue::ValueTryClone { place, .. }
-            | Rvalue::CloneIn { place, .. }
-            | Rvalue::TryCloneIn { place, .. }
-            | Rvalue::ListClone { place, .. }
-            | Rvalue::ListTryClone { place, .. }) = rvalue.as_ref()
-            else {
+            let Some(place) = cloned_place(stmt) else {
                 continue;
             };
             let mut fns = Vec::new();
@@ -311,19 +320,108 @@ fn summarize_or_take_template(
     match &mir.functions[fid].instantiated_from {
         Some(inst) => {
             let mut taken = FnEscapeSummary {
-                shared_write_origin: own.shared_write_origin,
+                shared_write_origin: own.shared_write_origin.clone(),
                 ..summaries[inst.template_fn.0].clone()
             };
             let func = &mir.functions[fid];
+            let keeps_alloc = holds_alloc_at_boundary(mir, func);
+            let clones_alloc = keeps_alloc && clones_an_alloc(mir, fid);
+            if clones_alloc {
+                join_kept_originals(&mut taken, &own);
+            }
             for (k, param) in func.params.iter().enumerate() {
                 if type_contains_raw_ptr(mir, &func.locals[param.0].ty) {
-                    join_origin_into(&mut taken.mut_write_origins[k], &own.mut_write_origins[k]);
+                    let mut written = own.mut_write_origins[k].clone();
+                    if keeps_alloc && !clones_alloc {
+                        drop_container_links(mir, func, &taken.mut_write_origins[k], &mut written);
+                    }
+                    join_origin_into(&mut taken.mut_write_origins[k], &written);
                     taken.writes_through_params[k] |= own.writes_through_params[k];
+                    taken.held_through[k] |= own.held_through[k];
                 }
             }
             taken
         }
         None => own,
+    }
+}
+
+fn holds_alloc_at_boundary(mir: &MirModule, func: &MirFn) -> bool {
+    func.params
+        .iter()
+        .any(|p| mir.holds_cap(&func.locals[p.0].ty))
+        || mir.holds_cap(&func.return_type)
+}
+
+fn drop_container_links(mir: &MirModule, func: &MirFn, generic: &Origin, written: &mut Origin) {
+    written.sources.retain(|src| {
+        let OriginSource::Param(x) = src else {
+            return true;
+        };
+        generic.sources.contains(src)
+            || !func
+                .params
+                .get(*x)
+                .is_some_and(|p| type_contains_raw_ptr(mir, &func.locals[p.0].ty))
+    });
+}
+
+fn clones_an_alloc(mir: &MirModule, fid: usize) -> bool {
+    let graph = build_call_graph(&mir.functions, CallGraphEdges::CallsAndFnRefs);
+    let mut seen = HashSet::new();
+    let mut todo = vec![fid];
+    while let Some(f) = todo.pop() {
+        if !seen.insert(f) {
+            continue;
+        }
+        let clones = mir.functions[f]
+            .blocks
+            .iter()
+            .flat_map(|bb| &bb.stmts)
+            .any(|stmt| cloned_place(stmt).is_some_and(|p| keeps_alloc_inside(mir, &p.ty)));
+        if clones {
+            return true;
+        }
+        todo.extend(&graph[f]);
+    }
+    false
+}
+
+fn keeps_alloc_inside(mir: &MirModule, ty: &MirType) -> bool {
+    !matches!(strip_ptr(ty), MirType::Cap(_)) && mir.holds_cap(ty)
+}
+
+fn cloned_place(stmt: &MirStmt) -> Option<&Place> {
+    let MirStmt::Assign { rvalue, .. } = stmt else {
+        return None;
+    };
+    match rvalue.as_ref() {
+        Rvalue::ValueClone { place, .. }
+        | Rvalue::ValueTryClone { place, .. }
+        | Rvalue::CloneIn { place, .. }
+        | Rvalue::TryCloneIn { place, .. }
+        | Rvalue::ListClone { place, .. }
+        | Rvalue::ListTryClone { place, .. } => Some(place),
+        _ => None,
+    }
+}
+
+fn join_kept_originals(taken: &mut FnEscapeSummary, own: &FnEscapeSummary) {
+    join_origin_into(&mut taken.ret_origin, &own.ret_origin);
+    for (k, written) in own.mut_write_origins.iter().enumerate() {
+        join_origin_into(&mut taken.mut_write_origins[k], written);
+        taken.writes_through_params[k] |= own.writes_through_params[k];
+        taken.held_through[k] |= own.held_through[k];
+    }
+}
+
+fn mark_held_through(written: &Origin, out: &mut FnEscapeSummary) {
+    for src in &written.sources {
+        if let OriginSource::Held(k) = src
+            && let Some(flag) = out.held_through.get_mut(*k)
+        {
+            *flag = true;
+        }
     }
 }
 
@@ -335,6 +433,7 @@ fn strip_local_scope(orig: &Origin) -> Origin {
         is_view: orig.is_view,
         may_own: orig.may_own,
         min_sink: orig.min_sink,
+        lent: orig.lent,
     }
 }
 
@@ -346,6 +445,7 @@ fn normalize_for_summary(orig: &Origin, callee_id: FnId, invoke_span: Span) -> O
         is_view: orig.is_view,
         may_own: orig.may_own,
         min_sink: orig.min_sink,
+        lent: orig.lent,
     };
     if orig.max_scope > 0 {
         out.max_scope = LOCAL_ESCAPE;
@@ -400,6 +500,56 @@ impl<'a> CallSubst<'a> {
     }
 }
 
+pub(super) fn substitute_write_origin(
+    summary_orig: &Origin,
+    subst: &CallSubst<'_>,
+    into: usize,
+) -> Origin {
+    let Some(mut rest) = without_held(summary_orig, into) else {
+        return Origin::empty();
+    };
+    let only_owned = rest.sources.iter().all(|src| match src {
+        OriginSource::Param(j) => subst.param_modes.get(*j) == Some(&ParamMode::Own),
+        OriginSource::CtxAlloc => true,
+        _ => false,
+    });
+    if only_owned && rest != *summary_orig {
+        rest.is_view = false;
+    }
+    substitute_origin(&rest, subst)
+}
+
+pub(crate) fn without_held(written: &Origin, into: usize) -> Option<Origin> {
+    let mut rest = written.clone();
+    if rest.sources.remove(&OriginSource::Held(into))
+        && rest.sources.is_empty()
+        && rest.max_scope == 0
+    {
+        return None;
+    }
+    Some(rest)
+}
+
+pub(super) fn held_written_elsewhere(
+    written: &Origin,
+    subst: &CallSubst<'_>,
+    into: usize,
+) -> Option<Origin> {
+    only_held(written, into).map(|held| substitute_origin(&held, subst))
+}
+
+pub(crate) fn only_held(written: &Origin, into: usize) -> Option<Origin> {
+    written
+        .sources
+        .contains(&OriginSource::Held(into))
+        .then(|| Origin {
+            sources: BTreeSet::from([OriginSource::Held(into)]),
+            max_scope: 0,
+            cause: None,
+            ..written.clone()
+        })
+}
+
 pub(super) fn substitute_origin(summary_orig: &Origin, subst: &CallSubst<'_>) -> Origin {
     let mut acc = Origin::empty();
     if summary_orig.max_scope > 0 {
@@ -408,7 +558,7 @@ pub(super) fn substitute_origin(summary_orig: &Origin, subst: &CallSubst<'_>) ->
     }
     for &src in &summary_orig.sources {
         match src {
-            OriginSource::Param(j) => {
+            OriginSource::Param(j) | OriginSource::Held(j) => {
                 let use_borrow =
                     summary_orig.is_view && subst.param_modes.get(j) != Some(&ParamMode::Own);
                 let slice = if use_borrow {
@@ -442,6 +592,7 @@ pub(super) fn substitute_origin(summary_orig: &Origin, subst: &CallSubst<'_>) ->
     }
     acc.is_view |= summary_orig.is_view;
     acc.may_own |= summary_orig.may_own;
+    acc.lent |= summary_orig.lent;
     acc.min_sink = match (acc.min_sink, summary_orig.min_sink) {
         (Some(a), Some(b)) => Some(a.min(b)),
         (a, b) => a.or(b),
@@ -549,6 +700,7 @@ fn bodyless_worst_case_summary(mir: &MirModule, func: &MirFn) -> FnEscapeSummary
         is_view: false,
         may_own: true,
         min_sink: None,
+        lent: false,
     };
     for (k, &pid) in func.params.iter().enumerate() {
         let pty = strip_ptr(&func.locals[pid.0].ty);
@@ -601,6 +753,7 @@ fn bodyless_worst_case_summary(mir: &MirModule, func: &MirFn) -> FnEscapeSummary
                     is_view: false,
                     may_own: true,
                     min_sink: None,
+                    lent: false,
                 },
                 arg_origins: vec![worst.clone(); params.len()],
                 arg_borrow_origins: vec![worst.clone(); params.len()],
@@ -651,7 +804,7 @@ impl SummaryCtx<'_> {
     fn mark_view_forbidden(&self, orig: &Origin, out: &mut FnEscapeSummary) {
         for &src in &orig.sources {
             match src {
-                OriginSource::Param(k) | OriginSource::ParamSlot(k) => {
+                OriginSource::Param(k) | OriginSource::ParamSlot(k) | OriginSource::Held(k) => {
                     if let Some(slot) = out.view_forbidden_params.get_mut(k) {
                         *slot = true;
                     }
@@ -700,6 +853,31 @@ impl SummaryCtx<'_> {
         }
     }
 
+    fn record_held_write(
+        &self,
+        place: &Place,
+        written: &Origin,
+        k: usize,
+        out: &mut FnEscapeSummary,
+    ) {
+        if !written.sources.contains(&OriginSource::Held(k)) {
+            return;
+        }
+        let Some(m) = root_local_of_place(place, &self.info.loan_roots)
+            .and_then(|root| self.func.params.iter().position(|&p| p == root))
+        else {
+            return;
+        };
+        let held = Origin {
+            sources: BTreeSet::from([OriginSource::Held(m)]),
+            max_scope: 0,
+            cause: None,
+            ..written.clone()
+        };
+        mark_held_through(&held, out);
+        self.record_write(WriteTarget::ThroughParam(m), &held, self.func.span, out);
+    }
+
     fn ptr_write_targets(&self, place: &Place) -> Vec<WriteTarget> {
         if !place
             .projections
@@ -718,7 +896,7 @@ impl SummaryCtx<'_> {
         let mut targets = Vec::new();
         for &src in &base_orig.sources {
             match src {
-                OriginSource::Param(k) | OriginSource::ParamSlot(k) => {
+                OriginSource::Param(k) | OriginSource::ParamSlot(k) | OriginSource::Held(k) => {
                     targets.push(WriteTarget::MutParam(k));
                 }
                 OriginSource::ClosureParam(a) => targets.push(WriteTarget::Capture(a)),
@@ -806,6 +984,7 @@ impl SummaryCtx<'_> {
         out: &mut FnEscapeSummary,
     ) {
         for target in self.raw_write_targets(place, by_callee) {
+            mark_held_through(orig, out);
             self.record_write(target, orig, span, out);
         }
     }
@@ -877,11 +1056,14 @@ impl SummaryCtx<'_> {
             if *mo == Origin::empty() {
                 continue;
             }
-            let written = substitute_origin(mo, &subst);
+            let written = substitute_write_origin(mo, &subst, k);
             if let Some(Operand::AddrOf(ap) | Operand::Copy(ap) | Operand::Move(ap)) = args.get(k) {
                 let through =
                     csum.writes_through_params[k] || !type_contains_raw_ptr(self.mir, &ap.ty);
                 self.record_callee_write(ap, through, &written, span, out);
+                if csum.held_through[k] {
+                    self.record_held_write(ap, mo, k, out);
+                }
             }
         }
 
@@ -1407,7 +1589,7 @@ fn summarize_fn(
                 exported.sources.retain(|src| {
                     !matches!(
                         src,
-                        OriginSource::Param(p) | OriginSource::ParamSlot(p)
+                        OriginSource::Param(p) | OriginSource::ParamSlot(p) | OriginSource::Held(p)
                             if func.param_modes.get(*p) == Some(&ParamMode::Own)
                     )
                 });

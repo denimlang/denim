@@ -9,7 +9,7 @@ struct Box {
 fn main() {
     arena := mem.Arena.new(1024)
     mut b := Box{}
-    with Alloc = arena {
+    with Alloc = arena.alloc() {
         mut xs := [..]int{}
         xs.push(1)
         b.items = own xs

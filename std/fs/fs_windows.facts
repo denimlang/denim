@@ -1,0 +1,83 @@
+// What `std.fs` asks of Windows.
+extern fn CreateFileW(path: RawPtr[u16], access: c_ulong, share: c_ulong, security: Option[RawMutPtr[void]], disposition: c_ulong, flags: c_ulong, template: Option[RawMutPtr[void]]) -> RawMutPtr[void] {
+    caps []
+}
+extern fn _open_osfhandle(handle: i64, flags: c_int) -> c_int {
+    caps []
+}
+extern fn CloseHandle(handle: RawMutPtr[void]) -> c_int {
+    caps []
+}
+extern fn ReadFile(file: RawMutPtr[void], buf: RawMutPtr[void], n: c_ulong, got: RawMutPtr[c_ulong], overlapped: Option[RawMutPtr[void]]) -> c_int {
+    caps []
+}
+extern fn WriteFile(file: RawMutPtr[void], buf: RawPtr[void], n: c_ulong, wrote: RawMutPtr[c_ulong], overlapped: Option[RawMutPtr[void]]) -> c_int {
+    caps []
+}
+extern fn GetLastError() -> c_ulong {
+    caps []
+}
+extern fn GetFileAttributesW(path: RawPtr[u16]) -> c_ulong {
+    caps []
+}
+extern fn SetFileAttributesW(path: RawPtr[u16], attributes: c_ulong) -> c_int {
+    caps []
+}
+extern fn CreateDirectoryW(path: RawPtr[u16], security: Option[RawMutPtr[void]]) -> c_int {
+    caps []
+}
+extern fn RemoveDirectoryW(path: RawPtr[u16]) -> c_int {
+    caps []
+}
+extern fn DeleteFileW(path: RawPtr[u16]) -> c_int {
+    caps []
+}
+extern fn MoveFileExW(from: RawPtr[u16], to: RawPtr[u16], flags: c_ulong) -> c_int {
+    caps []
+}
+extern fn CreateSymbolicLinkW(at: RawPtr[u16], dest: RawPtr[u16], flags: c_ulong) -> u8 {
+    caps []
+}
+extern fn GetFinalPathNameByHandleW(handle: RawMutPtr[void], buf: Option[RawMutPtr[u16]], size: c_ulong, flags: c_ulong) -> c_ulong {
+    caps []
+}
+extern fn GetTempPathW(size: c_ulong, buf: RawMutPtr[u16]) -> c_ulong {
+    caps []
+}
+extern fn BCryptGenRandom(algorithm: Option[RawMutPtr[void]], buf: RawMutPtr[u8], n: c_ulong, flags: c_ulong) -> c_long {
+    caps []
+}
+extern fn FindClose(find: RawMutPtr[void]) -> c_int {
+    caps []
+}
+// Structures of Windows stay on the C side, in `fs_windows.h`.
+extern fn dfs_info(file: RawMutPtr[void], kind: RawMutPtr[u8], size: RawMutPtr[i64], attributes: RawMutPtr[u32], time: RawMutPtr[i64]) -> c_int {
+    caps []
+}
+extern fn dfs_file_size(file: RawMutPtr[void], size: RawMutPtr[i64]) -> c_int {
+    caps []
+}
+extern fn dfs_set_size(file: RawMutPtr[void], size: i64) -> c_int {
+    caps []
+}
+extern fn dfs_find_size() -> c_size {
+    caps []
+}
+extern fn dfs_find_first(pattern: RawPtr[u16], data: RawMutPtr[void]) -> RawMutPtr[void] {
+    caps []
+}
+extern fn dfs_find_next(find: RawMutPtr[void], data: RawMutPtr[void]) -> c_int {
+    caps []
+}
+extern fn dfs_find_name(data: RawMutPtr[void]) -> RawMutPtr[u16] {
+    caps []
+}
+extern fn dfs_reparse_target(buf: RawMutPtr[u8], got: c_ulong, at: RawMutPtr[c_ulong], units: RawMutPtr[c_ulong]) -> c_int {
+    caps []
+}
+extern fn dfs_junction(folder: RawMutPtr[void], goal: RawPtr[u16], units: c_ulong) -> c_int {
+    caps []
+}
+extern fn DeviceIoControl(file: RawMutPtr[void], code: c_ulong, input: Option[RawMutPtr[void]], input_len: c_ulong, out: RawMutPtr[void], out_len: c_ulong, got: RawMutPtr[c_ulong], overlapped: Option[RawMutPtr[void]]) -> c_int {
+    caps []
+}

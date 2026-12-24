@@ -243,6 +243,7 @@ impl FnBuilder<'_, '_> {
             | HirMethod::WeakClone
             | HirMethod::AtomicLoad
             | HirMethod::AtomicAdd
+            | HirMethod::AtomicCompareExchange
             | HirMethod::LockGet
             | HirMethod::LockReplace => {
                 self.lower_handle_value_method(dest, receiver, method, args, hir_fn);
@@ -532,6 +533,23 @@ impl FnBuilder<'_, '_> {
                             place,
                             inner_ty,
                             delta,
+                        },
+                    );
+                }
+            }
+            HirMethod::AtomicCompareExchange => {
+                let place = self.lower_place(receiver, hir_fn);
+                let inner_ty = atomic_inner_ty(&place.ty);
+                let current = self.lower_expr_operand(&args[0].value, hir_fn);
+                let new = self.lower_expr_operand(&args[1].value, hir_fn);
+                if !self.terminated {
+                    self.emit_assign(
+                        dest,
+                        Rvalue::AtomicCompareExchange {
+                            place,
+                            inner_ty,
+                            current,
+                            new,
                         },
                     );
                 }

@@ -1,0 +1,39 @@
+// error-line: 36
+// error-contains: value cannot leave the arena block
+use std.mem
+
+// make and read: the only `unsafe` is in the container, none at the use site
+fn make(a: Alloc, v: int) -> Option[RawMutPtr[int]] {
+    unsafe {
+        p := a.allocate(8, 8) or { return None }
+        q := p.cast[int]()
+        q.write(v)
+        return q
+    }
+}
+
+fn show_text(s: string) {
+    print(s)
+}
+
+fn empty() -> Option[RawMutPtr[int]] {
+    return None
+}
+
+fn show(o: Option[RawMutPtr[int]]) {
+    p := o or { return }
+    unsafe {
+        print(p.read())
+        mem.heap.free(p.cast[u8](), 8, 8)
+    }
+}
+
+fn main() {
+    mut x := empty()
+    a := mem.Arena.new(64)
+    with Alloc = a.alloc() {
+        f := () => make(mem.current(), 41)
+        x = f()
+    }
+    show(x)
+}

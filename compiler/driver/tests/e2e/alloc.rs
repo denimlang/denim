@@ -94,7 +94,7 @@ use std.mem
 fn main() {
     arena := mem.Arena.new(1024)
     mut kept := [..]int{}
-    with Alloc = arena {
+    with Alloc = arena.alloc() {
         mut xs := [..]int{}
         xs.push(1)
         kept = own xs
@@ -157,7 +157,7 @@ helper = { path = \"../helper\", allow = [\"fs\"] }
     )
     .expect("write app manifest");
     // Arena escape example program:
-    // L20: with Alloc = arena {
+    // L20: with Alloc = arena.alloc() {
     // L21:     msg := "config has {n} bytes"
     // L23:     last = msg
     // L27: print(last)
@@ -183,7 +183,7 @@ fn main() -> Result[void, _] {
     with Fs = disk.fs() {
         n := read_config()?
         with arena := mem.Arena.new(4096) {
-            with Alloc = arena {
+            with Alloc = arena.alloc() {
                 msg := \"config has {n} bytes\"
                 print(msg)
                 last = own msg
@@ -739,7 +739,7 @@ fn fail_here(pos: int) -> Result[int, ParseError] {
 }
 fn parse_request() -> Result[int, ParseError] {
     arena := mem.Arena.new(4096)
-    with Alloc = arena {
+    with Alloc = arena.alloc() {
         n := fail_here(12)?
         return n
     }
@@ -801,7 +801,7 @@ use std.mem
 enum E { Fail }
 fn bad() -> Result[[..]int, E] {
     arena := mem.Arena.new(1024)
-    with Alloc = arena {
+    with Alloc = arena.alloc() {
         mut xs := [..]int{}
         xs.push(1)
         return Ok(own xs)
@@ -846,7 +846,7 @@ use std.mem
 enum ParseError { Msg(s: string) }
 fn parse_request(pos: int) -> Result[int, ParseError] {
     arena := mem.Arena.new(4096)
-    with Alloc = arena {
+    with Alloc = arena.alloc() {
         e := ParseError.Msg(\"bad at {pos}\")
         return Err(e)
     }
@@ -876,7 +876,7 @@ fn main() { _ := parse_request(1) }
 use std.mem
 fn bad(pos: int) -> Result[int, string] {
     arena := mem.Arena.new(1024)
-    with Alloc = arena {
+    with Alloc = arena.alloc() {
         msg := \"bad {pos}\"
         return Err(own msg)
     }
@@ -909,7 +909,7 @@ fn fail_here(pos: int) -> Result[int, ParseError] {
 }
 fn parse_request() -> Result[int, ParseError] {
     arena := mem.Arena.new(4096)
-    with Alloc = arena {
+    with Alloc = arena.alloc() {
         n := fail_here(12) or e { return Err(e).clone_in(mem.heap) }
         return Ok(n)
     }
@@ -965,7 +965,7 @@ fn r11_part1_probes_and_depth_rules_under_san() {
         ),
         (
             "p2a.den",
-            "use std.mem\nfn main() {\n    mut outer := \"ok\"\n    mut set := mut () => { outer = \"{99}\" }\n    arena := mem.Arena.new(4096)\n    with Alloc = arena { set() }\n    print(outer)\n}\n",
+            "use std.mem\nfn main() {\n    mut outer := \"ok\"\n    mut set := mut () => { outer = \"{99}\" }\n    arena := mem.Arena.new(4096)\n    with Alloc = arena.alloc() { set() }\n    print(outer)\n}\n",
             &["value cannot leave the arena block", "clone_in(mem.heap)"],
         ),
         (
@@ -975,7 +975,7 @@ fn r11_part1_probes_and_depth_rules_under_san() {
         ),
         (
             "arena_reset_uaf_guard.den",
-            "use std.mem\nfn main() {\n    mut arena := mem.Arena.new(256)\n    mut saved := \"\"\n    with Alloc = arena {\n        saved = \"hi {1}\"\n    }\n    arena.reset()\n    print(saved)\n}\n",
+            "use std.mem\nfn main() {\n    mut arena := mem.Arena.new(256)\n    mut saved := \"\"\n    with Alloc = arena.alloc() {\n        saved = \"hi {1}\"\n    }\n    arena.reset()\n    print(saved)\n}\n",
             &[
                 "value cannot leave the arena block",
                 "saved = \"hi {1}\".clone_in(mem.heap)",
@@ -1055,7 +1055,7 @@ fn r11_part1_defer_order_option_and_with_mut_depth_under_san() {
         ),
         (
             "with_mut_alias_arena_write.den",
-            "use std.mem\nstruct Box { s: string }\nfn main() {\n    mut b := Box{ s: \"ok\" }\n    arena := mem.Arena.new(1024)\n    with mut p := b {\n        with Alloc = arena {\n            p.s = \"hi {1}\"\n        }\n    }\n    print(b.s)\n}\n",
+            "use std.mem\nstruct Box { s: string }\nfn main() {\n    mut b := Box{ s: \"ok\" }\n    arena := mem.Arena.new(1024)\n    with mut p := b {\n        with Alloc = arena.alloc() {\n            p.s = \"hi {1}\"\n        }\n    }\n    print(b.s)\n}\n",
             &[
                 "value cannot leave the arena block",
                 "p.s = \"hi {1}\".clone_in(mem.heap)",
@@ -1128,7 +1128,7 @@ use std.mem
 fn main() {
     mut f := (x: int) => x > 0
     arena := mem.Arena.new(1024)
-    with Alloc = arena {
+    with Alloc = arena.alloc() {
         f = (x: int) => x > 10
     }
     print(\"{f(15)}\")
@@ -1149,19 +1149,19 @@ fn r11_part1_clone_ref_weak_and_clone_in_arena_under_san() {
     let reject_cases: &[(&str, &str)] = &[
         (
             "clone_box_ref.den",
-            "use std.mem\nstruct Node { x: int }\nstruct Box { r: ref Node }\nfn main() {\n    mut saved := Box{ r: ref Node{ x: 1 } }\n    arena := mem.Arena.new(1024)\n    with Alloc = arena {\n        b := Box{ r: ref Node{ x: 42 } }\n        with Alloc = mem.heap {\n            saved = b.clone()\n        }\n    }\n    print(\"{saved.r.x}\")\n}\n",
+            "use std.mem\nstruct Node { x: int }\nstruct Box { r: ref Node }\nfn main() {\n    mut saved := Box{ r: ref Node{ x: 1 } }\n    arena := mem.Arena.new(1024)\n    with Alloc = arena.alloc() {\n        b := Box{ r: ref Node{ x: 42 } }\n        with Alloc = mem.heap {\n            saved = b.clone()\n        }\n    }\n    print(\"{saved.r.x}\")\n}\n",
         ),
         (
             "clone_box_weak.den",
-            "use std.mem\nstruct Node { x: int }\nstruct Box { w: weak Node }\nfn main() {\n    r0 := ref Node{ x: 1 }\n    mut saved := Box{ w: weak r0 }\n    arena := mem.Arena.new(1024)\n    with Alloc = arena {\n        r := ref Node{ x: 42 }\n        b := Box{ w: weak r }\n        with Alloc = mem.heap {\n            saved = b.clone()\n        }\n    }\n    _ := saved.w.upgrade()\n}\n",
+            "use std.mem\nstruct Node { x: int }\nstruct Box { w: weak Node }\nfn main() {\n    r0 := ref Node{ x: 1 }\n    mut saved := Box{ w: weak r0 }\n    arena := mem.Arena.new(1024)\n    with Alloc = arena.alloc() {\n        r := ref Node{ x: 42 }\n        b := Box{ w: weak r }\n        with Alloc = mem.heap {\n            saved = b.clone()\n        }\n    }\n    _ := saved.w.upgrade()\n}\n",
         ),
         (
             "clone_list_ref.den",
-            "use std.mem\nstruct Node { x: int }\nfn main() {\n    mut saved := [..]ref Node{}\n    arena := mem.Arena.new(1024)\n    with Alloc = arena {\n        xs := [..]ref Node{ref Node{ x: 42 }}\n        with Alloc = mem.heap {\n            saved = xs.clone()\n        }\n    }\n    print(\"{saved[0].x}\")\n}\n",
+            "use std.mem\nstruct Node { x: int }\nfn main() {\n    mut saved := [..]ref Node{}\n    arena := mem.Arena.new(1024)\n    with Alloc = arena.alloc() {\n        xs := [..]ref Node{ref Node{ x: 42 }}\n        with Alloc = mem.heap {\n            saved = xs.clone()\n        }\n    }\n    print(\"{saved[0].x}\")\n}\n",
         ),
         (
             "clone_view_ref.den",
-            "use std.mem\nstruct Node { x: int }\nfn main() {\n    mut saved := [..]ref Node{}\n    arena := mem.Arena.new(1024)\n    with Alloc = arena {\n        xs := [..]ref Node{ref Node{ x: 42 }}\n        v := xs[..]\n        with Alloc = mem.heap {\n            saved = v.clone()\n        }\n    }\n    print(\"{saved[0].x}\")\n}\n",
+            "use std.mem\nstruct Node { x: int }\nfn main() {\n    mut saved := [..]ref Node{}\n    arena := mem.Arena.new(1024)\n    with Alloc = arena.alloc() {\n        xs := [..]ref Node{ref Node{ x: 42 }}\n        v := xs[..]\n        with Alloc = mem.heap {\n            saved = v.clone()\n        }\n    }\n    print(\"{saved[0].x}\")\n}\n",
         ),
     ];
 
@@ -1208,7 +1208,7 @@ fn r11_part1_clone_in_mem_heap_only_under_san() {
         ),
         (
             "clone_in_arena_inside_with.den",
-            "use std.mem\nfn main() {\n    s := \"hello\"\n    arena := mem.Arena.new(1024)\n    with Alloc = arena {\n        mut xs := [..]string{}\n        xs.push(own s.clone_in(arena))\n        print(\"{xs[0]}\")\n    }\n}\n",
+            "use std.mem\nfn main() {\n    s := \"hello\"\n    arena := mem.Arena.new(1024)\n    with Alloc = arena.alloc() {\n        mut xs := [..]string{}\n        xs.push(own s.clone_in(arena))\n        print(\"{xs[0]}\")\n    }\n}\n",
             &[
                 "`clone_in` only takes `mem.heap`",
                 "fix │ xs.push(own s.clone())",
@@ -1216,7 +1216,7 @@ fn r11_part1_clone_in_mem_heap_only_under_san() {
         ),
         (
             "try_clone_in_arena_inside_with.den",
-            "use std.mem\nfn f() -> Result[int, _] {\n    s := \"hello\"\n    arena := mem.Arena.new(1024)\n    with Alloc = arena {\n        c := s.try_clone_in(arena)?\n        return Ok(c.len)\n    }\n}\nfn main() { _ := f() }\n",
+            "use std.mem\nfn f() -> Result[int, _] {\n    s := \"hello\"\n    arena := mem.Arena.new(1024)\n    with Alloc = arena.alloc() {\n        c := s.try_clone_in(arena)?\n        return Ok(c.len)\n    }\n}\nfn main() { _ := f() }\n",
             &[
                 "`try_clone_in` only takes `mem.heap`",
                 "fix │ c := s.try_clone()?",
@@ -1259,7 +1259,7 @@ fn main() {
     mut arena := mem.Arena.new(4096)
     s := \"hello\"
     mut kept := ref Bag{ xs: [..]int{0} }
-    with Alloc = arena {
+    with Alloc = arena.alloc() {
         mut xs := [..]string{}
         xs.push(own s.clone())
         r := ref Bag{ xs: [..]int{7, 8, 9} }
@@ -1284,7 +1284,7 @@ use std.mem
 struct Bag { label: string, xs: [..]int }
 fn copy_try(mut arena: mem.Arena) -> Result[string, _] {
     mut out := \"\"
-    with Alloc = arena {
+    with Alloc = arena.alloc() {
         n := 99
         s := \"world-{n}\"
         out = s.try_clone_in(mem.heap)?
@@ -1295,13 +1295,13 @@ fn copy_try(mut arena: mem.Arena) -> Result[string, _] {
 fn main() {
     mut arena := mem.Arena.new(4096)
     mut kept := ref Bag{ label: \"\", xs: [..]int{} }
-    with Alloc = arena {
+    with Alloc = arena.alloc() {
         n := 42
         b := ref Bag{ label: \"hello-{n}\", xs: [..]int{10, 20, 30} }
         kept = b.clone_in(mem.heap)
     }
     arena.reset()
-    with Alloc = arena {
+    with Alloc = arena.alloc() {
         _ := [..]int{1, 2, 3, 4, 5, 6, 7, 8}
     }
     try_label := copy_try(mut arena) or \"err\"
@@ -1401,7 +1401,7 @@ fn copy_top() -> [..]int {
 fn copy_top_heap() -> [..]int {
     mut arena := mem.Arena.new(4096)
     mut out := [..]int{}
-    with Alloc = arena {
+    with Alloc = arena.alloc() {
         xs := [..]int{10, 20}
         v := xs[..]
         out = v.clone_in(mem.heap)
@@ -1529,7 +1529,7 @@ fn r11_part2_reject_probes_and_messages() {
     let reject_cases: &[(&str, &str, &[&str])] = &[
         (
             "p2b.den",
-            "use std.mem\nfn main() {\n    mut outer := \"ok\"\n    mut set2 := mut (own s: string) => { outer = s }\n    arena := mem.Arena.new(4096)\n    with Alloc = arena { set2(\"{99}\") }\n    print(outer)\n}\n",
+            "use std.mem\nfn main() {\n    mut outer := \"ok\"\n    mut set2 := mut (own s: string) => { outer = s }\n    arena := mem.Arena.new(4096)\n    with Alloc = arena.alloc() { set2(\"{99}\") }\n    print(outer)\n}\n",
             &[
                 "value cannot leave the arena block",
                 "this `mut` closure may store an arena allocation",
@@ -1538,7 +1538,7 @@ fn r11_part2_reject_probes_and_messages() {
         ),
         (
             "p6.den",
-            "use std.mem\nstruct Shared { name: Lock[string] }\nfn remember(s: ref Shared, n: int) { s.name.set(\"{n}\") }\nfn main() {\n    sh := ref Shared{ name: Lock.new(\"start\") }\n    if true {\n        arena := mem.Arena.new(4096)\n        with Alloc = arena { remember(sh.clone(), 42) }\n    }\n    print(sh.name.replace(\"x\"))\n}\n",
+            "use std.mem\nstruct Shared { name: Lock[string] }\nfn remember(s: ref Shared, n: int) { s.name.set(\"{n}\") }\nfn main() {\n    sh := ref Shared{ name: Lock.new(\"start\") }\n    if true {\n        arena := mem.Arena.new(4096)\n        with Alloc = arena.alloc() { remember(sh.clone(), 42) }\n    }\n    print(sh.name.replace(\"x\"))\n}\n",
             &[
                 "value cannot leave the arena block",
                 "store an arena allocation in a `Lock`",
@@ -1547,7 +1547,7 @@ fn r11_part2_reject_probes_and_messages() {
         ),
         (
             "c3.den",
-            "use std.mem\nfn each_row(n: int, mut cb: mut fn(int)) {\n    arena := mem.Arena.new(4096)\n    with Alloc = arena {\n        for i in 0..n { cb(i) }\n    }\n}\nfn main() {\n    mut saved := [..]string{\"start\"}\n    mut add := mut (i: int) => { saved.push(\"{i}\") }\n    each_row(2, mut add)\n    print(saved[1])\n}\n",
+            "use std.mem\nfn each_row(n: int, mut cb: mut fn(int)) {\n    arena := mem.Arena.new(4096)\n    with Alloc = arena.alloc() {\n        for i in 0..n { cb(i) }\n    }\n}\nfn main() {\n    mut saved := [..]string{\"start\"}\n    mut add := mut (i: int) => { saved.push(\"{i}\") }\n    each_row(2, mut add)\n    print(saved[1])\n}\n",
             &[
                 "value cannot leave the arena block in `each_row` (stored into `saved`)",
                 "`saved` declared on line 9",
@@ -1556,7 +1556,7 @@ fn r11_part2_reject_probes_and_messages() {
         ),
         (
             "stored_mut_fn.den",
-            "use std.mem\nstruct Runner { cb: mut fn() }\nfn run_in_arena(mut r: Runner) {\n    arena := mem.Arena.new(1024)\n    with Alloc = arena { r.cb() }\n}\nfn main() {\n    mut xs := [..]string{\"start\"}\n    mut r := Runner{ cb: mut own () => { xs.push(\"v{xs.len}\") } }\n    run_in_arena(mut r)\n}\n",
+            "use std.mem\nstruct Runner { cb: mut fn() }\nfn run_in_arena(mut r: Runner) {\n    arena := mem.Arena.new(1024)\n    with Alloc = arena.alloc() { r.cb() }\n}\nfn main() {\n    mut xs := [..]string{\"start\"}\n    mut r := Runner{ cb: mut own () => { xs.push(\"v{xs.len}\") } }\n    run_in_arena(mut r)\n}\n",
             &[
                 "value cannot leave the arena block",
                 "this stored function value may store an arena allocation",
@@ -1564,7 +1564,7 @@ fn r11_part2_reject_probes_and_messages() {
         ),
         (
             "captured_closure_mut_arg_callee_arena.den",
-            "use std.mem\nfn run(cb: mut fn()) {\n    arena := mem.Arena.new(4096)\n    with Alloc = arena {\n        cb()\n    }\n}\nfn main() {\n    mut saved := [..]string{\"start\"}\n    inner := (mut xs: [..]string) => { xs.push(\"v{1}\") }\n    run(mut () => { inner(mut saved) })\n    print(saved[1])\n}\n",
+            "use std.mem\nfn run(cb: mut fn()) {\n    arena := mem.Arena.new(4096)\n    with Alloc = arena.alloc() {\n        cb()\n    }\n}\nfn main() {\n    mut saved := [..]string{\"start\"}\n    inner := (mut xs: [..]string) => { xs.push(\"v{1}\") }\n    run(mut () => { inner(mut saved) })\n    print(saved[1])\n}\n",
             &[
                 "value cannot leave the arena block in `run` (stored into `saved`)",
                 "`saved` declared on line 9",
@@ -1597,7 +1597,7 @@ fn r11_part2_must_compile_under_san() {
 use std.mem
 fn each_row(n: int, mut cb: mut fn(int)) {
     arena := mem.Arena.new(4096)
-    with Alloc = arena {
+    with Alloc = arena.alloc() {
         for i in 0..n { cb(i) }
     }
 }
@@ -1623,7 +1623,7 @@ fn main() {
     mut saved := \"\"
     mut keep := [..]string{}
     mut arena := mem.Arena.new(4096)
-    with Alloc = arena {
+    with Alloc = arena.alloc() {
         data := [..]int{-2, 4, 7}
         pos = count_if(data[..], x => x > 0)
         s := \"a-{10}\"
@@ -1838,7 +1838,7 @@ fn add_one(mut xs: [..]int) -> Result[void, AllocError] {
 fn build_under_limit(n: int) -> Result[string, AllocError] {
     lim := mem.Limit.new(40)
     mut s := \"\"
-    with Alloc = lim {
+    with Alloc = lim.alloc() {
         mut b := strings.Builder.try_with_cap(32)?
         before := lim.used()
         b.try_write(\"x={n}\")?
@@ -1860,7 +1860,7 @@ fn main() -> Result[void, _] {
     s := build_under_limit(42)?
     tiny := mem.Limit.new(8)
     mut hit_oom := false
-    with Alloc = tiny {
+    with Alloc = tiny.alloc() {
         mut b2 := strings.Builder{}
         switch b2.try_write(\"01234567890123456789={xs.len}\") {
             case Ok(): panic(\"expected OOM\")
@@ -2470,8 +2470,8 @@ fn main() -> Result[void, _] {
 }
 
 #[test]
-fn owner_q6_failed_state_block_alloc() {
-    let dir = TempDir::new("owner_q6_oom");
+fn root_q6_failed_state_block_alloc() {
+    let dir = TempDir::new("root_q6_oom");
     let src_path = dir.0.join("main.den");
     let c_path = dir.0.join("prog.c");
     let bin_path = dir.0.join("prog");
@@ -2485,7 +2485,7 @@ struct TrackedBump {
     buf: [4096]u8
     used: int
 
-    fn allocate(mut self, parent: Alloc, len: int > 0, align: int > 0) -> Option[RawMutPtr[u8]] {
+    unsafe fn allocate(mut self, parent: Alloc, len: int > 0, align: int > 0) -> Option[RawMutPtr[u8]] {
         _ := parent
         a := if align > 16 then align else 16
         rem := self.used % a
@@ -2499,12 +2499,12 @@ struct TrackedBump {
         }
     }
 
-    fn resize(mut self, parent: Alloc, p: RawMutPtr[u8], old: int > 0, new: int > 0, align: int > 0) -> Option[RawMutPtr[u8]] {
+    unsafe fn resize(mut self, parent: Alloc, p: RawMutPtr[u8], old: int > 0, new: int > 0, align: int > 0) -> Option[RawMutPtr[u8]] {
         if new <= old { return p }
         return self.allocate(parent, new, align)
     }
 
-    fn free(mut self, parent: Alloc, p: RawMutPtr[u8], len: int > 0, align: int > 0) {
+    unsafe fn free(mut self, parent: Alloc, p: RawMutPtr[u8], len: int > 0, align: int > 0) {
         _ := parent
         _ := p
         _ := len
@@ -2518,7 +2518,7 @@ struct TrackedBump {
 
 fn main() {
     tag := "oom-{1}"
-    mut b := mem.Owner[TrackedBump].new(TrackedBump{label: own tag})
+    mut b := mem.Root[TrackedBump].new(TrackedBump{label: own tag})
     mut st_none := false
     unsafe {
         st_none = switch b.state() {

@@ -12,6 +12,7 @@ use crate::types::{FnId, StdIntrinsic, TypeOwner};
 
 use super::Checker;
 use super::packages::PackageInput;
+use super::std_fs::std_fs_fn;
 
 /// Fine-grained gated capability usage inferred per package.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -21,6 +22,7 @@ pub struct InferredCaps {
     pub net: bool,
     pub proc: bool,
     pub vars: bool,
+    pub random: bool,
 }
 
 impl InferredCaps {
@@ -32,13 +34,14 @@ impl InferredCaps {
         self.net |= other.net;
         self.proc |= other.proc;
         self.vars |= other.vars;
+        self.random |= other.random;
         *self != before
     }
 
     /// Returns `true` if any gated capability bit is set.
     #[must_use]
     pub const fn any(self) -> bool {
-        self.fs_read || self.fs_write || self.net || self.proc || self.vars
+        self.fs_read || self.fs_write || self.net || self.proc || self.vars || self.random
     }
 
     /// Returns `true` if either file reads or writes are used.
@@ -66,6 +69,9 @@ impl InferredCaps {
         if self.vars {
             out.push("vars");
         }
+        if self.random {
+            out.push("random");
+        }
         out
     }
 }
@@ -80,6 +86,7 @@ fn c_function_caps(declared: Option<&[String]>) -> InferredCaps {
         net: has("net"),
         proc: has("proc"),
         vars: has("vars"),
+        random: has("random"),
     }
 }
 
@@ -90,6 +97,7 @@ pub struct AllowedCaps {
     pub net: bool,
     pub proc: bool,
     pub vars: bool,
+    pub random: bool,
 }
 
 impl AllowedCaps {
@@ -101,6 +109,7 @@ impl AllowedCaps {
             net: true,
             proc: true,
             vars: true,
+            random: true,
         }
     }
 
@@ -112,6 +121,7 @@ impl AllowedCaps {
             net: self.net && other.net,
             proc: self.proc && other.proc,
             vars: self.vars && other.vars,
+            random: self.random && other.random,
         }
     }
 
@@ -129,6 +139,9 @@ impl AllowedCaps {
         }
         if self.vars || extras.contains(&"vars") {
             items.push("\"vars\"");
+        }
+        if self.random || extras.contains(&"random") {
+            items.push("\"random\"");
         }
         items.join(", ")
     }
@@ -235,6 +248,7 @@ impl<'a> Checker<'a> {
                 format!("{}.{}", self.distinct_defs[did.0].name, f.name)
             }
             Some(TypeOwner::BuiltinString) => format!("string.{}", f.name),
+            Some(TypeOwner::BuiltinAlloc) => format!("Alloc.{}", f.name),
             Some(TypeOwner::BuiltinBytes) => format!("[]u8.{}", f.name),
             Some(TypeOwner::BuiltinInt(k)) => format!("{}.{}", k.name(), f.name),
             None => f.name.clone(),
@@ -340,7 +354,7 @@ fn collect_fn_missing_caps(
         }
     });
     for (span, caps) in call_sites {
-        let checks: [(&'static str, bool, &'static str); 4] = [
+        let checks: [(&'static str, bool, &'static str); 5] = [
             (
                 "fs",
                 caps.uses_fs() && !pkg.allowed.fs,
@@ -356,6 +370,11 @@ fn collect_fn_missing_caps(
                 "vars",
                 caps.vars && !pkg.allowed.vars,
                 "reads environment variables",
+            ),
+            (
+                "random",
+                caps.random && !pkg.allowed.random,
+                "reads random bytes from the system",
             ),
         ];
         for (kind, denied, detail) in checks {
@@ -393,6 +412,9 @@ fn infer_fn_caps(hir_fns: &[HirFn], c_externs: &[HirExtern]) -> HashMap<FnId, In
             .map_or_else(InferredCaps::default, |c| {
                 c_function_caps(c.caps.as_deref())
             });
+        if let Some(fs) = std_fs_fn(f) {
+            direct.merge(fs.caps());
+        }
         let mut callees = Vec::new();
         walk_block_nodes(&f.body, &mut |node| match node {
             HirNode::Stmt(stmt) => {
@@ -448,41 +470,26 @@ fn infer_fn_caps(hir_fns: &[HirFn], c_externs: &[HirExtern]) -> HashMap<FnId, In
 
 fn intrinsic_caps(kind: StdIntrinsic) -> InferredCaps {
     let mut c = InferredCaps::default();
+    // What a function of `std.fs` needs goes by its name (`std_fs.rs`): its intrinsics are
+    // for simulated disks and are called by reading and writing functions alike.
     match kind {
-        StdIntrinsic::FsExists
+        StdIntrinsic::OsExit => c.proc = true,
+        StdIntrinsic::StreamWrite
+        | StdIntrinsic::StreamRead
+        | StdIntrinsic::StreamClose
+        | StdIntrinsic::FsExists
         | StdIntrinsic::FsIsDir
         | StdIntrinsic::FsStat
         | StdIntrinsic::FsRead
+        | StdIntrinsic::FsWrite
         | StdIntrinsic::FsOpen
         | StdIntrinsic::FsDir
-        | StdIntrinsic::FsReadLink
-        | StdIntrinsic::FsRealPath
-        | StdIntrinsic::FsTempDir => c.fs_read = true,
-        StdIntrinsic::FsWrite
-        | StdIntrinsic::FsCreate
-        | StdIntrinsic::FsOpenAppend
-        | StdIntrinsic::FsMkdir
-        | StdIntrinsic::FsRemove
-        | StdIntrinsic::FsRename
+        | StdIntrinsic::FsDirNext
         | StdIntrinsic::FsLink
+        | StdIntrinsic::FsReadLink
         | StdIntrinsic::FsSetMode
         | StdIntrinsic::FsSetLen
-        | StdIntrinsic::FsMakeTempDir => {
-            c.fs_write = true;
-        }
-        StdIntrinsic::ProcRun | StdIntrinsic::ProcStatus | StdIntrinsic::OsExit => c.proc = true,
-        StdIntrinsic::OsCwd | StdIntrinsic::OsVar | StdIntrinsic::OsVars | StdIntrinsic::OsEuid => {
-            c.vars = true;
-        }
-        StdIntrinsic::IoStdout
-        | StdIntrinsic::IoStderr
-        | StdIntrinsic::IoStdin
-        | StdIntrinsic::StreamWrite
-        | StdIntrinsic::StreamRead
-        | StdIntrinsic::StreamClose
-        | StdIntrinsic::StreamIsTty
-        | StdIntrinsic::FsDirNext
-        | StdIntrinsic::FsDirClose
+        | StdIntrinsic::FsTempDir
         | StdIntrinsic::OsArgs
         | StdIntrinsic::TargetOs
         | StdIntrinsic::SimDiskNew
@@ -490,17 +497,9 @@ fn intrinsic_caps(kind: StdIntrinsic) -> InferredCaps {
         | StdIntrinsic::SimDiskFs
         | StdIntrinsic::MemHeap
         | StdIntrinsic::AllocNone
+        | StdIntrinsic::AllocCurrent
         | StdIntrinsic::AllocFrom
         | StdIntrinsic::AllocThrough
-        | StdIntrinsic::MemArenaNew
-        | StdIntrinsic::MemArenaAlloc
-        | StdIntrinsic::MemArenaReset
-        | StdIntrinsic::MemFixedNew
-        | StdIntrinsic::MemFixedAlloc
-        | StdIntrinsic::MemFixedReset
-        | StdIntrinsic::MemLimitNew
-        | StdIntrinsic::MemLimitAlloc
-        | StdIntrinsic::MemLimitUsed
         | StdIntrinsic::BytesToStr
         | StdIntrinsic::ListCap
         | StdIntrinsic::FmtWriterWriteStr

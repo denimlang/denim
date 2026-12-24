@@ -409,6 +409,7 @@ fn classify_stmt_uses(
         MirStmt::ContextPop { .. }
         | MirStmt::LoanStart { .. }
         | MirStmt::LoanEnd(_)
+        | MirStmt::RefMakeMutEnd { .. }
         | MirStmt::LiveEnd { .. }
         | MirStmt::Drop { .. } => {}
     }
@@ -478,6 +479,7 @@ fn rvalue_is_impure(rv: &Rvalue) -> bool {
         | Rvalue::ListTryInsert { .. }
         | Rvalue::ListTryReserve { .. }
         | Rvalue::AtomicAdd { .. }
+        | Rvalue::AtomicCompareExchange { .. }
         | Rvalue::LockReplace { .. }
         | Rvalue::RefMakeMut { .. }
         | Rvalue::RefTryMakeMut { .. } => true,

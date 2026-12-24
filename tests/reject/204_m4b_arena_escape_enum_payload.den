@@ -16,7 +16,7 @@ fn make() -> [..]int {
 fn main() {
     arena := mem.Arena.new(1024)
     mut out := Payload.Empty
-    with Alloc = arena {
+    with Alloc = arena.alloc() {
         xs := make()
         out = Payload.List(own xs)
     }

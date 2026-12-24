@@ -1,0 +1,17 @@
+// error-line: 13
+// error-contains: arena block
+use std.mem
+
+fn main() {
+    k := 5
+    mut home := ["home {k}"]
+    arena := mem.Arena.new(64)
+    with Alloc = arena.alloc() {
+        away := ["arena text {k} long enough for the heap"]
+        unsafe {
+            _ := RawMutPtr(home[0]).read()
+            mem.copy(RawMutPtr(home[0]), away.as_ptr(), 1)
+        }
+    }
+    print(home[0])
+}

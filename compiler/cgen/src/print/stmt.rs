@@ -121,11 +121,7 @@ pub(super) fn print_stmt(out: &mut String, stmt: &CStmt, indent: usize) {
             print_init(out, init);
             out.push_str(";\n");
         }
-        CStmt::LineDirective { file, line } => {
-            let _ = write!(out, "#line {line} ");
-            print_c_string(out, file);
-            out.push('\n');
-        }
+        CStmt::LineDirective { file, line } => print_line_directive(out, file, *line),
         CStmt::LeakCheckExit => print_leak_check_exit(out),
     }
 }
@@ -485,4 +481,10 @@ fn print_shift_or_conv_check(out: &mut String, check: &CCheck, check_id: u32) {
         }
         _ => unreachable!("only shift/conv checks dispatched here"),
     }
+}
+
+pub(super) fn print_line_directive(out: &mut String, file: &str, line: u32) {
+    let _ = write!(out, "#line {line} ");
+    print_c_string(out, file);
+    out.push('\n');
 }

@@ -48,6 +48,21 @@ fn holder_drops_hint(mir: &MirModule, fn_id: FnId, holder: MirLocalId, line: u32
     )
 }
 
+/// A change made to the copy would never reach the original, so each hint keeps one value.
+fn cell_copy_hint(source: &str, span: Span, is_payload: bool) -> &'static str {
+    if is_payload {
+        return "store it as a `ref`, such as `Option[ref T]`, so this name shares the same value";
+    }
+    let before = source.get(..span.start).unwrap_or("");
+    let line_start = before.rfind('\n').map_or(0, |i| i + 1);
+    let line = source.get(line_start..).unwrap_or("");
+    if line.trim_start().starts_with("for ") {
+        "loop over the positions and point at each one: `x := Ptr(xs[i])`"
+    } else {
+        "point at it instead: `x := Ptr(...)`"
+    }
+}
+
 fn check_error_to_syntax_error(
     source: &str,
     mir: &MirModule,
@@ -71,6 +86,12 @@ fn check_error_to_syntax_error(
             } else if diag.hint.is_none() {
                 diag.hint = Some("copy it out with `.clone_in(mem.heap)`".to_string());
             }
+        }
+        CheckFix::ArenaNoClone => {
+            diag.hint = Some(
+                "this type has a `drop` and no `clone`, so make the value outside the arena block"
+                    .to_string(),
+            );
         }
         CheckFix::ReturnLocalView { fn_id, local_id } => {
             coerced_ret_span =
@@ -99,11 +120,16 @@ fn check_error_to_syntax_error(
         } => {
             diag.hint = Some(holder_drops_hint(mir, fn_id, holder, line));
         }
-        CheckFix::TakeOrReplace => {
-            diag.hint = Some(
+        CheckFix::CellCopy { is_payload } => {
+            diag.hint = Some(cell_copy_hint(source, err.span, is_payload).to_string());
+        }
+        CheckFix::TakeOrReplace { has_take } => {
+            let hint = if has_take {
                 "use `.take()` or `mem.replace(mut ..., ...)` to take the value out, or call `.clone()`"
-                    .to_string(),
-            );
+            } else {
+                "use `mem.replace(mut ..., ...)` to swap another value in, or call `.clone()`"
+            };
+            diag.hint = Some(hint.to_string());
         }
         CheckFix::StringReadNeedsOwn { read_span } => {
             if read_span.start < read_span.end
@@ -179,6 +205,9 @@ fn static_check_fix_hint(kind: CheckFix) -> Option<&'static str> {
         CheckFix::ArenaCallMut => {
             "this call may store an arena allocation into the `mut` argument; copy values out with `.clone_in(mem.heap)`"
         }
+        CheckFix::ArenaMixedValues { .. } => {
+            "make the container and everything put in it inside this block, not copied or moved in from outside"
+        }
         CheckFix::ArenaCallClosure => {
             "this `mut` closure may store an arena allocation into an outer captured variable; copy values out with `.clone_in(mem.heap)`"
         }
@@ -217,6 +246,8 @@ fn build_arena_fix(source: &str, span: Span, kind: CheckFix) -> Option<(Span, St
             clone_inner_arg_fix(source, span.start, r, lp, rp, true)
         }),
         CheckFix::ArenaCallMut
+        | CheckFix::ArenaNoClone
+        | CheckFix::ArenaMixedValues { .. }
         | CheckFix::ArenaCallClosure
         | CheckFix::ArenaCallLock
         | CheckFix::ArenaOpaqueFnCall
@@ -229,7 +260,8 @@ fn build_arena_fix(source: &str, span: Span, kind: CheckFix) -> Option<(Span, St
         | CheckFix::ViewInOwnedSlotParam
         | CheckFix::BorrowIntoTypeParam
         | CheckFix::BorrowIndexElem
-        | CheckFix::TakeOrReplace
+        | CheckFix::TakeOrReplace { .. }
+        | CheckFix::CellCopy { .. }
         | CheckFix::HolderDrops { .. }
         | CheckFix::InnerLocalBorrow { .. }
         | CheckFix::CopyViewEscape { .. }
@@ -496,6 +528,11 @@ fn apply_return_local_view(
         None => (raw_span, "this view"),
     };
 
+    // A `string` can be returned as its own copy without changing anything else.
+    let copy_fix = (func.return_type == MirType::String && expr_part.is_some())
+        .then(|| owned_copy_fix(expr_span, expr_text))
+        .flatten();
+
     if local.is_temp {
         diag.message = format!(
             "`{expr_text}` borrows a temporary value, which is freed when {fn_desc} returns"
@@ -504,6 +541,10 @@ fn apply_return_local_view(
             "the temporary value is freed on return; return an owned value or borrow from a parameter"
                 .to_string(),
         );
+        if copy_fix.is_some() {
+            diag.hint = None;
+        }
+        diag.fix = copy_fix;
         return None;
     }
 
@@ -554,7 +595,24 @@ fn apply_return_local_view(
             "return an owned copy instead of a view, or borrow from a parameter".to_string()
         },
     );
+    if copy_fix.is_some() {
+        diag.hint = None;
+    }
+    diag.fix = copy_fix;
     None
+}
+
+fn owned_copy_fix(expr_span: Span, expr_text: &str) -> Option<Fix> {
+    // `.clone()` would bind to the last branch only.
+    if expr_text.starts_with("if ") || expr_text.starts_with("switch ") {
+        return None;
+    }
+    Some(Fix {
+        target: FixTarget::SameLine(expr_span),
+        code: format!("{expr_text}.clone()"),
+        safe: false,
+        description: None,
+    })
 }
 
 #[allow(clippy::too_many_arguments)]

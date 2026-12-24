@@ -9,7 +9,7 @@ fn try_fail(n: int) -> Result[int, string] {
 
 fn run() -> Result[int, string] {
     arena := mem.Arena.new(1024)
-    with Alloc = arena {
+    with Alloc = arena.alloc() {
         n := try_fail(7)?
         return Ok(n)
     }

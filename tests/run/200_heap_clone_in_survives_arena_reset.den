@@ -8,7 +8,7 @@ struct Bag {
 
 fn copy_try(mut arena: mem.Arena) -> Result[string, _] {
     mut out := ""
-    with Alloc = arena {
+    with Alloc = arena.alloc() {
         n := 99
         s := "world-{n}"
         out = s.try_clone_in(mem.heap)?
@@ -20,14 +20,14 @@ fn copy_try(mut arena: mem.Arena) -> Result[string, _] {
 fn main() {
     mut arena := mem.Arena.new(4096)
     mut kept := ref Bag{label: "", xs: [..]int{}}
-    with Alloc = arena {
+    with Alloc = arena.alloc() {
         n := 42
         b := ref Bag{label: "hello-{n}", xs: [..]int{10, 20, 30}}
         kept = b.clone_in(mem.heap)
     }
     arena.reset()
     // Re-use the reset arena to overwrite freed arena memory before reading `kept`.
-    with Alloc = arena {
+    with Alloc = arena.alloc() {
         _ := [..]int{1, 2, 3, 4, 5, 6, 7, 8}
     }
     try_label := copy_try(mut arena) or "err"

@@ -617,6 +617,16 @@ fn collect_pkg_pk_files(dir: &Path) -> Vec<PathBuf> {
     out
 }
 
+/// The files a package shares with others, which live beside the package folders.
+fn shared_std_files(std_root: &Path, pkg: StdPkg) -> Vec<PathBuf> {
+    pkg.sources()
+        .iter()
+        .filter_map(|(name, _)| name.strip_prefix("std/"))
+        .filter(|name| !name.contains('/'))
+        .map(|name| std_root.join(name))
+        .collect()
+}
+
 type StdFileSet = Vec<(StdPkg, Vec<PathBuf>)>;
 
 fn discover_std_target_sets(std_root: &Path) -> Result<Vec<(Vec<StdTarget>, StdFileSet)>, String> {
@@ -636,7 +646,8 @@ fn discover_std_target_sets(std_root: &Path) -> Result<Vec<(Vec<StdTarget>, StdF
     let mut all_pkg_files: Vec<(StdPkg, Vec<PathBuf>)> = Vec::new();
     for pkg in StdPkg::ALL {
         let dir = std_root.join(pkg.name());
-        let files = collect_pkg_pk_files(&dir);
+        let mut files = collect_pkg_pk_files(&dir);
+        files.extend(shared_std_files(std_root, pkg));
         if files.is_empty() {
             return Err(format!("no .den files found in {}", dir.display()));
         }
@@ -924,6 +935,12 @@ fn tidy_std_target_files_unit() {
         for file in collect_pkg_pk_files(&src_std.join(pkg.name())) {
             let name = file.file_name().expect("file name");
             fs::copy(&file, dst_dir.join(name)).expect("copy std file");
+        }
+    }
+    for pkg in StdPkg::ALL {
+        for file in shared_std_files(&src_std, pkg) {
+            let name = file.file_name().expect("file name");
+            fs::copy(&file, tmp_std.join(name)).expect("copy shared std file");
         }
     }
     // Add target-specific files: Windows-only (with an unproved check), POSIX-only (clean),

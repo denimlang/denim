@@ -350,7 +350,7 @@ impl Emitter<'_> {
                 super::opt::param_passes_by_borrow_ptr(self.mir, mode, pty, &ret_mir);
             let base_c = self.lower_type(pty);
             let param_c = if thunk_is_const_ptr {
-                CType::ConstPtr(Box::new(base_c))
+                self.read_ptr(pty, base_c)
             } else {
                 base_c
             };

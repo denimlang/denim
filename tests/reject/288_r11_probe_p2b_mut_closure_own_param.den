@@ -8,6 +8,6 @@ fn main() {
     mut outer := "ok"
     mut set2 := mut (own s: string) => { outer = own s }
     arena := mem.Arena.new(4096)
-    with Alloc = arena { set2("{99}") }
+    with Alloc = arena.alloc() { set2("{99}") }
     print(outer)
 }

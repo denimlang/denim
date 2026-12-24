@@ -193,6 +193,12 @@ impl MirModule {
         ty.needs_drop(&self.structs, &self.enums)
     }
 
+    /// Whether `ty` holds an `Atomic` or `Lock` in place, so a read must reach the original.
+    #[must_use]
+    pub fn holds_cell(&self, ty: &MirType) -> bool {
+        holds_cell(ty, &self.structs, &self.enums)
+    }
+
     /// Returns `true` if dropping a value of `ty` can run a `drop` written in Denim,
     /// which may read whatever that value borrows.
     #[must_use]
@@ -806,6 +812,54 @@ impl MirModule {
         }
     }
 
+    /// Returns `true` if `ty` or a value it holds defines `drop` and no `clone`, so no copy of
+    /// it can be written.
+    #[must_use]
+    pub fn drops_without_clone(&self, ty: &MirType) -> bool {
+        self.drops_without_clone_inner(ty, &mut HashSet::new(), &mut HashSet::new())
+    }
+
+    fn drops_without_clone_inner(
+        &self,
+        ty: &MirType,
+        vs: &mut HashSet<StructId>,
+        ve: &mut HashSet<EnumId>,
+    ) -> bool {
+        match ty {
+            MirType::Array { elem: inner, .. }
+            | MirType::List { elem: inner }
+            | MirType::Option(inner) => self.drops_without_clone_inner(inner, vs, ve),
+            MirType::Result { ok, err } => {
+                self.drops_without_clone_inner(ok, vs, ve)
+                    || self.drops_without_clone_inner(err, vs, ve)
+            }
+            MirType::Struct(sid) => {
+                vs.insert(*sid)
+                    && self.structs.get(sid.0).is_some_and(|s| {
+                        s.clone_fn.is_none()
+                            && s.try_clone_fn.is_none()
+                            && (s.declares_drop
+                                || s.fields
+                                    .iter()
+                                    .any(|f| self.drops_without_clone_inner(&f.ty, vs, ve)))
+                    })
+            }
+            MirType::Enum(eid) => {
+                ve.insert(*eid)
+                    && self.enums.get(eid.0).is_some_and(|e| {
+                        e.clone_fn.is_none()
+                            && e.try_clone_fn.is_none()
+                            && (e.declares_drop
+                                || e.variants
+                                    .iter()
+                                    .flat_map(|v| &v.fields)
+                                    .any(|f| self.drops_without_clone_inner(&f.ty, vs, ve)))
+                    })
+            }
+            _ => false,
+        }
+    }
+
     /// Returns `true` if `ty` or any transitively owned component defines custom `clone`/`try_clone`.
     #[must_use]
     pub fn has_custom_clone(&self, ty: &MirType) -> bool {
@@ -992,10 +1046,7 @@ impl MirStruct {
     pub fn is_std_resource_struct(&self) -> bool {
         matches!(
             (self.pkg.as_deref(), self.name.as_str()),
-            (Some("std_io"), "Stream")
-                | (Some("std_fs"), "Dir")
-                | (Some("std_sim"), "Disk")
-                | (Some("std_mem"), "Arena" | "FixedBuf" | "Limit")
+            (Some("std_io"), "Stream") | (Some("std_fs"), "SimDir") | (Some("std_sim"), "Disk")
         )
     }
 
@@ -1511,6 +1562,7 @@ impl MirFn {
                 |d| format!("{}.{}", d.name, self.name),
             ),
             Some(TypeOwner::BuiltinString) => format!("string.{}", self.name),
+            Some(TypeOwner::BuiltinAlloc) => format!("Alloc.{}", self.name),
             Some(TypeOwner::BuiltinBytes) => format!("[]u8.{}", self.name),
             Some(TypeOwner::BuiltinInt(k)) => format!("{}.{}", k.name(), self.name),
             None => self.name.clone(),
@@ -1561,4 +1613,27 @@ pub struct BasicBlock {
     pub alloc_holder: Option<MirLocalId>,
     /// True if this block executes inside `with Alloc.none { ... }`.
     pub in_alloc_none: bool,
+}
+
+/// Whether `ty` holds an `Atomic` or `Lock` in place (not behind a list, `ref` or pointer).
+#[must_use]
+pub fn holds_cell(ty: &MirType, structs: &[MirStruct], enums: &[MirEnum]) -> bool {
+    match ty {
+        MirType::Atomic { .. } | MirType::Lock { .. } => true,
+        MirType::Array { elem: inner, .. } | MirType::Option(inner) => {
+            holds_cell(inner, structs, enums)
+        }
+        MirType::Result { ok, err } => {
+            holds_cell(ok, structs, enums) || holds_cell(err, structs, enums)
+        }
+        MirType::Struct(sid) => structs[sid.0]
+            .fields
+            .iter()
+            .any(|f| holds_cell(&f.ty, structs, enums)),
+        MirType::Enum(eid) => enums[eid.0]
+            .variants
+            .iter()
+            .any(|v| v.fields.iter().any(|f| holds_cell(&f.ty, structs, enums))),
+        _ => false,
+    }
 }

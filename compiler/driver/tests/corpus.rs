@@ -267,10 +267,14 @@ fn parse_reject_case(path: PathBuf) -> Result<RejectCase, String> {
 /// returning `(safety_net_c, proved_c, reachable_proof_counts)`.
 /// `safety_net_c` keeps all proved checks AND all `EntryAssume` checks (`elems.rs`, `forall.rs`,
 /// `structs.rs`, parameter/requirement entries) as runtime asserts.
-fn compile_to_c_pair(
-    file_name: &str,
-    source: &str,
-) -> Result<(String, String, denim_prove::ProofCounts), String> {
+struct CPair {
+    c_safety_net: String,
+    c_proved: String,
+    shims: Vec<denim_cgen::ShimFile>,
+    counts: denim_prove::ProofCounts,
+}
+
+fn compile_to_c_pair(file_name: &str, source: &str) -> Result<CPair, String> {
     let checked = denim_sema::check(source);
     if !checked.errors.is_empty() {
         return Err(format!(
@@ -287,7 +291,8 @@ fn compile_to_c_pair(
             denim_check::render_errors(file_name, source, &check_errors)
         ));
     }
-    let (mut summary, cert) = denim_prove::prove_module_with_cert(&mut mir);
+    let (mut summary, cert) =
+        denim_prove::prove_module_with_store(&mut mir, &mut common::proof_store(), true);
     let cert_report = denim_certify::certify_module(&mut mir, &cert);
     if cert_report.rejected_checks > 0 {
         return Err(format!(
@@ -312,11 +317,22 @@ fn compile_to_c_pair(
     let c_safety_net = denim_cgen::emit_c(&mir_safety_net);
     denim_lower::lower_module(&mut mir, opts);
     let c_proved = denim_cgen::emit_c(&mir);
-    Ok((c_safety_net, c_proved, counts))
+    // The same for both: deleting checks changes no call into C.
+    let shims = denim_cgen::build_shim_files(&mir, &[]);
+    Ok(CPair {
+        c_safety_net,
+        c_proved,
+        shims,
+        counts,
+    })
 }
 
 /// Compiles emitted C11 source with clang + ASan/UBSan in `dir` and executes it.
-fn compile_and_run_c(dir: &Path, c_source: &str) -> Result<Output, String> {
+fn compile_and_run_c(
+    dir: &Path,
+    c_source: &str,
+    shims: &[denim_cgen::ShimFile],
+) -> Result<Output, String> {
     let c_path = dir.join("prog.c");
     let bin_path = dir.join("prog");
 
@@ -326,6 +342,7 @@ fn compile_and_run_c(dir: &Path, c_source: &str) -> Result<Output, String> {
     let compile = Command::new("clang")
         .args(CLANG_FLAGS)
         .arg(&c_path)
+        .args(common::write_std_shims(dir, shims))
         .arg("-o")
         .arg(&bin_path)
         .output()
@@ -368,6 +385,7 @@ fn run_single_case(
     case: &RunCase,
     tag_suffix: &str,
     c_source: &str,
+    shims: &[denim_cgen::ShimFile],
 ) -> Result<(Output, common::TestDir), String> {
     let tag = format!("{}-{tag_suffix}", case.file_name);
     let mut dir = common::TestDir::new("corpus", &tag);
@@ -375,7 +393,7 @@ fn run_single_case(
         dir.keep();
         format!("{msg}\ntest dir kept: {}", dir.path().display())
     };
-    let output = compile_and_run_c(dir.path(), c_source).map_err(|e| {
+    let output = compile_and_run_c(dir.path(), c_source, shims).map_err(|e| {
         keep_err(
             &mut dir,
             format!(
@@ -456,10 +474,15 @@ fn run_single_case(
 /// as runtime asserts (`safety-net`) and with certified checks deleted (`prover-on`), verifying
 /// identical behavior and zero firing asserts.
 fn run_soundness_gate(case: &RunCase) -> Result<denim_prove::ProofCounts, String> {
-    let (c_safety_net, c_proved, counts) = compile_to_c_pair(&case.file_name, &case.source)?;
-    let (out_off, mut dir_off) = run_single_case(case, "safety-net", &c_safety_net)?;
+    let CPair {
+        c_safety_net,
+        c_proved,
+        shims,
+        counts,
+    } = compile_to_c_pair(&case.file_name, &case.source)?;
+    let (out_off, mut dir_off) = run_single_case(case, "safety-net", &c_safety_net, &shims)?;
     if c_proved != c_safety_net {
-        let (out_on, mut dir_on) = run_single_case(case, "prover-on", &c_proved)?;
+        let (out_on, mut dir_on) = run_single_case(case, "prover-on", &c_proved, &shims)?;
         let mut keep_both = |msg: String| -> String {
             dir_off.keep();
             dir_on.keep();
@@ -497,11 +520,36 @@ fn run_soundness_gate(case: &RunCase) -> Result<denim_prove::ProofCounts, String
     Ok(counts)
 }
 
-fn find_post_check_reject_error(
+/// What the compiler says of one `tests/reject/*.den` file.
+struct Rejection {
+    /// The line of the first error.
+    line: usize,
+    /// The first error, with its fix when it has one.
+    first: String,
+    /// Every error.
+    all: String,
+    /// Whether the ownership and borrow checks made the errors.
+    from_check: bool,
+}
+
+/// The output of `denim check` on `case`, which must fail.
+fn failing_check_output(case: &RejectCase) -> Result<String, String> {
+    let out = common::share_proofs(&mut Command::new(env!("CARGO_BIN_EXE_denim")))
+        .args(["check", case.path.to_str().expect("utf8 path")])
+        .output()
+        .expect("run denim check on reject test");
+    if out.status.success() {
+        return Err(format!("{}: expected denim check to fail", case.file_name));
+    }
+    Ok(String::from_utf8_lossy(&out.stderr).into_owned())
+}
+
+fn find_post_check_rejection(
     case: &RejectCase,
     mir: &mut denim_mir::MirModule,
-) -> Result<(usize, String), String> {
-    let (mut summary, cert) = denim_prove::prove_module_with_cert(mir);
+) -> Result<Rejection, String> {
+    let (mut summary, cert) =
+        denim_prove::prove_module_with_store(mir, &mut common::proof_store(), true);
     let cert_report = denim_certify::certify_module(mir, &cert);
     if cert_report.rejected_checks != 0 {
         return Err(format!(
@@ -510,124 +558,123 @@ fn find_post_check_reject_error(
         ));
     }
     summary.sync_certified(mir);
-    if let Some(first_contract) = summary
-        .entries
-        .iter()
-        .filter(|e| e.statically_refuted || e.pub_missing_req.is_some())
-        .min_by_key(|e| e.span.start)
-    {
-        let out = Command::new(env!("CARGO_BIN_EXE_denim"))
-            .env("DENIM_PROOF_STORE_DIR", "off")
-            .args(["check", case.path.to_str().expect("utf8 path")])
-            .output()
-            .expect("run denim check on contract reject test");
-        if out.status.success() {
-            return Err(format!(
-                "{}: expected denim check to fail on contract error",
-                case.file_name
-            ));
-        }
-        return Ok((
-            byte_offset_to_line(&case.source, first_contract.span.start),
-            String::from_utf8_lossy(&out.stderr).into_owned(),
-        ));
-    }
     let ghost_errors = denim_lower::check_alloc_none_ghosts(
         mir,
         denim_lower::LowerOptions {
             is_test_build: false,
         },
     );
-    if ghost_errors.is_empty() {
+    let ghosts = denim_syntax::render_errors(&case.file_name, &case.source, &ghost_errors);
+    if let Some(first_contract) = summary
+        .entries
+        .iter()
+        .filter(|e| e.statically_refuted || e.pub_missing_req.is_some())
+        .min_by_key(|e| e.span.start)
+    {
+        let first = failing_check_output(case)?;
+        return Ok(Rejection {
+            line: byte_offset_to_line(&case.source, first_contract.span.start),
+            all: format!("{first}{ghosts}"),
+            first,
+            from_check: false,
+        });
+    }
+    let Some(first_err) = ghost_errors.iter().min_by_key(|e| e.span.start) else {
         return Err(format!(
             "{} ({}): expected compilation error on line {}, but succeeded",
             case.file_name,
             case.path.display(),
             case.error_line
         ));
-    }
-    let first_err = ghost_errors
-        .iter()
-        .min_by_key(|e| e.span.start)
-        .expect("ghost_errors is non-empty");
-    Ok((
-        byte_offset_to_line(&case.source, first_err.span.start),
-        denim_syntax::render_errors(
+    };
+    Ok(Rejection {
+        line: byte_offset_to_line(&case.source, first_err.span.start),
+        first: denim_syntax::render_errors(
             &case.file_name,
             &case.source,
             std::slice::from_ref(first_err),
         ),
-    ))
+        all: ghosts,
+        from_check: false,
+    })
 }
 
-/// Verifies a single `tests/reject/*.den` case fails compilation at the expected first-error line and phrase.
-fn check_single_reject_case(case: &RejectCase) -> Result<(), String> {
+fn reject(case: &RejectCase) -> Result<Rejection, String> {
     let checked = denim_sema::check(&case.source);
-    let (actual_line, rendered_first) = if !checked.errors.is_empty() {
-        let first_err = checked
-            .errors
-            .iter()
-            .min_by_key(|e| e.span.start)
-            .expect("errors is non-empty");
-        (
-            byte_offset_to_line(&case.source, first_err.span.start),
-            denim_sema::render_error(&case.file_name, &case.source, first_err),
-        )
-    } else {
-        let mut mir = denim_mir::lower(&case.file_name, &case.source, &checked.module);
-        denim_lower::insert_drops(&mut mir);
-        let check_errors = denim_check::check_module(&case.source, &mut mir);
-        if !check_errors.is_empty() {
-            let first_err = check_errors
-                .iter()
-                .min_by_key(|e| e.span.start)
-                .expect("check_errors is non-empty");
-            let rendered = if first_err.check_fix.is_some() {
-                let out = Command::new(env!("CARGO_BIN_EXE_denim"))
-                    .env("DENIM_PROOF_STORE_DIR", "off")
-                    .args(["check", case.path.to_str().expect("utf8 path")])
-                    .output()
-                    .expect("run denim check on arena reject test");
-                if out.status.success() {
-                    return Err(format!(
-                        "{}: expected denim check to fail on arena error",
-                        case.file_name
-                    ));
-                }
-                String::from_utf8_lossy(&out.stderr).into_owned()
-            } else {
-                denim_check::render_errors(
-                    &case.file_name,
-                    &case.source,
-                    std::slice::from_ref(first_err),
-                )
-            };
-            (
-                byte_offset_to_line(&case.source, first_err.span.start),
-                rendered,
-            )
-        } else {
-            find_post_check_reject_error(case, &mut mir)?
-        }
+    if let Some(first_err) = checked.errors.iter().min_by_key(|e| e.span.start) {
+        return Ok(Rejection {
+            line: byte_offset_to_line(&case.source, first_err.span.start),
+            first: denim_sema::render_error(&case.file_name, &case.source, first_err),
+            all: denim_sema::render_errors(&case.file_name, &case.source, &checked.errors),
+            from_check: false,
+        });
+    }
+    let mut mir = denim_mir::lower(&case.file_name, &case.source, &checked.module);
+    denim_lower::insert_drops(&mut mir);
+    let check_errors = denim_check::check_module(&case.source, &mut mir);
+    let Some(first_err) = check_errors.iter().min_by_key(|e| e.span.start) else {
+        return find_post_check_rejection(case, &mut mir);
     };
+    let first = if first_err.check_fix.is_some() {
+        failing_check_output(case)?
+    } else {
+        denim_check::render_errors(
+            &case.file_name,
+            &case.source,
+            std::slice::from_ref(first_err),
+        )
+    };
+    Ok(Rejection {
+        line: byte_offset_to_line(&case.source, first_err.span.start),
+        first,
+        all: denim_check::render_errors(&case.file_name, &case.source, &check_errors),
+        from_check: true,
+    })
+}
 
-    if actual_line != case.error_line {
+/// Verifies that a `tests/reject/*.den` file fails at the expected line with the expected phrase.
+fn check_expected_error(case: &RejectCase, got: &Rejection) -> Result<(), String> {
+    let first = &got.first;
+    if got.line != case.error_line {
         return Err(format!(
-            "{}: expected first error on line {}, got line {}\nfirst error:\n{rendered_first}",
-            case.file_name, case.error_line, actual_line
+            "{}: expected first error on line {}, got line {}\nfirst error:\n{first}",
+            case.file_name, case.error_line, got.line
         ));
     }
-
     for needle in &case.error_contains {
-        if !rendered_first.contains(needle.as_str()) {
+        if !first.contains(needle.as_str()) {
             return Err(format!(
-                "{}: first error did not contain `{needle}`\nfirst error:\n{rendered_first}",
+                "{}: first error did not contain `{needle}`\nfirst error:\n{first}",
                 case.file_name
             ));
         }
     }
-
     Ok(())
+}
+
+/// Checks the wording and frame of every error of a `tests/reject/*.den` file.
+fn check_error_style(case: &RejectCase, got: &Rejection, failures: &mut Vec<String>) {
+    let all = &got.all;
+    let path = case.path.display();
+    if let Some(marker) = contains_compiler_made_name(all) {
+        failures.push(format!(
+            "{path}: error diagnostic leaked compiler-made name `{marker}`:\n{all}"
+        ));
+    }
+    if !got.from_check {
+        return;
+    }
+    if !all.contains(" │ ") || all.contains("┌─") || all.contains("--> ") || all.contains("::: ")
+    {
+        failures.push(format!(
+            "{path}: check diagnostic did not use standard `│` frame:\n{all}"
+        ));
+    }
+    if all.contains("wait until") {
+        failures.push(format!(
+            "{path}: check diagnostic still contains vague `wait until` fix:\n{all}"
+        ));
+    }
 }
 
 #[test]
@@ -715,9 +762,17 @@ fn corpus_reject_tests() {
                 return;
             }
         };
-        if let Err(e) = check_single_reject_case(&case) {
+        let got = match reject(&case) {
+            Ok(got) => got,
+            Err(e) => {
+                failures.push(e);
+                return;
+            }
+        };
+        if let Err(e) = check_expected_error(&case, &got) {
             failures.push(e);
         }
+        check_error_style(&case, &got, failures);
     });
 
     assert!(
@@ -772,17 +827,16 @@ fn contains_compiler_made_name(text: &str) -> Option<&'static str> {
 }
 
 #[test]
-fn corpus_diagnostics_and_reports_have_no_compiler_made_names() {
+fn corpus_reports_have_no_compiler_made_names() {
     let filter = corpus_filter();
     let mut violations = Vec::new();
 
-    // 1. Check every `denim report` and `denim report --short` output across `tests/run/*.den`.
+    // Check every `denim report` and `denim report --short` output across `tests/run/*.den`.
     let run_files =
         collect_filtered_pk_files("run", filter.as_deref()).expect("collect tests/run/*.den");
     violations.extend(common::run_in_parallel(&run_files, |path, failures| {
         for report_args in [&["report"][..], &["report", "--short"][..]] {
-            let out = Command::new(env!("CARGO_BIN_EXE_denim"))
-                .env("DENIM_PROOF_STORE_DIR", "off")
+            let out = common::share_proofs(&mut Command::new(env!("CARGO_BIN_EXE_denim")))
                 .args(report_args)
                 .arg(path)
                 .output()
@@ -797,76 +851,6 @@ fn corpus_diagnostics_and_reports_have_no_compiler_made_names() {
                     "{}: `denim {}` leaked compiler-made name `{marker}`:\n{combined}",
                     path.display(),
                     report_args.join(" ")
-                ));
-            }
-        }
-    }));
-
-    // 2. Check every error message across `tests/reject/*.den`.
-    let reject_files =
-        collect_filtered_pk_files("reject", filter.as_deref()).expect("collect tests/reject/*.den");
-    violations.extend(common::run_in_parallel(&reject_files, |path, failures| {
-        let source = fs::read_to_string(path).expect("read reject file");
-        let file_name = path
-            .file_name()
-            .and_then(|s| s.to_str())
-            .unwrap_or("test.den");
-        let checked = denim_sema::check(&source);
-        let (is_check_err, rendered) = if !checked.errors.is_empty() {
-            (
-                false,
-                denim_sema::render_errors(file_name, &source, &checked.errors),
-            )
-        } else {
-            let mut mir = denim_mir::lower(file_name, &source, &checked.module);
-            denim_lower::insert_drops(&mut mir);
-            let check_errors = denim_check::check_module(&source, &mut mir);
-            if !check_errors.is_empty() {
-                (
-                    true,
-                    denim_check::render_errors(file_name, &source, &check_errors),
-                )
-            } else {
-                let (_, cert) = denim_prove::prove_module_with_cert(&mut mir);
-                let cert_report = denim_certify::certify_module(&mut mir, &cert);
-                assert_eq!(
-                    cert_report.rejected_checks, 0,
-                    "{file_name}: certify rejected checks: {:?}",
-                    cert_report.rejections
-                );
-                let ghost_errors = denim_lower::check_alloc_none_ghosts(
-                    &mir,
-                    denim_lower::LowerOptions {
-                        is_test_build: false,
-                    },
-                );
-                (
-                    false,
-                    denim_syntax::render_errors(file_name, &source, &ghost_errors),
-                )
-            }
-        };
-        if let Some(marker) = contains_compiler_made_name(&rendered) {
-            failures.push(format!(
-                "{}: error diagnostic leaked compiler-made name `{marker}`:\n{rendered}",
-                path.display()
-            ));
-        }
-        if is_check_err {
-            if !rendered.contains(" │ ")
-                || rendered.contains("┌─")
-                || rendered.contains("--> ")
-                || rendered.contains("::: ")
-            {
-                failures.push(format!(
-                    "{}: check diagnostic did not use standard `│` frame:\n{rendered}",
-                    path.display()
-                ));
-            }
-            if rendered.contains("wait until") {
-                failures.push(format!(
-                    "{}: check diagnostic still contains vague `wait until` fix:\n{rendered}",
-                    path.display()
                 ));
             }
         }

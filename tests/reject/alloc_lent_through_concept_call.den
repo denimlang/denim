@@ -1,0 +1,34 @@
+// error-line: 26
+// error-contains: an `Alloc` from `x.alloc()` cannot be stored in a list or `ref`
+use std.mem
+
+struct H {
+    a: Alloc
+    n: int
+}
+fn make() -> H {
+    return H{a: mem.current(), n: 1}
+}
+struct W[T] {
+    v: T
+}
+concept Mk {
+    fn mk(self) -> H
+}
+struct S {
+    ar: mem.Arena
+
+    fn mk(self) -> H {
+        return H{a: self.ar.alloc(), n: 1}
+    }
+}
+fn go[T: Mk](x: T) -> int {
+    mut xs := [..]H{} // BAD
+    xs.push(x.mk())
+    return xs.len
+}
+
+fn main() {
+    s := S{ar: mem.Arena.new(64)}
+    print(go(s))
+}

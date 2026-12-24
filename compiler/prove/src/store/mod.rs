@@ -22,7 +22,7 @@ pub const PROVER_VERSION: &str = "l1-v4";
 pub const DEFAULT_MAX_BYTES: u64 = 64 * 1024 * 1024;
 /// Environment variable overriding the proof store directory (`none` / `off` disables disk I/O).
 pub const PROOF_STORE_DIR_ENV: &str = "DENIM_PROOF_STORE_DIR";
-/// Environment variable overriding the proof store byte cap.
+/// Environment variable overriding the proof store byte cap (`u64::MAX` means no cap).
 pub const PROOF_STORE_MAX_BYTES_ENV: &str = "DENIM_PROOF_STORE_MAX_BYTES";
 
 static TMP_SEQ: AtomicUsize = AtomicUsize::new(0);
@@ -164,6 +164,10 @@ fn touch_mtime(path: &Path) {
 }
 
 fn enforce_size_cap(dir: &Path, max_bytes: u64, keep: &Path) -> usize {
+    // Every save would read the whole folder for nothing.
+    if max_bytes == u64::MAX {
+        return 0;
+    }
     let Ok(entries) = fs::read_dir(dir) else {
         return 0;
     };

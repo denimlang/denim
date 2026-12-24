@@ -1,0 +1,11 @@
+// error-line: 8
+// error-contains: cannot mutate `o` while it is borrowed by `a`
+use std.mem
+
+fn main() {
+    mut o := Some(mem.Limit.new(64))
+    if a := o {
+        o = None
+        print("{a.used()}")
+    }
+}

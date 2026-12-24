@@ -223,7 +223,7 @@ impl Parser<'_> {
         let open = self.expect(&TokenKind::LBracket, "`[` after `caps`")?;
         let mut caps = Vec::new();
         while !self.at(&TokenKind::RBracket) {
-            caps.push(self.expect_ident("a capability: `fs`, `net`, `proc` or `vars`")?);
+            caps.push(self.expect_ident("a capability: `fs`, `net`, `proc`, `vars` or `random`")?);
             if self.eat_span(&TokenKind::Comma).is_none() {
                 break;
             }

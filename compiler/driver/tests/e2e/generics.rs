@@ -646,7 +646,7 @@ concept Stepper {
 
 fn bad[T: Stepper](mut x: T) {
     arena := mem.Arena.new(4096)
-    with Alloc = arena {
+    with Alloc = arena.alloc() {
         x.step(1)
     }
 }
@@ -664,7 +664,7 @@ use std.mem
 
 fn bad[T](mut x: T, f: fn(mut T)) {
     arena := mem.Arena.new(4096)
-    with Alloc = arena {
+    with Alloc = arena.alloc() {
         f(mut x)
     }
 }
@@ -925,7 +925,7 @@ fn run[T: Sinker](x: T) {
 fn main() {
     s := LockSinker{}
     arena := mem.Arena.new(4096)
-    with Alloc = arena {
+    with Alloc = arena.alloc() {
         run(s)
     }
 }
@@ -1792,7 +1792,7 @@ fn run_inconsistent() -> Result[void, AllocError] {
     }
     mut lim := mem.Limit.new(0)
     mut failed := false
-    with Alloc = lim {
+    with Alloc = lim.alloc() {
         switch try_sort(mut nums) {
         case Ok():
         case Err(_):
@@ -2545,7 +2545,7 @@ fn pool_and_add_pool_oom_error() {
 fn fill_pool_under_limit() -> Result[int, AllocError] {
     mut res := 0
     lim := mem.Limit.new(256)
-    with Alloc = lim {
+    with Alloc = lim.alloc() {
         mut p := Pool[int].new()
         h0 := p.try_add(10)?
         h1 := p.try_add(20)?
@@ -2574,7 +2574,7 @@ fn fill_pool_under_limit() -> Result[int, AllocError] {
     }
 
     lim2 := mem.Limit.new(128)
-    with Alloc = lim2 {
+    with Alloc = lim2.alloc() {
         mut ap := AddPool[int].new()
         a0 := ap.try_add(100)?
         mut ap_oom := false
@@ -2676,7 +2676,7 @@ fn main() {
     lim := mem.Limit.new(512)
     mut oom_seen := false
     mut first_tag := ""
-    with Alloc = lim {
+    with Alloc = lim.alloc() {
         mut ap := AddPool[Node].new()
         first_id := ap.add(Node{tag: "seed-{1}", nums: [..]int{7, 8}})
         for k in 0..100 {
@@ -2692,7 +2692,7 @@ fn main() {
     assert(oom_seen)
     lim_p := mem.Limit.new(512)
     mut p_oom_seen := false
-    with Alloc = lim_p {
+    with Alloc = lim_p.alloc() {
         mut lp := Pool[Node].new()
         lh0 := lp.try_add(Node{tag: "pseed-{1}", nums: [..]int{1, 2}}) or _ {
             panic("unexpected initial pool oom")
@@ -3054,9 +3054,9 @@ int main(void) {{
     denim_ty_std_core_Handle_int h_max = denim_fn_std_core_8Pool_int_3add(&p, 200);
     assert(h_max.f_idx == 0U && h_max.f_gen == 0xFFFFFFFFU);
     assert(p.f_slots.len == 1);
-    assert(!denim_fn_std_core_8Pool_int_8contains(p, h0));
+    assert(!denim_fn_std_core_8Pool_int_8contains(&p, h0));
     assert(denim_fn_std_core_8Pool_int_3get(&p, &h0) == NULL);
-    assert(denim_fn_std_core_8Pool_int_8contains(p, h_max));
+    assert(denim_fn_std_core_8Pool_int_8contains(&p, h_max));
     assert(*denim_fn_std_core_8Pool_int_3get(&p, &h_max) == 200);
 
     // Removing at u32.MAX must retire slot 0 (never wrap gen, never push onto free_head).
@@ -3069,15 +3069,15 @@ int main(void) {{
     denim_ty_std_core_Handle_int h_new = denim_fn_std_core_8Pool_int_3add(&p, 300);
     assert(h_new.f_idx == 1U && h_new.f_gen == 1U);
     assert(p.f_slots.len == 2);
-    assert(denim_fn_std_core_8Pool_int_3len(p) == 1);
+    assert(denim_fn_std_core_8Pool_int_3len(&p) == 1);
 
     // Neither the retired handle nor a wrapped gen=0 handle may alias anything.
     denim_ty_std_core_Handle_int h_zero = {{ .f_idx = 0U, .f_gen = 0U }};
-    assert(!denim_fn_std_core_8Pool_int_8contains(p, h_max));
+    assert(!denim_fn_std_core_8Pool_int_8contains(&p, h_max));
     assert(denim_fn_std_core_8Pool_int_3get(&p, &h_max) == NULL);
-    assert(!denim_fn_std_core_8Pool_int_8contains(p, h_zero));
+    assert(!denim_fn_std_core_8Pool_int_8contains(&p, h_zero));
     assert(denim_fn_std_core_8Pool_int_3get(&p, &h_zero) == NULL);
-    assert(denim_fn_std_core_8Pool_int_8contains(p, h_new));
+    assert(denim_fn_std_core_8Pool_int_8contains(&p, h_new));
     assert(*denim_fn_std_core_8Pool_int_2at(&p, &h_new) == 300);
     {drop_pool}(&p);
 
@@ -3597,7 +3597,7 @@ fn map_and_set_oom_error() {
 fn fill() -> Result[int, AllocError] {
     mut res := 0
     lim := mem.Limit.new(2048)
-    with Alloc = lim {
+    with Alloc = lim.alloc() {
         mut m := Map[int, string].new()
         m.try_reserve(2)?
         base := "a value long enough to be worth owning"
@@ -3641,7 +3641,7 @@ fn fill() -> Result[int, AllocError] {
     }
 
     lim2 := mem.Limit.new(1024)
-    with Alloc = lim2 {
+    with Alloc = lim2.alloc() {
         mut s := Set[int].new()
         s.try_reserve(4)?
         _ := s.try_add(7)?
@@ -3676,4 +3676,183 @@ fn main() {
     );
     let (_, san_out) = run_san(&dir, "map_oom_san", src);
     assert_eq!(san_out.trim(), "1111");
+}
+
+/// `Hasher` as std writes it, under another name, so its 128-bit key can be given. The
+/// vectors are SipHash-1-3's published ones: key bytes 0..16, message bytes 0..n.
+#[test]
+fn hasher_matches_the_siphash_1_3_vectors() {
+    let core = include_str!("../../../../std/core/core.den");
+    let start = core.find("struct SipState {").expect("SipHash in std/core");
+    let last = core
+        .find("pub struct Hasher {")
+        .expect("Hasher in std/core");
+    let end = last + core[last..].find("\n}\n").expect("end of Hasher") + 3;
+    let hasher = core[start..end]
+        .replace("Hasher", "Sip")
+        .replace("SipState", "Words")
+        .replace("sip_", "mix_");
+    let program = format!(
+        "{hasher}
+fn main() {{
+    mut data := [..]u8{{}}
+    for i in 0..64 {{
+        data.push(u8(i))
+    }}
+    for n in 0..64 {{
+        mut whole := Sip.keyed(0x0706050403020100, 0x0f0e0d0c0b0a0908)
+        whole.write_bytes(data[0..n])
+        mut single := Sip.keyed(0x0706050403020100, 0x0f0e0d0c0b0a0908)
+        for i in 0..n {{
+            single.write_u8(data[i])
+        }}
+        assert(whole.finish() == single.finish())
+        print(\"{{whole.finish()}}\")
+    }}
+}}
+"
+    );
+    let dir = temp_dir("siphash_vectors");
+    let (_, out) = run_san(&dir, "sip", &program);
+    let lines: Vec<&str> = out.lines().collect();
+    assert_eq!(lines.len(), 64, "{out}");
+    let expected: [(usize, u64); 8] = [
+        (0, 0xabac_0158_050f_c4dc),
+        (1, 0xc9f4_9bf3_7d57_ca93),
+        (7, 0xd392_7d98_9bb1_1140),
+        (8, 0x3690_9511_8d29_9a8e),
+        (9, 0x25a4_8eb3_6c06_3de4),
+        (15, 0xd320_d86d_2a51_9956),
+        (16, 0xcc4f_dd1a_7d90_8b66),
+        (63, 0x9d19_9062_b7bb_b3a8),
+    ];
+    for (n, hash) in expected {
+        assert_eq!(lines[n], hash.to_string(), "message of {n} bytes");
+    }
+}
+
+/// The seed comes from the system once a run: two runs differ in it, what a program
+/// reads from its maps does not, and neither does anything `denim report` says.
+#[test]
+fn map_seed_differs_between_runs_and_stays_out_of_reports() {
+    let program = "fn main() {
+    mut m := Map[string, int].new()
+    mut other := Map[int, int].new()
+    for i in 0..40 {
+        m.set(\"k{i}\", i)
+        other.set(i, i)
+    }
+    for e in m {
+        print(\"{e.key}\")
+    }
+    print(\"{m=}\")
+    print(\"{other=}\")
+}
+";
+    let dir = temp_dir("map_seed");
+    let path = dir.join("seed.den");
+    fs::write(&path, program).expect("write src");
+    let (_, first, sanitized) = build_emit_and_run_san(&path, &dir, "seed");
+    assert!(sanitized.status.success(), "{sanitized:?}");
+    let second = std::process::Command::new(dir.join("seed"))
+        .output()
+        .expect("second run");
+    let first = String::from_utf8_lossy(&first.stdout).into_owned();
+    let second = String::from_utf8_lossy(&second.stdout).into_owned();
+    let lines = |out: &str, start: &str| -> Vec<String> {
+        out.lines()
+            .map(str::trim)
+            .filter(|l| l.starts_with(start))
+            .map(ToString::to_string)
+            .collect()
+    };
+    assert_ne!(lines(&first, "seed:"), lines(&second, "seed:"));
+    // One seed for every map of a run.
+    let seeds = lines(&first, "seed:");
+    assert_eq!(seeds.len(), 2, "{first}");
+    assert_eq!(seeds[0], seeds[1]);
+    let keys =
+        |out: &str| -> Vec<String> { out.lines().take(40).map(ToString::to_string).collect() };
+    assert_eq!(keys(&first), keys(&second));
+
+    let report = denim_cmd()
+        .args(["report", path.to_str().unwrap()])
+        .output()
+        .expect("denim report");
+    let report = String::from_utf8_lossy(&report.stderr).into_owned()
+        + &String::from_utf8_lossy(&report.stdout);
+    for noise in ["std/core", "random", "unsafe", "into C", "assumed"] {
+        assert!(!report.contains(noise), "`{noise}` in report:\n{report}");
+    }
+}
+
+/// Asking for a seed needs no capability of a dependency, adds no link-time optimization,
+/// and takes no name from a package's own C.
+#[test]
+fn map_seed_in_a_dependency_beside_a_c_package_named_like_std() {
+    let dir = temp_dir("map_seed_packages");
+    let app = dir.join("app");
+    let dep = dir.join("dep");
+    let files = [
+        (
+            app.join("package.toml"),
+            "[package]\nname = \"app\"\nversion = \"0.1.0\"\n\n[deps]\ndep = { path = \"../dep\" }\n\n[c.abort]\nheaders = [\"stdlib.h\"]\n",
+        ),
+        (
+            app.join("facts/abort.facts"),
+            "extern fn abs(x: c_int) -> c_int {\n    caps []\n}\n",
+        ),
+        (
+            app.join("src/main.den"),
+            "use dep\nuse abort\n\nfn main() {\n    print(\"{dep.distinct_of([1, 1, 2])} {unsafe { abort.abs(-4) }}\")\n}\n",
+        ),
+        (
+            dep.join("package.toml"),
+            "[package]\nname = \"dep\"\nversion = \"0.1.0\"\n",
+        ),
+        (
+            dep.join("src/dep.den"),
+            "pub fn distinct_of(xs: []int) -> int {\n    mut s := Set[int].new()\n    for x in xs {\n        s.add(x)\n    }\n    return s.len()\n}\n",
+        ),
+    ];
+    for (path, text) in &files {
+        fs::create_dir_all(path.parent().expect("parent")).expect("mkdir");
+        fs::write(path, text).expect("write package file");
+    }
+    let run = denim_cmd()
+        .args(["run", "--release", app.to_str().unwrap()])
+        .output()
+        .expect("denim run");
+    assert!(run.status.success(), "{run:?}");
+    assert_eq!(String::from_utf8_lossy(&run.stdout).trim(), "2 4");
+
+    let plain = dir.join("plain.den");
+    fs::write(
+        &plain,
+        "fn main() {\n    mut s := Set[int].new()\n    s.add(1)\n    print(s.len())\n}\n",
+    )
+    .expect("write src");
+    let build = denim_cmd()
+        .args(["build", "--release", "-v", "-o"])
+        .arg(dir.join("plain"))
+        .arg(&plain)
+        .output()
+        .expect("denim build -v");
+    let log = String::from_utf8_lossy(&build.stderr).into_owned()
+        + &String::from_utf8_lossy(&build.stdout);
+    assert!(build.status.success(), "{log}");
+    assert!(log.contains("ext_std_random"), "{log}");
+    assert!(!log.contains("-flto"), "{log}");
+}
+
+#[test]
+fn a_program_without_a_map_gets_no_shim_and_no_seed() {
+    let dir = temp_dir("no_map_no_shim");
+    let path = dir.join("plain.den");
+    let program = "fn main() {\n    for p in \"a,b\".split(\",\") {\n        print(p)\n    }\n}\n";
+    fs::write(&path, program).expect("write src");
+    let (c, _, sanitized) = build_emit_and_run_san(&path, &dir, "plain");
+    assert!(sanitized.status.success(), "{sanitized:?}");
+    assert!(!c.contains("denim_ext_") && !c.contains("SEED_"), "{c}");
+    assert!(crate::common::emitted_shims(&dir.join("plain.c")).is_empty());
 }

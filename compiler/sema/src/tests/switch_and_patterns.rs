@@ -247,7 +247,7 @@ use std.mem
 enum E { Msg(s: string) }
 fn f(r: Result[int, E]) -> Result[int, E] {
     arena := mem.Arena.new(64)
-    with Alloc = arena {
+    with Alloc = arena.alloc() {
         n := r or e { return Err(e).clone_in(mem.heap) }
         return n
     }

@@ -1,0 +1,8 @@
+// error-line: 7
+// error-contains: assert
+
+mut COUNT: Atomic[int] = Atomic.new(0)
+
+fn main() {
+    assert(COUNT.compare_exchange(0, 1))
+}

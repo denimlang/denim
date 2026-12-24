@@ -12,7 +12,7 @@ fn refill(mut dst: [..]int) {
 fn main() {
     arena := mem.Arena.new(1024)
     mut outer := [..]int{}
-    with Alloc = arena {
+    with Alloc = arena.alloc() {
         refill(mut outer)
     }
     _ := outer

@@ -1,0 +1,22 @@
+// error-line: 15
+// error-contains: cannot store a view in a `ref`, `Lock`, or other owned slot
+use std.mem
+
+struct H {
+    a: Alloc
+    n: int
+}
+
+fn make() -> H {
+    return H{a: mem.current(), n: 1}
+}
+
+fn boxed(a: Alloc) -> ref H {
+    return ref(H{a: a.clone(), n: 1})
+}
+
+fn main() {
+    arena := mem.Arena.new(64)
+    r := boxed(arena.alloc()) // BAD
+    print(r.n)
+}

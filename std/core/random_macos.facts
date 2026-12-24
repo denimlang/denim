@@ -1,0 +1,4 @@
+// Random bytes from the system, for the seed of `Map` and `Set`.
+extern fn arc4random_buf(buf: RawMutPtr[void], n: c_size) {
+    caps []
+}

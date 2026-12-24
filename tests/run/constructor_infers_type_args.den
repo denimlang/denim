@@ -1,0 +1,102 @@
+// expect: 3
+// expect: x3
+// expect: explicit 1
+// expect: a 2 z 1 2.5
+// expect: 7 9
+// expect: one 4
+use std.mem
+
+// `Pair.new(1, "a")` is a `Pair[int, string]`: the arguments decide the type arguments.
+struct Bump {
+    used: int
+
+    unsafe fn allocate(mut self, parent: Alloc, len: int > 0, align: int > 0) -> Option[RawMutPtr[u8]] {
+        unsafe {
+            return parent.allocate(len, align)
+        }
+    }
+
+    unsafe fn resize(mut self, parent: Alloc, p: RawMutPtr[u8], old: int > 0, new: int > 0, align: int > 0) -> Option[RawMutPtr[u8]] {
+        unsafe {
+            return parent.resize(p, old, new, align)
+        }
+    }
+
+    unsafe fn free(mut self, parent: Alloc, p: RawMutPtr[u8], len: int > 0, align: int > 0) {
+        unsafe {
+            parent.free(p, len, align)
+        }
+    }
+}
+
+struct Pair[A, B] {
+    a: A
+    b: B
+
+    fn new(own a: A, own b: B) -> Pair[A, B] {
+        return Pair[A, B]{a: own a, b: own b}
+    }
+
+    fn swap(own self) -> Pair[B, A] {
+        return Pair.new(own self.b, own self.a)
+    }
+}
+
+fn wrap[T](own v: T) -> Pair[T, int] {
+    return Pair.new(own v, 1)
+}
+
+enum Tree[T] {
+    Leaf(v: T)
+    Empty
+
+    fn one(own v: T) -> Tree[T] {
+        return .Leaf(own v)
+    }
+}
+
+struct Bag[T] {
+    xs: [..]T
+
+    fn one(own v: T) -> Bag[T] {
+        return Bag[T]{xs: [..]T{own v}}
+    }
+
+    // Called on the type from inside its own methods.
+    fn two(own a: T, own b: T) -> Bag[T] {
+        mut bag := Bag.one(own a)
+        bag.xs.push(own b)
+        return bag
+    }
+}
+
+fn main() {
+    b := mem.Root.new(Bump{used: 0})
+    with Alloc = b.alloc() {
+        xs := [..]int{1, 2, 3}
+        print(xs.len)
+        c := mem.Child.new(Bump{used: 0})
+        with Alloc = c.alloc() {
+            print("x{xs.len}")
+        }
+    }
+    explicit := mem.Root[Bump].new(Bump{used: 1})
+    with Alloc = explicit.alloc() {
+        ys := [..]int{1}
+        print("explicit {ys.len}")
+    }
+
+    p := Pair.new("a", 2)
+    q := wrap("z")
+    w := Pair.new(1, 2.5).swap()
+    print("{p.a} {p.b} {q.a} {q.b} {w.a}")
+
+    two := Bag.two(7, 9)
+    print("{two.xs[0]} {two.xs[1]}")
+    switch Tree.one(4) {
+        case .Leaf(v):
+            print("one {v}")
+        case .Empty:
+            print("empty")
+    }
+}

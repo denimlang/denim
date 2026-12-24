@@ -483,6 +483,7 @@ fn snapshot_emitted_c_for_m1_sum_program() {
 
     static void denim_fn_main(void);
 
+    #line 1 "sum.den"
     static void denim_fn_main(void) {
         intptr_t v_total_0 = 0;
         intptr_t v_i_1 = 0;
@@ -527,6 +528,6 @@ fn snapshot_emitted_c_for_m1_sum_program() {
         return 0;
     }
 
-    const char denim_rt_c_hash[] = "cbfad455e252bc73e8c0bc4695f361c0";
+    const char denim_rt_c_hash[] = "22db2776b68ecfc6432a5e195618c098";
     "#);
 }

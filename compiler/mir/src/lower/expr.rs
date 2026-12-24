@@ -1383,14 +1383,20 @@ impl FnBuilder<'_, '_> {
                 elem_rule,
             } => {
                 let elem_ty = self.lower_ty(elem);
-                if let Some(erule) = elem_rule
+                let zeroed = match elem_rule {
+                    Some(erule) => Some(((**erule).clone(), elem_ty.clone())),
+                    None => self
+                        .nested_zero_elem_rule(elem)
+                        .map(|(rule, leaf)| (rule, self.lower_ty(leaf))),
+                };
+                if let Some((erule, leaf_ty)) = zeroed
                     && *len > 0
-                    && let Some(k) = elem_ty.as_int()
+                    && let Some(k) = leaf_ty.as_int()
                 {
                     self.emit_elem_rule_check_single(
                         &Operand::ConstInt(0, k),
-                        &elem_ty,
-                        erule,
+                        &leaf_ty,
+                        &erule,
                         expr.span,
                         hir_fn,
                     );
@@ -1661,6 +1667,13 @@ impl FnBuilder<'_, '_> {
                         .and_then(|s| s.fields.get(fidx))
                         .and_then(|f| {
                             self.resolve_collection_hir_rule(f.elem_rule.as_ref(), &f.ty)
+                                .or_else(|| {
+                                    let elem =
+                                        crate::lower::contracts::elems::collection_elem_hir_ty(
+                                            &f.ty,
+                                        )?;
+                                    self.nested_zero_elem_rule(elem).map(|(rule, _)| rule)
+                                })
                         });
                     if let (Some(erule), Some(k)) =
                         (field_hir_rule, non_empty_array_leaf_int(&field_ty))

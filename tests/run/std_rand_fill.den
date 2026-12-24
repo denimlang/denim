@@ -1,0 +1,39 @@
+// expect: outside untouched, inside filled
+// expect: two keys differ
+use std.rand
+
+// Sizes on both sides of the 256 bytes `fill` asks for at a time.
+fn is_filled(n: int) -> bool {
+    mut buf := [..]u8{}
+    for _ in 0..n + 2 {
+        buf.push(0)
+    }
+    rand.fill(mut buf[1..n + 1])
+    if buf[0] != 0 || buf[n + 1] != 0 {
+        return false
+    }
+    // 16 zero bytes in a row do not happen by chance.
+    mut run := 0
+    for i in 1..n + 1 {
+        run = if buf[i] == 0 then run + 1 else 0
+        if run == 16 {
+            return false
+        }
+    }
+    return true
+}
+
+fn main() {
+    mut all := true
+    for n in [0, 1, 16, 255, 256, 257, 511, 512, 513, 5000] {
+        ok := is_filled(n)
+        all = all && ok
+    }
+    print(if all then "outside untouched, inside filled" else "wrong bytes")
+
+    mut a := [32]u8{}
+    mut b := [32]u8{}
+    rand.fill(mut a)
+    rand.fill(mut b)
+    print(if a == b then "the same key twice" else "two keys differ")
+}

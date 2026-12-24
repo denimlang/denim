@@ -1,0 +1,709 @@
+// `std.fs` on macOS and Linux.
+
+// Longer paths and names than this are treated as failures of the system.
+const PATH_LIMIT = 500000000
+
+// The room a `Dir` has for what the system hands back.
+const DIR_BUF = 32768
+
+// Read and written in pieces of this size.
+const PIECE = 16384
+
+// A copy of a string with a 0 after it, freed with the value. A 0 inside ends it there for C.
+struct CStr {
+    at: u64
+
+    fn drop(mut self) {
+        if self.at != 0 {
+            unsafe {
+                free(RawMutPtr[void](self.at))
+            }
+        }
+    }
+}
+
+unsafe fn c_ptr(s: CStr) -> RawPtr[c_char] {
+    return unsafe { RawPtr[c_char](s.at) }
+}
+
+// Memory from C, so that a temporary never counts against the current `Alloc`.
+fn c_block(n: int >= 0) -> Option[CStr] {
+    if n > PATH_LIMIT {
+        return None
+    }
+    mem := unsafe { malloc(c_size(n + 1)) } or { return None }
+    return CStr{at: unsafe { mem.addr() }}
+}
+
+// Writes `bytes` at `at` of `block`, which has room for them, and gives where they end.
+unsafe fn put_bytes(block: CStr, at: int in 0..=PATH_LIMIT, bytes: []u8) -> int in 0..=PATH_LIMIT {
+    if bytes.len > PATH_LIMIT - at {
+        return at
+    }
+    out := unsafe { RawMutPtr[u8](block.at) }
+    for i in 0..bytes.len {
+        unsafe {
+            out.add(at + i).write(bytes[i])
+        }
+    }
+    end := at + bytes.len
+    return if end >= 0 && end <= PATH_LIMIT then end else at
+}
+
+fn c_str(bytes: []u8) -> Option[CStr] {
+    block := c_block(bytes.len) or { return None }
+    end := unsafe { put_bytes(block, 0, bytes) }
+    unsafe {
+        RawMutPtr[u8](block.at).add(end).write(0)
+    }
+    return block
+}
+
+// A copy from the current `Alloc`, `None` when it has no room.
+fn keep(bytes: []u8) -> Option[string] {
+    switch bytes.raw_str().try_clone() {
+        case Ok(s):
+            return s
+        case Err(_):
+            return None
+    }
+}
+
+fn last_errno() -> c_int {
+    switch target.os {
+        case .MacOs:
+            return unsafe { __error().read() }
+        case .Linux:
+            return unsafe { __errno_location().read() }
+        case .Windows:
+            return 0
+    }
+}
+
+// The `Error` for an `errno`: 2 is `ENOENT`, 13 `EACCES` and 17 `EEXIST`.
+fn posix_error(code: c_int, path: string) -> Error {
+    if code == 2 {
+        return .NotFound(err_path(path))
+    }
+    if code == 13 {
+        return .PermissionDenied(err_path(path))
+    }
+    if code == 17 {
+        return .Exists(err_path(path))
+    }
+    return .Io(err_path(path))
+}
+
+// The result of a call that gives 0 when it worked.
+fn posix_done(rc: c_int, path: string) -> Result[void, Error] {
+    if rc != 0 {
+        return Err(posix_error(last_errno(), path))
+    }
+    return
+}
+
+struct Fd {
+    fd: c_int
+
+    fn drop(mut self) {
+        if self.fd >= 0 {
+            unsafe {
+                _ := close(self.fd)
+            }
+        }
+    }
+}
+
+// Closes now and says whether that worked.
+fn close_now(mut f: Fd) -> bool {
+    fd := f.fd
+    f.fd = -1
+    return unsafe { close(fd) } == 0
+}
+
+fn posix_open(path: string, how: c_int) -> Result[Fd, Error] {
+    name := c_str([]u8(path)) or { return Err(.Io(err_path(path))) }
+    // Bounded only because std loops must be proved to end.
+    for _ in 0..1000000000 {
+        fd := unsafe { dfs_open(c_ptr(name), how) }
+        if fd >= 0 {
+            return Fd{fd: fd}
+        }
+        code := last_errno()
+        // 4 is `EINTR`: a signal came first, so ask again.
+        if code != 4 {
+            return Err(posix_error(code, path))
+        }
+    }
+    return Err(.Io(err_path(path)))
+}
+
+fn posix_stream(path: string, how: int in 0..=2) -> Result[io.Stream, Error] {
+    mut file := posix_open(path, c_int(how))?
+    fd := int(file.fd)
+    // The stream closes it from here on.
+    file.fd = -1
+    return __rt_fs_open(path, how, fd)
+}
+
+struct Meta {
+    kind: u8
+    size: i64
+    mode: u32
+    sec: i64
+    nsec: i64
+}
+
+// What is at `path`, or the `errno`. A link is followed when `follow` says so.
+fn posix_meta(path: string, follow: bool) -> Result[Meta, c_int] {
+    name := c_str([]u8(path)) or { return Err(c_int(12)) }
+    mut kind := u8(0)
+    mut size := i64(0)
+    mut mode := u32(0)
+    mut sec := i64(0)
+    mut nsec := i64(0)
+    wish := if follow then c_int(1) else c_int(0)
+    rc := unsafe { dfs_stat(c_ptr(name), wish, RawMutPtr(kind), RawMutPtr(size), RawMutPtr(mode), RawMutPtr(sec), RawMutPtr(nsec)) }
+    if rc != 0 {
+        return Err(last_errno())
+    }
+    return Meta{kind: kind, size: size, mode: mode, sec: sec, nsec: nsec}
+}
+
+fn posix_exists(path: string) -> bool {
+    switch posix_meta(path, false) {
+        case Ok(_):
+            return true
+        case Err(_):
+            return false
+    }
+}
+
+fn posix_is_dir(path: string) -> bool {
+    bytes := []u8(path)
+    if bytes.len == 0 {
+        return false
+    }
+    for i in 0..bytes.len {
+        if bytes[i] == 0 {
+            return false
+        }
+    }
+    switch posix_meta(path, true) {
+        case Ok(m):
+            return m.kind == 2
+        case Err(_):
+            return false
+    }
+}
+
+// The time in nanoseconds, held at the ends of what an `i64` can say.
+fn nanos(sec: i64, nsec: i64) -> i64 {
+    if sec >= 9223372036 {
+        return 9223372036854775807
+    }
+    if sec <= -9223372036 {
+        return -9223372036854775807
+    }
+    if nsec < 0 || nsec >= 1000000000 {
+        return sec * 1000000000
+    }
+    return sec * 1000000000 + nsec
+}
+
+fn posix_stat(path: string) -> Result[Info, Error] {
+    m := posix_meta(path, false) or code {
+        return Err(posix_error(code, path))
+    }
+    kind := if m.kind == 3 then Kind.Link else if m.kind == 2 then Kind.Folder else Kind.File
+    return Info{kind: kind, size: m.size, mode: m.mode, modified_ns: nanos(m.sec, m.nsec)}
+}
+
+// Fills `buf` with one read, asking again after a signal. `None` when the system refuses.
+fn read_some(fd: c_int, mut buf: []u8) -> Option[int in 0..=buf.len] {
+    if buf.len == 0 || buf.len > PIECE {
+        return 0
+    }
+    size := c_size(buf.len)
+    start := unsafe { RawMutPtr(buf[0]).cast[void]() }
+    for _ in 0..1000000000 {
+        n := unsafe { dfs_read(fd, start, size) }
+        if n >= 0 {
+            if n > 16384 {
+                return None
+            }
+            got := int(n)
+            if got > buf.len {
+                return None
+            }
+            return got
+        }
+        if last_errno() != 4 {
+            return None
+        }
+    }
+    return None
+}
+
+// The first `size` bytes of the file, or all there is if it has become shorter.
+fn read_all(fd: c_int, size: i64 >= 0, path: string) -> Result[string, Error] {
+    mut out := [..]u8{}
+    if size < 2000000000 {
+        out.try_reserve(int(size) + 1) or _ {
+            return Err(.Io(err_path(path)))
+        }
+    }
+    mut piece := [16384]u8{}
+    mut left := size
+    for _ in 0..2000000000 {
+        if left <= 0 {
+            break
+        }
+        ask := if left < 16384 then int(left) else PIECE
+        n := read_some(fd, mut piece[0..ask]) or { return Err(.Io(err_path(path))) }
+        if n == 0 || n > ask {
+            break
+        }
+        out.try_append(piece[0..n]) or _ {
+            return Err(.Io(err_path(path)))
+        }
+        left -= i64(n)
+    }
+    // Makes sure there is room for the 0 after the string.
+    out.try_push(0) or _ {
+        return Err(.Io(err_path(path)))
+    }
+    _ := out.pop()
+    return __rt_bytes_into_str(mut out)
+}
+
+fn posix_read(path: string) -> Result[string, Error] {
+    file := posix_open(path, 0)?
+    // `lseek` gives the size; 2 counts from the end and 0 from the start.
+    size := unsafe { lseek(file.fd, 0, 2) }
+    if size < 0 || unsafe { lseek(file.fd, 0, 0) } < 0 {
+        return Err(.Io(err_path(path)))
+    }
+    return read_all(file.fd, size, path)
+}
+
+fn write_all(fd: c_int, data: []u8) -> bool {
+    mut done := 0
+    // Bounded only because std loops must be proved to end.
+    for _ in 0..1000000000 {
+        if done < 0 || done >= data.len {
+            return done == data.len
+        }
+        rest := data.len - done
+        ask := if rest < 1073741824 then rest else 1073741824
+        n := unsafe { dfs_write(fd, RawPtr(data[done]).cast[void](), c_size(ask)) }
+        if n > 0 {
+            if n > 1073741824 {
+                return false
+            }
+            wrote := int(n)
+            if wrote > data.len - done {
+                return false
+            }
+            done += wrote
+        } else if n == 0 || last_errno() != 4 {
+            return false
+        }
+    }
+    return false
+}
+
+fn posix_write(path: string, data: string) -> Result[void, Error] {
+    mut file := posix_open(path, 1)?
+    wrote := write_all(file.fd, []u8(data))
+    closed := close_now(mut file)
+    if !wrote || !closed {
+        return Err(.Io(err_path(path)))
+    }
+    return
+}
+
+fn posix_mkdir(path: string) -> Result[void, Error] {
+    name := c_str([]u8(path)) or { return Err(.Io(err_path(path))) }
+    // 511 is 0o777, before the process's mask.
+    return posix_done(unsafe { dfs_mkdir(c_ptr(name), 511) }, path)
+}
+
+fn posix_remove(path: string) -> Result[void, Error] {
+    name := c_str([]u8(path)) or { return Err(.Io(err_path(path))) }
+    if unsafe { unlink(c_ptr(name)) } == 0 {
+        return
+    }
+    code := last_errno()
+    // 21 is `EISDIR` and 1 `EPERM`: what `unlink` says of a folder.
+    if code == 21 || code == 1 {
+        if posix_is_folder_here(path) {
+            return posix_done(unsafe { rmdir(c_ptr(name)) }, path)
+        }
+    }
+    return Err(posix_error(code, path))
+}
+
+// A folder itself, not a link to one.
+fn posix_is_folder_here(path: string) -> bool {
+    switch posix_meta(path, false) {
+        case Ok(m):
+            return m.kind == 2
+        case Err(_):
+            return false
+    }
+}
+
+fn posix_rename(from: string, to: string) -> Result[void, Error] {
+    old := c_str([]u8(from)) or { return Err(.Io(err_path(from))) }
+    new := c_str([]u8(to)) or { return Err(.Io(err_path(from))) }
+    if unsafe { dfs_rename(c_ptr(old), c_ptr(new)) } == 0 {
+        return
+    }
+    code := last_errno()
+    // The error names the source when the source is what is missing.
+    if posix_exists(from) {
+        return Err(posix_error(code, to))
+    }
+    return Err(posix_error(code, from))
+}
+
+fn posix_link(dest: string, at: string) -> Result[void, Error] {
+    goal := c_str([]u8(dest)) or { return Err(.Io(err_path(at))) }
+    name := c_str([]u8(at)) or { return Err(.Io(err_path(at))) }
+    return posix_done(unsafe { symlink(c_ptr(goal), c_ptr(name)) }, at)
+}
+
+struct LinkText {
+    text: CStr
+    len: int in 0..=PATH_LIMIT
+}
+
+// Where the link at `path` points, or the `errno`. 12 is `ENOMEM`, 36 too long a name.
+fn link_text(name: CStr) -> Result[LinkText, c_int] {
+    mut cap := 256
+    for _ in 0..14 {
+        if cap > 2097152 {
+            break
+        }
+        text := c_block(cap) or { return Err(c_int(12)) }
+        n := unsafe { readlink(c_ptr(name), RawMutPtr[c_char](text.at), c_size(cap)) }
+        if n < 0 {
+            return Err(last_errno())
+        }
+        if n <= 2097152 {
+            len := int(n)
+            if len < cap {
+                return LinkText{text: own text, len: len}
+            }
+        }
+        cap *= 2
+    }
+    return Err(c_int(36))
+}
+
+fn posix_read_link(path: string) -> Result[string, Error] {
+    name := c_str([]u8(path)) or { return Err(.Io(err_path(path))) }
+    link := link_text(name) or code {
+        return Err(posix_error(code, path))
+    }
+    bytes := unsafe { RawPtr[u8](link.text.at).slice(link.len) }
+    target_path := keep(bytes) or { return Err(.Io(err_path(path))) }
+    return target_path
+}
+
+fn posix_set_mode(path: string, mode: u32 <= 0o7777) -> Result[void, Error] {
+    name := c_str([]u8(path)) or { return Err(.Io(err_path(path))) }
+    return posix_done(unsafe { chmod(c_ptr(name), u16(mode)) }, path)
+}
+
+fn posix_set_len(path: string, len: i64 >= 0) -> Result[void, Error] {
+    name := c_str([]u8(path)) or { return Err(.Io(err_path(path))) }
+    return posix_done(unsafe { truncate(c_ptr(name), len) }, path)
+}
+
+fn posix_real_path(path: string) -> Result[string, Error] {
+    switch target.os {
+        case .MacOs:
+            return macos_real_path(path)
+        case .Linux:
+            return linux_real_path(path)
+        case .Windows:
+            return Err(.Io(err_path(path)))
+    }
+}
+
+// The bytes of a C string, where they are.
+unsafe fn c_text(at: u64) -> []u8 {
+    n := unsafe { strlen(RawPtr[c_char](at)) }
+    if n > 500000000 {
+        return unsafe { RawPtr[u8](at).slice(0) }
+    }
+    return unsafe { RawPtr[u8](at).slice(int(n)) }
+}
+
+fn macos_real_path(path: string) -> Result[string, Error] {
+    name := c_str([]u8(path)) or { return Err(.Io(err_path(path))) }
+    found := unsafe { realpath(c_ptr(name), None) } or {
+        return Err(posix_error(last_errno(), path))
+    }
+    // `realpath` took the memory from C, so dropping `owned` frees it.
+    owned := CStr{at: unsafe { found.addr() }}
+    full := keep(unsafe { c_text(owned.at) }) or { return Err(.Io(err_path(path))) }
+    return full
+}
+
+// The folder for temporary files, without a `/` at its end.
+fn temp_bytes() -> []u8 {
+    mut name := [7]u8{}
+    name[0] = 'T'
+    name[1] = 'M'
+    name[2] = 'P'
+    name[3] = 'D'
+    name[4] = 'I'
+    name[5] = 'R'
+    set := unsafe { getenv(RawPtr(name[0]).cast[c_char]()) }
+    if value := set {
+        bytes := unsafe { c_text(value.addr()) }
+        if bytes.len > 0 {
+            return without_slash(bytes)
+        }
+    }
+    return without_slash([]u8("/tmp"))
+}
+
+fn without_slash(found: []u8) -> []u8 {
+    mut len := found.len
+    for _ in 0..found.len {
+        if len <= 1 || len > found.len || found[len - 1] != '/' {
+            break
+        }
+        len -= 1
+    }
+    if len > found.len {
+        return found
+    }
+    return found[0..len]
+}
+
+fn posix_temp_dir() -> string {
+    return temp_bytes().raw_str().clone()
+}
+
+// `<temp dir>/<prefix>XXXXXX` with the six letters chosen by the system, mode 0o700.
+fn posix_make_temp_dir(prefix: string) -> Result[string, Error] {
+    base := temp_bytes()
+    start := []u8(prefix)
+    sep := if base.len == 1 && base[0] == '/' then 0 else 1
+    if base.len >= PATH_LIMIT / 4 || start.len >= PATH_LIMIT / 4 {
+        return Err(.Io(err_path(prefix)))
+    }
+    total := base.len + sep + start.len + 6
+    template := c_block(total) or { return Err(.Io(err_path(prefix))) }
+    mut at := unsafe { put_bytes(template, 0, base) }
+    if sep == 1 {
+        at = unsafe { put_bytes(template, at, []u8("/")) }
+    }
+    at = unsafe { put_bytes(template, at, start) }
+    at = unsafe { put_bytes(template, at, []u8("XXXXXX")) }
+    unsafe {
+        RawMutPtr[u8](template.at).add(at).write(0)
+    }
+    if at != total {
+        return Err(.Io(err_path(prefix)))
+    }
+    switch target.os {
+        case .MacOs:
+            made := unsafe { mkdtemp(RawMutPtr[c_char](template.at)) }
+            if _ := made {
+                done := keep(unsafe { RawPtr[u8](template.at).slice(total) }) or {
+                    return Err(.Io(err_path(prefix)))
+                }
+                return done
+            }
+            return Err(posix_error(last_errno(), prefix))
+        case .Linux:
+            return linux_make_temp_dir(template, total, prefix)
+        case .Windows:
+            return Err(.Io(err_path(prefix)))
+    }
+}
+
+fn no_dir(path: string) -> Dir {
+    none := SimDir{handle: 0}
+    // The system sees a path up to its first 0, so entries and errors name that much.
+    bytes := []u8(path)
+    mut len := 0
+    for i in 0..bytes.len {
+        if bytes[i] == 0 {
+            break
+        }
+        len = i + 1
+    }
+    kept := if len <= PATH_LIMIT then len else 0
+    return Dir{sim: own none, os: 0, fd: -1, block: 0, path_len: kept, pos: 0, end: 0}
+}
+
+// Where the room for entries starts in the block of a `Dir`, 8-byte aligned.
+fn data_at(path_len: int in 0..=PATH_LIMIT) -> int in 0..=PATH_LIMIT + 8 {
+    return path_len / 8 * 8 + 8
+}
+
+// A block of C memory holding `path`, a 0 and `room` more bytes.
+fn dir_block(path: string, room: int in 0..=DIR_BUF) -> Option[u64] {
+    bytes := []u8(path)
+    if bytes.len > PATH_LIMIT / 2 {
+        return None
+    }
+    mut block := c_block(data_at(bytes.len) + room) or { return None }
+    end := unsafe { put_bytes(block, 0, bytes) }
+    unsafe {
+        RawMutPtr[u8](block.at).add(end).write(0)
+    }
+    at := block.at
+    block.at = 0
+    return at
+}
+
+// Frees the block of a `Dir`.
+fn free_block(mut d: Dir) {
+    if d.block != 0 {
+        unsafe {
+            free(RawMutPtr[void](d.block))
+        }
+        d.block = 0
+    }
+}
+
+fn posix_dir(path: string) -> Result[Dir, Error] {
+    mut d := no_dir(path)
+    room := if target.os == .Linux then DIR_BUF else 0
+    d.block = dir_block(path, room) or { return Err(.Io(err_path(path))) }
+    switch target.os {
+        case .MacOs:
+            name := unsafe { RawPtr[c_char](d.block) }
+            found := unsafe { dfs_opendir(name) } or {
+                return Err(posix_error(last_errno(), path))
+            }
+            d.os = unsafe { found.addr() }
+        case .Linux:
+            mut file := posix_open(path, 3)?
+            d.fd = int(file.fd)
+            file.fd = -1
+        case .Windows:
+    }
+    return d
+}
+
+// The next name in the folder, where the system left it; `None` at the end or on a failure.
+fn posix_next_name(mut d: Dir) -> Option[[]u8] {
+    switch target.os {
+        case .MacOs:
+            if d.os == 0 {
+                return None
+            }
+            found := unsafe { dfs_readdir(RawMutPtr[void](d.os)) } or { return None }
+            return unsafe { c_text(found.addr()) }
+        case .Linux:
+            if d.fd < 0 || d.fd > 2147483647 || d.block == 0 {
+                return None
+            }
+            if d.path_len < 0 || d.path_len > PATH_LIMIT {
+                return None
+            }
+            buf := unsafe { RawMutPtr[u8](d.block).add(data_at(d.path_len)) }
+            if d.pos >= d.end {
+                got := unsafe { dfs_getdents(c_int(d.fd), buf, c_size(DIR_BUF)) }
+                if got <= 0 || got > 32768 {
+                    return None
+                }
+                d.end = int(got)
+                d.pos = 0
+            }
+            if d.pos < 0 || d.pos > DIR_BUF {
+                return None
+            }
+            mut next := c_size(0)
+            name := unsafe { dfs_dirent(buf, c_size(d.pos), RawMutPtr(next)) }
+            if next > 32768 {
+                return None
+            }
+            to := int(next)
+            if to <= d.pos {
+                return None
+            }
+            d.pos = to
+            return unsafe { c_text(name.addr()) }
+        case .Windows:
+            return None
+    }
+}
+
+// Whether `.` or `..`, which are not listed.
+fn is_dots(name: []u8) -> bool {
+    if name.len == 1 {
+        return name[0] == '.'
+    }
+    return name.len == 2 && name[0] == '.' && name[1] == '.'
+}
+
+fn posix_dir_next(mut d: Dir) -> Option[DirEntry] {
+    for _ in 0..1000000000 {
+        name := posix_next_name(mut d) or { return None }
+        if is_dots(name) {
+            continue
+        }
+        return dir_entry(d, name)
+    }
+    return None
+}
+
+// The entry for `name` in the folder of `d`, following a link to see whether it is a folder.
+fn dir_entry(d: Dir, name: []u8) -> Option[DirEntry] {
+    if d.block == 0 || name.len > PATH_LIMIT / 4 || d.path_len < 0 || d.path_len > PATH_LIMIT / 2 {
+        return None
+    }
+    folder := unsafe { RawPtr[u8](d.block).slice(d.path_len) }
+    if folder.len > PATH_LIMIT / 2 {
+        return None
+    }
+    full := c_block(folder.len + 1 + name.len) or { return None }
+    mut at := unsafe { put_bytes(full, 0, folder) }
+    at = unsafe { put_bytes(full, at, []u8("/")) }
+    at = unsafe { put_bytes(full, at, name) }
+    whole := unsafe { RawPtr[u8](full.at).slice(at) }
+    is_folder := posix_is_dir(whole.raw_str())
+    kept := keep(name) or { return None }
+    return DirEntry{name: own kept, is_dir: is_folder}
+}
+
+// Closes what `d` has open; its block stays for the error's path.
+fn posix_dir_shut(mut d: Dir) -> c_int {
+    mut rc := c_int(0)
+    if d.os != 0 {
+        rc = unsafe { dfs_closedir(RawMutPtr[void](d.os)) }
+        d.os = 0
+    }
+    if d.fd >= 0 && d.fd <= 2147483647 {
+        rc = unsafe { close(c_int(d.fd)) }
+        d.fd = -1
+    }
+    return rc
+}
+
+fn posix_dir_close(mut d: Dir) -> Result[void, Error] {
+    if posix_dir_shut(mut d) == 0 {
+        return
+    }
+    code := last_errno()
+    if d.block == 0 || d.path_len < 0 || d.path_len > PATH_LIMIT {
+        return Err(.Io(""))
+    }
+    path := unsafe { RawPtr[u8](d.block).slice(d.path_len) }
+    return Err(posix_error(code, path.raw_str()))
+}
+
+fn posix_dir_end(mut d: Dir) {
+    _ := posix_dir_shut(mut d)
+    free_block(mut d)
+}

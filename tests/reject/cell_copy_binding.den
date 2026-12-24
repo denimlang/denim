@@ -1,0 +1,9 @@
+// error-line: 6
+// error-contains: a value holding an `Atomic` or `Lock` cannot be copied
+// error-contains: Ptr
+fn main() {
+    a := Atomic.new(1)
+    b := a
+    _ := b.add(1)
+    print("{a.load()}")
+}

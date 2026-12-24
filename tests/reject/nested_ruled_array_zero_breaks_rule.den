@@ -1,0 +1,13 @@
+// The zeros of a nested array must satisfy the element rule.
+// error-line: 9
+// error-contains: element violates type rule
+type Cell = int > 0
+
+struct GameState {
+    board: [4][4]Cell
+}
+fn make() -> GameState { return GameState{} }
+
+fn main() {
+    _ := make()
+}

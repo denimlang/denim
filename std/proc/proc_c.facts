@@ -1,0 +1,10 @@
+// What `std.proc` asks of the C library on every system.
+extern fn malloc(n: c_size) -> Option[RawMutPtr[void]] {
+    caps []
+}
+extern fn realloc(p: Option[RawMutPtr[void]], n: c_size) -> Option[RawMutPtr[void]] {
+    caps []
+}
+extern fn free(p: RawMutPtr[void]) {
+    caps []
+}

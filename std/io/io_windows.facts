@@ -1,0 +1,23 @@
+// What `std.io` asks of the system for its streams.
+extern fn GetStdHandle(which: c_ulong) -> Option[RawMutPtr[void]] {
+    caps []
+}
+extern fn ReadFile(file: RawMutPtr[void], buf: RawMutPtr[void], n: c_ulong, got: RawMutPtr[c_ulong], overlapped: Option[RawMutPtr[void]]) -> c_int {
+    caps []
+}
+extern fn WriteFile(file: RawMutPtr[void], buf: RawPtr[void], n: c_ulong, wrote: RawMutPtr[c_ulong], overlapped: Option[RawMutPtr[void]]) -> c_int {
+    caps []
+}
+extern fn GetLastError() -> c_ulong {
+    caps []
+}
+extern fn GetConsoleMode(console: RawMutPtr[void], mode: RawMutPtr[c_ulong]) -> c_int {
+    caps []
+}
+// `std.fs` opens its files through the C runtime, so their numbers are its file descriptors.
+extern fn _get_osfhandle(fd: c_int) -> i64 {
+    caps []
+}
+extern fn _close(fd: c_int) -> c_int {
+    caps []
+}

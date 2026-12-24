@@ -1,0 +1,12 @@
+// reject: a second `fs.Dir` over the same open folder would close it twice.
+// error-line: 9
+// error-contains: `fs.Dir` has no method `clone`
+
+use std.fs
+
+fn main() {
+    d := fs.dir(".") or _ { return }
+    e := d.clone()
+    d.close() or _ { return }
+    e.close() or _ { return }
+}

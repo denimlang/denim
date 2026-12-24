@@ -1,0 +1,68 @@
+// trap: std.mem:
+// trap-contains: allocator re-entered while busy
+use std.mem
+
+mut g_cb: Lock[Option[fn()]] = Lock.new(Option[fn()](None))
+
+struct TrapBump {
+    buf: [1024]u8
+    used: int
+
+    unsafe fn allocate(mut self, parent: Alloc, len: int > 0, align: int > 0) -> Option[RawMutPtr[u8]] {
+        _ := parent
+        if f := g_cb.replace(None) {
+            f()
+        }
+        a := if align > 16 then align else 16
+        ua := u64(a)
+        base := unsafe { RawMutPtr(self.buf[0]).addr() }
+        if self.used < 0 || self.used > 1024 { return None }
+        cur := base + u64(self.used)
+        rem := cur % ua
+        pad := if rem == 0 then 0 else int(ua - rem)
+        if pad < 0 || pad > a { return None }
+        off := self.used + pad
+        if off < 0 || off > 1024 || len > 1024 - off { return None }
+        self.used = off + len
+        unsafe { return RawMutPtr(self.buf[0]).add(off) }
+    }
+
+    unsafe fn resize(mut self, parent: Alloc, p: RawMutPtr[u8], old: int > 0, new: int > 0, align: int > 0) -> Option[RawMutPtr[u8]] {
+        if new <= old { return p }
+        return self.allocate(parent, new, align)
+    }
+
+    unsafe fn free(mut self, parent: Alloc, p: RawMutPtr[u8], len: int > 0, align: int > 0) {
+        _ := parent
+        _ := p
+        _ := len
+        _ := align
+    }
+}
+
+struct Holder[S: mem.Allocator] {
+    o: mem.Child[S]
+}
+
+fn main() {
+    r := ref Holder[TrapBump]{o: mem.Child[TrapBump].new(TrapBump{})}
+    r2 := r.clone()
+    mut at := u64(0)
+    unsafe {
+        first := r.o.alloc().allocate(8, 8) or { mem.oom() }
+        at = first.addr()
+    }
+    g_cb.set(own () => {
+        unsafe {
+            al := r2.o.alloc()
+            p := RawMutPtr[u8](at)
+            _ := al.resize(p, 8, 64, 8)
+        }
+    })
+    with Alloc = r.o.alloc() {
+        mut xs := [..]int{}
+        xs.push(1)
+        print(xs.len)
+    }
+    g_cb.set(None)
+}

@@ -1,0 +1,115 @@
+// run: `std.fs` on the disk of the machine: success and failure of every call.
+// expect: hello
+// expect: already exists
+// expect: not found: true
+// expect: a.txt false
+// expect: b true
+// expect: link a.txt
+// expect: size=3 link=true folder=true
+// expect: nul prefix refused
+// expect: path with 0: 3 1
+// expect: real ok
+// expect: 3000 entries
+// expect: removed
+
+use std.fs
+
+fn show(own r: Result[void, fs.Error]) -> string {
+    r or e {
+        switch e {
+            case .NotFound(_):
+                return "not found"
+            case .Exists(_):
+                return "already exists"
+            case .PermissionDenied(_):
+                return "permission denied"
+            case .Io(_):
+                return "i/o error"
+        }
+    }
+    return "ok"
+}
+
+fn run(root: string) -> Result[void, fs.Error] {
+    file := "{root}/a.txt"
+    fs.write(file, "hello")?
+    print(fs.read(file)?)
+    print(show(fs.mkdir(root)))
+    switch fs.read("{root}/none") {
+        case Err(.NotFound(_)):
+            print("not found: true")
+        default:
+            print("other")
+    }
+    fs.mkdir("{root}/b")?
+    for entry in fs.list(root)? {
+        print("{entry.name} {entry.is_dir}")
+    }
+    fs.link("a.txt", "{root}/l")?
+    pointed := fs.read_link("{root}/l")?
+    print("link {pointed}")
+    fs.set_len(file, 3)?
+    st := fs.stat("{root}/l")?
+    is_link := st.kind == .Link
+    folder := fs.is_dir("{root}/b")
+    size := fs.stat(file)?.size
+    print("size={size} link={is_link} folder={folder}")
+
+    zero := [u8(112), 0, 113]
+    if _ := made(zero[..].raw_str()) {
+        print("nul prefix accepted")
+    } else {
+        print("nul prefix refused")
+    }
+    // The system reads a path up to its first 0, and so does a listing of it.
+    tail := [u8(0), 120]
+    end := tail[..].raw_str()
+    cut := "{root}{end}"
+    found := fs.list(cut)?
+    mut folders := [..]string{}
+    for entry in found {
+        if entry.is_dir {
+            folders.push(entry.name.clone())
+        }
+    }
+    print("path with 0: {found.len} {folders.len}")
+
+    real := fs.real_path("{root}/b/../l")?
+    if real.len > 0 {
+        print("real ok")
+    }
+
+    fs.mkdir("{root}/many")?
+    for i in 0..3000 {
+        fs.write("{root}/many/f{i}", "")?
+    }
+    many := fs.list("{root}/many")?
+    print("{many.len} entries")
+    return
+}
+
+fn made(prefix: string) -> Option[string] {
+    switch fs.make_temp_dir(prefix) {
+        case Ok(path):
+            return path
+        case Err(_):
+            return None
+    }
+}
+
+fn main() {
+    root := fs.make_temp_dir("denim-fs-test-") or _ { return }
+    switch run(root) {
+        case Ok:
+        case Err(e):
+            print("failed: {e}")
+    }
+    switch fs.remove_all(root) {
+        case Ok:
+        case Err(e):
+            print("cleanup: {e}")
+    }
+    if !fs.exists(root) {
+        print("removed")
+    }
+}

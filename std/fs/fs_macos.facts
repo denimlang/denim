@@ -1,0 +1,20 @@
+// What `std.fs` asks of macOS alone.
+extern fn __error() -> RawMutPtr[c_int] {
+    caps []
+}
+extern fn dfs_opendir(path: RawPtr[c_char]) -> Option[RawMutPtr[void]] {
+    caps []
+}
+// The next name, or nothing at the end. It stays where it is until the next call.
+extern fn dfs_readdir(dir: RawMutPtr[void]) -> Option[RawMutPtr[c_char]] {
+    caps []
+}
+extern fn dfs_closedir(dir: RawMutPtr[void]) -> c_int {
+    caps []
+}
+extern fn realpath(path: RawPtr[c_char], into: Option[RawMutPtr[c_char]]) -> Option[RawMutPtr[c_char]] {
+    caps []
+}
+extern fn mkdtemp(template: RawMutPtr[c_char]) -> Option[RawMutPtr[c_char]] {
+    caps []
+}

@@ -1,0 +1,60 @@
+// error-line: 54
+// error-contains: `inner` cannot hold values from both inside and outside the arena block
+use std.mem
+
+struct Cell {
+    a: Alloc
+    p: Option[RawMutPtr[string]]
+
+    fn new() -> Cell {
+        return Cell{a: mem.current(), p: None}
+    }
+
+    fn make(mut self) {
+        unsafe {
+            q := self.a.allocate(size_of[string](), align_of[string]()) or { mem.oom() }
+            r := q.cast[string]()
+            r.write("start {1}")
+            self.p = r
+        }
+    }
+
+    fn ptr(self) -> Option[RawMutPtr[string]] {
+        return self.p
+    }
+
+    fn attach(mut self, p: Option[RawMutPtr[string]]) {
+        self.p = p
+    }
+
+    fn put(mut self, own v: string) {
+        p := self.p or { return }
+        unsafe {
+            p.write(own v)
+        }
+    }
+
+    fn show(self) {
+        p := self.p or { return }
+        unsafe {
+            s := p.slice(1)
+            print(s[0])
+        }
+    }
+}
+
+fn main() {
+    ar := mem.Arena.new(4096)
+    br := mem.Arena.new(4096)
+    with Alloc = ar.alloc() {
+        mut outer := Cell.new()
+        outer.make()
+        with Alloc = br.alloc() {
+            mut inner := Cell.new()
+            inner.attach(outer.ptr())
+            mut next := own inner
+            next.put("inner {2}")
+        }
+        outer.show()
+    }
+}

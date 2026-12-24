@@ -137,6 +137,9 @@ impl<'a> Checker<'a> {
             Type::Lock(inner) => {
                 self.check_lock_method_call(hir_recv, *inner, method, args, span, ctx)
             }
+            Type::Cap(crate::types::CapKind::Alloc) => {
+                self.check_alloc_method_call(hir_recv, receiver.span, method, args, span, ctx)
+            }
             Type::Struct(sid) => self.check_struct_method_call(
                 sid,
                 hir_recv,
@@ -177,6 +180,43 @@ impl<'a> Checker<'a> {
         };
         self.maybe_annotate_hidden_pkg(err_before, receiver, method.span, "has no method", ctx);
         res
+    }
+
+    /// The methods of `Alloc` are written in std.mem, as a `builtin Alloc` block.
+    #[allow(clippy::too_many_arguments)]
+    fn check_alloc_method_call(
+        &mut self,
+        hir_recv: HirExpr,
+        recv_span: Span,
+        method: &Ident,
+        args: &[CallArg],
+        span: Span,
+        ctx: &mut FnContext,
+    ) -> HirExpr {
+        self.ensure_mem_loaded();
+        if method.name == "alloc" {
+            self.mark_call_args_used(args, ctx);
+            self.errors.push(
+                SemaError::new(
+                    "an `Alloc` has no method `alloc`: `x.alloc()` gives an `Alloc`, and this is one already",
+                    method.span,
+                )
+                .with_fix("for memory call `a.allocate(len, align)` inside `unsafe`"),
+            );
+            return hir_error(span);
+        }
+        let owner = TypeOwner::BuiltinAlloc;
+        if self.method_map.contains_key(&(owner, method.name.clone())) {
+            return self.check_owner_method_call(
+                owner, "Alloc", hir_recv, recv_span, method, args, span, ctx,
+            );
+        }
+        if is_clone_method(&method.name) {
+            return self.check_generic_clone_method(hir_recv, method, args, span, ctx);
+        }
+        self.mark_call_args_used(args, ctx);
+        self.report_missing_method(&hir_recv, recv_span, method, args);
+        hir_error(span)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -260,6 +300,9 @@ impl<'a> Checker<'a> {
         {
             let mdef = self.concept_defs[cid.0].methods[m_idx].clone();
             self.record_def(method.span, mdef.span);
+            if mdef.is_unsafe {
+                self.require_unsafe(&format!("calling `unsafe fn {}`", mdef.name), span, ctx);
+            }
             if mdef.receiver_mode.is_mut()
                 && let Err(err) = self.check_place_mutability(&hir_recv, ctx)
             {
@@ -597,6 +640,16 @@ impl<'a> Checker<'a> {
                 return Some(hir_error(span));
             }
             self.mark_pkg_used_at(&pkg_ident.name, pkg_ident.span);
+            // `mem.heap` is a value, so a call on it is an ordinary method call.
+            if exports.is_std
+                && crate::std_lib::StdValueIntrinsic::ALL.iter().any(|v| {
+                    v.pkg == crate::std_lib::StdPkg::Mem
+                        && pkg_ident.name == "mem"
+                        && v.name == type_ident.name
+                })
+            {
+                return None;
+            }
             let qual_span = pkg_ident.span.merge(type_ident.span);
             if let Some(&eid) = exports.enums.get(&type_ident.name) {
                 self.record_def(type_ident.span, self.enum_defs[eid.0].span);
@@ -990,6 +1043,19 @@ impl<'a> Checker<'a> {
             );
             return hir_error(span);
         }
+        if sig.is_generic_template {
+            // `Pair.new(1, 2)`: the arguments decide what `Pair[...]` would have said.
+            return self.check_generic_associated_fn_call(
+                type_name,
+                method,
+                fid,
+                &[],
+                &[],
+                args,
+                span,
+                ctx,
+            );
+        }
         if sig.is_unsafe {
             self.require_unsafe(&format!("calling `unsafe fn {}`", sig.name), span, ctx);
         }
@@ -1181,9 +1247,18 @@ impl<'a> Checker<'a> {
         if sig.is_unsafe {
             self.require_unsafe(&format!("calling `unsafe fn {}`", sig.name), span, ctx);
         }
+        let mut type_params = sig.type_params.clone();
+        let mut callee_name = sig.name.clone();
+        if owner_bindings.is_empty()
+            && let Some((_, owner_params)) =
+                sig.owner.and_then(|owner| self.owner_type_bindings(owner))
+        {
+            type_params.splice(0..0, owner_params.into_iter().map(|(id, _)| id));
+            callee_name = format!("{type_name}.{}", method.name);
+        }
         let Some((subst, subst_params, ret_ty)) = self.resolve_generic_call_sig(
-            &sig.name,
-            &sig.type_params,
+            &callee_name,
+            &type_params,
             owner_bindings,
             &explicit,
             &sig.params,

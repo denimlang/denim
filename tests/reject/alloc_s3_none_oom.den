@@ -1,0 +1,9 @@
+// error-line: 7
+// error-contains: call to allocating function `oom` is not allowed inside `with Alloc = mem.none`
+use std.mem
+
+fn main() {
+    with Alloc = mem.none {
+        mem.oom()
+    }
+}

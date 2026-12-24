@@ -412,6 +412,9 @@ fn c_fn_name(mir: &MirModule, f: &MirFn) -> String {
                 f.name
             )
         }
+        Some(TypeOwner::BuiltinAlloc) => {
+            format!("denim_fn_{pkg_pfx}5Alloc_{}{}", f.name.len(), f.name)
+        }
         Some(TypeOwner::BuiltinString) => {
             format!("denim_fn_{pkg_pfx}6string_{}{}", f.name.len(), f.name)
         }

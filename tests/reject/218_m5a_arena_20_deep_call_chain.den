@@ -30,7 +30,7 @@ fn store_deep(mut dst: string, n: int) {
 fn main() {
     mut outer := ""
     arena := mem.Arena.new(4096)
-    with Alloc = arena {
+    with Alloc = arena.alloc() {
         store_deep(mut outer, 7)
     }
     print(outer)

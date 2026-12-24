@@ -447,12 +447,10 @@ impl FnBuilder<'_, '_> {
         ret_may_borrow: bool,
         hir_fn: &HirFn,
     ) -> Operand {
-        if ret_may_borrow
-            && is_borrowable_place_expr(expr)
-            && matches!(
-                self.lower_ty(&expr.ty),
-                MirType::Struct(_) | MirType::Array { .. }
-            )
+        let ty = self.lower_ty(&expr.ty);
+        if is_borrowable_place_expr(expr)
+            && (crate::ir::holds_cell(&ty, self.structs, self.enums)
+                || (ret_may_borrow && matches!(ty, MirType::Struct(_) | MirType::Array { .. })))
         {
             return Operand::Copy(self.lower_place(expr, hir_fn));
         }

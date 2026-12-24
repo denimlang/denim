@@ -9,5 +9,5 @@ fn dbl(n: int) -> int { return n * 2 % 100 }
 fn main() {
     x := H{f: dbl}
     arena := mem.Arena.new(1024)
-    with Alloc = arena { print(x.go(1)) }
+    with Alloc = arena.alloc() { print(x.go(1)) }
 }

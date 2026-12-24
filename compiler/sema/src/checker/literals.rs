@@ -13,7 +13,7 @@ use super::Checker;
 use super::context::FnContext;
 use super::expr::hir_error;
 use super::lift::peel_lift_target;
-use super::types::contains_capability;
+use super::types::{contains_capability, contains_unstorable_capability};
 
 impl<'a> Checker<'a> {
     pub(super) fn check_array_lit(
@@ -953,7 +953,7 @@ impl<'a> Checker<'a> {
                 span,
             };
         }
-        if contains_capability(
+        if contains_unstorable_capability(
             &elem,
             &self.struct_defs,
             &self.enum_defs,

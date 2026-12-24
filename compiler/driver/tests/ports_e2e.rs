@@ -289,7 +289,7 @@ fn run_denim_tests(pk_path: &Path) {
     let denim = env!("CARGO_BIN_EXE_denim");
     for safety_net in [false, true] {
         let mut cmd = Command::new(denim);
-        cmd.env("DENIM_PROOF_STORE_DIR", "off")
+        common::share_proofs(&mut cmd)
             .env("DENIM_STRICT_CERTIFY", "1")
             .args(["test", pk_path.to_str().unwrap()]);
         if safety_net {
@@ -328,7 +328,7 @@ fn build_and_run_denim_sanitized(
         let c_path = dir.join(format!("{name}_denim_{suffix}.c"));
         let dbg_bin = dir.join(format!("{name}_dbg_{suffix}"));
         let mut cmd = Command::new(denim);
-        cmd.env("DENIM_PROOF_STORE_DIR", "off")
+        common::share_proofs(&mut cmd)
             .env("DENIM_STRICT_CERTIFY", "1")
             .args([
                 "build",

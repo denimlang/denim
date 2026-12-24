@@ -318,7 +318,7 @@ fn step_stmt_liveness_backward(
                 collect_place_locals(place, &mut reads);
             }
         }
-        MirStmt::ContextPop { .. } | MirStmt::LiveEnd { .. } => {}
+        MirStmt::ContextPop { .. } | MirStmt::LiveEnd { .. } | MirStmt::RefMakeMutEnd { .. } => {}
     }
     extend_tracked(reads, tracked, live);
 }

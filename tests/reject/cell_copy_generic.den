@@ -1,0 +1,18 @@
+// error-line: 12
+// error-contains: a value holding an `Atomic` or `Lock` cannot be copied
+struct Gate {
+    l: Lock[[..]int]
+}
+
+fn new_gate() -> Gate {
+    return Gate{l: Lock.new([..]int{1})}
+}
+
+fn keep[T](x: T, f: fn(T)) {
+    y := x
+    f(y)
+}
+
+fn main() {
+    keep(new_gate(), g => g.l.set([..]int{2}))
+}

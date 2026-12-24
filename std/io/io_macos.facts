@@ -1,0 +1,4 @@
+// What `std.io` asks of macOS alone.
+extern fn __error() -> RawMutPtr[c_int] {
+    caps []
+}

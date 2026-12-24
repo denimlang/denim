@@ -57,8 +57,9 @@ pub(super) enum ScopeCleanup {
     PromiseDefer(HirBlock),
     /// Checks dirty `mut` struct parameters/captures on function exit.
     MutParamInvariants,
-    /// Checks dirty ruled struct inside `with mut s := r.make_mut()` on every non-trap exit.
-    WithMakeMutInvariants {
+    /// Ends `with mut s := r.make_mut()` on every non-trap exit: checks a dirty ruled struct,
+    /// then lets `weak` handles upgrade again.
+    WithMakeMutExit {
         local: MirLocalId,
         end_span: Span,
     },
@@ -252,6 +253,7 @@ impl<'a, 'b> FnBuilder<'a, 'b> {
                     &self.hir_mod.distincts,
                 ),
                 TypeOwner::BuiltinString => MirType::String,
+                TypeOwner::BuiltinAlloc => MirType::Cap(denim_sema::CapKind::Alloc),
                 TypeOwner::BuiltinBytes => MirType::View {
                     elem: Box::new(MirType::Int(IntKind::U8)),
                 },
@@ -1051,8 +1053,11 @@ impl<'a, 'b> FnBuilder<'a, 'b> {
                 ScopeCleanup::MutParamInvariants => {
                     self.emit_mut_param_exit_struct_checks(hir_fn);
                 }
-                ScopeCleanup::WithMakeMutInvariants { local, end_span } => {
+                ScopeCleanup::WithMakeMutExit { local, end_span } => {
                     self.emit_with_make_mut_exit_struct_checks(*local, *end_span, hir_fn);
+                    let ty = self.locals[local.0].ty.clone();
+                    let value = Operand::Copy(Place::local(*local, ty));
+                    self.emit(MirStmt::RefMakeMutEnd { value });
                 }
                 ScopeCleanup::ElemRulePtrCheck {
                     ptr_local,

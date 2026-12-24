@@ -1,0 +1,80 @@
+// The closest accepted program for each way a `Child` cannot leave its block.
+// expect: return 3
+// expect: assign 3
+// expect: list 3 3
+// expect: field 3
+// expect: closure 3
+// expect: mut param 3
+// expect: heap 3
+use std.mem
+
+// Passes every request on to its parent.
+
+struct Fwd: mem.Allocator {
+    used: int
+
+    unsafe fn allocate(mut self, parent: Alloc, len: int > 0, align: int > 0) -> Option[RawMutPtr[u8]] {
+        return unsafe { parent.allocate(len, align) }
+    }
+
+    unsafe fn resize(mut self, parent: Alloc, p: RawMutPtr[u8], old: int > 0, new: int > 0, align: int > 0) -> Option[RawMutPtr[u8]] {
+        return unsafe { parent.resize(p, old, new, align) }
+    }
+
+    unsafe fn free(mut self, parent: Alloc, p: RawMutPtr[u8], len: int > 0, align: int > 0) {
+        unsafe {
+            parent.free(p, len, align)
+        }
+    }
+}
+
+struct Held {
+    v: mem.Child[Fwd]
+}
+
+fn three(a: Alloc) -> int {
+    with Alloc = a {
+        xs := [..]int{1, 2, 3}
+        return xs.len
+    }
+}
+
+fn returned() -> int {
+    arena := mem.Arena.new(64)
+    with Alloc = arena.alloc() {
+        v := mem.Child[Fwd].new(Fwd{used: 0})
+        return three(v.alloc())
+    }
+}
+
+fn fill(mut out: int, v: mem.Child[Fwd]) {
+    out = three(v.alloc())
+}
+
+fn main() {
+    print("return {returned()}")
+    arena := mem.Arena.new(64)
+    mut kept := 0
+    with Alloc = arena.alloc() {
+        v := mem.Child[Fwd].new(Fwd{used: 1})
+        w := mem.Child[Fwd].new(Fwd{used: 2})
+        kept = three(v.alloc())
+        print("assign {kept}")
+        a := three(v.alloc())
+        b := three(w.alloc())
+        print("list {a} {b}")
+        h := Held{v: own w}
+        print("field {three(h.v.alloc())}")
+        f := () => three(v.alloc())
+        print("closure {f()}")
+        fill(mut kept, v)
+        print("mut param {kept}")
+    }
+    // made under the heap, so it may be returned and kept
+    h := make()
+    print("heap {three(h.alloc())}")
+}
+
+fn make() -> mem.Child[Fwd] {
+    return mem.Child[Fwd].new(Fwd{used: 0})
+}

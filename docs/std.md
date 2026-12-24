@@ -20,7 +20,7 @@ Each standard library package has its own folder under `std/` with a matching `.
 | `std.os` | `std/os/os.den` | OS environment, platform info (`os.Kind`), exit |
 | `std.path` | `std/path/path.den` | Path manipulation and joining |
 | `std.proc` | `std/proc/proc.den` | Child process spawning and pipes |
-| `std.rand` | `std/rand/rand.den` | Pseudo-random number generation |
+| `std.rand` | `std/rand/rand.den` | Pseudo-random numbers, and random bytes from the system (`rand.fill`) |
 | `std.sim` | `std/sim/sim.den` | Deterministic simulation hooks (`--sim`) |
 | `std.strings` | `std/strings/strings.den` | String utilities and numeric parsing (`parse_f64`, etc.) |
 | `std.utf8` | `std/utf8/utf8.den` | UTF-8 validation and rune decoding |
@@ -41,20 +41,37 @@ Standard library sources are embedded at compile time rather than read from disk
 
 Most standard library code is plain Denim (for example `std/path/path.den`, `std/cli/cli.den`, `std/utf8/utf8.den`). When a package needs OS calls, allocator hooks, or low-level hardware operations, it delegates to an internal `__rt_*` intrinsic:
 
-- Intrinsic names start with `__rt_` (for example `__rt_fs_dir_next` in `std/fs/fs.den` or `__rt_int_checked_add` in `std/math/math.den`).
+- Intrinsic names start with `__rt_` (for example `__rt_fs_dir_next` in `std/fs/fs.den`, for simulated disks, or `__rt_int_checked_add` in `std/math/math.den`).
 - Only `std/` packages may call `__rt_*` intrinsics; user code cannot call them directly.
 - Each intrinsic is type-checked in `compiler/sema/src/checker/std_pkgs.rs` (using `StdIntrinsic` in `compiler/sema/src/types.rs`).
 - Code generation maps each intrinsic to C11 in `compiler/cgen/src/emit/std_rt.rs`, backed by runtime C helpers in `compiler/cgen/src/print/runtime_*.rs`.
 
+## OS calls through facts files
+
+`std.io`, `std.os`, `std.fs` and `std.proc` call the system from Denim. The C functions are declared in `std/<pkg>/*.facts`, one file for each target or shared C library, listed as `StdCLib` in `compiler/sema/src/std_lib.rs`, and picked with `switch target.os`. A name may be declared in only one facts file of a package.
+
+What is still an intrinsic there, and why:
+
+- `__rt_os_args`: only the program's `main` is given the arguments.
+- `__rt_os_exit`: an `extern fn` cannot be `never`, and the checkers know this call ends the program.
+- `__rt_stream_write`, `__rt_stream_read` and `__rt_stream_close`, for streams of `std.sim` only, which live in the program's own C. A stream that is dropped without `close` is also still closed by C (`denim_rt_stream_drop_raw`).
+
+- The `__rt_fs_*` intrinsics, for simulated disks of `std.sim` only, which live in the program's own C. `__rt_fs_temp_dir` is also how `std.fs` asks whether such a disk stands in.
+
+Calls that need a structure, a macro, a flag value or a C variable go through small functions in `std/<pkg>/*.h`. `std/wtf8.den` is part of `std.os`, `std.fs` and `std.proc` alike, each with its own private copy.
+
+`std.os` is checked while `std.core` loads, because `target.os` needs `os.Kind`, so it cannot use `std.mem` or the functions of `std.core`.
+
 ## Capabilities (authority)
 
-Denim tracks five gated OS capabilities per package in `compiler/sema/src/checker/authority.rs`:
+Denim tracks six gated OS capabilities per package in `compiler/sema/src/checker/authority.rs`:
 
 - `fs:read`
 - `fs:write`
 - `net`
 - `proc`
 - `vars`
+- `random`
 
 In your own top-level program, calling `std.fs` or `std.proc` works without ceremony. In a library dependency, `sema` infers which capabilities the package reaches (directly or transitively through `std` intrinsics) and fails the build if the parent manifest's `allow = [...]` list does not grant them.
 

@@ -52,6 +52,276 @@ impl StdValueIntrinsic {
     }
 }
 
+/// C that the standard library binds for itself on one target: a facts file, and the
+/// headers and libraries behind it. A program that calls none of it gets no shim.
+#[derive(Debug, Clone, Copy)]
+pub struct StdCLib {
+    /// The std package whose code calls these functions.
+    pub pkg: StdPkg,
+    /// The C package name in shim symbols and file names.
+    pub name: &'static str,
+    pub headers: &'static [&'static str],
+    pub libs: &'static [&'static str],
+    pub file_name: &'static str,
+    pub facts: &'static str,
+    /// C written into the shim file before the shims, for what an `extern fn` cannot say.
+    pub prelude: &'static str,
+}
+
+impl StdCLib {
+    pub const ALL: &'static [Self] = &[
+        Self {
+            pkg: StdPkg::Os,
+            name: "std_os_c",
+            headers: &["stdlib.h"],
+            libs: &[],
+            file_name: "std/os/os_c.facts",
+            facts: include_str!("../../../std/os/os_c.facts"),
+            prelude: "",
+        },
+        Self {
+            pkg: StdPkg::Os,
+            name: "std_os_posix",
+            headers: &["stdlib.h", "string.h", "unistd.h"],
+            libs: &[],
+            file_name: "std/os/os_posix.facts",
+            facts: include_str!("../../../std/os/os_posix.facts"),
+            prelude: "",
+        },
+        Self {
+            pkg: StdPkg::Os,
+            name: "std_os_macos",
+            headers: &["errno.h", "crt_externs.h"],
+            libs: &[],
+            file_name: "std/os/os_macos.facts",
+            facts: include_str!("../../../std/os/os_macos.facts"),
+            prelude: "",
+        },
+        Self {
+            pkg: StdPkg::Os,
+            name: "std_os_linux",
+            headers: &["errno.h"],
+            libs: &[],
+            file_name: "std/os/os_linux.facts",
+            facts: include_str!("../../../std/os/os_linux.facts"),
+            prelude: include_str!("../../../std/os/os_linux.h"),
+        },
+        Self {
+            pkg: StdPkg::Os,
+            name: "std_os_windows",
+            headers: &["windows.h"],
+            libs: &[],
+            file_name: "std/os/os_windows.facts",
+            facts: include_str!("../../../std/os/os_windows.facts"),
+            prelude: "",
+        },
+        Self {
+            pkg: StdPkg::Io,
+            name: "std_io_posix",
+            headers: &["unistd.h"],
+            libs: &[],
+            file_name: "std/io/io_posix.facts",
+            facts: include_str!("../../../std/io/io_posix.facts"),
+            prelude: "",
+        },
+        Self {
+            pkg: StdPkg::Io,
+            name: "std_io_macos",
+            headers: &["errno.h"],
+            libs: &[],
+            file_name: "std/io/io_macos.facts",
+            facts: include_str!("../../../std/io/io_macos.facts"),
+            prelude: "",
+        },
+        Self {
+            pkg: StdPkg::Io,
+            name: "std_io_linux",
+            headers: &["errno.h"],
+            libs: &[],
+            file_name: "std/io/io_linux.facts",
+            facts: include_str!("../../../std/io/io_linux.facts"),
+            prelude: "",
+        },
+        Self {
+            pkg: StdPkg::Io,
+            name: "std_io_windows",
+            headers: &["windows.h", "io.h"],
+            libs: &[],
+            file_name: "std/io/io_windows.facts",
+            facts: include_str!("../../../std/io/io_windows.facts"),
+            prelude: "",
+        },
+        Self {
+            pkg: StdPkg::Fs,
+            name: "std_fs_c",
+            headers: &["stdlib.h"],
+            libs: &[],
+            file_name: "std/fs/fs_c.facts",
+            facts: include_str!("../../../std/fs/fs_c.facts"),
+            prelude: "",
+        },
+        Self {
+            pkg: StdPkg::Fs,
+            name: "std_fs_posix",
+            headers: &["stdlib.h", "stdio.h", "string.h", "unistd.h", "sys/stat.h"],
+            libs: &[],
+            file_name: "std/fs/fs_posix.facts",
+            facts: include_str!("../../../std/fs/fs_posix.facts"),
+            prelude: include_str!("../../../std/fs/fs_posix.h"),
+        },
+        Self {
+            pkg: StdPkg::Fs,
+            name: "std_fs_macos",
+            headers: &["errno.h", "stdlib.h", "unistd.h"],
+            libs: &[],
+            file_name: "std/fs/fs_macos.facts",
+            facts: include_str!("../../../std/fs/fs_macos.facts"),
+            prelude: include_str!("../../../std/fs/fs_macos.h"),
+        },
+        Self {
+            pkg: StdPkg::Fs,
+            name: "std_fs_linux",
+            headers: &["errno.h", "unistd.h"],
+            libs: &[],
+            file_name: "std/fs/fs_linux.facts",
+            facts: include_str!("../../../std/fs/fs_linux.facts"),
+            prelude: include_str!("../../../std/fs/fs_linux.h"),
+        },
+        Self {
+            pkg: StdPkg::Fs,
+            name: "std_fs_windows",
+            headers: &["windows.h", "bcrypt.h"],
+            libs: &["bcrypt"],
+            file_name: "std/fs/fs_windows.facts",
+            facts: include_str!("../../../std/fs/fs_windows.facts"),
+            prelude: include_str!("../../../std/fs/fs_windows.h"),
+        },
+        Self {
+            pkg: StdPkg::Proc,
+            name: "std_proc_c",
+            headers: &["stdlib.h"],
+            libs: &[],
+            file_name: "std/proc/proc_c.facts",
+            facts: include_str!("../../../std/proc/proc_c.facts"),
+            prelude: "",
+        },
+        Self {
+            pkg: StdPkg::Proc,
+            name: "std_proc_posix",
+            headers: &["stdlib.h", "string.h", "unistd.h"],
+            libs: &[],
+            file_name: "std/proc/proc_posix.facts",
+            facts: include_str!("../../../std/proc/proc_posix.facts"),
+            prelude: include_str!("../../../std/proc/proc_posix.h"),
+        },
+        Self {
+            pkg: StdPkg::Proc,
+            name: "std_proc_macos",
+            headers: &["errno.h"],
+            libs: &[],
+            file_name: "std/proc/proc_macos.facts",
+            facts: include_str!("../../../std/proc/proc_macos.facts"),
+            prelude: "",
+        },
+        Self {
+            pkg: StdPkg::Proc,
+            name: "std_proc_linux",
+            headers: &["errno.h"],
+            libs: &[],
+            file_name: "std/proc/proc_linux.facts",
+            facts: include_str!("../../../std/proc/proc_linux.facts"),
+            prelude: "",
+        },
+        Self {
+            pkg: StdPkg::Proc,
+            name: "std_proc_windows",
+            headers: &["windows.h"],
+            libs: &[],
+            file_name: "std/proc/proc_windows.facts",
+            facts: include_str!("../../../std/proc/proc_windows.facts"),
+            prelude: include_str!("../../../std/proc/proc_windows.h"),
+        },
+        Self {
+            pkg: StdPkg::Core,
+            name: "std_random_macos",
+            headers: &["stdlib.h"],
+            libs: &[],
+            file_name: "std/core/random_macos.facts",
+            facts: include_str!("../../../std/core/random_macos.facts"),
+            prelude: "",
+        },
+        Self {
+            pkg: StdPkg::Core,
+            name: "std_random_linux",
+            headers: &["errno.h", "sys/random.h"],
+            libs: &[],
+            file_name: "std/core/random_linux.facts",
+            facts: include_str!("../../../std/core/random_linux.facts"),
+            prelude: "",
+        },
+        Self {
+            pkg: StdPkg::Core,
+            name: "std_random_windows",
+            headers: &["windows.h", "bcrypt.h"],
+            libs: &["bcrypt"],
+            file_name: "std/core/random_windows.facts",
+            facts: include_str!("../../../std/core/random_windows.facts"),
+            prelude: "",
+        },
+        Self {
+            pkg: StdPkg::Core,
+            name: "std_abort",
+            headers: &["stdlib.h"],
+            libs: &[],
+            file_name: "std/core/abort.facts",
+            facts: include_str!("../../../std/core/abort.facts"),
+            prelude: "",
+        },
+        Self {
+            pkg: StdPkg::Rand,
+            name: "std_rand_macos",
+            headers: &["stdlib.h"],
+            libs: &[],
+            file_name: "std/rand/random_macos.facts",
+            facts: include_str!("../../../std/rand/random_macos.facts"),
+            prelude: "",
+        },
+        Self {
+            pkg: StdPkg::Rand,
+            name: "std_rand_linux",
+            headers: &["errno.h", "sys/random.h"],
+            libs: &[],
+            file_name: "std/rand/random_linux.facts",
+            facts: include_str!("../../../std/rand/random_linux.facts"),
+            prelude: "",
+        },
+        Self {
+            pkg: StdPkg::Rand,
+            name: "std_rand_windows",
+            headers: &["windows.h", "bcrypt.h"],
+            libs: &["bcrypt"],
+            file_name: "std/rand/random_windows.facts",
+            facts: include_str!("../../../std/rand/random_windows.facts"),
+            prelude: "",
+        },
+        Self {
+            pkg: StdPkg::Rand,
+            name: "std_rand_abort",
+            headers: &["stdlib.h"],
+            libs: &[],
+            file_name: "std/rand/abort.facts",
+            facts: include_str!("../../../std/rand/abort.facts"),
+            prelude: "",
+        },
+    ];
+
+    /// The entry of a C package name, when it is one of std's.
+    #[must_use]
+    pub fn from_name(name: &str) -> Option<&'static Self> {
+        Self::ALL.iter().find(|c| c.name == name)
+    }
+}
+
 /// A built-in `std.<pkg>` package bundled with the compiler.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum StdPkg {
@@ -109,6 +379,11 @@ impl StdPkg {
             "cli" => Some(Self::Cli),
             _ => None,
         }
+    }
+
+    /// The C this package binds, one entry per target.
+    pub fn c_libs(self) -> impl Iterator<Item = &'static StdCLib> {
+        StdCLib::ALL.iter().filter(move |c| c.pkg == self)
     }
 
     /// Short package name used in qualified paths (`io`, `os`, `fs`, `sim`, `mem`, `utf8`, `strings`, `path`).
@@ -205,12 +480,41 @@ impl StdPkg {
                 include_str!("../../../std/core/core.den"),
             )],
             Self::Io => &[("std/io/io.den", include_str!("../../../std/io/io.den"))],
-            Self::Os => &[("std/os/os.den", include_str!("../../../std/os/os.den"))],
-            Self::Fs => &[("std/fs/fs.den", include_str!("../../../std/fs/fs.den"))],
-            Self::Proc => &[(
-                "std/proc/proc.den",
-                include_str!("../../../std/proc/proc.den"),
-            )],
+            Self::Os => &[
+                ("std/os/os.den", include_str!("../../../std/os/os.den")),
+                ("std/wtf8.den", include_str!("../../../std/wtf8.den")),
+            ],
+            Self::Fs => &[
+                ("std/fs/fs.den", include_str!("../../../std/fs/fs.den")),
+                (
+                    "std/fs/posix.den",
+                    include_str!("../../../std/fs/posix.den"),
+                ),
+                (
+                    "std/fs/linux.den",
+                    include_str!("../../../std/fs/linux.den"),
+                ),
+                (
+                    "std/fs/win32.den",
+                    include_str!("../../../std/fs/win32.den"),
+                ),
+                ("std/wtf8.den", include_str!("../../../std/wtf8.den")),
+            ],
+            Self::Proc => &[
+                (
+                    "std/proc/proc.den",
+                    include_str!("../../../std/proc/proc.den"),
+                ),
+                (
+                    "std/proc/posix.den",
+                    include_str!("../../../std/proc/posix.den"),
+                ),
+                (
+                    "std/proc/win32.den",
+                    include_str!("../../../std/proc/win32.den"),
+                ),
+                ("std/wtf8.den", include_str!("../../../std/wtf8.den")),
+            ],
             Self::Sim => &[("std/sim/sim.den", include_str!("../../../std/sim/sim.den"))],
             Self::Mem => &[("std/mem/mem.den", include_str!("../../../std/mem/mem.den"))],
             Self::Utf8 => &[(

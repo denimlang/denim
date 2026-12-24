@@ -105,6 +105,7 @@ pub struct ConceptDecl {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ConceptMethod {
     pub name: Ident,
+    pub is_unsafe: bool,
     pub receiver: Option<Receiver>,
     pub params: Vec<Param>,
     pub return_type: Option<TypeExpr>,

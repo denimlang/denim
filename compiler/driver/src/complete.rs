@@ -642,7 +642,7 @@ fn collect_pub_ast_members(
     for item in &file.items {
         match item {
             Item::Fn(d) if d.vis == Visibility::Pub && matches_prefix(&d.name.name, prefix) => {
-                let sig = format_ast_fn_sig(&d.name.name, &d.params, d.return_type.as_ref());
+                let sig = format_ast_fn_sig(d);
                 items.push(CompletionItem {
                     label: d.name.name.clone(),
                     kind: "fn",
@@ -843,7 +843,7 @@ fn complete_std_type_static(
                     && matches_prefix(&m.name.name, prefix)
                 {
                     found = true;
-                    let sig = format_ast_fn_sig(&m.name.name, &m.params, m.return_type.as_ref());
+                    let sig = format_ast_fn_sig(m);
                     items.push(CompletionItem {
                         label: m.name.name.clone(),
                         kind: "method",
@@ -1015,6 +1015,7 @@ fn resolve_expr_type(
                 TypeOwner::Enum(id) => Some(Type::Enum(id)),
                 TypeOwner::Distinct(id) => Some(Type::Distinct(id)),
                 TypeOwner::BuiltinString => Some(Type::String),
+                TypeOwner::BuiltinAlloc => Some(Type::Cap(denim_sema::CapKind::Alloc)),
                 TypeOwner::BuiltinBytes => {
                     Some(Type::View(Box::new(Type::Int(denim_sema::IntKind::U8))))
                 }
@@ -1174,6 +1175,7 @@ fn find_method_return_type(hir: &HirModule, ty: &Type, method_name: &str) -> Opt
         },
         Type::Atomic(inner) => match method_name {
             "load" | "swap" | "add" => Some((**inner).clone()),
+            "compare_exchange" => Some(Type::Bool),
             _ => None,
         },
         Type::Lock(inner) => match method_name {
@@ -1354,6 +1356,11 @@ fn collect_value_members_inner(
                 ("load", "method", "fn load(self) -> T"),
                 ("store", "method", "fn store(self, value: T)"),
                 ("add", "method", "fn add(self, delta: T) -> T"),
+                (
+                    "compare_exchange",
+                    "method",
+                    "fn compare_exchange(self, current: T, new: T) -> bool",
+                ),
             ],
             prefix,
             items,
@@ -1587,7 +1594,7 @@ fn add_string_members(prefix: &str, items: &mut Vec<CompletionItem>) {
                     items.push(CompletionItem {
                         label: m.name.name.clone(),
                         kind: "method",
-                        detail: format_ast_fn_sig(&m.name.name, &m.params, m.return_type.as_ref()),
+                        detail: format_ast_fn_sig(m),
                         doc: doc_comment_above(core_src, m.span.start),
                         sort_text: format!("1_{}", m.name.name),
                         snippet: None,
@@ -1772,7 +1779,7 @@ fn add_int_members(kind: denim_sema::IntKind, prefix: &str, items: &mut Vec<Comp
                     items.push(CompletionItem::plain(
                         m.name.name.clone(),
                         "method",
-                        format_ast_fn_sig(&m.name.name, &m.params, m.return_type.as_ref()),
+                        format_ast_fn_sig(m),
                         doc_comment_above(core_src, m.span.start),
                         format!("1_{}", m.name.name),
                     ));
@@ -2462,12 +2469,18 @@ fn subst_type_for_display(
     }
 }
 
+/// `unsafe ` in front of the signature of an `unsafe fn`.
+fn unsafe_prefix(is_unsafe: bool) -> &'static str {
+    if is_unsafe { "unsafe " } else { "" }
+}
+
 fn format_hir_fn_sig_subst(
     f: &HirFn,
     hir: &HirModule,
     names: &TypeNames,
     subst: &[(denim_sema::TypeParamId, Type)],
 ) -> String {
+    let unsafety = unsafe_prefix(f.is_unsafe);
     let mut parts = Vec::new();
     if let Some(recv) = f.receiver {
         parts.push(match recv.mode {
@@ -2491,10 +2504,10 @@ fn format_hir_fn_sig_subst(
     }
     let ret_ty = subst_type_for_display(&f.return_type, hir, subst);
     if matches!(ret_ty.peel_alias(), Type::Void) {
-        format!("fn {}({})", f.name, parts.join(", "))
+        format!("{unsafety}fn {}({})", f.name, parts.join(", "))
     } else {
         format!(
-            "fn {}({}) -> {}",
+            "{unsafety}fn {}({}) -> {}",
             f.name,
             parts.join(", "),
             ret_ty.display(&names.structs, &names.enums, &names.distincts)
@@ -2503,6 +2516,7 @@ fn format_hir_fn_sig_subst(
 }
 
 fn format_hir_fn_sig(f: &HirFn, names: &TypeNames) -> String {
+    let unsafety = unsafe_prefix(f.is_unsafe);
     let mut parts = Vec::new();
     if let Some(recv) = f.receiver {
         parts.push(match recv.mode {
@@ -2524,10 +2538,10 @@ fn format_hir_fn_sig(f: &HirFn, names: &TypeNames) -> String {
         ));
     }
     if matches!(f.return_type.peel_alias(), Type::Void) {
-        format!("fn {}({})", f.name, parts.join(", "))
+        format!("{unsafety}fn {}({})", f.name, parts.join(", "))
     } else {
         format!(
-            "fn {}({}) -> {}",
+            "{unsafety}fn {}({}) -> {}",
             f.name,
             parts.join(", "),
             f.return_type
@@ -2536,12 +2550,11 @@ fn format_hir_fn_sig(f: &HirFn, names: &TypeNames) -> String {
     }
 }
 
-fn format_ast_fn_sig(
-    name: &str,
-    params: &[denim_syntax::ast::Param],
-    ret: Option<&TypeExpr>,
-) -> String {
-    let ps: Vec<String> = params
+fn format_ast_fn_sig(decl: &denim_syntax::ast::FnDecl) -> String {
+    let unsafety = unsafe_prefix(decl.is_unsafe);
+    let name = &decl.name.name;
+    let ps: Vec<String> = decl
+        .params
         .iter()
         .map(|p| {
             let mode = match p.mode {
@@ -2552,9 +2565,13 @@ fn format_ast_fn_sig(
             format!("{mode}{}: {}", p.name.name, format_type_expr(&p.ty))
         })
         .collect();
-    match ret {
-        Some(r) => format!("fn {name}({}) -> {}", ps.join(", "), format_type_expr(r)),
-        None => format!("fn {name}({})", ps.join(", ")),
+    match &decl.return_type {
+        Some(r) => format!(
+            "{unsafety}fn {name}({}) -> {}",
+            ps.join(", "),
+            format_type_expr(r)
+        ),
+        None => format!("{unsafety}fn {name}({})", ps.join(", ")),
     }
 }
 

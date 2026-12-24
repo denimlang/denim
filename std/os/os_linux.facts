@@ -1,0 +1,8 @@
+// What `std.os` asks of Linux alone.
+extern fn __errno_location() -> RawMutPtr[c_int] {
+    caps []
+}
+// Linux keeps the environment in a variable, which no `extern fn` can name: `os_linux.h`.
+extern fn dos_environ() -> RawMutPtr[RawMutPtr[RawMutPtr[c_char]]] {
+    caps [vars]
+}

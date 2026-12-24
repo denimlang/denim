@@ -76,6 +76,11 @@ pub struct Parser {
         return .Word(item)
     }
 
+    // This method returns the value of any flag given by `next()`.
+    //
+    // For example:
+    // `x` in `--out=x` or `--out x`
+    // It is an error if there is no value to that flag
     pub fn value(mut self) -> Result[string, Error] {
         // Read the string out before clearing self.pending so the switch borrow ends first.
         mut has_pending := false
@@ -98,6 +103,8 @@ pub struct Parser {
         return Err(.Missing(self.last_flag))
     }
 
+    // The next argument value as it is, even if it looks like a flag, such as a
+    // command name. When you are at the end, the return value is `None`.
     pub fn word(mut self) -> Option[string] {
         self.last_flag = ""
         if self.i >= self.items.len {

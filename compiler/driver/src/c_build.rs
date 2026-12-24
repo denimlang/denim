@@ -10,6 +10,7 @@ use denim_cgen::{
     SHIM_RESULT_DROPPED, SHIM_VOID_POINTER, SHIM_WRONG_RESULT, ShimFile, ShimHeaders,
 };
 use denim_mir::{MirExtern, MirModule, MirType};
+use denim_sema::StdCLib;
 use denim_syntax::SyntaxError;
 
 use crate::BuildMode;
@@ -150,6 +151,7 @@ pub(crate) fn plan(mir: &MirModule, target: &LoadedTarget) -> NativeBuild {
             pkg: p.name.clone(),
             headers: p.headers.clone(),
             facts_file: p.facts_label.clone(),
+            prelude: "",
         })
         .collect();
     NativeBuild {
@@ -179,7 +181,12 @@ pub(crate) fn compile(
     native: &NativeBuild,
     target: &LoadedTarget,
 ) -> Result<NativeLink, ExitCode> {
-    let has_c = !native.shims.is_empty() || !target.c.sources.is_empty();
+    // std's shim is called once a run, so it is no reason to optimize at link time.
+    let user_shims = native
+        .shims
+        .iter()
+        .any(|s| StdCLib::from_name(&s.pkg).is_none());
+    let has_c = user_shims || !target.c.sources.is_empty();
     let mut link = NativeLink {
         lto: choose_lto(
             mode == BuildMode::Release && has_c,
@@ -241,7 +248,7 @@ pub(crate) fn compile(
     }
 
     for shim in &native.shims {
-        let Some(package) = target.c.packages.iter().find(|p| p.name == shim.pkg) else {
+        let Some((include_dir, libs)) = shim_needs(target, &shim.pkg) else {
             continue;
         };
         let path = shim_path(c_path, &shim.pkg);
@@ -252,7 +259,7 @@ pub(crate) fn compile(
         }
         let obj = path.with_extension("o");
         let mut args = shim_flags.clone();
-        if let Some(dir) = &package.include_dir {
+        if let Some(dir) = include_dir {
             // As a system folder, so these flags do not judge the package's headers.
             args.push("-isystem".to_string());
             args.push(dir.display().to_string());
@@ -271,7 +278,7 @@ pub(crate) fn compile(
         }
         link.commands.push((cmd, dur));
         link.objects.push(obj);
-        for lib in &package.libs {
+        for lib in &libs {
             let flag = format!("-l{lib}");
             if !link.libs.contains(&flag) {
                 link.libs.push(flag);
@@ -279,6 +286,16 @@ pub(crate) fn compile(
         }
     }
     Ok(link)
+}
+
+/// Where a shim finds its package's own headers, and what it links with.
+fn shim_needs<'a>(target: &'a LoadedTarget, pkg: &str) -> Option<(Option<&'a Path>, Vec<&'a str>)> {
+    if let Some(lib) = StdCLib::from_name(pkg) {
+        return Some((None, lib.libs.to_vec()));
+    }
+    let package = target.c.packages.iter().find(|p| p.name == pkg)?;
+    let libs = package.libs.iter().map(String::as_str).collect();
+    Some((package.include_dir.as_deref(), libs))
 }
 
 fn run_clang(

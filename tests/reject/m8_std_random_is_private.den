@@ -1,0 +1,9 @@
+// error-line: 7
+// error-contains: unknown function `arc4random_buf`
+
+// The C that std binds for itself is not the program's to call.
+fn main() {
+    unsafe {
+        arc4random_buf(None, 0)
+    }
+}

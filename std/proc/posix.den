@@ -1,0 +1,664 @@
+// `std.proc` on macOS and Linux: `fork` and `execvp`, with a pipe on which the new process says
+// why it could not start.
+
+// A string or an output longer than this is treated as no memory.
+const PROC_LIMIT = 500000000
+
+// At most this many arguments or variables.
+const MAX_ENTRIES = 1000000
+
+// What is read from a pipe at a time.
+const STEP = 65536
+
+// Memory from C, freed with the value, so that a temporary never counts against the current
+// `Alloc`. 0 holds none.
+struct Mem {
+    at: u64
+
+    fn drop(mut self) {
+        if self.at != 0 {
+            unsafe {
+                free(RawMutPtr[void](self.at))
+            }
+        }
+    }
+}
+
+fn mem_block(n: int >= 0) -> Option[Mem] {
+    if n > PROC_LIMIT {
+        return None
+    }
+    got := unsafe { malloc(c_size(n + 1)) } or { return None }
+    return Mem{at: unsafe { got.addr() }}
+}
+
+// `bytes` with a 0 after them. A 0 inside ends them there for C.
+fn c_copy(bytes: []u8) -> Option[Mem] {
+    block := mem_block(bytes.len) or { return None }
+    out := unsafe { RawMutPtr[u8](block.at) }
+    for i in 0..bytes.len {
+        unsafe {
+            out.add(i).write(bytes[i])
+        }
+    }
+    unsafe {
+        out.add(bytes.len).write(0)
+    }
+    return block
+}
+
+// The bytes of a C string, where they are.
+unsafe fn c_text(at: u64) -> []u8 {
+    n := unsafe { strlen(RawPtr[c_char](at)) }
+    if n > 500000000 {
+        return unsafe { RawPtr[u8](at).slice(0) }
+    }
+    return unsafe { RawPtr[u8](at).slice(int(n)) }
+}
+
+// The table `execvp` reads: pointers to strings it owns, then `None`.
+struct CList {
+    table: u64
+    cap: int
+    len: int
+
+    fn drop(mut self) {
+        if self.table == 0 {
+            return
+        }
+        slots := unsafe { RawMutPtr[Option[RawMutPtr[c_char]]](self.table) }
+        for i in 0..self.len {
+            if text := unsafe { slots.add(i).read() } {
+                unsafe {
+                    free(text.cast[void]())
+                }
+            }
+        }
+        unsafe {
+            free(RawMutPtr[void](self.table))
+        }
+    }
+}
+
+// Room for `n` strings and the end.
+fn c_list(n: int >= 0) -> Option[CList] {
+    if n > MAX_ENTRIES {
+        return None
+    }
+    mut block := mem_block((n + 1) * 8) or { return None }
+    slots := unsafe { RawMutPtr[Option[RawMutPtr[c_char]]](block.at) }
+    for i in 0..n + 1 {
+        unsafe {
+            slots.add(i).write(None)
+        }
+    }
+    at := block.at
+    block.at = 0
+    return CList{table: at, cap: n, len: 0}
+}
+
+unsafe fn list_slots(list: CList) -> RawMutPtr[Option[RawMutPtr[c_char]]] {
+    return unsafe { RawMutPtr[Option[RawMutPtr[c_char]]](list.table) }
+}
+
+fn list_push(mut list: CList, own text: Mem) -> bool {
+    mut given := own text
+    if list.len < 0 || list.len >= list.cap || list.len >= MAX_ENTRIES {
+        return false
+    }
+    at := given.at
+    given.at = 0
+    end := list.len
+    unsafe {
+        list_slots(list).add(end).write(RawMutPtr[c_char](at))
+    }
+    if end >= 0 && end < MAX_ENTRIES {
+        list.len = end + 1
+    }
+    return true
+}
+
+fn argv_list(bin: string, args: []string) -> Option[CList] {
+    if args.len >= MAX_ENTRIES {
+        return None
+    }
+    mut list := c_list(args.len + 1) or { return None }
+    first := c_copy([]u8(bin)) or { return None }
+    if !list_push(mut list, own first) {
+        return None
+    }
+    for i in 0..args.len {
+        text := c_copy([]u8(args[i])) or { return None }
+        if !list_push(mut list, own text) {
+            return None
+        }
+    }
+    return list
+}
+
+// Whether `entry`, a `NAME=value`, sets `name`.
+fn sets(entry: []u8, name: []u8) -> bool {
+    if entry.len <= name.len {
+        return false
+    }
+    for i in 0..name.len {
+        if entry[i] == '=' || entry[i] != name[i] {
+            return false
+        }
+    }
+    return entry[name.len] == '='
+}
+
+// `name=value` with a 0 after it.
+fn pair(name: []u8, value: []u8) -> Option[Mem] {
+    if name.len > PROC_LIMIT / 4 || value.len > PROC_LIMIT / 4 {
+        return None
+    }
+    total := name.len + 1 + value.len
+    block := mem_block(total) or { return None }
+    out := unsafe { RawMutPtr[u8](block.at) }
+    for i in 0..name.len {
+        unsafe {
+            out.add(i).write(name[i])
+        }
+    }
+    unsafe {
+        out.add(name.len).write('=')
+    }
+    for i in 0..value.len {
+        unsafe {
+            out.add(name.len + 1 + i).write(value[i])
+        }
+    }
+    unsafe {
+        out.add(total).write(0)
+    }
+    return block
+}
+
+// Puts `text` where the first entry that sets `name` is, or at the end.
+fn list_set(mut list: CList, name: []u8, own text: Mem) -> bool {
+    mut given := own text
+    for i in 0..list.len {
+        old := unsafe { list_slots(list).add(i).read() } or { continue }
+        if sets(unsafe { c_text(old.addr()) }, name) {
+            at := given.at
+            given.at = 0
+            unsafe {
+                free(old.cast[void]())
+                list_slots(list).add(i).write(RawMutPtr[c_char](at))
+            }
+            return true
+        }
+    }
+    return list_push(mut list, own given)
+}
+
+// The parent's environment with `extra` on top.
+fn env_list(extra: []os.Var) -> Option[CList] {
+    inherited := unsafe { dproc_environ().read() }
+    mut count := 0
+    for i in 0..MAX_ENTRIES {
+        if _ := unsafe { inherited.add(i).read() } {
+            count = i + 1
+        } else {
+            break
+        }
+    }
+    if extra.len > MAX_ENTRIES - count {
+        return None
+    }
+    mut list := c_list(count + extra.len) or { return None }
+    for i in 0..count {
+        entry := unsafe { inherited.add(i).read() } or { break }
+        text := c_copy(unsafe { c_text(entry.addr()) }) or { return None }
+        if !list_push(mut list, own text) {
+            return None
+        }
+    }
+    for i in 0..extra.len {
+        name := []u8(extra[i].name)
+        text := pair(name, []u8(extra[i].value)) or { return None }
+        if !list_set(mut list, name, own text) {
+            return None
+        }
+    }
+    return list
+}
+
+// One end of a pipe, closed with the value; -1 holds none.
+struct End {
+    fd: c_int
+
+    fn drop(mut self) {
+        if self.fd >= 0 {
+            unsafe {
+                _ := close(self.fd)
+            }
+        }
+    }
+}
+
+fn close_end(mut end: End) {
+    if end.fd >= 0 {
+        unsafe {
+            _ := close(end.fd)
+        }
+        end.fd = -1
+    }
+}
+
+fn no_end() -> End {
+    return End{fd: -1}
+}
+
+struct Pipe {
+    r: End
+    w: End
+}
+
+// Both ends are above 2 and close when another program starts.
+fn new_pipe() -> Option[Pipe] {
+    mut ends := [2]c_int{}
+    ends[0] = -1
+    ends[1] = -1
+    if unsafe { pipe(RawMutPtr(ends[0])) } != 0 {
+        return None
+    }
+    first := End{fd: ends[0]}
+    second := End{fd: ends[1]}
+    r := End{fd: unsafe { dproc_move_up(first.fd) }}
+    w := End{fd: unsafe { dproc_move_up(second.fd) }}
+    if r.fd < 0 || w.fd < 0 {
+        return None
+    }
+    return Pipe{r: own r, w: own w}
+}
+
+fn closed_pipe() -> Pipe {
+    return Pipe{r: no_end(), w: no_end()}
+}
+
+fn errno() -> c_int {
+    switch target.os {
+        case .MacOs:
+            return unsafe { __error().read() }
+        case .Linux:
+            return unsafe { __errno_location().read() }
+        case .Windows:
+            return 0
+    }
+}
+
+// What C needs to start the command, made before `fork`: the new process only reads it.
+struct Prepared {
+    argv: CList
+    env: CList
+    // Whether `env` replaces the parent's environment.
+    has_env: bool
+    // 0 when the folder stays.
+    dir: Mem
+}
+
+fn prepare(cmd: Cmd) -> Option[Prepared] {
+    argv := argv_list(cmd.bin, cmd.args[..]) or { return None }
+    mut dir := Mem{at: 0}
+    if d := cmd.dir {
+        dir = c_copy([]u8(d)) or { return None }
+    }
+    mut has_env := false
+    mut env := CList{table: 0, cap: 0, len: 0}
+    if extra := cmd.env {
+        if extra.len > 0 {
+            has_env = true
+            env = env_list(extra[..]) or { return None }
+        }
+    }
+    return Prepared{argv: own argv, env: own env, has_env: has_env, dir: own dir}
+}
+
+// Runs in the new process. `step` is 1 for the folder and 2 for the program.
+fn give_up(report: c_int, step: c_int) {
+    mut said := [2]c_int{}
+    said[0] = step
+    said[1] = errno()
+    unsafe {
+        _ := write(report, RawPtr(said[0]).cast[void](), 8)
+        _exit(127)
+    }
+}
+
+// The new process: its standard streams are `input`, `out` and `err`, each left as it is when -1.
+fn become_program(cmd: Prepared, input: c_int, out: c_int, err: c_int, report: c_int) {
+    unsafe {
+        dproc_sigpipe_default()
+    }
+    if (input >= 0 && unsafe { dup2(input, 0) } < 0) || (out >= 0 && unsafe { dup2(out, 1) } < 0) || (err >= 0 && unsafe { dup2(err, 2) } < 0) {
+        give_up(report, 2)
+    }
+    if cmd.dir.at != 0 && unsafe { chdir(RawPtr[c_char](cmd.dir.at)) } != 0 {
+        give_up(report, 1)
+    }
+    if cmd.has_env {
+        unsafe {
+            dproc_environ().write(list_slots(cmd.env))
+        }
+    }
+    first := unsafe { list_slots(cmd.argv).read() } or {
+        give_up(report, 2)
+        return
+    }
+    unsafe {
+        _ := execvp(first.as_const(), list_slots(cmd.argv))
+    }
+    give_up(report, 2)
+}
+
+// Why the new process did not start, from what it wrote: `None` when it did.
+struct Failure {
+    step: c_int
+    code: c_int
+}
+
+fn read_report(fd: c_int) -> Option[Failure] {
+    mut said := [2]c_int{}
+    mut got := 0
+    // Bounded only because std loops must be proved to end.
+    for _ in 0..1000000 {
+        if got >= 8 {
+            break
+        }
+        n := unsafe { read(fd, RawMutPtr(said[0]).cast[u8]().add(got).cast[void](), c_size(8 - got)) }
+        if n > 0 && n <= 8 {
+            more := int(n)
+            if more > 8 - got {
+                return None
+            }
+            got += more
+        } else if n == 0 || errno() != 4 {
+            break
+        }
+    }
+    if got != 8 {
+        return None
+    }
+    return Failure{step: said[0], code: said[1]}
+}
+
+// 2 is `ENOENT`, 20 `ENOTDIR`, 13 `EACCES` and 1 `EPERM`.
+fn start_error(failure: Failure, cmd: Cmd) -> Error {
+    if failure.step == 1 {
+        if dir := cmd.dir {
+            return bad_dir(dir)
+        }
+        return .FailedToStart
+    }
+    if failure.code == 2 || failure.code == 20 {
+        return not_found(cmd.bin)
+    }
+    if failure.code == 13 || failure.code == 1 {
+        return .NotPermitted
+    }
+    return .FailedToStart
+}
+
+// Output as it arrives, in memory from C.
+struct Collected {
+    mem: Mem
+    len: int
+    cap: int
+}
+
+fn no_output() -> Collected {
+    return Collected{mem: Mem{at: 0}, len: 0, cap: 0}
+}
+
+// Whether `out` has room for `STEP` more bytes, making it when it has not.
+fn make_room(mut out: Collected) -> bool {
+    if out.len < 0 || out.len > PROC_LIMIT || out.cap < out.len || out.cap > PROC_LIMIT {
+        return false
+    }
+    if out.cap - out.len < STEP {
+        if out.len > PROC_LIMIT - STEP {
+            return false
+        }
+        cap := if out.cap > PROC_LIMIT / 2 - STEP then PROC_LIMIT else out.cap * 2 + STEP
+        mut old := Option[RawMutPtr[void]](None)
+        if out.mem.at != 0 {
+            old = unsafe { RawMutPtr[void](out.mem.at) }
+        }
+        bigger := unsafe { realloc(old, c_size(cap)) } or { return false }
+        out.mem.at = unsafe { bigger.addr() }
+        out.cap = cap
+    }
+    return true
+}
+
+// Reads once from `end` into `out`, closing it at its end. `false` when there is no memory.
+fn take(mut end: End, mut out: Collected) -> bool {
+    if !make_room(mut out) || out.len < 0 || out.len > PROC_LIMIT - STEP {
+        return false
+    }
+    room := unsafe { RawMutPtr[u8](out.mem.at).add(out.len).cast[void]() }
+    n := unsafe { read(end.fd, room, 65536) }
+    if n > 0 {
+        if n > 65536 {
+            return false
+        }
+        got := int(n)
+        have := out.len
+        if have >= 0 && have <= PROC_LIMIT - STEP && got <= STEP {
+            out.len = have + got
+        }
+        return true
+    }
+    code := if n < 0 then errno() else c_int(0)
+    // 4 is `EINTR`, 35 and 11 `EAGAIN` on macOS and Linux.
+    if n == 0 || (code != 4 && code != 35 && code != 11) {
+        close_end(mut end)
+    }
+    return true
+}
+
+// `done` bytes of `len` and `more` after them, never past the end.
+fn advance(done: int, more: int, len: int >= 0) -> int {
+    if done < 0 || done > len || more < 0 || more > len - done {
+        return done
+    }
+    return done + more
+}
+
+// Writes what `end` takes of `input` from `done`, closing it when all is written or refused.
+fn feed(mut end: End, input: []u8, mut done: int) {
+    if done >= 0 && done < input.len {
+        rest := input.len - done
+        ask := if rest < STEP then rest else STEP
+        n := unsafe { write(end.fd, RawPtr(input[done]).cast[void](), c_size(ask)) }
+        if n > 0 && n <= 65536 {
+            done = advance(done, int(n), input.len)
+        } else {
+            code := errno()
+            if code != 4 && code != 35 && code != 11 {
+                close_end(mut end)
+            }
+        }
+    }
+    if done >= input.len {
+        close_end(mut end)
+    }
+}
+
+// How feeding a child and taking its output ended.
+enum Pumped {
+    Done
+    NoMemory
+    Failed
+}
+
+fn pump_error(pumped: Pumped) -> Option[Error] {
+    switch pumped {
+        case .Done:
+            return None
+        case .NoMemory:
+            return Error.OutOfMemory
+        case .Failed:
+            return Error.FailedToStart
+    }
+}
+
+// Gives the child its input and takes both outputs, whichever is ready, so that neither side
+// ever waits for the other.
+fn pump(mut to: End, input: []u8, mut from: End, mut from_err: End, mut out: Collected, mut err: Collected) -> Pumped {
+    mut done := 0
+    if input.len == 0 {
+        close_end(mut to)
+    }
+    // Bounded only because std loops must be proved to end.
+    for _ in 0..2000000000 {
+        if to.fd < 0 && from.fd < 0 && from_err.fd < 0 {
+            return .Done
+        }
+        ready := unsafe { dproc_poll(to.fd, from.fd, from_err.fd) }
+        if ready < 0 {
+            if errno() == 4 {
+                continue
+            }
+            return .Failed
+        }
+        bits := u32(ready)
+        if (bits & 2) != 0 {
+            close_end(mut to)
+        } else if (bits & 1) != 0 {
+            feed(mut to, input, mut done)
+        }
+        if (bits & 4) != 0 && !take(mut from, mut out) {
+            return .NoMemory
+        }
+        if (bits & 8) != 0 && !take(mut from_err, mut err) {
+            return .NoMemory
+        }
+    }
+    return .Failed
+}
+
+// The output as a string from the current `Alloc`, `None` when it has no room.
+fn output_text(out: Collected) -> Option[string] {
+    if out.len == 0 || out.mem.at == 0 {
+        return ""
+    }
+    bytes := unsafe { RawPtr[u8](out.mem.at).slice(out.len) }
+    switch bytes.raw_str().try_clone() {
+        case Ok(s):
+            return s
+        case Err(_):
+            return None
+    }
+}
+
+fn wait_for(pid: c_int) -> Exit {
+    mut signal := c_int(0)
+    code := unsafe { dproc_wait(pid, RawMutPtr(signal)) }
+    if code < 0 {
+        return .Signal(int(signal))
+    }
+    if code > 255 {
+        return .Code(255)
+    }
+    return .Code(int(code))
+}
+
+fn posix_run(cmd: Cmd) -> Result[Output, Error] {
+    prepared := prepare(cmd) or { return Err(.OutOfMemory) }
+    mut input := new_pipe() or { return Err(.FailedToStart) }
+    mut out := new_pipe() or { return Err(.FailedToStart) }
+    mut err := new_pipe() or { return Err(.FailedToStart) }
+    mut report := new_pipe() or { return Err(.FailedToStart) }
+    pid := unsafe { fork() }
+    if pid < 0 {
+        return Err(.FailedToStart)
+    }
+    if pid == 0 {
+        become_program(prepared, input.r.fd, out.w.fd, err.w.fd, report.w.fd)
+    }
+    close_end(mut input.r)
+    close_end(mut out.w)
+    close_end(mut err.w)
+    close_end(mut report.w)
+    unsafe {
+        dproc_nonblock(input.w.fd)
+        dproc_nonblock(out.r.fd)
+        dproc_nonblock(err.r.fd)
+    }
+    mut out_text := no_output()
+    mut err_text := no_output()
+    // A child that stops reading must not end this program.
+    mut saved := [32]u64{}
+    unsafe {
+        dproc_sigpipe_ignore(RawMutPtr(saved[0]))
+    }
+    pumped := pump(mut input.w, []u8(cmd.input), mut out.r, mut err.r, mut out_text, mut err_text)
+    unsafe {
+        dproc_sigpipe_restore(RawPtr(saved[0]))
+    }
+    // A child still writing gets an error instead of waiting for ever.
+    close_end(mut input.w)
+    close_end(mut out.r)
+    close_end(mut err.r)
+    failure := read_report(report.r.fd)
+    exit := wait_for(pid)
+    if failed := failure {
+        return Err(start_error(failed, cmd))
+    }
+    if e := pump_error(pumped) {
+        return Err(own e)
+    }
+    so := output_text(out_text) or { return Err(.OutOfMemory) }
+    se := output_text(err_text) or { return Err(.OutOfMemory) }
+    return Output{exit: exit, stdout: own so, stderr: own se}
+}
+
+// Writes all of `input`, unless the child stops reading it.
+fn feed_all(mut end: End, input: []u8) {
+    mut done := 0
+    // Bounded only because std loops must be proved to end.
+    for _ in 0..2000000000 {
+        if end.fd < 0 {
+            return
+        }
+        feed(mut end, input, mut done)
+    }
+}
+
+fn posix_status(cmd: Cmd) -> Result[Exit, Error] {
+    prepared := prepare(cmd) or { return Err(.OutOfMemory) }
+    mut input := closed_pipe()
+    if cmd.input.len > 0 {
+        input = new_pipe() or { return Err(.FailedToStart) }
+    }
+    mut report := new_pipe() or { return Err(.FailedToStart) }
+    pid := unsafe { fork() }
+    if pid < 0 {
+        return Err(.FailedToStart)
+    }
+    if pid == 0 {
+        become_program(prepared, input.r.fd, -1, -1, report.w.fd)
+    }
+    close_end(mut input.r)
+    close_end(mut report.w)
+    if input.w.fd >= 0 {
+        mut saved := [32]u64{}
+        unsafe {
+            dproc_sigpipe_ignore(RawMutPtr(saved[0]))
+        }
+        feed_all(mut input.w, []u8(cmd.input))
+        unsafe {
+            dproc_sigpipe_restore(RawPtr(saved[0]))
+        }
+    }
+    failure := read_report(report.r.fd)
+    exit := wait_for(pid)
+    if failed := failure {
+        return Err(start_error(failed, cmd))
+    }
+    return exit
+}

@@ -1,0 +1,7 @@
+// What `std.fs` asks of the C library on every system.
+extern fn malloc(n: c_size) -> Option[RawMutPtr[void]] {
+    caps []
+}
+extern fn free(p: RawMutPtr[void]) {
+    caps []
+}

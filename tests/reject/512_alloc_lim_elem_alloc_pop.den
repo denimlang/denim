@@ -1,0 +1,13 @@
+// error-line: 9
+// error-contains: cannot mutate `xs` while it is borrowed by the `with` block
+use std.mem
+
+fn main() {
+    mut xs := [..]mem.Limit{}
+    xs.push(mem.Limit.new(64))
+    with Alloc = xs[0].alloc() {
+        _ := xs.pop() // BAD
+        ys := [..]int{1}
+        print(ys[0])
+    }
+}

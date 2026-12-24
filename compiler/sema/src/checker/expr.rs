@@ -16,7 +16,7 @@ use super::constructors::expr_to_type_expr;
 use super::context::FnContext;
 use super::lift::{ArmErrorFlags, peel_for_none, peel_lift_target};
 use super::raw_ptr::layout_builtin_name;
-use super::types::{contains_capability, is_builtin_type_name};
+use super::types::{contains_unstorable_capability, is_builtin_type_name};
 
 impl<'a> Checker<'a> {
     pub(super) fn check_expr(
@@ -653,7 +653,7 @@ impl<'a> Checker<'a> {
             );
             return hir_error(span);
         }
-        if contains_capability(
+        if contains_unstorable_capability(
             &h_inner.ty,
             &self.struct_defs,
             &self.enum_defs,

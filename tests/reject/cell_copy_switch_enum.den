@@ -1,0 +1,24 @@
+// error-line: 18
+// error-contains: a value holding an `Atomic` or `Lock` cannot be copied
+struct Gate {
+    l: Lock[[..]int]
+}
+
+fn new_gate() -> Gate {
+    return Gate{l: Lock.new([..]int{1})}
+}
+
+enum Door {
+    Open(g: Gate)
+    Shut
+}
+
+fn main() {
+    d := Door.Open(new_gate())
+    switch d {
+        case .Open(g):
+            g.l.set([..]int{2})
+        case .Shut:
+            print("shut")
+    }
+}

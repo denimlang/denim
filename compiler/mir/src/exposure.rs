@@ -100,6 +100,7 @@ impl MirExposure {
             MirStmt::Check { .. }
             | MirStmt::LoanStart { .. }
             | MirStmt::LoanEnd(_)
+            | MirStmt::RefMakeMutEnd { .. }
             | MirStmt::LiveEnd { .. }
             | MirStmt::ContextPush { .. } => false,
         }
@@ -218,6 +219,7 @@ fn runs_maker(mir: &MirModule, stmt: &MirStmt, makers: &HashSet<usize>) -> bool 
         | MirStmt::AtomicStore { .. }
         | MirStmt::LoanStart { .. }
         | MirStmt::LoanEnd(_)
+        | MirStmt::RefMakeMutEnd { .. }
         | MirStmt::LiveEnd { .. }
         | MirStmt::ContextPush { .. }
         | MirStmt::ContextPop { .. }
@@ -343,6 +345,7 @@ fn rvalue_runs_maker(rvalue: &Rvalue, makers: &HashSet<usize>) -> bool {
         | Rvalue::AtomicNew { .. }
         | Rvalue::AtomicLoad { .. }
         | Rvalue::AtomicAdd { .. }
+        | Rvalue::AtomicCompareExchange { .. }
         | Rvalue::LockNew { .. }
         | Rvalue::LockGet { .. }
         | Rvalue::LockReplace { .. }
@@ -501,6 +504,7 @@ impl Sharing<'_> {
             | MirStmt::ListReserve { .. }
             | MirStmt::LoanStart { .. }
             | MirStmt::LoanEnd(_)
+            | MirStmt::RefMakeMutEnd { .. }
             | MirStmt::LiveEnd { .. }
             | MirStmt::ContextPush { .. }
             | MirStmt::ContextPop { .. }

@@ -9,7 +9,7 @@ fn main() {
     fs.push(own (n: int) => { c.name.set("v{n}") })
     if true {
         arena := mem.Arena.new(1024)
-        with Alloc = arena { (fs[0])(1) }
+        with Alloc = arena.alloc() { (fs[0])(1) }
     }
     print(sh.name.replace("x"))
 }

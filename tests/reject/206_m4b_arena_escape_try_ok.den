@@ -15,7 +15,7 @@ fn try_make() -> Result[[..]int, ErrKind] {
 fn run() -> Result[[..]int, ErrKind] {
     arena := mem.Arena.new(1024)
     mut out := [..]int{}
-    with Alloc = arena {
+    with Alloc = arena.alloc() {
         out = try_make()?
     }
     return Ok(own out)

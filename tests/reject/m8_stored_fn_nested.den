@@ -12,7 +12,7 @@ fn main() {
     o := Outer{ g: own (b: bool) => (h.f)(3) }
     if true {
         arena := mem.Arena.new(1024)
-        with Alloc = arena { print((o.g)(true)) }
+        with Alloc = arena.alloc() { print((o.g)(true)) }
     }
     print(sh.name.replace("x"))
 }

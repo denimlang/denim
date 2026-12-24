@@ -3,7 +3,7 @@ use std.mem
 
 fn each_row(n: int, mut cb: mut fn(int)) {
     arena := mem.Arena.new(4096)
-    with Alloc = arena {
+    with Alloc = arena.alloc() {
         for i in 0..n { cb(i) }
     }
 }
@@ -40,7 +40,7 @@ fn main() {
     mut saved := ""
     mut keep := [..]string{}
     mut arena := mem.Arena.new(4096)
-    with Alloc = arena {
+    with Alloc = arena.alloc() {
         data := [..]int{-1, 3, 5, 0}
         pos_count = count_if(data[..], x => x > 0)
 

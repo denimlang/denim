@@ -3,7 +3,7 @@
 //! By construction, this AST has no nodes for raw signed arithmetic, unchecked shifts,
 //! unchecked array indexing, or arbitrary pointer casts.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 
 use denim_sema::{FloatKind, IntKind};
 
@@ -43,6 +43,9 @@ pub struct CFile {
     pub eq_helpers: Vec<CFn>,
     pub prototypes: Vec<CFnProto>,
     pub functions: Vec<CFn>,
+    /// The file and line of each user function's `fn`, keyed by its C name, for the `#line`
+    /// before its definition.
+    pub fn_starts: HashMap<String, (String, u32)>,
 }
 
 /// On-demand C11 helpers for M4a built-in `std` intrinsics (emitted only when called).
@@ -52,11 +55,6 @@ pub enum StdRuntimeHelper {
     StreamRead,
     StreamClose,
     StreamDrop,
-    StreamIsTty,
-    OsCwd,
-    OsVar,
-    OsVars,
-    OsEuid,
     OsExit,
     FsExists,
     FsIsDir,
@@ -65,34 +63,19 @@ pub enum StdRuntimeHelper {
     FsWrite,
     FsOpen,
     FsDir,
-    FsMkdir,
-    FsRemove,
-    FsRename,
     FsLink,
     FsReadLink,
     FsSetMode,
     FsSetLen,
-    FsRealPath,
     FsTempDir,
-    FsMakeTempDir,
-    ProcRun,
-    ProcStatus,
     SimDiskNew,
     SimDiskAdd,
     SimDiskFs,
     SimDiskDrop,
     MemHeap,
-    MemArena,
-    MemArenaAlloc,
-    MemArenaReset,
-    MemFixed,
-    MemFixedAlloc,
-    MemFixedReset,
-    MemLimit,
-    MemLimitAlloc,
-    MemLimitUsed,
     CurAlloc,
     AllocNone,
+    AllocCurrent,
     AllocFrom,
     AllocThrough,
     StrDrop,

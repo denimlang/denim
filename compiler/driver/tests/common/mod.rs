@@ -9,6 +9,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Condvar, Mutex, OnceLock};
 
 static TEMP_SEQ: AtomicUsize = AtomicUsize::new(0);
 
@@ -159,16 +160,86 @@ pub fn denim_bin() -> PathBuf {
     PathBuf::from(env!("CARGO_BIN_EXE_denim"))
 }
 
-/// Command for the built `denim` binary with the per-user proof store disabled (`DENIM_PROOF_STORE_DIR=off`)
-/// and strict certificate verification enabled (`DENIM_STRICT_CERTIFY=1`).
+/// The proof store all programs of this test process share, so that std is proved once and not
+/// for every program. It starts empty in each process: a store kept between runs would hide a
+/// prover that got worse. `denim-certify` still checks every proof taken from it.
+fn proof_store_dir() -> &'static Path {
+    static DIR: OnceLock<PathBuf> = OnceLock::new();
+    DIR.get_or_init(|| {
+        let exe = std::env::current_exe().expect("path of the test binary");
+        let name = exe.file_stem().expect("name of the test binary");
+        let dir = Path::new(env!("CARGO_TARGET_TMPDIR"))
+            .join("proofs")
+            .join(name);
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).expect("create the shared proof store");
+        dir
+    })
+}
+
+/// Makes `cmd` use the shared proof store, without a size cap.
+pub fn share_proofs(cmd: &mut Command) -> &mut Command {
+    cmd.env("DENIM_PROOF_STORE_DIR", proof_store_dir())
+        .env("DENIM_PROOF_STORE_MAX_BYTES", u64::MAX.to_string())
+}
+
+/// The shared proof store for programs compiled inside the test process.
+pub fn proof_store() -> denim_prove::ProofStore {
+    denim_prove::ProofStore::in_dir(
+        proof_store_dir().to_path_buf(),
+        u64::MAX,
+        denim_prove::store::PROVER_VERSION,
+    )
+}
+
+/// Command for the built `denim` binary with the shared proof store and strict certificate
+/// verification (`DENIM_STRICT_CERTIFY=1`).
 pub fn denim_cmd() -> Command {
     let mut cmd = Command::new(denim_bin());
-    cmd.env("DENIM_PROOF_STORE_DIR", "off");
-    cmd.env("DENIM_STRICT_CERTIFY", "1");
+    share_proofs(&mut cmd).env("DENIM_STRICT_CERTIFY", "1");
     cmd
 }
 
-/// Runs `f` over every item in `items` across `available_parallelism()` scoped worker threads.
+/// How many programs are compiled and run at once: `RUST_TEST_THREADS`, which
+/// `.cargo/config.toml` sets.
+fn test_jobs() -> usize {
+    static JOBS: OnceLock<usize> = OnceLock::new();
+    *JOBS.get_or_init(|| {
+        std::env::var("RUST_TEST_THREADS")
+            .ok()
+            .and_then(|s| s.trim().parse().ok())
+            .filter(|&n| n > 0)
+            .unwrap_or(6)
+    })
+}
+
+static BUSY: Mutex<usize> = Mutex::new(0);
+static FREED: Condvar = Condvar::new();
+
+/// One of the `test_jobs()` places, shared by every `run_in_parallel` of the process.
+struct Job;
+
+impl Job {
+    fn wait() -> Self {
+        let mut busy = BUSY.lock().expect("lock job count");
+        while *busy >= test_jobs() {
+            busy = FREED.wait(busy).expect("wait for a free job");
+        }
+        *busy += 1;
+        Self
+    }
+}
+
+impl Drop for Job {
+    fn drop(&mut self) {
+        if let Ok(mut busy) = BUSY.lock() {
+            *busy -= 1;
+        }
+        FREED.notify_one();
+    }
+}
+
+/// Runs `f` over every item in `items`, at most `test_jobs()` at once in the whole process.
 /// Returns all failure messages pushed by `f`, sorted for stable output.
 /// Any panic in a worker propagates when `thread::scope` joins.
 pub fn run_in_parallel<T: Sync, F>(items: &[T], f: F) -> Vec<String>
@@ -178,12 +249,9 @@ where
     if items.is_empty() {
         return Vec::new();
     }
-    let worker_count = std::thread::available_parallelism()
-        .map(std::num::NonZeroUsize::get)
-        .unwrap_or(4)
-        .min(items.len());
+    let worker_count = test_jobs().min(items.len());
     let next_idx = AtomicUsize::new(0);
-    let failures: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+    let failures: Mutex<Vec<String>> = Mutex::new(Vec::new());
 
     std::thread::scope(|scope| {
         for _ in 0..worker_count {
@@ -194,6 +262,7 @@ where
                     let Some(item) = items.get(idx) else {
                         break;
                     };
+                    let _job = Job::wait();
                     f(item, &mut local);
                 }
                 if !local.is_empty() {
@@ -250,6 +319,7 @@ pub fn build_emit_and_run_san(src: &Path, dir: &Path, stem: &str) -> (String, Ou
     let san = Command::new("clang")
         .args(CLANG_SAN_FLAGS)
         .arg(&c_out)
+        .args(emitted_shims(&c_out))
         .arg("-o")
         .arg(&san_bin)
         .output()
@@ -307,6 +377,7 @@ pub fn compile_and_run_sanitized(dir: &std::path::Path, src: &str, is_test: bool
     );
     mir.test_harness = is_test;
     let c_code = denim_cgen::emit_c(&mir);
+    let shims = write_std_shims(dir, &denim_cgen::build_shim_files(&mir, &[]));
 
     let tag = if is_test { "test" } else { "main" };
     let c_path = dir.join(format!("m4d_{tag}.c"));
@@ -327,6 +398,7 @@ pub fn compile_and_run_sanitized(dir: &std::path::Path, src: &str, is_test: bool
             "-DDENIM_CHECK_LEAKS",
         ])
         .arg(&c_path)
+        .args(&shims)
         .arg("-o")
         .arg(&bin_path)
         .output()
@@ -347,4 +419,34 @@ pub fn compile_and_run_sanitized(dir: &std::path::Path, src: &str, is_test: bool
         String::from_utf8_lossy(&out.stderr)
     );
     String::from_utf8_lossy(&out.stdout).trim().to_string()
+}
+
+/// Writes the shims of the C that std binds for itself into `dir`. A harness compiles them
+/// along with the program's C file, which calls them.
+pub fn write_std_shims(dir: &Path, shims: &[denim_cgen::ShimFile]) -> Vec<PathBuf> {
+    shims
+        .iter()
+        .map(|shim| {
+            let path = dir.join(format!("{}.c", shim.pkg));
+            fs::write(&path, &shim.source).expect("write shim");
+            path
+        })
+        .collect()
+}
+
+/// The shim files `denim build --emit-c` wrote beside `c_out`.
+pub fn emitted_shims(c_out: &Path) -> Vec<PathBuf> {
+    let prefix = format!(
+        "{}.ext_",
+        c_out.file_stem().expect("emitted C name").to_string_lossy()
+    );
+    let dir = c_out.parent().expect("emitted C folder");
+    fs::read_dir(dir)
+        .expect("read emitted C folder")
+        .filter_map(|entry| Some(entry.ok()?.path()))
+        .filter(|p| {
+            let name = p.file_name().unwrap_or_default().to_string_lossy();
+            name.starts_with(&prefix) && name.ends_with(".c")
+        })
+        .collect()
 }

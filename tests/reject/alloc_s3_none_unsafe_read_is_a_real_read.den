@@ -1,0 +1,15 @@
+// error-line: 8
+// error-contains: allocation is not allowed inside `with Alloc = mem.none`
+use std.mem
+
+fn main() {
+    mut n := 0
+    with Alloc = mem.none {
+        xs := [..]int{1}
+        assert(xs.len == 1)
+        unsafe {
+            n = xs.len
+        }
+    }
+    print(n)
+}

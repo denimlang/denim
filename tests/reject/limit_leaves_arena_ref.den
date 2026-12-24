@@ -1,0 +1,12 @@
+// error-line: 9
+// error-contains: value cannot leave the arena block
+use std.mem
+
+fn main() {
+    arena := mem.Arena.new(1024)
+    mut kept := Option[ref mem.Limit](None)
+    with Alloc = arena.alloc() {
+        kept = Some(ref mem.Limit.new(64))
+    }
+    print("{kept == None}")
+}

@@ -1,0 +1,13 @@
+// error-line: 12
+// error-contains: cannot call impure
+
+fn claim() -> bool {
+    a := Atomic.new(0)
+    return a.compare_exchange(0, 1)
+}
+
+// A call of `claim` changes an `Atomic`, so it may not stand in an `assert`,
+// which a build can delete.
+fn main() {
+    assert(claim())
+}

@@ -401,6 +401,22 @@ pub fn check_fact_always_fails(state: &AbsState, fact: &CheckFact, env: &FnEnv<'
             };
             lies_outside(result, *kind, env)
         }
+        CheckFact::ShlNoOverflow { kind, lhs, rhs }
+            if !kind.is_wrapping() && env.is_int_pinned(*kind) =>
+        {
+            let a = eval_operand(core, lhs, env).iv;
+            let b = eval_operand(core, rhs, env).iv;
+            let width = i128::from(env.int_bit_width(*kind));
+            // A count outside `0..width` is another check, so only counts inside it matter here.
+            let Some(low_count) = b.lo.filter(|&low| low >= 0 && low < width) else {
+                return false;
+            };
+            let factor = Interval {
+                lo: Some(1 << low_count),
+                hi: b.hi.filter(|&high| high < width).map(|high| 1 << high),
+            };
+            lies_outside(a.mul(factor), *kind, env)
+        }
         _ => false,
     }
 }

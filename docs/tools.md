@@ -53,6 +53,7 @@ When debugging compiler behavior, `denim` includes several built-in inspection o
 - `denim fmt <path>` - formats `.den` source files
 - `denim fix <path>` - applies safe automatic rewrites
 - `denim check --json <path>` - structured diagnostics (and `--hover`, `--definition`, `--complete`, `--actions` for editor tooling)
+  - Each entry of `checks` has `cond`: the source text of the condition when it checks an `assert` of a type, such as `"i <= items.len"`, else `null`. One entry per assert and place; an assert joined with `&&` has one per part, each with the whole text.
 
 ## Related docs
 

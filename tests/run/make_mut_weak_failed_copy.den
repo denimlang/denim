@@ -1,0 +1,67 @@
+// expect: refused 8, copied 4, wrong 0
+// `try_make_mut()?` that runs out of memory, for the block or for the list inside it, leaves the
+// count at 2: dropping one handle afterwards must not free the value the other still holds.
+use std.mem
+
+struct Box {
+    x: int
+    xs: [..]int
+}
+
+fn seen(w: weak Box) -> int {
+    if r := w.upgrade() {
+        return r.x
+    }
+    return -1
+}
+
+fn edit(mut r: ref Box) -> Result[void, _] {
+    with mut s := r.try_make_mut()? {
+        s.x = 99
+    }
+    return
+}
+
+fn drop_it(own r: ref Box) {
+    _ := r.x
+}
+
+fn round(max: int, mut refused: int, mut copied: int, mut wrong: int) {
+    lim := mem.Limit.new(max)
+    with Alloc = lim.alloc() {
+        xs := [1, 2, 3, 4, 5, 6, 7, 8][..].try_clone() or { return }
+        first := ref.try_new(Box{x: 1, xs: own xs}) or { return }
+        mut second := first.clone()
+        w := weak first
+        failed := switch edit(mut second) {
+            case Ok: false
+            case Err(_): true
+        }
+        if failed {
+            refused += 1
+        } else {
+            copied += 1
+        }
+        if ref.same(first, second) != failed {
+            wrong += 1
+        }
+        drop_it(own second)
+        if seen(w) != 1 || first.x != 1 || first.xs.len != 8 {
+            wrong += 1
+        }
+        drop_it(own first)
+        if seen(w) != -1 {
+            wrong += 1
+        }
+    }
+}
+
+fn main() {
+    mut refused := 0
+    mut copied := 0
+    mut wrong := 0
+    for k in 0..14 {
+        round(100 + k * 16, mut refused, mut copied, mut wrong)
+    }
+    print("refused {refused}, copied {copied}, wrong {wrong}")
+}

@@ -1,0 +1,53 @@
+// expect: owner 499500 2000 7
+// expect: over 499500 2000 7
+// expect: owner 499500 2000 7
+use std.mem
+
+// Passes every request on to its parent.
+
+struct Fwd: mem.Allocator {
+    used: int
+
+    unsafe fn allocate(mut self, parent: Alloc, len: int > 0, align: int > 0) -> Option[RawMutPtr[u8]] {
+        return unsafe { parent.allocate(len, align) }
+    }
+
+    unsafe fn resize(mut self, parent: Alloc, p: RawMutPtr[u8], old: int > 0, new: int > 0, align: int > 0) -> Option[RawMutPtr[u8]] {
+        return unsafe { parent.resize(p, old, new, align) }
+    }
+
+    unsafe fn free(mut self, parent: Alloc, p: RawMutPtr[u8], len: int > 0, align: int > 0) {
+        unsafe {
+            parent.free(p, len, align)
+        }
+    }
+}
+
+fn grow(a: Alloc, name: string) {
+    with Alloc = a {
+        mut xs := [..]int{}
+        mut s := ""
+        mut boxed := [..]ref int{}
+        for i in 0..1000 {
+            xs.push(i)
+            s = "{s}ab"
+            boxed.push(ref 7)
+        }
+        mut sum := 0
+        for x in xs {
+            sum += x
+        }
+        print("{name} {sum} {s.len} {boxed[999].get()}")
+    }
+}
+
+fn main() {
+    o := mem.Root[Fwd].new(Fwd{used: 0})
+    grow(o.alloc(), "owner")
+    arena := mem.Arena.new(64)
+    with Alloc = arena.alloc() {
+        v := mem.Child[Fwd].new(Fwd{used: 0})
+        grow(v.alloc(), "over")
+    }
+    grow(o.alloc(), "owner")
+}

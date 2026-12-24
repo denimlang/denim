@@ -1,5 +1,8 @@
 // Files and folders. Needs the `fs` capability.
 //
+// The calls into the system are in `posix.den` and `win32.den`. A disk of `std.sim` lives inside
+// the program, so under `with Fs = disk.fs()` each call goes there instead.
+//
 // `read` and `write` handle whole files; `open`, `create` and `open_append` return an `io.Stream`.
 // `list` returns a folder's entries sorted by name; `dir` iterates them one at a time.
 // `exists`, `stat`, `remove_all` and `copy_all` never follow a symbolic link; `is_dir`, `set_mode`
@@ -7,6 +10,11 @@
 
 use std.fmt
 use std.io
+
+// How a file is opened; `posix.den` passes these to C.
+const OPEN_READ = 0
+const OPEN_WRITE = 1
+const OPEN_APPEND = 2
 
 pub enum Error: Key, fmt.Format {
     NotFound(path: string)
@@ -50,44 +58,140 @@ pub struct DirEntry: Key {
     pub is_dir: bool
 }
 
-pub struct Dir {
+// A folder of a simulated disk that is being listed.
+struct SimDir {
     handle: int
+
+    fn drop(mut self) {
+    }
+}
+
+pub struct Dir {
+    sim: SimDir
+    // macOS: the `DIR *`. Windows: the search. 0 when there is none.
+    os: u64
+    // Linux: the open folder, -1 when there is none.
+    fd: int
+    // The path and a 0, then room for what the system hands back.
+    block: u64
+    path_len: int
+    // Linux: where the next record is, and where those read end.
+    pos: int
+    end: int
 
     fn start(own self) -> Dir {
         return self
     }
 
     fn next(mut self) -> Option[DirEntry] {
-        return __rt_fs_dir_next(self.handle)
+        if self.sim.handle != 0 {
+            return __rt_fs_dir_next(self.sim.handle)
+        }
+        switch target.os {
+            case .MacOs, .Linux:
+                return posix_dir_next(mut self)
+            case .Windows:
+                return windows_dir_next(mut self)
+        }
     }
 
     pub fn close(own self) -> Result[void, Error] {
-        return __rt_fs_dir_close(own self)
+        mut d := own self
+        switch target.os {
+            case .MacOs, .Linux:
+                return posix_dir_close(mut d)
+            case .Windows:
+                windows_dir_end(mut d)
+                return
+        }
     }
 
+    // A simulated folder is freed by `sim`.
     fn drop(mut self) {
+        switch target.os {
+            case .MacOs, .Linux:
+                posix_dir_end(mut self)
+            case .Windows:
+                windows_dir_end(mut self)
+        }
+    }
+}
+
+// Whether a disk of `std.sim` stands in for the real one. It has a temporary folder of its own;
+// for the real one this is empty.
+fn simulated() -> bool {
+    return __rt_fs_temp_dir().len > 0
+}
+
+// The path for an `Error`, empty when there is no memory for it.
+fn err_path(path: string) -> string {
+    switch path.try_clone() {
+        case Ok(copy):
+            return copy
+        case Err(_):
+            return ""
     }
 }
 
 // Reports whether `path` exists without following a symbolic link.
 pub fn exists(path: string) -> bool {
-    return __rt_fs_exists(path)
+    if simulated() {
+        return __rt_fs_exists(path)
+    }
+    switch target.os {
+        case .MacOs, .Linux:
+            return posix_exists(path)
+        case .Windows:
+            return windows_exists(path)
+    }
 }
 
 pub fn is_dir(path: string) -> bool {
-    return __rt_fs_is_dir(path)
+    if simulated() {
+        return __rt_fs_is_dir(path)
+    }
+    switch target.os {
+        case .MacOs, .Linux:
+            return posix_is_dir(path)
+        case .Windows:
+            return windows_is_dir(path)
+    }
 }
 
 pub fn stat(path: string) -> Result[Info, Error] {
-    return __rt_fs_stat(path)
+    if simulated() {
+        return __rt_fs_stat(path)
+    }
+    switch target.os {
+        case .MacOs, .Linux:
+            return posix_stat(path)
+        case .Windows:
+            return windows_stat(path)
+    }
 }
 
 pub fn read(path: string) -> Result[string, Error] {
-    return __rt_fs_read(path)
+    if simulated() {
+        return __rt_fs_read(path)
+    }
+    switch target.os {
+        case .MacOs, .Linux:
+            return posix_read(path)
+        case .Windows:
+            return windows_read(path)
+    }
 }
 
 pub fn write(path: string, data: string) -> Result[void, Error] {
-    return __rt_fs_write(path, data)
+    if simulated() {
+        return __rt_fs_write(path, data)
+    }
+    switch target.os {
+        case .MacOs, .Linux:
+            return posix_write(path, data)
+        case .Windows:
+            return windows_write(path, data)
+    }
 }
 
 pub fn read_bytes(path: string) -> Result[[..]u8, Error] {
@@ -135,23 +239,64 @@ pub fn list(path: string) -> Result[[..]DirEntry, Error] {
 }
 
 pub fn open(path: string) -> Result[io.Stream, Error] {
-    return __rt_fs_open(path)
+    if simulated() {
+        return __rt_fs_open(path, OPEN_READ, -1)
+    }
+    switch target.os {
+        case .MacOs, .Linux:
+            return posix_stream(path, OPEN_READ)
+        case .Windows:
+            return windows_stream(path, OPEN_READ)
+    }
 }
 
 pub fn create(path: string) -> Result[io.Stream, Error] {
-    return __rt_fs_create(path)
+    if simulated() {
+        return __rt_fs_open(path, OPEN_WRITE, -1)
+    }
+    switch target.os {
+        case .MacOs, .Linux:
+            return posix_stream(path, OPEN_WRITE)
+        case .Windows:
+            return windows_stream(path, OPEN_WRITE)
+    }
 }
 
 pub fn open_append(path: string) -> Result[io.Stream, Error] {
-    return __rt_fs_open_append(path)
+    if simulated() {
+        return __rt_fs_open(path, OPEN_APPEND, -1)
+    }
+    switch target.os {
+        case .MacOs, .Linux:
+            return posix_stream(path, OPEN_APPEND)
+        case .Windows:
+            return windows_stream(path, OPEN_APPEND)
+    }
 }
 
 pub fn dir(path: string) -> Result[Dir, Error] {
-    return __rt_fs_dir(path)
+    if simulated() {
+        sim := __rt_fs_dir(path)?
+        return Dir{sim: own sim, os: 0, fd: -1, block: 0, path_len: 0, pos: 0, end: 0}
+    }
+    switch target.os {
+        case .MacOs, .Linux:
+            return posix_dir(path)
+        case .Windows:
+            return windows_dir(path)
+    }
 }
 
 pub fn mkdir(path: string) -> Result[void, Error] {
-    return __rt_fs_mkdir(path)
+    if simulated() {
+        return Err(.Io(err_path(path)))
+    }
+    switch target.os {
+        case .MacOs, .Linux:
+            return posix_mkdir(path)
+        case .Windows:
+            return windows_mkdir(path)
+    }
 }
 
 fn is_path_sep(b: u8) -> bool {
@@ -256,7 +401,15 @@ pub fn mkdir_all(path: string) -> Result[void, Error] {
 }
 
 pub fn remove(path: string) -> Result[void, Error] {
-    return __rt_fs_remove(path)
+    if simulated() {
+        return Err(.Io(err_path(path)))
+    }
+    switch target.os {
+        case .MacOs, .Linux:
+            return posix_remove(path)
+        case .Windows:
+            return windows_remove(path)
+    }
 }
 
 // Removes `path` and any contents when it is a folder, succeeding if missing, without following symbolic links.
@@ -283,7 +436,15 @@ pub fn remove_all(path: string) -> Result[void, Error] {
 }
 
 pub fn rename(from: string, to: string) -> Result[void, Error] {
-    return __rt_fs_rename(from, to)
+    if simulated() {
+        return Err(.Io(err_path(from)))
+    }
+    switch target.os {
+        case .MacOs, .Linux:
+            return posix_rename(from, to)
+        case .Windows:
+            return windows_rename(from, to)
+    }
 }
 
 fn next_copy_chunk(src: io.Stream, mut buf: []u8, mut read_err: bool) -> Option[int] {
@@ -371,29 +532,93 @@ pub fn copy_all(from: string, to: string) -> Result[void, Error] {
 }
 
 pub fn link(dest: string, at: string) -> Result[void, Error] {
-    return __rt_fs_link(dest, at)
+    if simulated() {
+        return __rt_fs_link(dest, at)
+    }
+    switch target.os {
+        case .MacOs, .Linux:
+            return posix_link(dest, at)
+        case .Windows:
+            return windows_link(dest, at)
+    }
 }
 
 pub fn read_link(path: string) -> Result[string, Error] {
-    return __rt_fs_read_link(path)
+    if simulated() {
+        return __rt_fs_read_link(path)
+    }
+    switch target.os {
+        case .MacOs, .Linux:
+            return posix_read_link(path)
+        case .Windows:
+            return windows_read_link(path)
+    }
 }
 
 pub fn set_mode(path: string, mode: u32 <= 0o7777) -> Result[void, Error] {
-    return __rt_fs_set_mode(path, mode)
+    if simulated() {
+        return __rt_fs_set_mode(path, mode)
+    }
+    switch target.os {
+        case .MacOs, .Linux:
+            return posix_set_mode(path, mode)
+        case .Windows:
+            return windows_set_mode(path, mode)
+    }
 }
 
 pub fn set_len(path: string, len: i64 >= 0) -> Result[void, Error] {
-    return __rt_fs_set_len(path, len)
+    if simulated() {
+        return __rt_fs_set_len(path, len)
+    }
+    switch target.os {
+        case .MacOs, .Linux:
+            return posix_set_len(path, len)
+        case .Windows:
+            return windows_set_len(path, len)
+    }
 }
 
 pub fn real_path(path: string) -> Result[string, Error] {
-    return __rt_fs_real_path(path)
+    if simulated() {
+        return Err(.Io(err_path(path)))
+    }
+    switch target.os {
+        case .MacOs, .Linux:
+            return posix_real_path(path)
+        case .Windows:
+            return windows_real_path(path)
+    }
 }
 
 pub fn temp_dir() -> string {
-    return __rt_fs_temp_dir()
+    simulated_dir := __rt_fs_temp_dir()
+    if simulated_dir.len > 0 {
+        return simulated_dir
+    }
+    switch target.os {
+        case .MacOs, .Linux:
+            return posix_temp_dir()
+        case .Windows:
+            return windows_temp_dir()
+    }
 }
 
 pub fn make_temp_dir(prefix: string) -> Result[string, Error] {
-    return __rt_fs_make_temp_dir(prefix)
+    // A 0 would cut the name short of the letters that make it new.
+    prefix_bytes := []u8(prefix)
+    for i in 0..prefix_bytes.len {
+        if prefix_bytes[i] == 0 {
+            return Err(.Io(err_path(prefix)))
+        }
+    }
+    if simulated() {
+        return Err(.Io(err_path(prefix)))
+    }
+    switch target.os {
+        case .MacOs, .Linux:
+            return posix_make_temp_dir(prefix)
+        case .Windows:
+            return windows_make_temp_dir(prefix)
+    }
 }

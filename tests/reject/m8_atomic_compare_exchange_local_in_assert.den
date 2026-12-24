@@ -1,0 +1,7 @@
+// error-line: 6
+// error-contains: cannot call mutating
+
+fn main() {
+    a := Atomic.new(0)
+    assert(a.compare_exchange(0, 1))
+}

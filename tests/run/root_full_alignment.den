@@ -1,0 +1,86 @@
+// expect: one 1 7
+// expect: eight 8 9
+// expect: empty 1 true
+// expect: aligned true true true
+use std.mem
+
+struct One: mem.Allocator {
+    b: u8
+
+    unsafe fn allocate(mut self, parent: Alloc, len: int > 0, align: int > 0) -> Option[RawMutPtr[u8]] {
+        return unsafe { parent.allocate(len, align) }
+    }
+
+    unsafe fn resize(mut self, parent: Alloc, p: RawMutPtr[u8], old: int > 0, new: int > 0, align: int > 0) -> Option[RawMutPtr[u8]] {
+        return unsafe { parent.resize(p, old, new, align) }
+    }
+
+    unsafe fn free(mut self, parent: Alloc, p: RawMutPtr[u8], len: int > 0, align: int > 0) {
+        unsafe {
+            parent.free(p, len, align)
+        }
+    }
+}
+
+struct Eight: mem.Allocator {
+    x: u64
+
+    unsafe fn allocate(mut self, parent: Alloc, len: int > 0, align: int > 0) -> Option[RawMutPtr[u8]] {
+        return unsafe { parent.allocate(len, align) }
+    }
+
+    unsafe fn resize(mut self, parent: Alloc, p: RawMutPtr[u8], old: int > 0, new: int > 0, align: int > 0) -> Option[RawMutPtr[u8]] {
+        return unsafe { parent.resize(p, old, new, align) }
+    }
+
+    unsafe fn free(mut self, parent: Alloc, p: RawMutPtr[u8], len: int > 0, align: int > 0) {
+        unsafe {
+            parent.free(p, len, align)
+        }
+    }
+}
+
+struct Nothing: mem.Allocator {
+    unsafe fn allocate(mut self, parent: Alloc, len: int > 0, align: int > 0) -> Option[RawMutPtr[u8]] {
+        return unsafe { parent.allocate(len, align) }
+    }
+
+    unsafe fn resize(mut self, parent: Alloc, p: RawMutPtr[u8], old: int > 0, new: int > 0, align: int > 0) -> Option[RawMutPtr[u8]] {
+        return unsafe { parent.resize(p, old, new, align) }
+    }
+
+    unsafe fn free(mut self, parent: Alloc, p: RawMutPtr[u8], len: int > 0, align: int > 0) {
+        unsafe {
+            parent.free(p, len, align)
+        }
+    }
+}
+
+fn aligned_at(a: Alloc, align: int > 0) -> bool {
+    unsafe {
+        p := a.allocate(3, align) or { return false }
+        first := p.addr() % u64(align) == 0
+        q := a.resize(p, 3, 300, align) or { return false }
+        second := q.addr() % u64(align) == 0
+        a.free(q, 300, align)
+        return first && second
+    }
+}
+
+fn main() {
+    one := mem.Root[One].new(One{b: 7})
+    eight := mem.Child[Eight].new(Eight{x: 9})
+    empty := mem.Root[Nothing].new(Nothing{})
+    if st := unsafe { one.state() } {
+        unsafe {
+            print("one {align_of[One]()} {st.slice(1)[0].b}")
+        }
+    }
+    if st := unsafe { eight.state() } {
+        unsafe {
+            print("eight {align_of[Eight]()} {st.slice(1)[0].x}")
+        }
+    }
+    print("empty {size_of[Nothing]()} {unsafe { empty.state() != None }}")
+    print("aligned {aligned_at(one.alloc(), 8)} {aligned_at(eight.alloc(), 16)} {aligned_at(empty.alloc(), 64)}")
+}

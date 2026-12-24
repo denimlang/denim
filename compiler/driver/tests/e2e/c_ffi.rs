@@ -1306,8 +1306,12 @@ fn c_function_without_caps_needs_every_gated_capability() {
     )
     .expect("write facts");
     let app = dir.path().join("app");
-    assert_fails(&app, &["check"], &["uses `net`, `proc`, and `vars`"]);
-    let all = ", allow = [\"fs\", \"net\", \"proc\", \"vars\"]";
+    assert_fails(
+        &app,
+        &["check"],
+        &["uses `net`, `proc`, `vars`, and `random`"],
+    );
+    let all = ", allow = [\"fs\", \"net\", \"proc\", \"vars\", \"random\"]";
     fs::write(
         app.join("package.toml"),
         format!("{ROOT_TOML}\n[deps]\nfsz = {{ path = \"../fsz\"{all} }}\n"),

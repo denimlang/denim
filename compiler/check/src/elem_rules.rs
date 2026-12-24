@@ -1578,7 +1578,18 @@ impl<'a> ElemRuleChecker<'a> {
                     facts.remove(&id);
                 }
             }
-            _ => {}
+            MirStmt::Check { .. }
+            | MirStmt::Call { .. }
+            | MirStmt::CallIndirect { .. }
+            | MirStmt::ConceptCall { .. }
+            | MirStmt::LoanStart { mutable: false, .. }
+            | MirStmt::LoanEnd(_)
+            | MirStmt::RefMakeMutEnd { .. }
+            | MirStmt::LiveEnd { .. }
+            | MirStmt::ContextPush { .. }
+            | MirStmt::ContextPop { .. }
+            | MirStmt::Print { .. }
+            | MirStmt::RawWrite { .. } => {}
         }
     }
 

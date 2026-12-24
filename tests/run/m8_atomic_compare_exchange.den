@@ -1,0 +1,34 @@
+// expect: true 5
+// expect: false 5
+// expect: swapped 6
+// expect: false true true
+// expect: true 3
+// expect: 1 42
+mut COUNTER: Atomic[int] = Atomic.new(0)
+mut READY: Atomic[bool] = Atomic.new(false)
+
+mut TOTAL: Atomic[u64] = Atomic.new(u64(21))
+
+fn double_total() -> int {
+    mut tries := 0
+    for tries < 100 {
+        tries += 1
+        seen := TOTAL.load()
+        if seen < 1000 && TOTAL.compare_exchange(seen, seen * 2) {
+            break
+        }
+    }
+    return tries
+}
+
+fn main() {
+    print("{COUNTER.compare_exchange(0, 5)} {COUNTER.load()}")
+    print("{COUNTER.compare_exchange(0, 9)} {COUNTER.load()}")
+    if COUNTER.compare_exchange(5, 6) {
+        print("swapped {COUNTER.load()}")
+    }
+    print("{READY.compare_exchange(true, false)} {READY.compare_exchange(false, true)} {READY.load()}")
+    w := Atomic.new(w8(250))
+    print("{w.compare_exchange(250, 3)} {w.load()}")
+    print("{double_total()} {TOTAL.load()}")
+}

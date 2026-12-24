@@ -177,6 +177,7 @@ impl FnBuilder<'_, '_> {
             }
             TypeOwner::Enum(_)
             | TypeOwner::BuiltinString
+            | TypeOwner::BuiltinAlloc
             | TypeOwner::BuiltinBytes
             | TypeOwner::BuiltinInt(_) => {}
         }
@@ -546,6 +547,7 @@ impl FnBuilder<'_, '_> {
                 TypeOwner::Enum(eid) => MirType::Enum(eid),
                 TypeOwner::Distinct(did) => self.lower_ty(&self.hir_mod.distincts[did.0].repr_ty),
                 TypeOwner::BuiltinString => MirType::String,
+                TypeOwner::BuiltinAlloc => MirType::Cap(denim_sema::CapKind::Alloc),
                 TypeOwner::BuiltinBytes => MirType::View {
                     elem: Box::new(MirType::Int(IntKind::U8)),
                 },

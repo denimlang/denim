@@ -158,6 +158,7 @@ impl<'a> Checker<'a> {
                 | HirMethod::RefTryMakeMut
                 | HirMethod::AtomicStore
                 | HirMethod::AtomicAdd
+                | HirMethod::AtomicCompareExchange
                 | HirMethod::LockSet
                 | HirMethod::LockReplace
         ) {
@@ -526,6 +527,7 @@ impl<'a> Checker<'a> {
                     method,
                     HirMethod::AtomicStore
                         | HirMethod::AtomicAdd
+                        | HirMethod::AtomicCompareExchange
                         | HirMethod::LockSet
                         | HirMethod::LockReplace
                 ) {
@@ -854,6 +856,7 @@ fn is_mutating_builtin_method(method: &HirMethod) -> bool {
             | HirMethod::RefTryMakeMut
             | HirMethod::AtomicStore
             | HirMethod::AtomicAdd
+            | HirMethod::AtomicCompareExchange
             | HirMethod::LockSet
             | HirMethod::LockReplace
     )
@@ -1125,9 +1128,10 @@ impl<'a> Checker<'a> {
                 HirMethod::LockGet | HirMethod::LockSet | HirMethod::LockReplace => {
                     Some(PureMethodViolation::Lock)
                 }
-                HirMethod::AtomicLoad | HirMethod::AtomicStore | HirMethod::AtomicAdd => {
-                    Some(PureMethodViolation::Atomic)
-                }
+                HirMethod::AtomicLoad
+                | HirMethod::AtomicStore
+                | HirMethod::AtomicAdd
+                | HirMethod::AtomicCompareExchange => Some(PureMethodViolation::Atomic),
                 HirMethod::User(fid) | HirMethod::ConceptDispatched(fid) => {
                     self.std_callee_pure_method_violation(*fid)
                 }

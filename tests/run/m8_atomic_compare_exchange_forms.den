@@ -1,0 +1,40 @@
+// expect: true false true 7
+// expect: true true 1 0
+// expect: true -9223372036854775808
+
+struct Gate {
+    taken: Atomic[bool]
+    count: Atomic[i32]
+}
+
+fn once(x: i64) -> bool {
+    a := Atomic.new(x)
+    first := a.compare_exchange(x, x)
+    second := a.compare_exchange(x, x)
+    return first && second
+}
+
+fn claim(want: u8) -> int {
+    a := Atomic.new(u8(3))
+    mut hits := 0
+    for i in 0..10 {
+        if i > 2 {
+            if i < 8 {
+                if a.compare_exchange(want, want + 1) {
+                    hits += 1
+                }
+            }
+        }
+    }
+    return hits
+}
+
+fn main() {
+    g := Gate{taken: Atomic.new(false), count: Atomic.new(i32(-1))}
+    first := g.taken.compare_exchange(false, true)
+    second := g.taken.compare_exchange(false, true)
+    print("{first} {second} {g.count.compare_exchange(-1, 7)} {g.count.load()}")
+    print("{once(-9)} {once(4)} {claim(3)} {claim(9)}")
+    a := Atomic.new(i64(9223372036854775807))
+    print("{a.compare_exchange(9223372036854775807, -9223372036854775808)} {a.load()}")
+}

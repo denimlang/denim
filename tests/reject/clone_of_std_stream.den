@@ -1,0 +1,8 @@
+// error-line: 6
+// error-contains: cannot clone `io.Stream`
+use std.io
+
+fn main() {
+    a := io.stdin().clone()
+    print("{a.is_tty()}")
+}

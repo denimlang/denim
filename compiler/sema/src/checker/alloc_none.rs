@@ -10,7 +10,11 @@ use crate::hir::{
     HirBlock, HirExpr, HirExprKind, HirFn, HirForKind, HirMethod, HirOrFallback, HirStmt,
     HirStmtKind, HirStringPart,
 };
+use crate::hir_walk::{HirNode, walk_block_nodes};
+use crate::std_lib::StdPkg;
 use crate::types::{FnId, LocalId, StdIntrinsic, Type};
+
+use super::std_fs::std_fs_fn;
 
 use super::Checker;
 
@@ -89,6 +93,12 @@ impl<'a> Checker<'a> {
                         .flatten()
                 }) {
                     allocs.insert(f.id, site);
+                    changed = true;
+                    continue;
+                }
+                let by_name = std_fs_fn(f).and_then(|fs| fs.allocation);
+                if let Some(label) = by_name.or_else(|| std_by_name_allocation(f)) {
+                    allocs.insert(f.id, (f.span, label.to_string()));
                     changed = true;
                     continue;
                 }
@@ -238,10 +248,14 @@ impl<'a> Checker<'a> {
                 found = self.find_alloc_in_expr(child, ghosts, fn_allocs);
             }
         });
-        if found.is_none()
-            && let HirExprKind::Closure(c) = &expr.kind
-        {
-            found = self.find_alloc_in_block(&c.body, ghosts, fn_allocs);
+        if found.is_none() {
+            found = match &expr.kind {
+                HirExprKind::Closure(c) => self.find_alloc_in_block(&c.body, ghosts, fn_allocs),
+                HirExprKind::Unsafe { body, .. } => {
+                    self.find_alloc_in_block(body, ghosts, fn_allocs)
+                }
+                _ => None,
+            };
         }
         found
     }
@@ -272,7 +286,7 @@ impl<'a> Checker<'a> {
                         Some("`__rt_alloc_through` allocation".to_string())
                     }
                 } else {
-                    std_intrinsic_alloc_label(*kind).map(str::to_string)
+                    None
                 }
             }
             HirExprKind::Call { callee, .. } => {
@@ -647,6 +661,9 @@ impl<'a> Checker<'a> {
         if let HirExprKind::Closure(c) = &expr.kind {
             self.check_block_alloc_none(&c.body, true, ghosts, fn_allocs);
         }
+        if let HirExprKind::Unsafe { body, .. } = &expr.kind {
+            self.check_block_alloc_none(body, true, ghosts, fn_allocs);
+        }
     }
 
     fn scan_expr_for_nested_alloc_none(
@@ -657,6 +674,9 @@ impl<'a> Checker<'a> {
     ) {
         if let HirExprKind::Closure(c) = &expr.kind {
             self.check_block_alloc_none(&c.body, false, ghosts, fn_allocs);
+        }
+        if let HirExprKind::Unsafe { body, .. } = &expr.kind {
+            self.check_block_alloc_none(body, false, ghosts, fn_allocs);
         }
         if let HirExprKind::Or { fallback, .. } | HirExprKind::BindElse { fallback, .. } =
             &expr.kind
@@ -812,6 +832,15 @@ fn collect_expr_local_reads(expr: &HirExpr, out: &mut HashSet<LocalId>) {
             out.insert(cap.outer_local);
         }
     }
+    if let HirExprKind::Unsafe { body, .. } = &expr.kind {
+        walk_block_nodes(body, &mut |node| {
+            if let HirNode::Expr(e) = node
+                && let HirExprKind::Local(id) = e.kind
+            {
+                out.insert(id);
+            }
+        });
+    }
     for_each_child_expr(expr, &mut |child| collect_expr_local_reads(child, out));
 }
 
@@ -839,8 +868,21 @@ pub(super) fn for_each_child_expr<'a>(expr: &'a HirExpr, f: &mut dyn FnMut(&'a H
         | HirExprKind::OptionSome(operand)
         | HirExprKind::ResultOk(Some(operand))
         | HirExprKind::ResultErr(operand)
-        | HirExprKind::Try { expr: operand, .. } => f(operand),
-        HirExprKind::Binary { lhs, rhs, .. }
+        | HirExprKind::Try { expr: operand, .. }
+        | HirExprKind::RawRead(operand)
+        | HirExprKind::PtrCast { expr: operand, .. }
+        | HirExprKind::Unsafe {
+            value: Some(operand),
+            ..
+        } => f(operand),
+        HirExprKind::RawWrite {
+            ptr: lhs,
+            value: rhs,
+        }
+        | HirExprKind::RawSlice {
+            ptr: lhs, len: rhs, ..
+        }
+        | HirExprKind::Binary { lhs, rhs, .. }
         | HirExprKind::RefSame { lhs, rhs }
         | HirExprKind::PtrSame { lhs, rhs }
         | HirExprKind::Index {
@@ -904,34 +946,15 @@ pub(super) fn for_each_child_expr<'a>(expr: &'a HirExpr, f: &mut dyn FnMut(&'a H
     }
 }
 
-fn std_intrinsic_alloc_label(kind: StdIntrinsic) -> Option<&'static str> {
-    match kind {
-        StdIntrinsic::OsCwd => Some("`os.cwd` allocation"),
-        StdIntrinsic::OsVars => Some("`os.vars` allocation"),
-        StdIntrinsic::FsStat => Some("`fs.stat` allocation"),
-        StdIntrinsic::FsRead => Some("`fs.read` allocation"),
-        StdIntrinsic::FsWrite => Some("`fs.write` allocation"),
-        StdIntrinsic::FsOpen => Some("`fs.open` allocation"),
-        StdIntrinsic::FsCreate => Some("`fs.create` allocation"),
-        StdIntrinsic::FsOpenAppend => Some("`fs.open_append` allocation"),
-        StdIntrinsic::FsDir => Some("`fs.dir` allocation"),
-        StdIntrinsic::FsDirNext => Some("`fs.Dir` iteration allocation"),
-        StdIntrinsic::FsDirClose => Some("`fs.Dir.close` allocation"),
-        StdIntrinsic::FsMkdir => Some("`fs.mkdir` allocation"),
-        StdIntrinsic::FsRemove => Some("`fs.remove` allocation"),
-        StdIntrinsic::FsRename => Some("`fs.rename` allocation"),
-        StdIntrinsic::FsLink => Some("`fs.link` allocation"),
-        StdIntrinsic::FsReadLink => Some("`fs.read_link` allocation"),
-        StdIntrinsic::FsSetMode => Some("`fs.set_mode` allocation"),
-        StdIntrinsic::FsSetLen => Some("`fs.set_len` allocation"),
-        StdIntrinsic::FsRealPath => Some("`fs.real_path` allocation"),
-        StdIntrinsic::FsTempDir => Some("`fs.temp_dir` allocation"),
-        StdIntrinsic::FsMakeTempDir => Some("`fs.make_temp_dir` allocation"),
-        StdIntrinsic::ProcRun => Some("`proc.run` allocation"),
-        StdIntrinsic::ProcStatus => Some("`proc.status` allocation"),
-        StdIntrinsic::MemArenaNew => Some("`mem.Arena.new` allocation"),
-        StdIntrinsic::MemFixedNew => Some("`mem.FixedBuf.new` allocation"),
-        StdIntrinsic::MemLimitNew => Some("`mem.Limit.new` allocation"),
+/// Functions of `std.proc` and `std.os` that allocate through memory from C or on one system
+/// only, named so that the message says which.
+fn std_by_name_allocation(f: &HirFn) -> Option<&'static str> {
+    let pkg = f.pkg.as_deref()?;
+    let is = |p: StdPkg| pkg == p.c_prefix() && f.owner.is_none();
+    match f.name.as_str() {
+        "run" if is(StdPkg::Proc) => Some("`proc.run` allocation"),
+        "status" if is(StdPkg::Proc) => Some("`proc.status` allocation"),
+        "vars" if is(StdPkg::Os) => Some("`os.vars` allocation"),
         _ => None,
     }
 }

@@ -1,0 +1,59 @@
+// expect: 8 9
+// expect: 8 5
+// expect: 2 2
+// expect: 1000 1000
+
+// `set` frees the old list. When the method got a copy of the `Lock`, the caller kept a pointer
+// to that freed list.
+struct Box {
+    l: Lock[[..]int]
+
+    fn put(self, n: int) {
+        self.l.set(eight(n))
+    }
+}
+
+struct Pair {
+    l: Lock[int]
+    n: Atomic[int]
+
+    fn put(self, v: int) {
+        self.l.set(v)
+        self.n.store(v)
+    }
+}
+
+fn eight(n: int) -> [..]int {
+    mut v := [..]int{}
+    for _ in 0..8 {
+        v.push(n)
+    }
+    return v
+}
+
+fn put_free(l: Lock[[..]int], n: int) {
+    l.set(eight(n))
+}
+
+fn main() {
+    b := Box{l: Lock.new(eight(7))}
+    b.put(9)
+    old := b.l.replace([..]int{})
+    print("{old.len} {old[0]}")
+
+    l := Lock.new(eight(1))
+    put_free(l, 5)
+    now := l.replace([..]int{})
+    print("{now.len} {now[0]}")
+
+    // What was proved about a value read before the call does not hold for one read after it.
+    xs := [1, 2, 3]
+    p := Pair{l: Lock.new(1), n: Atomic.new(1)}
+    i := p.l.get()
+    j := p.n.load()
+    if i >= 0 && i < 3 && j >= 0 && j < 3 {
+        print("{xs[i]} {xs[j]}")
+        p.put(1000)
+        print("{p.l.get()} {p.n.load()}")
+    }
+}

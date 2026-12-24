@@ -1,0 +1,70 @@
+// expect: drop state
+// expect: state none true true
+// expect: allocations fail true true true
+// expect: done
+use std.mem
+
+// Hands out nothing, so that no block can be made from it.
+struct Empty: mem.Allocator {
+    n: int
+
+    unsafe fn allocate(mut self, parent: Alloc, len: int > 0, align: int > 0) -> Option[RawMutPtr[u8]] {
+        return None
+    }
+
+    unsafe fn resize(mut self, parent: Alloc, p: RawMutPtr[u8], old: int > 0, new: int > 0, align: int > 0) -> Option[RawMutPtr[u8]] {
+        return None
+    }
+
+    unsafe fn free(mut self, parent: Alloc, p: RawMutPtr[u8], len: int > 0, align: int > 0) {
+    }
+}
+
+struct Loud: mem.Allocator {
+    n: int
+
+    unsafe fn allocate(mut self, parent: Alloc, len: int > 0, align: int > 0) -> Option[RawMutPtr[u8]] {
+        return unsafe { parent.allocate(len, align) }
+    }
+
+    unsafe fn resize(mut self, parent: Alloc, p: RawMutPtr[u8], old: int > 0, new: int > 0, align: int > 0) -> Option[RawMutPtr[u8]] {
+        return unsafe { parent.resize(p, old, new, align) }
+    }
+
+    unsafe fn free(mut self, parent: Alloc, p: RawMutPtr[u8], len: int > 0, align: int > 0) {
+        unsafe {
+            parent.free(p, len, align)
+        }
+    }
+
+    fn drop(mut self) {
+        print("drop state")
+    }
+}
+
+fn main() {
+    nothing := mem.Root[Empty].new(Empty{n: 0})
+    with Alloc = nothing.alloc() {
+        mut v := mem.Child[Loud].new(Loud{n: 0})
+        unsafe {
+            print("state none {v.state() == None} {v.state_mut() == None}")
+        }
+        with Alloc = v.alloc() {
+            mut xs := [..]int{}
+            list_failed := switch xs.try_push(1) {
+                case Ok(): false
+                case Err(.OutOfMemory): true
+            }
+            string_failed := switch "text".try_clone() {
+                case Ok(_): false
+                case Err(.OutOfMemory): true
+            }
+            ref_failed := switch ref.try_new(1) {
+                case Ok(_): false
+                case Err(.OutOfMemory): true
+            }
+            print("allocations fail {list_failed} {string_failed} {ref_failed}")
+        }
+    }
+    print("done")
+}

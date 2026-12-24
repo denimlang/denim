@@ -1,0 +1,16 @@
+// error-line: 14
+// error-contains: cannot both read and mutate `ar`
+use std.mem
+
+fn smash(a: Alloc, p: RawMutPtr[mem.Arena]) {
+    unsafe {
+        p.write(mem.Arena.new(8))
+        _ := a.allocate(8, 8)
+    }
+}
+fn main() {
+    mut ar := mem.Arena.new(1024)
+    unsafe {
+        smash(ar.alloc(), RawMutPtr(ar))
+    }
+}

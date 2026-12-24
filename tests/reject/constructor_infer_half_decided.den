@@ -1,0 +1,15 @@
+// error-line: 13
+// error-contains: cannot infer type argument `B` in call to `Pair.new`
+struct Pair[A, B] {
+    a: A
+    b: Option[B]
+
+    fn new(own a: A) -> Pair[A, B] {
+        return Pair[A, B]{a: own a, b: None}
+    }
+}
+
+fn main() {
+    p := Pair.new(3)
+    _ := p
+}

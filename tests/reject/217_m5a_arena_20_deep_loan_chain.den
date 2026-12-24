@@ -26,7 +26,7 @@ fn main() {
     with mut b19 := b18 {
     with mut b20 := b19 {
         arena := mem.Arena.new(4096)
-        with Alloc = arena {
+        with Alloc = arena.alloc() {
             b20 = "v={n}"
         }
     }}}}}}}}}}}}}}}}}}}}

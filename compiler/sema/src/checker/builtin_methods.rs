@@ -505,10 +505,11 @@ impl<'a> Checker<'a> {
             return None;
         }
         let raw = self.check_expr(&args[0].value, Some(&Type::Cap(CapKind::Alloc)), ctx);
-        let coerced_alloc = self.coerce_alloc_provider(raw);
-        if !coerced_alloc.ty.is_error() && !coerced_alloc.ty.is_never() {
-            if coerced_alloc.ty != Type::Cap(CapKind::Alloc) {
-                let got = self.type_name(&coerced_alloc.ty);
+        if !raw.ty.is_error() && !raw.ty.is_never() {
+            if self.has_alloc_method(&raw.ty) {
+                self.report_non_heap_clone_in(method, args[0].span, span, ctx.in_scoped_alloc);
+            } else if raw.ty != Type::Cap(CapKind::Alloc) {
+                let got = self.type_name(&raw.ty);
                 self.errors.push(
                     SemaError::new(
                         format!("`{method_name}` expects `Alloc`, got `{got}`"),
@@ -517,7 +518,7 @@ impl<'a> Checker<'a> {
                     .with_fix("pass `mem.heap`"),
                 );
             } else if !matches!(
-                coerced_alloc.kind,
+                raw.kind,
                 HirExprKind::StdIntrinsic {
                     kind: StdIntrinsic::MemHeap,
                     ..
@@ -529,7 +530,7 @@ impl<'a> Checker<'a> {
         Some(vec![HirCallArg {
             mutable: false,
             mode: ParamMode::Read,
-            value: coerced_alloc,
+            value: raw,
             span: args[0].span,
         }])
     }
@@ -1168,6 +1169,28 @@ impl<'a> Checker<'a> {
                         args: hir_args,
                     },
                     ty: inner_ty,
+                    span,
+                }
+            }
+            "compare_exchange" => {
+                let params = ["current", "new"].map(|name| ParamSig {
+                    mutable: false,
+                    mode: ParamMode::Read,
+                    name: name.to_string(),
+                    ty: inner_ty.clone(),
+                    rule: None,
+                    elem_rule: None,
+                    span: method.span,
+                    name_span: method.span,
+                });
+                let hir_args = self.check_call_args("compare_exchange", &params, args, span, ctx);
+                HirExpr {
+                    kind: HirExprKind::MethodCall {
+                        receiver: Box::new(hir_recv),
+                        method: HirMethod::AtomicCompareExchange,
+                        args: hir_args,
+                    },
+                    ty: Type::Bool,
                     span,
                 }
             }

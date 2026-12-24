@@ -21,15 +21,32 @@ pub fn args() -> []string {
 }
 
 pub fn cwd() -> string {
-    return __rt_os_cwd()
+    switch target.os {
+        case .MacOs, .Linux:
+            return posix_cwd()
+        case .Windows:
+            return windows_cwd()
+    }
 }
 
+// The value is a view of the environment, so asking allocates nothing from Denim's allocators.
 pub fn var(name: string) -> Option[string] {
-    return __rt_os_var(name)
+    switch target.os {
+        case .MacOs, .Linux:
+            return posix_var(name)
+        case .Windows:
+            return windows_var(name)
+    }
 }
 
+// Sorted by name.
 pub fn vars() -> [..]Var {
-    return __rt_os_vars()
+    switch target.os {
+        case .MacOs, .Linux:
+            return posix_vars()
+        case .Windows:
+            return windows_vars()
+    }
 }
 
 pub fn home() -> Option[string] {
@@ -46,9 +63,410 @@ pub fn home() -> Option[string] {
 }
 
 pub fn euid() -> Option[u32] {
-    return __rt_os_euid()
+    switch target.os {
+        case .MacOs, .Linux:
+            return unsafe { geteuid() }
+        case .Windows:
+            return None
+    }
 }
 
 pub fn exit(code: int in 0..=255) -> never {
     __rt_os_exit(code)
+}
+
+// Longer names, values and paths than this are treated as not there.
+const LIMIT = 500000000
+
+// The number of bytes before the first 0.
+fn c_len(bytes: []u8) -> int in 0..=bytes.len {
+    for i in 0..bytes.len {
+        if bytes[i] == 0 {
+            return i
+        }
+    }
+    return bytes.len
+}
+
+// The bytes of a C string, where they are.
+unsafe fn c_bytes(p: RawMutPtr[c_char]) -> []u8 {
+    n := unsafe { strlen(p.as_const()) }
+    if n > 500000000 {
+        return unsafe { p.cast[u8]().slice(0) }
+    }
+    return unsafe { p.cast[u8]().slice(int(n)) }
+}
+
+fn zeroed_bytes(n: int >= 0) -> [..]u8 {
+    mut out := [..]u8{}
+    out.reserve(n)
+    for _ in 0..n {
+        out.push(0)
+    }
+    return out
+}
+
+fn posix_cwd() -> string {
+    mut small := [4096]u8{}
+    got := unsafe { getcwd(RawMutPtr(small[0]).cast[c_char](), 4096) }
+    if _ := got {
+        n := c_len(small[..])
+        return small[0..n].raw_str().clone()
+    }
+    // A longer path than most systems allow.
+    mut cap := 4096
+    for _ in 0..9 {
+        // 34 is `ERANGE`: the path is longer than the buffer.
+        if errno() != 34 || cap > 1048576 {
+            return ""
+        }
+        cap *= 2
+        mut buf := zeroed_bytes(cap)
+        if buf.len == 0 {
+            return ""
+        }
+        longer := unsafe { getcwd(RawMutPtr(buf[0]).cast[c_char](), c_size(cap)) }
+        if _ := longer {
+            n := c_len(buf[..])
+            return buf[0..n].raw_str().clone()
+        }
+    }
+    return ""
+}
+
+fn errno() -> c_int {
+    switch target.os {
+        case .MacOs:
+            return unsafe { __error().read() }
+        case .Linux:
+            return unsafe { __errno_location().read() }
+        case .Windows:
+            return 0
+    }
+}
+
+fn posix_var(name: string) -> Option[string] {
+    len := name.len
+    if len >= LIMIT {
+        return None
+    }
+    // C wants the name with a 0 after it. A 0 inside the name ends it there.
+    mem_name := unsafe { malloc(c_size(len + 1)) } or { return None }
+    copy := unsafe { mem_name.cast[u8]() }
+    bytes := []u8(name)
+    for i in 0..bytes.len {
+        unsafe {
+            copy.add(i).write(bytes[i])
+        }
+    }
+    unsafe {
+        copy.add(bytes.len).write(0)
+    }
+    found := unsafe { getenv(copy.as_const().cast[c_char]()) }
+    unsafe {
+        free(mem_name)
+    }
+    value := found or { return None }
+    return unsafe { c_bytes(value).raw_str() }
+}
+
+// Heap sort: std.core's sorts are not there yet when this package is checked.
+fn sort_by_name(mut xs: [..]Var) {
+    half := xs.len / 2
+    for k in 0..half {
+        sift_down(mut xs, half - 1 - k, xs.len)
+    }
+    n := xs.len
+    for k in 1..n {
+        end := n - k
+        if end > 0 && end < xs.len {
+            xs.swap(0, end)
+            sift_down(mut xs, 0, end)
+        }
+    }
+}
+
+fn sift_down(mut xs: [..]Var, start: int >= 0, count: int >= 0) {
+    mut root := start
+    for _ in 0..64 {
+        if count > xs.len || root < 0 || root >= count / 2 || root >= 500000000 {
+            return
+        }
+        mut child := root * 2 + 1
+        if child < count - 1 && xs[child].name < xs[child + 1].name {
+            child += 1
+        }
+        if root >= xs.len || child < 0 || child >= xs.len {
+            return
+        }
+        if !(xs[root].name < xs[child].name) {
+            return
+        }
+        xs.swap(root, child)
+        root = child
+    }
+}
+
+// `entry` is `NAME=value`; without a `=` the value is empty.
+fn split_entry(entry: []u8) -> Var {
+    mut eq := entry.len
+    for i in 0..entry.len {
+        if entry[i] == '=' {
+            eq = i
+            break
+        }
+    }
+    name := entry[0..eq].raw_str().clone()
+    if eq >= entry.len {
+        return Var{name: own name, value: ""}
+    }
+    value := entry[eq + 1..entry.len].raw_str().clone()
+    return Var{name: own name, value: own value}
+}
+
+const MAX_VARS = 1000000
+
+// Where the pointer to the environment is kept.
+fn environment() -> RawMutPtr[RawMutPtr[c_char]] {
+    switch target.os {
+        case .MacOs:
+            return unsafe { _NSGetEnviron().read() }
+        case .Linux, .Windows:
+            return unsafe { dos_environ().read() }
+    }
+}
+
+fn posix_vars() -> [..]Var {
+    mut out := [..]Var{}
+    envp := environment()
+    slots := unsafe { envp.cast[Option[RawMutPtr[c_char]]]() }
+    mut count := 0
+    for i in 0..MAX_VARS {
+        if _ := unsafe { slots.add(i).read() } {
+            count = i + 1
+        } else {
+            break
+        }
+    }
+    out.reserve(count)
+    for i in 0..count {
+        if entry := unsafe { slots.add(i).read() } {
+            out.push(split_entry(unsafe { c_bytes(entry) }))
+        }
+    }
+    sort_by_name(mut out)
+    return out
+}
+
+// The number of units before the first 0, looking at no more than `LIMIT`.
+unsafe fn wide_len(p: RawPtr[u16]) -> int in 0..=LIMIT {
+    for i in 0..LIMIT {
+        if unsafe { p.add(i).read() } == 0 {
+            return i
+        }
+    }
+    return 0
+}
+
+fn windows_cwd() -> string {
+    need := unsafe { GetCurrentDirectoryW(0, None) }
+    if need == 0 || need > 32768 {
+        return ""
+    }
+    units := int(need)
+    mut wide := [..]u16{}
+    wide.reserve(units)
+    for _ in 0..units {
+        wide.push(0)
+    }
+    mut bytes := zeroed_bytes(units * 3)
+    if wide.len == 0 || bytes.len == 0 {
+        return ""
+    }
+    folder := unsafe { RawMutPtr(wide[0]) }
+    out := unsafe { RawMutPtr(bytes[0]) }
+    got := unsafe { GetCurrentDirectoryW(need, folder) }
+    if got == 0 || got >= need || got > 32768 {
+        return ""
+    }
+    n := unsafe { wtf8_from_wide(folder.as_const(), int(got), out) }
+    if n > bytes.len {
+        return ""
+    }
+    return bytes[0..n].raw_str().clone()
+}
+
+// The environment as it was first asked for, kept until the program ends: the wide text Windows
+// gave, and the same entries in the same order as WTF-8. A program cannot change its
+// environment, so a value can be a view into the second, as it is on the other systems.
+struct EnvBlock {
+    wide: u64
+    narrow: u64
+}
+
+mut ENV_BLOCK: Atomic[u64] = Atomic.new(u64(0))
+
+// How many units the block holds, counting the 0 after each entry.
+unsafe fn block_len(wide: RawPtr[u16]) -> int in 0..=LIMIT {
+    mut at := 0
+    for _ in 0..MAX_VARS {
+        if at >= LIMIT {
+            break
+        }
+        n := unsafe { wide_len(wide.add(at)) }
+        if n == 0 || n >= LIMIT - at {
+            break
+        }
+        at += n + 1
+    }
+    if at < 0 || at > LIMIT {
+        return 0
+    }
+    return at
+}
+
+fn env_block() -> Option[EnvBlock] {
+    stored := ENV_BLOCK.load()
+    if stored != 0 {
+        return unsafe { RawPtr[EnvBlock](stored).read() }
+    }
+    wide := unsafe { GetEnvironmentStringsW() } or { return None }
+    len := unsafe { block_len(wide.as_const()) }
+    narrow_mem := unsafe { malloc(c_size(len * 3 + 1)) } or { return None }
+    narrow := unsafe { narrow_mem.cast[u8]() }
+    // Every 0 between entries is converted with them, so the entries stay apart.
+    n := unsafe { wtf8_from_wide(wide.as_const(), len, narrow) }
+    unsafe {
+        narrow.add(n).write(0)
+    }
+    holder_mem := unsafe { malloc(16) } or { return None }
+    holder := unsafe { holder_mem.cast[EnvBlock]() }
+    block := unsafe { EnvBlock{wide: wide.addr(), narrow: narrow.addr()} }
+    unsafe {
+        holder.write(block)
+    }
+    if ENV_BLOCK.compare_exchange(0, unsafe { holder.addr() }) {
+        return block
+    }
+    // Another caller stored its copy first.
+    unsafe {
+        _ := FreeEnvironmentStringsW(wide)
+        free(narrow_mem)
+        free(holder_mem)
+    }
+    first := ENV_BLOCK.load()
+    return unsafe { RawPtr[EnvBlock](first).read() }
+}
+
+// The bytes from `at` to the next 0.
+unsafe fn entry_at(p: RawPtr[u8], at: int in 0..=LIMIT) -> []u8 {
+    mut n := 0
+    for i in 0..LIMIT {
+        if unsafe { p.add(at).add(i).read() } == 0 {
+            break
+        }
+        n = i + 1
+    }
+    return unsafe { p.add(at).slice(n) }
+}
+
+// Where the `=` after the name is. Entries that begin with `=` are not variables: Windows keeps
+// the folder of each drive in them.
+fn name_end(entry: []u8) -> Option[int in 1..entry.len] {
+    for i in 0..entry.len {
+        if entry[i] == '=' {
+            if i == 0 {
+                return None
+            }
+            return i
+        }
+    }
+    return None
+}
+
+fn windows_var(name: string) -> Option[string] {
+    block := env_block() or { return None }
+    bytes := []u8(name)
+    len := c_len(bytes)
+    if len >= 32768 {
+        return None
+    }
+    key_mem := unsafe { malloc(c_size(len * 2 + 2)) } or { return None }
+    key := unsafe { key_mem.cast[u16]() }
+    found := unsafe { find_value(block, bytes[0..len], key) }
+    unsafe {
+        free(key_mem)
+    }
+    return found
+}
+
+// `key` has room for `name.len` units.
+unsafe fn find_value(block: EnvBlock, name: []u8, key: RawMutPtr[u16]) -> Option[string] {
+    key_len := unsafe { wide_from_wtf8(name, key) } or { return None }
+    if key_len > 32768 {
+        return None
+    }
+    wide := unsafe { RawPtr[u16](block.wide) }
+    narrow := unsafe { RawPtr[u8](block.narrow) }
+    mut at_wide := 0
+    mut at := 0
+    for _ in 0..MAX_VARS {
+        if at_wide >= LIMIT || at >= LIMIT {
+            break
+        }
+        wn := unsafe { wide_len(wide.add(at_wide)) }
+        if wn == 0 || wn >= LIMIT - at_wide {
+            break
+        }
+        entry := unsafe { entry_at(narrow, at) }
+        if eq := wide_name_end(unsafe { wide.add(at_wide) }, wn) {
+            same := unsafe { CompareStringOrdinal(wide.add(at_wide), c_int(eq), key.as_const(), c_int(key_len), 1) }
+            if same == 2 {
+                if end := name_end(entry) {
+                    return unsafe { entry[end + 1..entry.len].raw_str() }
+                }
+            }
+        }
+        at_wide += wn + 1
+        if entry.len >= LIMIT - at {
+            break
+        }
+        at += entry.len + 1
+    }
+    return None
+}
+
+fn wide_name_end(entry: RawPtr[u16], len: int in 0..=LIMIT) -> Option[int in 1..=LIMIT] {
+    for i in 1..len {
+        // 61 is `=`.
+        if unsafe { entry.add(i).read() } == 61 {
+            if unsafe { entry.read() } == 61 {
+                return None
+            }
+            return i
+        }
+    }
+    return None
+}
+
+fn windows_vars() -> [..]Var {
+    mut out := [..]Var{}
+    block := env_block() or { return out }
+    narrow := unsafe { RawPtr[u8](block.narrow) }
+    mut at := 0
+    for _ in 0..MAX_VARS {
+        if at >= LIMIT {
+            break
+        }
+        entry := unsafe { entry_at(narrow, at) }
+        if entry.len == 0 || entry.len >= LIMIT - at {
+            break
+        }
+        if _ := name_end(entry) {
+            out.push(split_entry(entry))
+        }
+        at += entry.len + 1
+    }
+    sort_by_name(mut out)
+    return out
 }

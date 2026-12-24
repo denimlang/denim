@@ -5,7 +5,7 @@
 //! substitute the build target's `os.Kind` variant, fold branches that become
 //! constant, and drop unreachable blocks so C codegen never emits dead OS branches.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 
 use denim_mir::{
     AssertOrigin, BinaryOp, BlockId, CheckFact, EnumId, MirEnum, MirFn, MirLocalId, MirModule,
@@ -109,6 +109,7 @@ fn propagate_constants(f: &MirFn) -> Vec<HashMap<MirLocalId, ConstVal>> {
         return out_states;
     }
     in_states[0] = Some(HashMap::new());
+    let elsewhere = written_elsewhere(f);
     let mut queue = VecDeque::new();
     queue.push_back(0usize);
 
@@ -118,6 +119,9 @@ fn propagate_constants(f: &MirFn) -> Vec<HashMap<MirLocalId, ConstVal>> {
         };
         for stmt in &f.blocks[b_idx].stmts {
             transfer_stmt(stmt, &mut state);
+            for id in &elsewhere {
+                state.insert(*id, ConstVal::Top);
+            }
         }
         let succs = block_successors(&f.blocks[b_idx].terminator, &state);
         out_states[b_idx] = state.clone();
@@ -128,6 +132,50 @@ fn propagate_constants(f: &MirFn) -> Vec<HashMap<MirLocalId, ConstVal>> {
         }
     }
     out_states
+}
+
+/// Locals that something besides an assignment can write: lent as `mut`, pointed at, or
+/// captured by a closure. What one of them holds is never known from the assignments alone.
+fn written_elsewhere(f: &MirFn) -> HashSet<MirLocalId> {
+    let mut out = HashSet::new();
+    let mut note = |place: &Place| {
+        if let PlaceBase::Local(id) = place.base {
+            out.insert(id);
+        }
+    };
+    for stmt in f.blocks.iter().flat_map(|bb| &bb.stmts) {
+        match stmt {
+            MirStmt::Assign { rvalue, .. } => {
+                rvalue.visit_operands(|op| {
+                    if let Operand::AddrOf(place) = op {
+                        note(place);
+                    }
+                });
+                match rvalue.as_ref() {
+                    Rvalue::AddrOfPayload { place, .. } | Rvalue::ViewAddrOf { place, .. } => {
+                        note(place);
+                    }
+                    Rvalue::MakeClosure { captures, .. } => {
+                        for capture in captures {
+                            note(&capture.outer_place);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            MirStmt::Call { args, .. }
+            | MirStmt::CallIndirect { args, .. }
+            | MirStmt::ConceptCall { args, .. } => {
+                for op in args {
+                    if let Operand::AddrOf(place) = op {
+                        note(place);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    out
 }
 
 fn transfer_stmt(stmt: &MirStmt, state: &mut HashMap<MirLocalId, ConstVal>) {

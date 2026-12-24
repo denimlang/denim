@@ -1,0 +1,88 @@
+// expect: 7
+// expect: 7
+// expect: 3
+use std.mem
+
+struct B {
+    name: [..]int
+    p: Option[RawMutPtr[u8]]
+    len: int
+
+    fn new() -> B {
+        return B{name: [..]int{1}, p: None, len: 0}
+    }
+
+    fn set(mut self) {
+        unsafe {
+            if old := self.p {
+                q := mem.current().resize(old, 8, 16, 1) or { mem.oom() }
+                self.p = q
+            } else {
+                q := mem.current().allocate(8, 1) or { mem.oom() }
+                q.write(7)
+                self.p = q
+            }
+        }
+        self.len = 8
+    }
+
+    fn keep(mut self) {
+        self.p = self.p
+    }
+
+    fn get(self) -> u8 {
+        p := self.p or { return 0 }
+        unsafe {
+            return p.read()
+        }
+    }
+
+    fn drop(mut self) {
+        if p := self.p {
+            unsafe {
+                mem.current().free(p, 8, 1)
+            }
+        }
+    }
+}
+
+struct F {
+    f: fn() -> int
+    p: Option[RawMutPtr[u8]]
+
+    fn set(mut self) {
+        unsafe {
+            self.p = mem.current().allocate(8, 1)
+        }
+    }
+}
+
+fn mk() -> B {
+    mut b := B.new()
+    b.set()
+    b.keep()
+    return b
+}
+
+fn mkf() -> F {
+    mut f := F{f: own () => 3, p: None}
+    f.set()
+    return f
+}
+
+fn main() {
+    b := mk()
+    mut xs := [..]B{}
+    mut c := mk()
+    c.set()
+    xs.push(own c)
+    print(b.get())
+    print(xs[0].get())
+    f := mkf()
+    print((f.f)())
+    if p := f.p {
+        unsafe {
+            mem.current().free(p, 8, 1)
+        }
+    }
+}

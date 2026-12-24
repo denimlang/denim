@@ -255,11 +255,11 @@ impl<'a> Checker<'a> {
         if hir_arg.ty.is_error() || hir_arg.ty.is_never() {
             return hir_error(span);
         }
-        if let Some((inner, _)) = hir_arg
-            .ty
-            .raw_ptr_inner()
-            .or_else(|| hir_arg.ty.ptr_inner())
-        {
+        if let Some((_, is_mut)) = hir_arg.ty.raw_ptr_inner() {
+            self.error_already_raw(mutable, is_mut, &arg.value, span);
+            return hir_error(span);
+        }
+        if let Some((inner, _)) = hir_arg.ty.ptr_inner() {
             let inner = inner.clone();
             let to = if mutable {
                 Type::RawMutPtr(Box::new(inner))
@@ -305,6 +305,30 @@ impl<'a> Checker<'a> {
             ty: raw_ty,
             span,
         }
+    }
+
+    /// `RawPtr(p)` of a raw pointer `p` could mean `p` or the address of the variable `p`.
+    fn error_already_raw(&mut self, mutable: bool, is_mut: bool, value: &Expr, span: Span) {
+        let ctor_name = if mutable { "RawMutPtr" } else { "RawPtr" };
+        let cast = match (is_mut, mutable) {
+            (false, true) => ".as_mut()",
+            (true, false) => ".as_const()",
+            _ => "",
+        };
+        let mut err = SemaError::new(
+            format!("`{ctor_name}` takes a place, and this is already a raw pointer"),
+            span,
+        );
+        err = match &value.kind {
+            ExprKind::Ident(name) => err.with_safe_fix(
+                span,
+                format!("{}{cast}", name.name),
+                "use the raw pointer itself",
+            ),
+            _ if cast.is_empty() => err.with_fix(format!("remove `{ctor_name}(...)`")),
+            _ => err.with_fix(format!("write `{cast}` after the pointer instead")),
+        };
+        self.errors.push(err);
     }
 
     pub(super) fn check_raw_ptr_generic_cast(

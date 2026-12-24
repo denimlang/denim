@@ -72,6 +72,7 @@ impl<'a> Checker<'a> {
             TypeOwner::Enum(eid) => e_state[eid.0] = EvalState::Visiting,
             TypeOwner::Distinct(_)
             | TypeOwner::BuiltinString
+            | TypeOwner::BuiltinAlloc
             | TypeOwner::BuiltinBytes
             | TypeOwner::BuiltinInt(_) => return,
         }
@@ -89,6 +90,7 @@ impl<'a> Checker<'a> {
                 .collect(),
             TypeOwner::Distinct(_)
             | TypeOwner::BuiltinString
+            | TypeOwner::BuiltinAlloc
             | TypeOwner::BuiltinBytes
             | TypeOwner::BuiltinInt(_) => Vec::new(),
         };
@@ -102,6 +104,7 @@ impl<'a> Checker<'a> {
                     TypeOwner::Enum(eid) => e_state[eid.0],
                     TypeOwner::Distinct(_)
                     | TypeOwner::BuiltinString
+                    | TypeOwner::BuiltinAlloc
                     | TypeOwner::BuiltinBytes
                     | TypeOwner::BuiltinInt(_) => EvalState::Done,
                 };
@@ -117,6 +120,7 @@ impl<'a> Checker<'a> {
                                     ("type", self.distinct_names[did.0].clone())
                                 }
                                 TypeOwner::BuiltinString => ("type", "string".to_string()),
+                                TypeOwner::BuiltinAlloc => ("type", "Alloc".to_string()),
                                 TypeOwner::BuiltinBytes => ("type", "[]u8".to_string()),
                                 TypeOwner::BuiltinInt(k) => ("type", k.name().to_string()),
                             };
@@ -146,6 +150,7 @@ impl<'a> Checker<'a> {
             TypeOwner::Enum(eid) => e_state[eid.0] = EvalState::Done,
             TypeOwner::Distinct(_)
             | TypeOwner::BuiltinString
+            | TypeOwner::BuiltinAlloc
             | TypeOwner::BuiltinBytes
             | TypeOwner::BuiltinInt(_) => {}
         }
@@ -212,6 +217,7 @@ impl<'a> Checker<'a> {
                         TypeOwner::Enum(eid) => self.enum_names[eid.0].clone(),
                         TypeOwner::Distinct(did) => self.distinct_names[did.0].clone(),
                         TypeOwner::BuiltinString => "string".to_string(),
+                        TypeOwner::BuiltinAlloc => "Alloc".to_string(),
                         TypeOwner::BuiltinBytes => "[]u8".to_string(),
                         TypeOwner::BuiltinInt(k) => k.name().to_string(),
                     };

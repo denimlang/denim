@@ -6,7 +6,7 @@ struct H[T] {
 
     fn go(mut self, n: T) {
         arena := mem.Arena.new(1024)
-        with Alloc = arena { self.f(n) }
+        with Alloc = arena.alloc() { self.f(n) }
     }
 }
 fn main() {

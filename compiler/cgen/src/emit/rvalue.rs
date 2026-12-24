@@ -85,6 +85,7 @@ impl Emitter<'_> {
             | Rvalue::AtomicLoad { .. }
             | Rvalue::LockGet { .. }
             | Rvalue::AtomicAdd { .. }
+            | Rvalue::AtomicCompareExchange { .. }
             | Rvalue::LockReplace { .. }
             | Rvalue::Replace { .. } => self.emit_rc_or_sync_rvalue(f, rv, dest_ty, line),
             Rvalue::StdIntrinsic { kind, args, ret_ty } => {
@@ -920,6 +921,7 @@ impl Emitter<'_> {
             | Rvalue::AtomicLoad { .. }
             | Rvalue::LockGet { .. }
             | Rvalue::AtomicAdd { .. }
+            | Rvalue::AtomicCompareExchange { .. }
             | Rvalue::LockReplace { .. }
             | Rvalue::Replace { .. } => self.emit_sync_rvalue(f, rv, dest_ty, line),
             _ => unreachable!("only ref/weak/atomic/lock rvalues dispatched here"),
@@ -959,6 +961,21 @@ impl Emitter<'_> {
                 CExpr::Call {
                     callee: helper,
                     args,
+                }
+            }
+            Rvalue::AtomicCompareExchange {
+                place,
+                inner_ty,
+                current,
+                new,
+            } => {
+                let helper = self.ensure_atomic_cas_helper(inner_ty);
+                let p_expr = self.emit_place(f, place);
+                let c_expr = self.emit_operand(f, current);
+                let n_expr = self.emit_operand(f, new);
+                CExpr::Call {
+                    callee: helper,
+                    args: vec![CExpr::AddrOf(Box::new(p_expr)), c_expr, n_expr],
                 }
             }
             Rvalue::LockReplace {

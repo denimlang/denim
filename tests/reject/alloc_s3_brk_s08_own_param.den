@@ -1,0 +1,63 @@
+// error-line: 60
+// error-contains: value cannot leave the arena block
+use std.mem
+
+// The library part: all the `unsafe` is here.
+struct Buf {
+    al: Alloc
+    p: Option[RawMutPtr[int]]
+
+    fn new() -> Buf {
+        return Buf{al: mem.current(), p: None}
+    }
+
+    fn set(mut self, v: int) {
+        p := self.p or {
+            self.p = make(self.al, v)
+            return
+        }
+        unsafe {
+            p.write(v)
+        }
+    }
+
+    fn set_current(mut self, v: int) {
+        self.p = make(mem.current(), v)
+    }
+
+    fn get(self) -> int {
+        return value(self.p)
+    }
+
+    fn view(self) -> []int {
+        p := self.p or panic("empty")
+        return unsafe { p.slice(1) }
+    }
+}
+
+fn make(a: Alloc, v: int) -> Option[RawMutPtr[int]] {
+    unsafe {
+        p := a.allocate(8, 8) or { return None }
+        q := p.cast[int]()
+        q.write(v)
+        return q
+    }
+}
+
+fn value(o: Option[RawMutPtr[int]]) -> int {
+    p := o or { return -1 }
+    return unsafe { p.read() }
+}
+
+fn give(mut out: Alloc) {
+    out = mem.current()
+}
+
+fn main() {
+    mut al := mem.heap
+    a := mem.Arena.new(64)
+    with Alloc = a.alloc() {
+        give(mut al)
+    }
+    print(value(make(al, 1)))
+}

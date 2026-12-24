@@ -27,10 +27,12 @@ pub(crate) use origin::{
     CallbackCall, ClosureEnv, ClosureRefInfo, FlowInfo, Origin, OriginSource, arg_places,
     callee_env_place, clone_keeps_original, collect_callback_writes, collect_mut_loan_roots,
     collect_param_callback_writes, is_number_cast, mut_arg_places, owns_nothing, place_may_own,
-    place_traverses_view, result_may_point_into_callee, root_local_of_place, strip_ptr,
-    type_always_owns_storage, type_contains_raw_mut_ptr, type_contains_raw_ptr,
+    place_traverses_view, pointed_elsewhere, result_may_point_into_callee, root_local_of_place,
+    strip_ptr, type_always_owns_storage, type_contains_raw_mut_ptr, type_contains_raw_ptr,
 };
-pub(crate) use summary::{CallSubst, FnEscapeSummary, infer_escape_summaries};
+pub(crate) use summary::{
+    CallSubst, FnEscapeSummary, infer_escape_summaries, only_held, without_held,
+};
 
 pub(super) struct ViewCheckCtx<'a> {
     pub source: &'a str,
@@ -97,6 +99,7 @@ pub(crate) fn check_fn_views(
                 cur_arena = *prev_holder;
             }
             check_stmt_escapes(&mut ctx, stmt, cur_arena, &mut cur_line);
+            check_stmt_lent_slots(&mut ctx, stmt, cur_line);
         }
         check_return_escapes(
             &mut ctx,
@@ -264,6 +267,7 @@ fn raw_write_depth(ctx: &ViewCheckCtx<'_>, place: &Place, by_callee: bool) -> u3
         Some((_, true)) => 0,
         Some((targets, false)) => targets
             .iter()
+            .filter(|&&t| !ctx.info.is_unaddressed_temp(ctx.func, t))
             .map(|t| ctx.func.locals[t.0].decl_depth)
             .min()
             .unwrap_or(u32::MAX),
@@ -687,7 +691,7 @@ fn check_rvalue_operand_rule2(ctx: &mut ViewCheckCtx<'_>, rvalue: &Rvalue, span:
         && let Some(vdef) = edef.variants.get(*variant_idx)
     {
         for (op, field) in args.iter().zip(&vdef.fields) {
-            if field.enters_type_param && operand_origin(ctx.mir, ctx.func, op, ctx.info).is_view {
+            if field.enters_type_param && borrows_for_type_param(ctx, op) {
                 report_borrow_into_type_param(ctx, span, line);
             }
         }
@@ -727,7 +731,7 @@ fn check_struct_lit_rule2(
                 )
                 .with_fix("write `own (...) => ...` so the closure owns its captures"),
             );
-        } else if field.enters_type_param && orig.is_view {
+        } else if field.enters_type_param && borrows_for_type_param(ctx, op) {
             report_borrow_into_type_param(ctx, span, line);
         }
     }
@@ -774,7 +778,7 @@ fn check_return_escapes(
         return;
     };
     let ret_orig = operand_origin(ctx.mir, ctx.func, ret_op, ctx.info);
-    if ctx.func.returns_type_param && ret_orig.is_view {
+    if ctx.func.returns_type_param && borrows_for_type_param(ctx, ret_op) {
         let span = effective_span(ctx.source, term_span, ret_line);
         report_borrow_into_type_param(ctx, span, ret_line);
         return;
@@ -835,6 +839,7 @@ fn report_scope_escape(
     match orig.cause {
         Some(ScopeCause::Arena { holder, alloc_span }) => {
             let check_fix = match site {
+                _ if ctx.mir.drops_without_clone(site.ty()) => Some(CheckFix::ArenaNoClone),
                 EscapeSite::Assign { place } if is_clonable_ty(&place.ty) => {
                     Some(CheckFix::ArenaCloneExpr)
                 }
@@ -1294,4 +1299,113 @@ fn resolve_dest_display_name(func: &MirFn, start: MirLocalId) -> String {
         }
     }
     "this value".to_string()
+}
+
+pub(super) fn borrows_for_type_param(ctx: &ViewCheckCtx<'_>, value: &Operand) -> bool {
+    let origin = operand_origin(ctx.mir, ctx.func, value, ctx.info);
+    let keeps_alloc = match value {
+        Operand::Copy(p) | Operand::Move(p) | Operand::AddrOf(p) => ctx.mir.holds_cap(&p.ty),
+        _ => false,
+    };
+    if !keeps_alloc {
+        return origin.is_view;
+    }
+    origin.lent
+        || matches!(origin.cause, Some(ScopeCause::Borrow { .. }))
+        || origin
+            .sources
+            .iter()
+            .any(|s| matches!(s, OriginSource::ParamSlot(_)))
+}
+
+fn stores_alloc(mir: &MirModule, ty: &MirType, seen: &mut Vec<MirType>) -> bool {
+    let ty = strip_ptr(ty);
+    if seen.contains(ty) {
+        return false;
+    }
+    seen.push(ty.clone());
+    match ty {
+        MirType::List { elem } => mir.holds_cap(elem),
+        MirType::Ref { inner } | MirType::Weak { inner } | MirType::Lock { inner } => {
+            mir.holds_cap(inner)
+        }
+        MirType::Array { elem, .. } => stores_alloc(mir, elem, seen),
+        MirType::Option(inner) => stores_alloc(mir, inner, seen),
+        MirType::Result { ok, err } => stores_alloc(mir, ok, seen) || stores_alloc(mir, err, seen),
+        MirType::Struct(id) => mir
+            .structs
+            .get(id.0)
+            .is_some_and(|s| s.fields.iter().any(|f| stores_alloc(mir, &f.ty, seen))),
+        MirType::Enum(id) => mir.enums.get(id.0).is_some_and(|e| {
+            e.variants
+                .iter()
+                .flat_map(|v| &v.fields)
+                .any(|f| stores_alloc(mir, &f.ty, seen))
+        }),
+        _ => false,
+    }
+}
+
+fn check_stmt_lent_slots(ctx: &mut ViewCheckCtx<'_>, stmt: &MirStmt, line: u32) {
+    let (written, span): (Vec<&Place>, Span) = match stmt {
+        MirStmt::Assign {
+            place,
+            rvalue,
+            span,
+            ..
+        } => match rvalue.as_ref() {
+            Rvalue::Replace { place: into, .. }
+            | Rvalue::ListTryPush { place: into, .. }
+            | Rvalue::ListTryInsert { place: into, .. } => (vec![place, into], *span),
+            _ => (vec![place], *span),
+        },
+        MirStmt::ListPush { place, span, .. } | MirStmt::ListInsert { place, span, .. } => {
+            (vec![place], *span)
+        }
+        MirStmt::Call {
+            dest, args, span, ..
+        }
+        | MirStmt::CallIndirect {
+            dest, args, span, ..
+        }
+        | MirStmt::ConceptCall {
+            dest, args, span, ..
+        } => {
+            let lent_to = args.iter().filter_map(|a| match a {
+                Operand::AddrOf(p) => Some(p),
+                _ => None,
+            });
+            (dest.iter().chain(lent_to).collect(), *span)
+        }
+        _ => return,
+    };
+    for place in written {
+        if matches!(place.base, PlaceBase::Global(_)) {
+            continue;
+        }
+        let Some(root) = root_local_of_place(place, &ctx.info.loan_roots) else {
+            continue;
+        };
+        if holds_lent_in_slot(ctx, root) {
+            let span = effective_span(ctx.source, span, line);
+            push_unique(
+                ctx.errors,
+                ctx.reported,
+                line,
+                "lent_alloc_in_slot".to_string(),
+                CheckError::new(
+                    "an `Alloc` from `x.alloc()` cannot be stored in a list or `ref`",
+                    span,
+                )
+                .with_fix(
+                    "make the value with `mem.current()` inside a `with Alloc = x.alloc()` block",
+                ),
+            );
+        }
+    }
+}
+
+fn holds_lent_in_slot(ctx: &ViewCheckCtx<'_>, local: MirLocalId) -> bool {
+    ctx.info.origins.get(&local).is_some_and(|o| o.lent)
+        && stores_alloc(ctx.mir, &ctx.func.locals[local.0].ty, &mut Vec::new())
 }

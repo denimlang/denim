@@ -1,0 +1,22 @@
+// expect: ok
+use std.mem
+
+fn go(a: Alloc) {
+    unsafe {
+        p := a.allocate(4, 8) or { return }
+        q := a.resize(p, 4, 8, 8) or { return }
+        a.free(q, 8, 8)
+    }
+}
+
+fn main() {
+    ar := mem.Arena.new(1024)
+    go(ar.alloc())
+    go(mem.heap)
+    b := ar.alloc()
+    unsafe {
+        p := b.allocate(4, 8) or { return }
+        b.free(p, 4, 8)
+    }
+    print("ok")
+}

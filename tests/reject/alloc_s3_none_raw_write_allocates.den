@@ -1,0 +1,12 @@
+// error-line: 9
+// error-contains: string interpolation is not allowed
+use std.mem
+
+fn main() {
+    mut s := ""
+    with Alloc = mem.none {
+        unsafe {
+            RawMutPtr(s).write(own "x{1}")
+        }
+    }
+}

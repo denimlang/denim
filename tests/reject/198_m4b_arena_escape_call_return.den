@@ -13,7 +13,7 @@ fn make() -> [..]int {
 fn main() {
     arena := mem.Arena.new(1024)
     mut kept := [..]int{}
-    with Alloc = arena {
+    with Alloc = arena.alloc() {
         kept = make()
     }
     _ := kept

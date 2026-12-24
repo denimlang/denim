@@ -7,7 +7,7 @@ use std.mem
 fn main() {
     arena := mem.Arena.new(1024)
     mut outer := [..]int{}
-    with Alloc = arena {
+    with Alloc = arena.alloc() {
         mut xs := [..]int{}
         xs.push(1)
         outer = own xs

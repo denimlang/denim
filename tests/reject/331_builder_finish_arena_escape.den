@@ -7,7 +7,7 @@ use std.strings
 fn main() {
     mut a := mem.Arena.new(256)
     mut saved := ""
-    with Alloc = a {
+    with Alloc = a.alloc() {
         mut b := strings.Builder{}
         b.write("hi")
         saved = b.finish()

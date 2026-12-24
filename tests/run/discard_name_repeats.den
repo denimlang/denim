@@ -1,0 +1,30 @@
+// expect: 4 7 9
+// `_` throws a value away and declares no name, so it may repeat wherever a name could not.
+fn one() -> int {
+    return 1
+}
+
+fn two_params(_: int, _: int) -> int {
+    _ := one()
+    return 7
+}
+
+fn apply(f: fn(int, int) -> int) -> int {
+    return f(1, 2)
+}
+
+fn main() {
+    _ := one()
+    _ := one()
+    if one() == 1 {
+        _ := one()
+    }
+    mut n := 0
+    for _ in 0..2 {
+        for _ in 0..2 {
+            _ := one()
+            n += 1
+        }
+    }
+    print("{n} {two_params(1, 2)} {apply((_, _) => 9)}")
+}

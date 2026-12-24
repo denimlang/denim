@@ -25,7 +25,11 @@ pub enum CheckFix {
     ArenaCloneExpr,
     ArenaReturnExpr,
     ArenaPushArg,
+    ArenaNoClone,
     ArenaCallMut,
+    ArenaMixedValues {
+        container: MirLocalId,
+    },
     ArenaCallClosure,
     ArenaCallLock,
     ArenaOpaqueFnCall,
@@ -46,7 +50,9 @@ pub enum CheckFix {
         holder: MirLocalId,
         line: u32,
     },
-    TakeOrReplace,
+    TakeOrReplace {
+        has_take: bool,
+    },
     StringReadNeedsOwn {
         read_span: Span,
     },
@@ -54,6 +60,9 @@ pub enum CheckFix {
         fn_id: FnId,
         src_id: MirLocalId,
         dest_id: MirLocalId,
+    },
+    CellCopy {
+        is_payload: bool,
     },
     CopyViewEscape {
         fn_id: FnId,
@@ -148,6 +157,7 @@ pub fn check_module(source: &str, mir: &mut MirModule) -> Vec<CheckError> {
 
     let mut inst_reported = std::collections::HashSet::new();
     for fn_idx in 0..fn_count {
+        ownership::check_fn_cell_copies(source, mir, fn_idx, &mut errors);
         if mir.functions[fn_idx].instantiated_from.is_some() {
             views::check_fn_clone_in(source, mir, fn_idx, &mut inst_reported, &mut errors);
             continue;

@@ -36,7 +36,8 @@ pub struct Stream {
     sim: int
 
     pub fn write(self, data: []u8) -> Result[int in 0..=data.len, Error] {
-        n := __rt_stream_write(self.fd, self.sim, data)?
+        // A stream of `std.sim` lives inside the program.
+        n := if self.sim != 0 then __rt_stream_write(self.fd, self.sim, data)? else write_fd(self.fd, data)?
         if n < 0 || n > data.len {
             return Err(.Io)
         }
@@ -61,7 +62,7 @@ pub struct Stream {
 
     pub fn read(self, mut buf: []u8) -> Result[int in 0..=buf.len, Error] {
         len := buf.len
-        n := __rt_stream_read(self.fd, self.sim, mut buf)?
+        n := if self.sim != 0 then __rt_stream_read(self.fd, self.sim, mut buf)? else read_fd(self.fd, mut buf)?
         if n < 0 || n > len || n > buf.len {
             return Err(.Io)
         }
@@ -69,11 +70,25 @@ pub struct Stream {
     }
 
     pub fn is_tty(self) -> bool {
-        return __rt_stream_is_tty(self.fd, self.sim)
+        return self.sim == 0 && fd_is_tty(self.fd)
     }
 
     pub fn close(own self) -> Result[void, Error] {
-        return __rt_stream_close(own self)
+        mut stream := own self
+        if stream.sim != 0 {
+            return __rt_stream_close(own stream)
+        }
+        if stream.fd < 0 {
+            return Err(.Closed)
+        }
+        if stream.owned {
+            // Dropping `stream` must not close it a second time.
+            stream.owned = false
+            if !close_fd(stream.fd) {
+                return Err(.Io)
+            }
+        }
+        return
     }
 
     fn drop(mut self) {
@@ -270,13 +285,214 @@ pub fn try_reader(own stream: Stream, cap: int) -> Result[Reader, AllocError] {
 }
 
 pub fn stdout() -> Stream {
-    return __rt_io_stdout()
+    return Stream{fd: 1, owned: false, sim: 0}
 }
 
 pub fn stderr() -> Stream {
-    return __rt_io_stderr()
+    return Stream{fd: 2, owned: false, sim: 0}
 }
 
 pub fn stdin() -> Stream {
-    return __rt_io_stdin()
+    return Stream{fd: 0, owned: false, sim: 0}
+}
+
+// File descriptors are C `int`s.
+const MAX_FD = 2147483647
+
+// One call into the system takes at most this many bytes.
+const CHUNK = 1073741824
+
+// Writes all of `data`, going on after a partial write.
+fn write_fd(fd: int, data: []u8) -> Result[int, Error] {
+    if fd < 0 {
+        return Err(.Closed)
+    }
+    if fd == 0 {
+        return Err(.Invalid)
+    }
+    if fd > MAX_FD {
+        return Err(.Io)
+    }
+    mut done := 0
+    for done < data.len {
+        rest := data.len - done
+        ask := if rest < CHUNK then rest else CHUNK
+        n := write_some(fd, data[done..done + ask])?
+        if n > data.len - done {
+            return Err(.Io)
+        }
+        done += n
+    }
+    return done
+}
+
+// Writes some of `data`, which is not empty, and says how much.
+fn write_some(fd: int in 0..=MAX_FD, data: []u8) -> Result[int in 0..=data.len, Error] {
+    if data.len == 0 || data.len > CHUNK {
+        return Err(.Io)
+    }
+    switch target.os {
+        case .MacOs, .Linux:
+            start := unsafe { RawPtr(data[0]).cast[void]() }
+            size := c_size(data.len)
+            // Bounded only because std loops must be proved to end.
+            for _ in 0..1000000000 {
+                n := unsafe { write(c_int(fd), start, size) }
+                if n > 0 {
+                    if n > 1073741824 {
+                        return Err(.Io)
+                    }
+                    wrote := int(n)
+                    if wrote > data.len {
+                        return Err(.Io)
+                    }
+                    return wrote
+                }
+                code := errno()
+                // 4 is `EINTR`: a signal came first, so ask again. 32 is `EPIPE`.
+                if n < 0 && code == 4 {
+                    continue
+                }
+                if code == 32 {
+                    return Err(.Closed)
+                }
+                return Err(.Io)
+            }
+            return Err(.Io)
+        case .Windows:
+            handle := windows_handle(fd) or { return Err(.Io) }
+            mut wrote := c_ulong(0)
+            ok := unsafe { WriteFile(handle, RawPtr(data[0]).cast[void](), c_ulong(data.len), RawMutPtr(wrote), None) }
+            if ok == 0 {
+                code := unsafe { GetLastError() }
+                // `ERROR_BROKEN_PIPE` and `ERROR_NO_DATA`: nobody reads any more.
+                if code == 109 || code == 232 {
+                    return Err(.Closed)
+                }
+                return Err(.Io)
+            }
+            if wrote == 0 || wrote > 1073741824 {
+                return Err(.Io)
+            }
+            done := int(wrote)
+            if done > data.len {
+                return Err(.Io)
+            }
+            return done
+    }
+}
+
+// What has arrived, at most `buf.len` bytes; 0 at the end.
+fn read_fd(fd: int, mut buf: []u8) -> Result[int in 0..=buf.len, Error] {
+    if fd < 0 {
+        return Err(.Closed)
+    }
+    if fd == 1 || fd == 2 {
+        return Err(.Invalid)
+    }
+    if fd > MAX_FD {
+        return Err(.Io)
+    }
+    len := buf.len
+    if len == 0 {
+        return 0
+    }
+    ask := if len < CHUNK then len else CHUNK
+    switch target.os {
+        case .MacOs, .Linux:
+            start := unsafe { RawMutPtr(buf[0]).cast[void]() }
+            size := c_size(ask)
+            for _ in 0..1000000000 {
+                n := unsafe { read(c_int(fd), start, size) }
+                if n >= 0 {
+                    if n > 1073741824 {
+                        return Err(.Io)
+                    }
+                    got := int(n)
+                    if got > buf.len {
+                        return Err(.Io)
+                    }
+                    return got
+                }
+                if errno() != 4 {
+                    return Err(.Io)
+                }
+            }
+            return Err(.Io)
+        case .Windows:
+            handle := windows_handle(fd) or { return Err(.Io) }
+            mut got := c_ulong(0)
+            ok := unsafe { ReadFile(handle, RawMutPtr(buf[0]).cast[void](), c_ulong(ask), RawMutPtr(got), None) }
+            if ok == 0 {
+                // A pipe whose writer has gone is at its end.
+                if unsafe { GetLastError() } == 109 {
+                    return 0
+                }
+                return Err(.Io)
+            }
+            if got > 1073741824 {
+                return Err(.Io)
+            }
+            n := int(got)
+            if n > buf.len {
+                return Err(.Io)
+            }
+            return n
+    }
+}
+
+fn errno() -> c_int {
+    switch target.os {
+        case .MacOs:
+            return unsafe { __error().read() }
+        case .Linux:
+            return unsafe { __errno_location().read() }
+        case .Windows:
+            return 0
+    }
+}
+
+// The standard streams have their own handles; a file of `std.fs` has a C file descriptor.
+fn windows_handle(fd: int in 0..=MAX_FD) -> Option[RawMutPtr[void]] {
+    if fd <= 2 {
+        // `STD_INPUT_HANDLE` is -10, output -11 and error -12, as a `DWORD`.
+        mut which := u32(4294967286)
+        if fd == 1 {
+            which = u32(4294967285)
+        } else if fd == 2 {
+            which = u32(4294967284)
+        }
+        return unsafe { GetStdHandle(which) }
+    }
+    handle := unsafe { _get_osfhandle(c_int(fd)) }
+    if handle < 0 {
+        return None
+    }
+    return unsafe { RawMutPtr[void](u64(handle)) }
+}
+
+fn fd_is_tty(fd: int) -> bool {
+    if fd < 0 || fd > MAX_FD {
+        return false
+    }
+    switch target.os {
+        case .MacOs, .Linux:
+            return unsafe { isatty(c_int(fd)) } != 0
+        case .Windows:
+            handle := windows_handle(fd) or { return false }
+            mut mode := c_ulong(0)
+            return unsafe { GetConsoleMode(handle, RawMutPtr(mode)) } != 0
+    }
+}
+
+fn close_fd(fd: int) -> bool {
+    if fd < 0 || fd > MAX_FD {
+        return false
+    }
+    switch target.os {
+        case .MacOs, .Linux:
+            return unsafe { close(c_int(fd)) } == 0
+        case .Windows:
+            return unsafe { _close(c_int(fd)) } == 0
+    }
 }

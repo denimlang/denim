@@ -43,6 +43,7 @@ pub fn find_mutated_value_params(func: &MirFn, env: &FnEnv<'_>) -> BTreeSet<MirL
                 | MirStmt::LockSet { .. }
                 | MirStmt::LoanStart { .. }
                 | MirStmt::LoanEnd(_)
+                | MirStmt::RefMakeMutEnd { .. }
                 | MirStmt::LiveEnd { .. }
                 | MirStmt::ContextPush { .. }
                 | MirStmt::ContextPop { .. }
@@ -281,6 +282,7 @@ pub(super) fn compute_mut_writes(
                 | MirStmt::LockSet { .. }
                 | MirStmt::LoanStart { .. }
                 | MirStmt::LoanEnd(_)
+                | MirStmt::RefMakeMutEnd { .. }
                 | MirStmt::LiveEnd { .. }
                 | MirStmt::ContextPush { .. }
                 | MirStmt::ContextPop { .. }

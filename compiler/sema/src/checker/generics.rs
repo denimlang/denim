@@ -16,7 +16,7 @@ use crate::types::{
 
 use super::Checker;
 use super::context::{FnContext, ParamSig};
-use super::types::{contains_capability, is_builtin_type_name};
+use super::types::{contains_unstorable_capability, is_builtin_type_name};
 
 pub(super) const MAX_INSTANTIATION_DEPTH: usize = 32;
 
@@ -126,6 +126,7 @@ impl<'a> Checker<'a> {
                 .map_or(Type::Void, |r| self.resolve_return_type(r));
             methods.push(HirConceptMethod {
                 name: m.name.name.clone(),
+                is_unsafe: m.is_unsafe,
                 receiver_mode: recv.mode,
                 params,
                 return_type: ret,
@@ -350,7 +351,12 @@ impl<'a> Checker<'a> {
             );
             return false;
         }
-        if contains_capability(arg, &self.struct_defs, &self.enum_defs, &self.distinct_defs) {
+        if contains_unstorable_capability(
+            arg,
+            &self.struct_defs,
+            &self.enum_defs,
+            &self.distinct_defs,
+        ) {
             self.errors.push(
                 SemaError::new(
                     format!("type parameter cannot take capability type `{arg_name}`"),
@@ -635,18 +641,29 @@ impl<'a> Checker<'a> {
         for req in &concept.methods {
             if let Some(found_fn) = self.find_concept_method_impl(arg, &req.name) {
                 let sig = self.fn_sigs[found_fn.0].clone();
-                // Generic code calls the method with no `unsafe` of its own.
-                if sig.is_unsafe {
+                // Generic code asks for `unsafe` as the concept says, so the two must agree.
+                if sig.is_unsafe != req.is_unsafe {
+                    let (found, fix) = if sig.is_unsafe {
+                        (
+                            "is `unsafe`",
+                            "make it a safe `fn` with an `unsafe` block inside".to_string(),
+                        )
+                    } else {
+                        (
+                            "is not `unsafe`",
+                            format!("declare it `unsafe fn {}`", req.name),
+                        )
+                    };
                     self.errors.push(
                         SemaError::new(
                             format!(
-                                "`{arg_name}` does not satisfy `{}`: method `{}` is `unsafe`",
+                                "`{arg_name}` does not satisfy `{}`: method `{}` {found}",
                                 concept.name, req.name
                             ),
                             span,
                         )
                         .with_secondary(sig.span, "method defined here")
-                        .with_fix("make it a safe `fn` with an `unsafe` block inside"),
+                        .with_fix(fix),
                     );
                     return false;
                 }
@@ -688,9 +705,11 @@ impl<'a> Checker<'a> {
         true
     }
 
-    /// `fn step(mut self, n: int) -> bool`
+    /// `fn step(mut self, n: int) -> bool`, with `unsafe` in front when the concept says so.
     fn concept_method_text(&self, req: &HirConceptMethod) -> String {
-        let mut text = format!("fn {}({}", req.name, mode_self_str(req.receiver_mode));
+        let unsafety = if req.is_unsafe { "unsafe " } else { "" };
+        let receiver = mode_self_str(req.receiver_mode);
+        let mut text = format!("{unsafety}fn {}({receiver}", req.name);
         for (name, mode, ty) in &req.params {
             let mode = match mode {
                 ParamMode::Read => "",
@@ -763,6 +782,7 @@ impl<'a> Checker<'a> {
 
     pub(super) fn is_format_method_sig(&self, req: &HirConceptMethod) -> bool {
         req.name == "format"
+            && !req.is_unsafe
             && req.receiver_mode == ParamMode::Read
             && req.params.len() == 1
             && req.params[0].1 == ParamMode::Mut
@@ -1513,6 +1533,21 @@ impl<'a> Checker<'a> {
                 result.push((tp, ty.clone()));
             } else {
                 let tp_name = self.type_params[tp.0].name.clone();
+                let fix = if callee_name.contains('.') {
+                    let known: Vec<String> = type_params
+                        .iter()
+                        .map(|tp| match bindings.get(tp) {
+                            Some((ty, _)) => self.type_name(ty),
+                            None => self.type_params[tp.0].name.clone(),
+                        })
+                        .collect();
+                    format!(
+                        "write `{}(...)`, with real types inside `[...]`",
+                        with_type_args(callee_name, &known.join(", "))
+                    )
+                } else {
+                    format!("specify it explicitly: `{callee_name}[...](...)`")
+                };
                 self.errors.push(
                     SemaError::new(
                         format!(
@@ -1520,7 +1555,7 @@ impl<'a> Checker<'a> {
                         ),
                         call_span,
                     )
-                    .with_fix(format!("specify it explicitly: `{callee_name}[...](...)`")),
+                    .with_fix(fix),
                 );
                 return None;
             }
@@ -1540,6 +1575,8 @@ impl<'a> Checker<'a> {
             | Type::Weak(elem)
             | Type::Ptr(elem)
             | Type::MutPtr(elem)
+            | Type::RawPtr(elem)
+            | Type::RawMutPtr(elem)
             | Type::Atomic(elem)
             | Type::Lock(elem) => self.type_mentions_any_param(elem, params),
             Type::Result { ok, err } => {
@@ -1590,6 +1627,8 @@ impl<'a> Checker<'a> {
             | Type::Weak(elem)
             | Type::Ptr(elem)
             | Type::MutPtr(elem)
+            | Type::RawPtr(elem)
+            | Type::RawMutPtr(elem)
             | Type::Atomic(elem)
             | Type::Lock(elem) => self.all_type_params_in_scope(elem),
             Type::Result { ok, err } => {
@@ -1850,18 +1889,17 @@ impl<'a> Checker<'a> {
             let args_suffix = call_src
                 .find('(')
                 .map_or_else(|| "(...)".to_string(), |idx| call_src[idx..].to_string());
-            let fixed = format!("{callee_name}[{}]{args_suffix}", arg_list.join(", "));
+            let callee = with_type_args(callee_name, &arg_list.join(", "));
+            let fixed = format!("{callee}{args_suffix}");
             if !call_src.contains('\n') {
                 err = err.with_code_fix(call_span, fixed);
             } else {
-                err = err.with_fix(format!(
-                    "write `{callee_name}[{}](...)`",
-                    arg_list.join(", ")
-                ));
+                err = err.with_fix(format!("write `{callee}(...)`"));
             }
         } else {
             err = err.with_fix(format!(
-                "pass matching `{tp_name}` arguments or write `{callee_name}[{prev_name}](...)`"
+                "pass matching `{tp_name}` arguments or write `{}(...)`",
+                with_type_args(callee_name, &prev_name)
             ));
         }
         self.errors.push(err);
@@ -1970,6 +2008,14 @@ impl<'a> Checker<'a> {
             }
             _ => None,
         }
+    }
+}
+
+/// `f[int]`, or `Pair[int].new` for a function called on its type.
+fn with_type_args(callee_name: &str, type_args: &str) -> String {
+    match callee_name.rsplit_once('.') {
+        Some((ty, method)) => format!("{ty}[{type_args}].{method}"),
+        None => format!("{callee_name}[{type_args}]"),
     }
 }
 

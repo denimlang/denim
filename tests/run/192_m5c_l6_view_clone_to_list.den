@@ -22,7 +22,7 @@ fn main() {
 
     arena := mem.Arena.new(4096)
     mut escaped := [..]string{}
-    with Alloc = arena {
+    with Alloc = arena.alloc() {
         words := [..]string{"hi", "world"}
         wv := words[..]
         escaped = wv.clone_in(mem.heap)
