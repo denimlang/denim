@@ -11,6 +11,9 @@ pub enum Kind: Key {
     Linux
 }
 
+// The number the system gives a failure: `errno`, or `GetLastError` on Windows. 0 when it gave none.
+pub type Code: Key = distinct int
+
 pub struct Var: Key {
     pub name: string
     pub value: string

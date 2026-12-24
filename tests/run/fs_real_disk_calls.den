@@ -23,8 +23,10 @@ fn show(own r: Result[void, fs.Error]) -> string {
                 return "already exists"
             case .PermissionDenied(_):
                 return "permission denied"
-            case .Io(_):
+            case .Io(_, _):
                 return "i/o error"
+            case .Busy(_):
+                return "busy"
         }
     }
     return "ok"

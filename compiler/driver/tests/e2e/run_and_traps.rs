@@ -5095,7 +5095,9 @@ fn main() {
 
     e_nf := fs.Error.NotFound("a/b.txt")
     e_pd := fs.Error.PermissionDenied("/etc/shadow")
-    e_io := fs.Error.Io("disk.img")
+    e_io := fs.Error.Io("disk.img", os.Code(0))
+    e_full := fs.Error.Io("disk.img", os.Code(28))
+    e_busy := fs.Error.Busy("a.exe")
     e_p_nf := proc.Error.NotFound("rustc")
     e_p_dir := proc.Error.BadDir("/nope")
     e_p_perm := proc.Error.NotPermitted
@@ -5108,6 +5110,8 @@ fn main() {
         print("FS1={e_nf}")
         print("FS2={e_pd}")
         print("FS3={e_io}")
+        print("FS4={e_full}")
+        print("FS5={e_busy}")
         print("IO1={e_io_closed}")
         print("P1={e_p_nf}")
         print("P2={e_p_dir}")
@@ -5139,6 +5143,8 @@ CMD={expected_cmd}
 FS1=not found: a/b.txt
 FS2=permission denied: /etc/shadow
 FS3=i/o error: disk.img
+FS4=i/o error: disk.img (os error 28)
+FS5=in use by another program: a.exe
 IO1=stream closed
 P1=rustc: program not found
 P2=no such folder: /nope
@@ -5402,7 +5408,7 @@ fn run_checks() -> Result[void, fs.Error] {
 
     // read_link on non-symlink returns Error.Io
     switch fs.read_link(tool_path) {
-        case Err(fs.Error.Io(_)):
+        case Err(fs.Error.Io(_, _)):
             _ := 0
         default: panic("expected Io from read_link on regular file")
     }
@@ -5966,7 +5972,7 @@ fn run_disk() -> Result[void, fs.Error] {{
         default: panic("stat followed symlink")
     }}
     switch fs.read_link("{stamp_str}") {{
-        case Err(.Io(_)):
+        case Err(.Io(_, _)):
             _ := 0
         default: panic("read_link on regular file should be Io")
     }}
@@ -6030,7 +6036,7 @@ fn run_sim() -> Result[void, fs.Error] {{
             panic("sim read_link mismatch")
         }}
         switch fs.read_link("a.txt") {{
-            case Err(.Io(_)):
+            case Err(.Io(_, _)):
                 _ := 0
             default: panic("sim read_link non-link should be Io")
         }}
@@ -6319,7 +6325,7 @@ fn main() -> Result[void, _] {
 
     // Disk-only error paths: reading a directory and writing into a missing parent
     switch fs.read_bytes(root) {
-        case Err(.Io(_)):
+        case Err(.Io(_, _)):
         default:
             panic("expected Io reading directory")
     }

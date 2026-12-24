@@ -49,7 +49,7 @@ fn linux_real_path(path: string) -> Result[string, Error] {
     linux_walk(mut walk) or code {
         return Err(posix_error(code, path))
     }
-    full := keep(walk.done[0..walk.done.len]) or { return Err(.Io(err_path(path))) }
+    full := keep(walk.done[0..walk.done.len]) or { return Err(uncoded(path)) }
     return full
 }
 
@@ -186,17 +186,17 @@ fn linux_look(mut walk: Walk) -> Result[void, c_int] {
 // the folder is made with mode 0o700. 17 is `EEXIST`: the name was taken, so another is tried.
 fn linux_make_temp_dir(template: CStr, total: int in 0..=PATH_LIMIT, prefix: string) -> Result[string, Error] {
     if total < 6 {
-        return Err(.Io(err_path(prefix)))
+        return Err(uncoded(prefix))
     }
     out := unsafe { RawMutPtr[u8](template.at) }
     letters := []u8("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789")
     if letters.len != 62 {
-        return Err(.Io(err_path(prefix)))
+        return Err(uncoded(prefix))
     }
     for _ in 0..100 {
         mut bytes := [8]u8{}
         if !linux_random(mut bytes[..]) {
-            return Err(.Io(err_path(prefix)))
+            return Err(uncoded(prefix))
         }
         mut value := u64(0)
         for i in 0..bytes.len {
@@ -211,7 +211,7 @@ fn linux_make_temp_dir(template: CStr, total: int in 0..=PATH_LIMIT, prefix: str
         }
         if unsafe { dfs_mkdir(c_ptr(template), 448) } == 0 {
             made := keep(unsafe { RawPtr[u8](template.at).slice(total) }) or {
-                return Err(.Io(err_path(prefix)))
+                return Err(uncoded(prefix))
             }
             return made
         }

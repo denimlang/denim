@@ -10,6 +10,7 @@
 
 use std.fmt
 use std.io
+use std.os
 
 // How a file is opened; `posix.den` passes these to C.
 const OPEN_READ = 0
@@ -19,8 +20,10 @@ const OPEN_APPEND = 2
 pub enum Error: Key, fmt.Format {
     NotFound(path: string)
     PermissionDenied(path: string)
-    Io(path: string)
+    Io(path: string, code: os.Code)
     Exists(path: string)
+    // Another program holds it; trying again soon may work.
+    Busy(path: string)
 
     pub fn format(self, mut w: fmt.Writer) {
         switch self {
@@ -30,11 +33,17 @@ pub enum Error: Key, fmt.Format {
             case .PermissionDenied(path):
                 w.write("permission denied: ")
                 w.write(path)
-            case .Io(path):
+            case .Io(path, code):
                 w.write("i/o error: ")
                 w.write(path)
+                if int(code) != 0 {
+                    w.write(" (os error {int(code)})")
+                }
             case .Exists(path):
                 w.write("already exists: ")
+                w.write(path)
+            case .Busy(path):
+                w.write("in use by another program: ")
                 w.write(path)
         }
     }
@@ -133,6 +142,25 @@ fn err_path(path: string) -> string {
     }
 }
 
+// A failure the system gave no number for, such as no memory for a copy of the path.
+fn uncoded(path: string) -> Error {
+    return .Io(err_path(path), os.Code(0))
+}
+
+// The `Error` for a call on a stream that has just failed. Ask before closing anything, which
+// would change the number.
+fn stream_error(path: string) -> Error {
+    if simulated() {
+        return uncoded(path)
+    }
+    switch target.os {
+        case .MacOs, .Linux:
+            return posix_error(last_errno(), path)
+        case .Windows:
+            return windows_fail(path)
+    }
+}
+
 // Reports whether `path` exists without following a symbolic link.
 pub fn exists(path: string) -> bool {
     if simulated() {
@@ -202,16 +230,17 @@ pub fn read_bytes(path: string) -> Result[[..]u8, Error] {
     for n := next_copy_chunk(src, mut buf[..], mut read_err) {
         if n <= 0 || n > buf.len {
             _ := src.close()
-            return Err(.Io(path.clone()))
+            return Err(uncoded(path))
         }
         out.append(buf[0..n])
     }
     if read_err {
+        e := stream_error(path)
         _ := src.close()
-        return Err(.Io(path.clone()))
+        return Err(own e)
     }
     src.close() or _ {
-        return Err(.Io(path.clone()))
+        return Err(stream_error(path))
     }
     return out
 }
@@ -219,11 +248,12 @@ pub fn read_bytes(path: string) -> Result[[..]u8, Error] {
 pub fn write_bytes(path: string, data: []u8) -> Result[void, Error] {
     dst := create(path)?
     dst.write_all(data) or _ {
+        e := stream_error(path)
         _ := dst.close()
-        return Err(.Io(path.clone()))
+        return Err(own e)
     }
     dst.close() or _ {
-        return Err(.Io(path.clone()))
+        return Err(stream_error(path))
     }
     return
 }
@@ -289,7 +319,7 @@ pub fn dir(path: string) -> Result[Dir, Error] {
 
 pub fn mkdir(path: string) -> Result[void, Error] {
     if simulated() {
-        return Err(.Io(err_path(path)))
+        return Err(uncoded(path))
     }
     switch target.os {
         case .MacOs, .Linux:
@@ -365,7 +395,7 @@ fn mkdir_if_missing(dir_path: string, full_path: string) -> Result[void, Error] 
                 case .Folder:
                     return
                 case .File, .Link:
-                    return Err(.Io(full_path.clone()))
+                    return Err(uncoded(full_path))
             }
         case Err(e):
             return Err(e)
@@ -375,7 +405,7 @@ fn mkdir_if_missing(dir_path: string, full_path: string) -> Result[void, Error] 
 // Creates `path` and every missing parent folder without following a symbolic link at `path`.
 pub fn mkdir_all(path: string) -> Result[void, Error] {
     if path.len == 0 {
-        return Err(.Io(path.clone()))
+        return Err(uncoded(path))
     }
     clean := strip_trailing_sep(path)
     switch mkdir(clean) {
@@ -387,7 +417,7 @@ pub fn mkdir_all(path: string) -> Result[void, Error] {
                 case .Folder:
                     return
                 case .File, .Link:
-                    return Err(.Io(path.clone()))
+                    return Err(uncoded(path))
             }
         case Err(.NotFound(_)):
             parent := parent_path(clean) or {
@@ -402,7 +432,7 @@ pub fn mkdir_all(path: string) -> Result[void, Error] {
 
 pub fn remove(path: string) -> Result[void, Error] {
     if simulated() {
-        return Err(.Io(err_path(path)))
+        return Err(uncoded(path))
     }
     switch target.os {
         case .MacOs, .Linux:
@@ -437,7 +467,7 @@ pub fn remove_all(path: string) -> Result[void, Error] {
 
 pub fn rename(from: string, to: string) -> Result[void, Error] {
     if simulated() {
-        return Err(.Io(err_path(from)))
+        return Err(uncoded(from))
     }
     switch target.os {
         case .MacOs, .Linux:
@@ -462,7 +492,7 @@ fn next_copy_chunk(src: io.Stream, mut buf: []u8, mut read_err: bool) -> Option[
 pub fn copy(from: string, to: string) -> Result[void, Error] {
     st := stat(from)?
     if is_dir(from) {
-        return Err(.Io(from.clone()))
+        return Err(uncoded(from))
     }
     if is_dir(to) {
         return Err(.Exists(to.clone()))
@@ -475,22 +505,24 @@ pub fn copy(from: string, to: string) -> Result[void, Error] {
         if n <= 0 || n > buf.len {
             _ := dst.close()
             _ := src.close()
-            return Err(.Io(from.clone()))
+            return Err(uncoded(from))
         }
         dst.write_all(buf[0..n]) or _ {
+            e := stream_error(to)
             _ := dst.close()
             _ := src.close()
-            return Err(.Io(to.clone()))
+            return Err(own e)
         }
     }
     if read_err {
+        e := stream_error(from)
         _ := dst.close()
         _ := src.close()
-        return Err(.Io(from.clone()))
+        return Err(own e)
     }
     _ := src.close()
     dst.close() or _ {
-        return Err(.Io(to.clone()))
+        return Err(stream_error(to))
     }
     if st.kind == .File {
         _ := set_mode(to, st.mode & 0o777)
@@ -581,7 +613,7 @@ pub fn set_len(path: string, len: i64 >= 0) -> Result[void, Error] {
 
 pub fn real_path(path: string) -> Result[string, Error] {
     if simulated() {
-        return Err(.Io(err_path(path)))
+        return Err(uncoded(path))
     }
     switch target.os {
         case .MacOs, .Linux:
@@ -609,11 +641,11 @@ pub fn make_temp_dir(prefix: string) -> Result[string, Error] {
     prefix_bytes := []u8(prefix)
     for i in 0..prefix_bytes.len {
         if prefix_bytes[i] == 0 {
-            return Err(.Io(err_path(prefix)))
+            return Err(uncoded(prefix))
         }
     }
     if simulated() {
-        return Err(.Io(err_path(prefix)))
+        return Err(uncoded(prefix))
     }
     switch target.os {
         case .MacOs, .Linux:

@@ -80,18 +80,31 @@ fn last_errno() -> c_int {
     }
 }
 
-// The `Error` for an `errno`: 2 is `ENOENT`, 13 `EACCES` and 17 `EEXIST`.
+// The `Error` for an `errno`: 2 is `ENOENT` and 20 `ENOTDIR`, 1 `EPERM` and 13 `EACCES`,
+// 17 `EEXIST`, 16 `EBUSY` and 26 `ETXTBSY`. All seven are the same on macOS and Linux.
 fn posix_error(code: c_int, path: string) -> Error {
-    if code == 2 {
+    if code == 2 || code == 20 {
         return .NotFound(err_path(path))
     }
-    if code == 13 {
+    if code == 1 || code == 13 {
         return .PermissionDenied(err_path(path))
     }
     if code == 17 {
         return .Exists(err_path(path))
     }
-    return .Io(err_path(path))
+    if code == 16 || code == 26 {
+        return .Busy(err_path(path))
+    }
+    return .Io(err_path(path), os.Code(int(code)))
+}
+
+// The `Error` for a folder that could not be opened. A file where a folder was asked for is not
+// a missing path.
+fn posix_dir_error(code: c_int, path: string) -> Error {
+    if code == 20 && posix_exists(path) {
+        return .Io(err_path(path), os.Code(20))
+    }
+    return posix_error(code, path)
 }
 
 // The result of a call that gives 0 when it worked.
@@ -122,7 +135,15 @@ fn close_now(mut f: Fd) -> bool {
 }
 
 fn posix_open(path: string, how: c_int) -> Result[Fd, Error] {
-    name := c_str([]u8(path)) or { return Err(.Io(err_path(path))) }
+    file := posix_open_fd(path, how) or code {
+        return Err(posix_error(code, path))
+    }
+    return file
+}
+
+// Opens `path`, or gives the `errno`. 12 is `ENOMEM`.
+fn posix_open_fd(path: string, how: c_int) -> Result[Fd, c_int] {
+    name := c_str([]u8(path)) or { return Err(c_int(12)) }
     // Bounded only because std loops must be proved to end.
     for _ in 0..1000000000 {
         fd := unsafe { dfs_open(c_ptr(name), how) }
@@ -132,10 +153,10 @@ fn posix_open(path: string, how: c_int) -> Result[Fd, Error] {
         code := last_errno()
         // 4 is `EINTR`: a signal came first, so ask again.
         if code != 4 {
-            return Err(posix_error(code, path))
+            return Err(code)
         }
     }
-    return Err(.Io(err_path(path)))
+    return Err(c_int(4))
 }
 
 fn posix_stream(path: string, how: int in 0..=2) -> Result[io.Stream, Error] {
@@ -250,7 +271,7 @@ fn read_all(fd: c_int, size: i64 >= 0, path: string) -> Result[string, Error] {
     mut out := [..]u8{}
     if size < 2000000000 {
         out.try_reserve(int(size) + 1) or _ {
-            return Err(.Io(err_path(path)))
+            return Err(uncoded(path))
         }
     }
     mut piece := [16384]u8{}
@@ -260,18 +281,18 @@ fn read_all(fd: c_int, size: i64 >= 0, path: string) -> Result[string, Error] {
             break
         }
         ask := if left < 16384 then int(left) else PIECE
-        n := read_some(fd, mut piece[0..ask]) or { return Err(.Io(err_path(path))) }
+        n := read_some(fd, mut piece[0..ask]) or { return Err(posix_error(last_errno(), path)) }
         if n == 0 || n > ask {
             break
         }
         out.try_append(piece[0..n]) or _ {
-            return Err(.Io(err_path(path)))
+            return Err(uncoded(path))
         }
         left -= i64(n)
     }
     // Makes sure there is room for the 0 after the string.
     out.try_push(0) or _ {
-        return Err(.Io(err_path(path)))
+        return Err(uncoded(path))
     }
     _ := out.pop()
     return __rt_bytes_into_str(mut out)
@@ -282,7 +303,7 @@ fn posix_read(path: string) -> Result[string, Error] {
     // `lseek` gives the size; 2 counts from the end and 0 from the start.
     size := unsafe { lseek(file.fd, 0, 2) }
     if size < 0 || unsafe { lseek(file.fd, 0, 0) } < 0 {
-        return Err(.Io(err_path(path)))
+        return Err(posix_error(last_errno(), path))
     }
     return read_all(file.fd, size, path)
 }
@@ -316,21 +337,26 @@ fn write_all(fd: c_int, data: []u8) -> bool {
 fn posix_write(path: string, data: string) -> Result[void, Error] {
     mut file := posix_open(path, 1)?
     wrote := write_all(file.fd, []u8(data))
+    // Before the file is closed, which would change it.
+    code := last_errno()
     closed := close_now(mut file)
-    if !wrote || !closed {
-        return Err(.Io(err_path(path)))
+    if !wrote {
+        return Err(posix_error(code, path))
+    }
+    if !closed {
+        return Err(posix_error(last_errno(), path))
     }
     return
 }
 
 fn posix_mkdir(path: string) -> Result[void, Error] {
-    name := c_str([]u8(path)) or { return Err(.Io(err_path(path))) }
+    name := c_str([]u8(path)) or { return Err(uncoded(path)) }
     // 511 is 0o777, before the process's mask.
     return posix_done(unsafe { dfs_mkdir(c_ptr(name), 511) }, path)
 }
 
 fn posix_remove(path: string) -> Result[void, Error] {
-    name := c_str([]u8(path)) or { return Err(.Io(err_path(path))) }
+    name := c_str([]u8(path)) or { return Err(uncoded(path)) }
     if unsafe { unlink(c_ptr(name)) } == 0 {
         return
     }
@@ -355,8 +381,8 @@ fn posix_is_folder_here(path: string) -> bool {
 }
 
 fn posix_rename(from: string, to: string) -> Result[void, Error] {
-    old := c_str([]u8(from)) or { return Err(.Io(err_path(from))) }
-    new := c_str([]u8(to)) or { return Err(.Io(err_path(from))) }
+    old := c_str([]u8(from)) or { return Err(uncoded(from)) }
+    new := c_str([]u8(to)) or { return Err(uncoded(from)) }
     if unsafe { dfs_rename(c_ptr(old), c_ptr(new)) } == 0 {
         return
     }
@@ -369,8 +395,8 @@ fn posix_rename(from: string, to: string) -> Result[void, Error] {
 }
 
 fn posix_link(dest: string, at: string) -> Result[void, Error] {
-    goal := c_str([]u8(dest)) or { return Err(.Io(err_path(at))) }
-    name := c_str([]u8(at)) or { return Err(.Io(err_path(at))) }
+    goal := c_str([]u8(dest)) or { return Err(uncoded(at)) }
+    name := c_str([]u8(at)) or { return Err(uncoded(at)) }
     return posix_done(unsafe { symlink(c_ptr(goal), c_ptr(name)) }, at)
 }
 
@@ -403,22 +429,22 @@ fn link_text(name: CStr) -> Result[LinkText, c_int] {
 }
 
 fn posix_read_link(path: string) -> Result[string, Error] {
-    name := c_str([]u8(path)) or { return Err(.Io(err_path(path))) }
+    name := c_str([]u8(path)) or { return Err(uncoded(path)) }
     link := link_text(name) or code {
         return Err(posix_error(code, path))
     }
     bytes := unsafe { RawPtr[u8](link.text.at).slice(link.len) }
-    target_path := keep(bytes) or { return Err(.Io(err_path(path))) }
+    target_path := keep(bytes) or { return Err(uncoded(path)) }
     return target_path
 }
 
 fn posix_set_mode(path: string, mode: u32 <= 0o7777) -> Result[void, Error] {
-    name := c_str([]u8(path)) or { return Err(.Io(err_path(path))) }
+    name := c_str([]u8(path)) or { return Err(uncoded(path)) }
     return posix_done(unsafe { chmod(c_ptr(name), u16(mode)) }, path)
 }
 
 fn posix_set_len(path: string, len: i64 >= 0) -> Result[void, Error] {
-    name := c_str([]u8(path)) or { return Err(.Io(err_path(path))) }
+    name := c_str([]u8(path)) or { return Err(uncoded(path)) }
     return posix_done(unsafe { truncate(c_ptr(name), len) }, path)
 }
 
@@ -429,7 +455,7 @@ fn posix_real_path(path: string) -> Result[string, Error] {
         case .Linux:
             return linux_real_path(path)
         case .Windows:
-            return Err(.Io(err_path(path)))
+            return Err(uncoded(path))
     }
 }
 
@@ -443,13 +469,13 @@ unsafe fn c_text(at: u64) -> []u8 {
 }
 
 fn macos_real_path(path: string) -> Result[string, Error] {
-    name := c_str([]u8(path)) or { return Err(.Io(err_path(path))) }
+    name := c_str([]u8(path)) or { return Err(uncoded(path)) }
     found := unsafe { realpath(c_ptr(name), None) } or {
         return Err(posix_error(last_errno(), path))
     }
     // `realpath` took the memory from C, so dropping `owned` frees it.
     owned := CStr{at: unsafe { found.addr() }}
-    full := keep(unsafe { c_text(owned.at) }) or { return Err(.Io(err_path(path))) }
+    full := keep(unsafe { c_text(owned.at) }) or { return Err(uncoded(path)) }
     return full
 }
 
@@ -496,10 +522,10 @@ fn posix_make_temp_dir(prefix: string) -> Result[string, Error] {
     start := []u8(prefix)
     sep := if base.len == 1 && base[0] == '/' then 0 else 1
     if base.len >= PATH_LIMIT / 4 || start.len >= PATH_LIMIT / 4 {
-        return Err(.Io(err_path(prefix)))
+        return Err(uncoded(prefix))
     }
     total := base.len + sep + start.len + 6
-    template := c_block(total) or { return Err(.Io(err_path(prefix))) }
+    template := c_block(total) or { return Err(uncoded(prefix)) }
     mut at := unsafe { put_bytes(template, 0, base) }
     if sep == 1 {
         at = unsafe { put_bytes(template, at, []u8("/")) }
@@ -510,14 +536,14 @@ fn posix_make_temp_dir(prefix: string) -> Result[string, Error] {
         RawMutPtr[u8](template.at).add(at).write(0)
     }
     if at != total {
-        return Err(.Io(err_path(prefix)))
+        return Err(uncoded(prefix))
     }
     switch target.os {
         case .MacOs:
             made := unsafe { mkdtemp(RawMutPtr[c_char](template.at)) }
             if _ := made {
                 done := keep(unsafe { RawPtr[u8](template.at).slice(total) }) or {
-                    return Err(.Io(err_path(prefix)))
+                    return Err(uncoded(prefix))
                 }
                 return done
             }
@@ -525,7 +551,7 @@ fn posix_make_temp_dir(prefix: string) -> Result[string, Error] {
         case .Linux:
             return linux_make_temp_dir(template, total, prefix)
         case .Windows:
-            return Err(.Io(err_path(prefix)))
+            return Err(uncoded(prefix))
     }
 }
 
@@ -578,16 +604,18 @@ fn free_block(mut d: Dir) {
 fn posix_dir(path: string) -> Result[Dir, Error] {
     mut d := no_dir(path)
     room := if target.os == .Linux then DIR_BUF else 0
-    d.block = dir_block(path, room) or { return Err(.Io(err_path(path))) }
+    d.block = dir_block(path, room) or { return Err(uncoded(path)) }
     switch target.os {
         case .MacOs:
             name := unsafe { RawPtr[c_char](d.block) }
             found := unsafe { dfs_opendir(name) } or {
-                return Err(posix_error(last_errno(), path))
+                return Err(posix_dir_error(last_errno(), path))
             }
             d.os = unsafe { found.addr() }
         case .Linux:
-            mut file := posix_open(path, 3)?
+            mut file := posix_open_fd(path, 3) or code {
+                return Err(posix_dir_error(code, path))
+            }
             d.fd = int(file.fd)
             file.fd = -1
         case .Windows:
@@ -697,7 +725,7 @@ fn posix_dir_close(mut d: Dir) -> Result[void, Error] {
     }
     code := last_errno()
     if d.block == 0 || d.path_len < 0 || d.path_len > PATH_LIMIT {
-        return Err(.Io(""))
+        return Err(posix_error(code, ""))
     }
     path := unsafe { RawPtr[u8](d.block).slice(d.path_len) }
     return Err(posix_error(code, path.raw_str()))

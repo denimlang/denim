@@ -289,7 +289,7 @@ fn area(s: Shape) -> int {
         "unexpected error:\n{err_arity}"
     );
     assert!(
-        err_arity.contains("  hint: write `Shape.Rect(_, _)`"),
+        err_arity.contains("fix │ case Shape.Rect(w, _): w"),
         "missing real-code fix:\n{err_arity}"
     );
     assert!(

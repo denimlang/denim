@@ -1536,3 +1536,39 @@ fn denim_fix_removes_own_from_what_for_iterates() {
         .expect("denim run");
     assert_eq!(String::from_utf8_lossy(&run.stdout), "a\nb\n7\n");
 }
+
+#[test]
+fn denim_fix_ignores_fields_a_variant_gained() {
+    if !clang_available() {
+        eprintln!("skipping `denim fix` e2e test: clang not found");
+        return;
+    }
+
+    let dir = temp_dir("driver-fix-variant-fields");
+    let path = dir.join("fields.den");
+    fs::write(
+        &path,
+        "use std.fs\n\nfn main() {\n    switch fs.read(\"\") {\n        case Err(.Io(p)):\n            print(p)\n        default:\n            print(\"other\")\n    }\n}\n",
+    )
+    .expect("write fields.den");
+
+    let fix_out = crate::common::denim_cmd()
+        .current_dir(&dir)
+        .args(["fix", "fields.den"])
+        .output()
+        .expect("denim fix");
+    assert!(
+        fix_out.status.success(),
+        "denim fix failed: {}",
+        String::from_utf8_lossy(&fix_out.stderr)
+    );
+    let fixed = fs::read_to_string(&path).expect("read fixed file");
+    assert!(fixed.contains("case Err(.Io(p, _)):"), "{fixed}");
+
+    let run = crate::common::denim_cmd()
+        .current_dir(&dir)
+        .args(["run", "fields.den"])
+        .output()
+        .expect("denim run");
+    assert_eq!(String::from_utf8_lossy(&run.stdout), "other\n");
+}

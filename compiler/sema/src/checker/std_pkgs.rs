@@ -226,6 +226,8 @@ impl<'a> Checker<'a> {
         let decls = self.collect_top_level_items(files);
         let prev_defer = std::mem::replace(&mut self.defer_concept_bounds, true);
         let prev_checks = std::mem::take(&mut self.deferred_concept_checks);
+        let std_file_imports = vec![self.pkg_exports.clone(); files.len()];
+        self.resolve_all_type_decls(&decls.types, &std_file_imports);
         // Generic types come first, as in `resolve_package_type_defs`.
         for generic in [true, false] {
             for &(_, sid, decl) in &decls.structs {
@@ -253,7 +255,6 @@ impl<'a> Checker<'a> {
             &mut self.distinct_defs,
         );
 
-        let std_file_imports = vec![self.pkg_exports.clone(); files.len()];
         let mut const_eval_state = vec![super::context::EvalState::Unvisited; decls.consts.len()];
         for idx in 0..decls.consts.len() {
             self.eval_const_decl_int(idx, &decls.consts, &mut const_eval_state);
@@ -286,7 +287,15 @@ impl<'a> Checker<'a> {
         }
         self.propagate_instantiated_contracts();
 
-        let exports = collect_std_pkg_exports(&decls);
+        let mut exports = collect_std_pkg_exports(&decls);
+        for &(_, decl) in &decls.types {
+            let name = &decl.name.name;
+            if decl.vis != Visibility::Pub {
+                exports.private_names.insert(name.clone());
+            } else if let Some(td) = self.type_map.get(name) {
+                exports.types.insert(name.clone(), td.clone());
+            }
+        }
         for (file_idx, fid, decl) in decls.free_fns.into_iter().chain(method_ast) {
             self.active_file_idx = file_idx;
             out_fns.push(self.check_fn_body(fid, decl));

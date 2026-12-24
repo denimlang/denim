@@ -712,18 +712,24 @@ impl<'a> Checker<'a> {
             let ps = args.unwrap_or(&[]);
             if ps.len() != fields.len() {
                 let wilds = vec!["_"; fields.len()].join(", ");
-                self.errors.push(
-                    SemaError::new(
-                        format!(
-                            "`{ename}.{}` has {} field(s), but got {}",
-                            name.name,
-                            fields.len(),
-                            ps.len()
-                        ),
-                        span,
-                    )
-                    .with_fix(format!("write `{ename}.{}({wilds})`", name.name)),
+                let err = SemaError::new(
+                    format!(
+                        "`{ename}.{}` has {} field(s), but got {}",
+                        name.name,
+                        fields.len(),
+                        ps.len()
+                    ),
+                    span,
                 );
+                // Fields that a variant gained later are ignored, as before it had them.
+                self.errors.push(match ps.last() {
+                    Some(last) if ps.len() < fields.len() => err.with_safe_fix(
+                        Span::new(last.span.end, last.span.end),
+                        ", _".repeat(fields.len() - ps.len()),
+                        "added `_` for each field the pattern leaves out",
+                    ),
+                    _ => err.with_fix(format!("write `{ename}.{}({wilds})`", name.name)),
+                });
                 for _ in 0..fields.len() {
                     sub_pats.push(HirPattern::Wildcard);
                 }

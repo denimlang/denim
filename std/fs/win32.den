@@ -26,13 +26,24 @@ fn windows_error(code: c_ulong, path: string) -> Error {
     if code == 2 || code == 3 {
         return .NotFound(err_path(path))
     }
-    if code == 5 || code == 32 || code == 33 {
+    if code == 5 {
         return .PermissionDenied(err_path(path))
+    }
+    if code == 32 || code == 33 {
+        return .Busy(err_path(path))
     }
     if code == 80 || code == 183 {
         return .Exists(err_path(path))
     }
-    return .Io(err_path(path))
+    return windows_io_error(code, path)
+}
+
+// A number too large for an `int` everywhere is left out; the system's own are far smaller.
+fn windows_io_error(code: c_ulong, path: string) -> Error {
+    if code > 2147483647 {
+        return uncoded(path)
+    }
+    return .Io(err_path(path), os.Code(int(code)))
 }
 
 fn windows_fail(path: string) -> Error {
@@ -101,7 +112,7 @@ unsafe fn units_len(p: RawPtr[u16]) -> int in 0..=PATH_LIMIT / 4 {
 
 // Opens what is at `path`, a `CreateFileW` of it; sharing is 7, everything.
 fn windows_open(path: string, access: c_ulong, disposition: c_ulong, flags: c_ulong) -> Result[Handle, Error] {
-    name := wide([]u8(path), []u8("")) or { return Err(.Io(err_path(path))) }
+    name := wide([]u8(path), []u8("")) or { return Err(uncoded(path)) }
     found := unsafe { CreateFileW(w_ptr(name), access, 7, None, disposition, flags, None) }
     at := unsafe { found.addr() }
     if at == NO_HANDLE {
@@ -124,11 +135,11 @@ fn windows_stream(path: string, how: int in 0..=2) -> Result[io.Stream, Error] {
     }
     mut file := windows_open(path, access, disposition, 128)?
     if file.at > 9223372036854775807 {
-        return Err(.Io(err_path(path)))
+        return Err(uncoded(path))
     }
     fd := unsafe { _open_osfhandle(i64(file.at), 0) }
     if fd < 0 {
-        return Err(.Io(err_path(path)))
+        return Err(uncoded(path))
     }
     // The descriptor owns the handle from here on.
     file.at = 0
@@ -219,13 +230,16 @@ fn windows_stat(path: string) -> Result[Info, Error] {
 fn windows_read(path: string) -> Result[string, Error] {
     file := windows_open(path, 2147483648, 3, 128)?
     mut size := i64(0)
-    if unsafe { dfs_file_size(RawMutPtr[void](file.at), RawMutPtr(size)) } == 0 || size < 0 {
-        return Err(.Io(err_path(path)))
+    if unsafe { dfs_file_size(RawMutPtr[void](file.at), RawMutPtr(size)) } == 0 {
+        return Err(windows_fail(path))
+    }
+    if size < 0 {
+        return Err(uncoded(path))
     }
     mut out := [..]u8{}
     if size < 2000000000 {
         out.try_reserve(int(size) + 1) or _ {
-            return Err(.Io(err_path(path)))
+            return Err(uncoded(path))
         }
     }
     mut piece := [16384]u8{}
@@ -237,20 +251,23 @@ fn windows_read(path: string) -> Result[string, Error] {
         ask := if left < 16384 then int(left) else PIECE
         mut got := c_ulong(0)
         ok := unsafe { ReadFile(RawMutPtr[void](file.at), RawMutPtr(piece[0]).cast[void](), c_ulong(ask), RawMutPtr(got), None) }
-        if ok == 0 || got > 16384 {
-            return Err(.Io(err_path(path)))
+        if ok == 0 {
+            return Err(windows_fail(path))
+        }
+        if got > 16384 {
+            return Err(uncoded(path))
         }
         n := int(got)
         if n == 0 || n > ask {
             break
         }
         out.try_append(piece[0..n]) or _ {
-            return Err(.Io(err_path(path)))
+            return Err(uncoded(path))
         }
         left -= i64(n)
     }
     out.try_push(0) or _ {
-        return Err(.Io(err_path(path)))
+        return Err(uncoded(path))
     }
     _ := out.pop()
     return __rt_bytes_into_str(mut out)
@@ -281,16 +298,21 @@ fn windows_write_all(file: u64, data: []u8) -> bool {
 fn windows_write(path: string, data: string) -> Result[void, Error] {
     mut file := windows_open(path, 1073741824, 2, 128)?
     wrote := windows_write_all(file.at, []u8(data))
+    // Before the file is closed, which would change it.
+    code := unsafe { GetLastError() }
     closed := unsafe { CloseHandle(RawMutPtr[void](file.at)) } != 0
     file.at = 0
-    if !wrote || !closed {
-        return Err(.Io(err_path(path)))
+    if !wrote {
+        return Err(windows_error(code, path))
+    }
+    if !closed {
+        return Err(windows_fail(path))
     }
     return
 }
 
 fn windows_mkdir(path: string) -> Result[void, Error] {
-    name := wide([]u8(path), []u8("")) or { return Err(.Io(err_path(path))) }
+    name := wide([]u8(path), []u8("")) or { return Err(uncoded(path)) }
     return windows_done(unsafe { CreateDirectoryW(w_ptr(name), None) }, path)
 }
 
@@ -310,7 +332,7 @@ fn windows_folder_attribute(attributes: u32) -> bool {
 }
 
 fn windows_remove(path: string) -> Result[void, Error] {
-    name := wide([]u8(path), []u8("")) or { return Err(.Io(err_path(path))) }
+    name := wide([]u8(path), []u8("")) or { return Err(uncoded(path)) }
     if unsafe { DeleteFileW(w_ptr(name)) } != 0 {
         return
     }
@@ -327,8 +349,8 @@ fn windows_remove(path: string) -> Result[void, Error] {
 }
 
 fn windows_rename(from: string, to: string) -> Result[void, Error] {
-    old := wide([]u8(from), []u8("")) or { return Err(.Io(err_path(from))) }
-    new := wide([]u8(to), []u8("")) or { return Err(.Io(err_path(from))) }
+    old := wide([]u8(from), []u8("")) or { return Err(uncoded(from)) }
+    new := wide([]u8(to), []u8("")) or { return Err(uncoded(from)) }
     // 1 is `MOVEFILE_REPLACE_EXISTING`.
     if unsafe { MoveFileExW(w_ptr(old), w_ptr(new), 1) } != 0 {
         return
@@ -342,8 +364,8 @@ fn windows_rename(from: string, to: string) -> Result[void, Error] {
 
 // A link to a folder is a junction, which needs no special right.
 fn windows_link(dest: string, at: string) -> Result[void, Error] {
-    goal := wide([]u8(dest), []u8("")) or { return Err(.Io(err_path(at))) }
-    name := wide([]u8(at), []u8("")) or { return Err(.Io(err_path(at))) }
+    goal := wide([]u8(dest), []u8("")) or { return Err(uncoded(at)) }
+    name := wide([]u8(at), []u8("")) or { return Err(uncoded(at)) }
     mut to_folder := false
     if attributes := windows_attributes(goal) {
         to_folder = windows_folder_attribute(attributes)
@@ -359,7 +381,7 @@ fn windows_link(dest: string, at: string) -> Result[void, Error] {
         unsafe {
             _ := RemoveDirectoryW(w_ptr(name))
         }
-        return Err(.Io(err_path(at)))
+        return Err(uncoded(at))
     }
     return
 }
@@ -375,30 +397,33 @@ fn windows_make_junction(at: string, goal: CStr) -> bool {
 
 fn windows_read_link(path: string) -> Result[string, Error] {
     file := windows_open(path, 0, 3, 35651584)?
-    data := c_block(16384) or { return Err(.Io(err_path(path))) }
+    data := c_block(16384) or { return Err(uncoded(path)) }
     buf := unsafe { RawMutPtr[u8](data.at) }
     mut got := c_ulong(0)
     // 589992 is `FSCTL_GET_REPARSE_POINT`.
     ok := unsafe { DeviceIoControl(RawMutPtr[void](file.at), 589992, None, 0, buf.cast[void](), 16384, RawMutPtr(got), None) }
-    if ok == 0 || got > 16384 {
-        return Err(.Io(err_path(path)))
+    if ok == 0 {
+        return Err(windows_fail(path))
+    }
+    if got > 16384 {
+        return Err(uncoded(path))
     }
     mut start := c_ulong(0)
     mut units := c_ulong(0)
     if unsafe { dfs_reparse_target(buf, got, RawMutPtr(start), RawMutPtr(units)) } == 0 {
-        return Err(.Io(err_path(path)))
+        return Err(uncoded(path))
     }
     if start > 16384 || units > 8192 {
-        return Err(.Io(err_path(path)))
+        return Err(uncoded(path))
     }
     name := unsafe { buf.add(int(start)).addr() }
-    text := narrow(name, int(units)) or { return Err(.Io(err_path(path))) }
+    text := narrow(name, int(units)) or { return Err(uncoded(path)) }
     return text
 }
 
 // Only the read-only attribute exists: set when nobody may write.
 fn windows_set_mode(path: string, mode: u32 <= 0o7777) -> Result[void, Error] {
-    name := wide([]u8(path), []u8("")) or { return Err(.Io(err_path(path))) }
+    name := wide([]u8(path), []u8("")) or { return Err(uncoded(path)) }
     attributes := windows_attributes(name) or { return Err(windows_fail(path)) }
     // 146 is 0o222.
     mut new := u32(w32(attributes) | w32(1))
@@ -415,11 +440,14 @@ fn windows_set_len(path: string, len: i64 >= 0) -> Result[void, Error] {
 
 fn windows_real_path(path: string) -> Result[string, Error] {
     file := windows_open(path, 0, 3, 33554432)?
-    room := c_block(65536) or { return Err(.Io(err_path(path))) }
+    room := c_block(65536) or { return Err(uncoded(path)) }
     out := unsafe { RawMutPtr[u16](room.at) }
     got := unsafe { GetFinalPathNameByHandleW(RawMutPtr[void](file.at), out, 32768, 0) }
-    if got == 0 || got >= 32768 {
-        return Err(.Io(err_path(path)))
+    if got == 0 {
+        return Err(windows_fail(path))
+    }
+    if got >= 32768 {
+        return Err(uncoded(path))
     }
     mut len := int(got)
     mut start := 0
@@ -436,9 +464,9 @@ fn windows_real_path(path: string) -> Result[string, Error] {
     }
     len -= start
     if len < 0 || len > 32768 {
-        return Err(.Io(err_path(path)))
+        return Err(uncoded(path))
     }
-    text := narrow(unsafe { out.add(start).addr() }, len) or { return Err(.Io(err_path(path))) }
+    text := narrow(unsafe { out.add(start).addr() }, len) or { return Err(uncoded(path)) }
     return text
 }
 
@@ -487,12 +515,12 @@ fn join_path(folder: []u8, name: []u8, tail: []u8) -> Option[string] {
 fn windows_make_temp_dir(prefix: string) -> Result[string, Error] {
     base := windows_temp_dir()
     if base.len == 0 {
-        return Err(.Io(err_path(prefix)))
+        return Err(uncoded(prefix))
     }
     for _ in 0..100 {
         mut bytes := [6]u8{}
         if unsafe { BCryptGenRandom(None, RawMutPtr(bytes[0]), 6, 2) } < 0 {
-            return Err(.Io(err_path(prefix)))
+            return Err(uncoded(prefix))
         }
         digits := []u8("0123456789abcdef")
         mut tail := [12]u8{}
@@ -504,8 +532,8 @@ fn windows_make_temp_dir(prefix: string) -> Result[string, Error] {
                 tail[i * 2 + 1] = digits[low]
             }
         }
-        path := join_path([]u8(base), []u8(prefix), tail[..]) or { return Err(.Io(err_path(prefix))) }
-        name := wide([]u8(path), []u8("")) or { return Err(.Io(err_path(prefix))) }
+        path := join_path([]u8(base), []u8(prefix), tail[..]) or { return Err(uncoded(prefix)) }
+        name := wide([]u8(path), []u8("")) or { return Err(uncoded(prefix)) }
         if unsafe { CreateDirectoryW(w_ptr(name), None) } != 0 {
             return path
         }
@@ -521,16 +549,16 @@ fn windows_dir(path: string) -> Result[Dir, Error] {
     mut d := no_dir(path)
     size := unsafe { dfs_find_size() }
     if size > 4096 {
-        return Err(.Io(err_path(path)))
+        return Err(uncoded(path))
     }
     if d.path_len < 0 || d.path_len > PATH_LIMIT {
-        return Err(.Io(err_path(path)))
+        return Err(uncoded(path))
     }
-    d.block = dir_block(path, int(size)) or { return Err(.Io(err_path(path))) }
+    d.block = dir_block(path, int(size)) or { return Err(uncoded(path)) }
     // `C:` is the current folder of that drive, and `C:\*` would be its root.
     bytes := []u8(path)
     tail := if bytes.len > 0 && bytes[bytes.len - 1] == ':' then "*" else "\\*"
-    pattern := wide(bytes, []u8(tail)) or { return Err(.Io(err_path(path))) }
+    pattern := wide(bytes, []u8(tail)) or { return Err(uncoded(path)) }
     // An empty path lists nothing, not the root.
     if path.len == 0 {
         return Err(.NotFound(err_path(path)))
@@ -546,7 +574,7 @@ fn windows_dir(path: string) -> Result[Dir, Error] {
         }
         // A file where a folder was asked for is not a missing path.
         if windows_exists(path) && !windows_is_dir(path) {
-            return Err(.Io(err_path(path)))
+            return Err(windows_io_error(code, path))
         }
         return Err(windows_error(code, path))
     }
