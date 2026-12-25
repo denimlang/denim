@@ -1,5 +1,9 @@
 # Denim
 
+A systems language that is simple, enjoyable and proven safe.
+
+What the compiler can prove costs nothing at runtime. What it can't, it checks.
+
 *Assumes basic programming experience.*
 
 ## The problem it solves
@@ -11,7 +15,7 @@ Software underneath everything—image decoders, archive unpackers, network stac
 
 ## What the language is
 
-This is **a contracts language with systems programming**: the compiler **proves** your code is safe so you can trust it whoever or whatever wrote it, while doing everything C does at C's speed.
+This is **a systems language with contracts**: the compiler **proves** your code is safe so you can trust it whoever or whatever wrote it, while doing everything C does at C's speed.
 
 - **Easy to read.** Plain, short code with braces around every block.
 - **Runs like C.** Compiles to portable C, so it runs fast wherever C runs.

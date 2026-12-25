@@ -189,7 +189,11 @@ pub fn check_module(source: &str, mir: &mut MirModule) -> Vec<CheckError> {
         struct_rules::check_fn_struct_rules(source, mir, fn_idx, &mut errors);
     }
 
-    self_view_errors.retain(|new| errors.iter().all(|e| e.span != new.span));
+    self_view_errors.retain(|new| {
+        errors
+            .iter()
+            .all(|e| new.span.end <= e.span.start || e.span.end <= new.span.start)
+    });
     errors.append(&mut self_view_errors);
     errors.sort_by_key(|e| (e.span.start, e.span.end));
     errors.dedup_by(|a, b| a.span == b.span && a.message == b.message);
