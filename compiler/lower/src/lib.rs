@@ -16,12 +16,15 @@ use denim_mir::{
 
 pub use alloc_none_ghosts::check_alloc_none_ghosts;
 pub use ghosts::kept_ghost_locals_for_check;
+pub use target::TargetOs;
 
 /// Options controlling MIR lowering (`denim-lower`).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct LowerOptions {
     /// When `true` (`denim test`), keep `test assert(...)` checks; otherwise erase them.
     pub is_test_build: bool,
+    /// What `target.os` is in the program; the host by default.
+    pub os: TargetOs,
 }
 
 /// Inserts `MirStmt::Drop` for `LiveEnd`, overwrites, and discarded call returns.
@@ -64,7 +67,7 @@ fn lower_module_inner(mir: &mut MirModule, opts: LowerOptions, safety_net: bool)
         }
         lower_fn(f, opts, safety_net);
     }
-    target::fold_target_os(mir);
+    target::fold_target_os(mir, opts.os);
 }
 
 fn lower_fn(f: &mut MirFn, opts: LowerOptions, safety_net: bool) {

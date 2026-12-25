@@ -49,6 +49,7 @@ When debugging compiler behavior, `denim` includes several built-in inspection o
 - `-v` / `--verbose` - prints each compiler stage and its timing to stderr
 - `--profile` - prints an aggregated per-stage timing breakdown
 - `denim build --emit-c <file.den>` - writes out the generated C11 so you can inspect `cgen` output directly
+- `denim build --target windows-x86_64 <file.den>` (or `windows-arm64`) - builds a Windows `.exe`; put a `clang` with mingw-w64, such as llvm-mingw's, first on `PATH`. With `--emit-c` it shows the Windows C
 - `denim report <path>` - prints checks that could not be proved statically, with source excerpts and fix hints
 - `denim fmt <path>` - formats `.den` source files
 - `denim fix <path>` - applies safe automatic rewrites

@@ -2123,6 +2123,7 @@ fn m5e_26_safety_net_traps_on_violated_entry_assume_under_san() {
         &mut mir_normal,
         denim_lower::LowerOptions {
             is_test_build: false,
+            ..denim_lower::LowerOptions::default()
         },
     );
     let mut mir_net = mir;
@@ -2131,6 +2132,7 @@ fn m5e_26_safety_net_traps_on_violated_entry_assume_under_san() {
         &mut mir_net,
         denim_lower::LowerOptions {
             is_test_build: false,
+            ..denim_lower::LowerOptions::default()
         },
     );
     let normal_bad_c = dir.join("bad_normal.c");

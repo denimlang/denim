@@ -72,6 +72,7 @@ fn main() {
         false,
         LowerOptions {
             is_test_build: false,
+            ..LowerOptions::default()
         },
     );
     let f = &mir.functions[0];
@@ -110,6 +111,7 @@ fn main() {
         false,
         LowerOptions {
             is_test_build: false,
+            ..LowerOptions::default()
         },
     );
     let f = &mir.functions[0];
@@ -154,6 +156,7 @@ fn main() {
         false,
         LowerOptions {
             is_test_build: false,
+            ..LowerOptions::default()
         },
     );
     let has_test_assert_non_test = non_test.functions[0].blocks.iter().any(|bb| {
@@ -177,6 +180,7 @@ fn main() {
         false,
         LowerOptions {
             is_test_build: true,
+            ..LowerOptions::default()
         },
     );
     let has_test_assert_in_test = test_build.functions[0].blocks.iter().any(|bb| {
@@ -219,6 +223,7 @@ fn main() {
         false,
         LowerOptions {
             is_test_build: false,
+            ..LowerOptions::default()
         },
     );
     let old_local = unproved.functions[0]
@@ -238,6 +243,7 @@ fn main() {
         true,
         LowerOptions {
             is_test_build: false,
+            ..LowerOptions::default()
         },
     );
     assert!(
@@ -263,6 +269,7 @@ fn main() {
         false,
         LowerOptions {
             is_test_build: false,
+            ..LowerOptions::default()
         },
     );
     let snap_local = non_test.functions[0]
@@ -284,6 +291,7 @@ fn main() {
         false,
         LowerOptions {
             is_test_build: true,
+            ..LowerOptions::default()
         },
     );
     assert!(
@@ -386,6 +394,7 @@ fn main() {
         &mut mir,
         LowerOptions {
             is_test_build: false,
+            ..LowerOptions::default()
         },
     );
     let has_drop = mir.functions[0].blocks.iter().any(|bb| {
@@ -463,6 +472,7 @@ fn at(xs: [4]int, i: int) -> int {
         &mut uncertified_mir,
         LowerOptions {
             is_test_build: false,
+            ..LowerOptions::default()
         },
     );
     assert_eq!(
@@ -479,6 +489,7 @@ fn at(xs: [4]int, i: int) -> int {
         &mut mir,
         LowerOptions {
             is_test_build: false,
+            ..LowerOptions::default()
         },
     );
     assert_eq!(
@@ -570,6 +581,7 @@ fn safety_net_keeps_certified_checks_ghosts_and_entry_assumes_as_runtime_asserts
         &mut normal,
         LowerOptions {
             is_test_build: false,
+            ..LowerOptions::default()
         },
     );
     let normal_fn = normal
@@ -597,6 +609,7 @@ fn safety_net_keeps_certified_checks_ghosts_and_entry_assumes_as_runtime_asserts
         &mut net,
         LowerOptions {
             is_test_build: false,
+            ..LowerOptions::default()
         },
     );
     assert_safety_net_checks(&net, pre_entry_assumes, false);
@@ -611,6 +624,7 @@ fn safety_net_keeps_certified_checks_ghosts_and_entry_assumes_as_runtime_asserts
         &mut net_test,
         LowerOptions {
             is_test_build: true,
+            ..LowerOptions::default()
         },
     );
     assert_safety_net_checks(&net_test, pre_entry_assumes, true);

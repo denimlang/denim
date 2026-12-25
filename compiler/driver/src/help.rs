@@ -161,6 +161,10 @@ fn command_help_page(cmd: &str) -> Option<HelpPage> {
                 ("--release", "build in release mode with -O2 (default)"),
                 ("--debug", "build in debug mode with -O0 and UBSan traps"),
                 ("-o <path>", "write the binary to <path> instead of out/"),
+                (
+                    "--target <name>",
+                    "build for windows-x86_64 or windows-arm64",
+                ),
                 ("--emit-c <path>", "also write the emitted C file to <path>"),
                 ("--short", "print compact one-line diagnostics"),
                 ("-q, --quiet", "print errors only"),

@@ -212,32 +212,7 @@ impl Emitter<'_> {
                     args: c_args,
                 }
             }
-            StdIntrinsic::TargetOs => {
-                let target_name = if cfg!(target_os = "windows") {
-                    "Windows"
-                } else if cfg!(target_os = "macos") {
-                    "MacOs"
-                } else {
-                    "Linux"
-                };
-                let tag = match ret_ty {
-                    MirType::Enum(eid) => self
-                        .mir
-                        .enums
-                        .get(eid.0)
-                        .and_then(|e| e.variants.iter().position(|v| v.name == target_name))
-                        .map_or(1, |idx| i128::try_from(idx + 1).unwrap_or(1)),
-                    _ => 1,
-                };
-                let c_ty = self.lower_type(ret_ty);
-                CExpr::CompoundLit {
-                    ty: c_ty,
-                    init: Box::new(CInit::StructFields(vec![(
-                        "tag".to_string(),
-                        CInit::Expr(CExpr::IntLit(tag, IntKind::U8)),
-                    )])),
-                }
-            }
+            StdIntrinsic::TargetOs => unreachable!("`denim-lower` folds `target.os`"),
             _ => unreachable!("unexpected os intrinsic: {kind:?}"),
         }
     }

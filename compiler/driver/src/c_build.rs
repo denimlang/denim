@@ -9,11 +9,13 @@ use std::time::Duration;
 use denim_cgen::{
     SHIM_RESULT_DROPPED, SHIM_VOID_POINTER, SHIM_WRONG_RESULT, ShimFile, ShimHeaders,
 };
+use denim_lower::TargetOs;
 use denim_mir::{MirExtern, MirModule, MirType};
 use denim_sema::StdCLib;
 use denim_syntax::SyntaxError;
 
 use crate::BuildMode;
+use crate::platform::Platform;
 use crate::target::{self, LoadedTarget};
 use crate::{help, panel, run_cache, verbose};
 
@@ -67,10 +69,10 @@ impl Lto {
 }
 
 /// `lld_links` is asked only where the answer matters.
-fn choose_lto(wanted: bool, os: &str, lld_links: impl FnOnce() -> bool) -> Lto {
+fn choose_lto(wanted: bool, os: TargetOs, lld_links: impl FnOnce() -> bool) -> Lto {
     if !wanted {
         Lto::Off
-    } else if os == "macos" {
+    } else if os == TargetOs::MacOs {
         Lto::SystemLinker
     } else if lld_links() {
         Lto::Lld
@@ -82,12 +84,16 @@ fn choose_lto(wanted: bool, os: &str, lld_links: impl FnOnce() -> bool) -> Lto {
 /// Whether this `clang` can do LTO with `lld`: an `lld` that is installed but too old
 /// for the `clang` fails here too. The probe compiles and links a program, so its
 /// answer is remembered per compiler: the `clang` and `ld.lld` that `PATH` finds.
-fn lld_links_with_lto(c_path: &Path) -> bool {
-    let probe = || probe_lld(c_path);
+fn lld_links_with_lto(c_path: &Path, platform: Platform) -> bool {
+    let probe = || probe_lld(c_path, platform);
     let Ok(dir) = run_cache::resolve_cache_dir(BuildMode::Release) else {
         return probe() == Some(true);
     };
-    let key = format!("{}\n{}", tool_stamp("clang"), tool_stamp("ld.lld"));
+    let mut key = format!("{}\n{}", tool_stamp("clang"), tool_stamp("ld.lld"));
+    for flag in platform.clang_flags() {
+        key.push('\n');
+        key.push_str(flag);
+    }
     let name = format!("lld-probe-{}", run_cache::fnv1a_128_hex(&[key.as_bytes()]));
     remembered(&dir.join(name), probe)
 }
@@ -126,11 +132,12 @@ fn tool_stamp(name: &str) -> String {
 }
 
 /// `None` when the probe could not be run at all.
-fn probe_lld(c_path: &Path) -> Option<bool> {
+fn probe_lld(c_path: &Path, platform: Platform) -> Option<bool> {
     let source = c_path.with_extension("lto_probe.c");
-    let binary = c_path.with_extension("lto_probe");
+    let binary = c_path.with_extension(platform.program_name("lto_probe"));
     fs::write(&source, "int main(void) { return 0; }\n").ok()?;
     let linked = Command::new("clang")
+        .args(platform.clang_flags())
         .args(Lto::Lld.link_flags())
         .arg(&source)
         .arg("-o")
@@ -177,6 +184,7 @@ pub(crate) fn shim_path(c_path: &Path, pkg: &str) -> PathBuf {
 pub(crate) fn compile(
     cmd_name: &str,
     mode: BuildMode,
+    platform: Platform,
     c_path: &Path,
     native: &NativeBuild,
     target: &LoadedTarget,
@@ -188,17 +196,16 @@ pub(crate) fn compile(
         .any(|s| StdCLib::from_name(&s.pkg).is_none());
     let has_c = user_shims || !target.c.sources.is_empty();
     let mut link = NativeLink {
-        lto: choose_lto(
-            mode == BuildMode::Release && has_c,
-            std::env::consts::OS,
-            || lld_links_with_lto(c_path),
-        ),
+        lto: choose_lto(mode == BuildMode::Release && has_c, platform.os(), || {
+            lld_links_with_lto(c_path, platform)
+        }),
         ..NativeLink::default()
     };
     // Every mode flag, the warnings included, applies to the shims.
-    let mut shim_flags: Vec<String> = mode
-        .clang_c_flags()
+    let mut shim_flags: Vec<String> = platform
+        .clang_flags()
         .iter()
+        .chain(mode.clang_c_flags())
         .map(|s| (*s).to_string())
         .collect();
     // Hand-written C gets the flags that change the code, and none that judge it.
@@ -414,7 +421,7 @@ fn denim_type_name(ty: &MirType) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{Lto, choose_lto, remembered};
+    use super::{Lto, TargetOs, choose_lto, remembered};
 
     #[test]
     fn the_lld_probe_runs_once_and_is_remembered() {
@@ -434,8 +441,8 @@ mod tests {
 
     #[test]
     fn linux_uses_lto_only_with_a_working_lld() {
-        assert_eq!(choose_lto(true, "linux", || true), Lto::Lld);
-        assert_eq!(choose_lto(true, "linux", || false), Lto::Off);
+        assert_eq!(choose_lto(true, TargetOs::Linux, || true), Lto::Lld);
+        assert_eq!(choose_lto(true, TargetOs::Linux, || false), Lto::Off);
         assert!(Lto::Off.compile_flags().is_empty());
         assert!(Lto::Off.link_flags().is_empty());
         assert_eq!(Lto::Lld.link_flags(), ["-flto", "-fuse-ld=lld"]);
@@ -444,13 +451,16 @@ mod tests {
     #[test]
     fn macos_uses_its_own_linker_without_looking_for_lld() {
         let no_probe = || panic!("lld is not looked for");
-        assert_eq!(choose_lto(true, "macos", no_probe), Lto::SystemLinker);
+        assert_eq!(
+            choose_lto(true, TargetOs::MacOs, no_probe),
+            Lto::SystemLinker
+        );
         assert_eq!(Lto::SystemLinker.link_flags(), ["-flto"]);
     }
 
     #[test]
     fn a_build_that_does_not_want_lto_looks_for_nothing() {
         let no_probe = || panic!("lld is not looked for");
-        assert_eq!(choose_lto(false, "linux", no_probe), Lto::Off);
+        assert_eq!(choose_lto(false, TargetOs::Linux, no_probe), Lto::Off);
     }
 }

@@ -154,17 +154,24 @@ pub(crate) fn cmd_test(args: &[String]) -> ExitCode {
     }
     stages.record_wrote(&build.c_path, lower_dur + write_dur);
     let native = crate::c_build::plan(&proved.mir, &target);
-    let link =
-        match crate::c_build::compile("denim test", parsed.mode, &build.c_path, &native, &target) {
-            Ok(link) => link,
-            Err(code) => {
-                stages.print_only();
-                return code;
-            }
-        };
+    let link = match crate::c_build::compile(
+        "denim test",
+        parsed.mode,
+        crate::platform::Platform::Host,
+        &build.c_path,
+        &native,
+        &target,
+    ) {
+        Ok(link) => link,
+        Err(code) => {
+            stages.print_only();
+            return code;
+        }
+    };
     match compile_c_with_clang(
         "denim test",
         parsed.mode,
+        crate::platform::Platform::Host,
         &build.c_path,
         &build.obj_path,
         &build.bin_path,
@@ -326,6 +333,7 @@ fn compile_tests_to_c(
     }
     let test_opts = denim_lower::LowerOptions {
         is_test_build: true,
+        ..denim_lower::LowerOptions::default()
     };
     lock::create_lockfile_if_missing(target, &checked.pkg_reports, true, short_mode);
     let ((c_source, test_names), lower_dur) = verbose::measure(|| {

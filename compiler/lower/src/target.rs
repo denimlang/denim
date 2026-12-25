@@ -20,18 +20,45 @@ enum ConstVal {
     Top,
 }
 
-const fn host_os_variant_name() -> &'static str {
-    if cfg!(target_os = "windows") {
-        "Windows"
-    } else if cfg!(target_os = "macos") {
-        "MacOs"
-    } else {
-        "Linux"
+/// The system a program is built for: what `target.os` says in it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TargetOs {
+    Windows,
+    MacOs,
+    Linux,
+}
+
+impl TargetOs {
+    /// The system this compiler runs on, which a build is for unless it names another.
+    #[must_use]
+    pub const fn host() -> Self {
+        if cfg!(target_os = "windows") {
+            Self::Windows
+        } else if cfg!(target_os = "macos") {
+            Self::MacOs
+        } else {
+            Self::Linux
+        }
+    }
+
+    /// The variant of `os.Kind`.
+    const fn variant_name(self) -> &'static str {
+        match self {
+            Self::Windows => "Windows",
+            Self::MacOs => "MacOs",
+            Self::Linux => "Linux",
+        }
     }
 }
 
-fn host_variant_idx(enums: &[MirEnum], eid: EnumId) -> usize {
-    let target_name = host_os_variant_name();
+impl Default for TargetOs {
+    fn default() -> Self {
+        Self::host()
+    }
+}
+
+fn variant_idx_of(enums: &[MirEnum], eid: EnumId, os: TargetOs) -> usize {
+    let target_name = os.variant_name();
     enums
         .get(eid.0)
         .and_then(|e| e.variants.iter().position(|v| v.name == target_name))
@@ -40,20 +67,20 @@ fn host_variant_idx(enums: &[MirEnum], eid: EnumId) -> usize {
 
 /// Replaces `StdIntrinsic::TargetOs` with the build target's `os.Kind` variant,
 /// folds constant branches driven by it, and prunes unreachable blocks.
-pub(super) fn fold_target_os(mir: &mut MirModule) {
+pub(super) fn fold_target_os(mir: &mut MirModule, os: TargetOs) {
     let enums = mir.enums.clone();
     for f in &mut mir.functions {
         if f.is_generic_template {
             continue;
         }
-        if replace_target_os_in_fn(f, &enums) {
+        if replace_target_os_in_fn(f, &enums, os) {
             fold_constant_branches(f);
             prune_unreachable_blocks(f);
         }
     }
 }
 
-fn replace_target_os_in_fn(f: &mut MirFn, enums: &[MirEnum]) -> bool {
+fn replace_target_os_in_fn(f: &mut MirFn, enums: &[MirEnum], os: TargetOs) -> bool {
     let mut found = false;
     for bb in &mut f.blocks {
         for stmt in &mut bb.stmts {
@@ -64,7 +91,7 @@ fn replace_target_os_in_fn(f: &mut MirFn, enums: &[MirEnum]) -> bool {
                     ..
                 } = rvalue.as_ref()
             {
-                let variant_idx = host_variant_idx(enums, *eid);
+                let variant_idx = variant_idx_of(enums, *eid, os);
                 *rvalue.as_mut() = Rvalue::EnumLit {
                     enum_id: *eid,
                     variant_idx,

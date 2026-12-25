@@ -5261,3 +5261,95 @@ fn piped_output_has_no_progress_panel_or_escape_codes() {
         assert_eq!(String::from_utf8_lossy(&out.stderr), "", "{command}");
     }
 }
+
+/// Stands in for `clang` and `dsymutil`: writes down how it was called and does nothing.
+#[cfg(unix)]
+fn fake_tools(dir: &Path) -> PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+    let bin = dir.join("tools");
+    fs::create_dir_all(&bin).expect("create tools dir");
+    for name in ["clang", "dsymutil"] {
+        let tool = bin.join(name);
+        let log = dir.join(format!("{name}.log"));
+        let script = format!("#!/bin/sh\necho \"$@\" >> '{}'\n", log.display());
+        fs::write(&tool, script).expect("write fake tool");
+        fs::set_permissions(&tool, fs::Permissions::from_mode(0o755)).expect("chmod");
+    }
+    bin
+}
+
+#[cfg(unix)]
+#[test]
+fn denim_build_target_windows_emits_windows_c_and_asks_clang_for_it() {
+    let dir = temp_dir("driver-target");
+    let src = dir.join("prog.den");
+    let program = "\
+use std.fs
+use std.io
+
+fn main() {
+    path := \"nowhere\"
+    there := fs.exists(path)
+    print(\"{there}\")
+    switch io.stdout().write_all([]u8(\"x\")) {
+        case Ok:
+        case Err(e):
+            print(\"{e}\")
+    }
+    if target.os == .Windows {
+        print(\"built for Windows\")
+    } else {
+        print(\"built for something else\")
+    }
+}
+";
+    fs::write(&src, program).expect("write prog.den");
+    let tools = fake_tools(&dir);
+    for (name, triple) in [
+        ("windows-x86_64", "--target=x86_64-w64-mingw32"),
+        ("windows-arm64", "--target=aarch64-w64-mingw32"),
+    ] {
+        let _ = fs::remove_file(dir.join("clang.log"));
+        let c_out = dir.join(format!("{name}.c"));
+        let out = crate::common::denim_cmd()
+            .args(["build", "--target", name, "--emit-c"])
+            .arg(&c_out)
+            .arg(&src)
+            .env("PATH", &tools)
+            .env("DENIM_CACHE_DIR", dir.join("cache"))
+            .output()
+            .expect("invoke denim build");
+        assert!(out.status.success(), "{out:?}");
+
+        let c = fs::read_to_string(&c_out).expect("read the C");
+        assert!(c.contains("built for Windows"), "{c}");
+        assert!(!c.contains("built for something else"), "{c}");
+        assert!(c.contains("dwin_write(file, p + total"), "{c}");
+        let shim = |pkg: &str| fs::read_to_string(c_out.with_extension(format!("ext_{pkg}.c")));
+        assert!(shim("std_fs_windows").is_ok());
+        assert!(shim("std_io_windows").is_ok_and(|s| s.contains("dwin_write")));
+        assert!(shim("std_fs_macos").is_err() && shim("std_fs_posix").is_err());
+
+        let log = fs::read_to_string(dir.join("clang.log")).expect("clang was called");
+        assert!(log.lines().all(|line| line.contains(triple)), "{log}");
+        assert!(log.contains("-lbcrypt"), "{log}");
+        let program = format!("out/{name}/release/prog.exe");
+        assert!(log.contains(&program), "{log}");
+        assert!(!log.contains("-reproducible"), "{log}");
+        assert!(!dir.join("dsymutil.log").exists());
+    }
+}
+
+#[test]
+fn denim_build_target_refuses_other_names() {
+    for args in [&["--target", "linux-x86_64"][..], &["--target"][..]] {
+        let out = crate::common::denim_cmd()
+            .arg("build")
+            .args(args)
+            .output()
+            .expect("invoke denim build");
+        assert_eq!(out.status.code(), Some(2), "{out:?}");
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(err.contains("`--target`"), "{err}");
+    }
+}

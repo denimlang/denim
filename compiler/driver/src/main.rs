@@ -13,6 +13,7 @@ mod lock;
 mod package_file;
 mod panel;
 mod pkg_cmds;
+mod platform;
 mod profile;
 mod report;
 mod run_cache;
@@ -21,6 +22,7 @@ mod test_runner;
 mod trap;
 mod verbose;
 
+use crate::platform::Platform;
 use std::fs;
 use std::io::{IsTerminal as _, Read as _, Write as _};
 
@@ -158,8 +160,13 @@ pub(crate) fn collect_post_prove_errors(
 ) -> Vec<SyntaxError> {
     let mut errors = report::collect_contract_error_diags(summary, mir);
     if errors.is_empty() {
-        errors =
-            denim_lower::check_alloc_none_ghosts(mir, denim_lower::LowerOptions { is_test_build });
+        errors = denim_lower::check_alloc_none_ghosts(
+            mir,
+            denim_lower::LowerOptions {
+                is_test_build,
+                ..denim_lower::LowerOptions::default()
+            },
+        );
     }
     if errors.is_empty() && enforce_unproved && unproved_is_error {
         errors = report::collect_unproved_error_diags(source, summary, mir);
@@ -504,6 +511,7 @@ struct CompiledC {
 
 fn compile_target_to_c(
     target: &LoadedTarget,
+    platform: Platform,
     short_mode: bool,
     quiet: bool,
     stages: &mut verbose::StageLog,
@@ -518,6 +526,7 @@ fn compile_target_to_c(
     }
     let opts = denim_lower::LowerOptions {
         is_test_build: false,
+        os: platform.os(),
     };
     panel::compiling();
     let (c_source, lower_dur) = verbose::measure(|| {
@@ -1377,6 +1386,7 @@ fn emit_full_report(
 }
 
 struct BuildArgs<'a> {
+    platform: Platform,
     short_mode: bool,
     verbose: bool,
     profile: bool,
@@ -1396,6 +1406,7 @@ fn parse_build_args<'a>(args: &'a [String]) -> Result<BuildArgs<'a>, ExitCode> {
     let mut src_arg: Option<&'a str> = None;
     let mut out_arg: Option<PathBuf> = None;
     let mut emit_c_arg: Option<PathBuf> = None;
+    let mut platform = Platform::Host;
     let mut i = 0;
     while i < args.len() {
         match args[i].as_str() {
@@ -1422,6 +1433,10 @@ fn parse_build_args<'a>(args: &'a [String]) -> Result<BuildArgs<'a>, ExitCode> {
             "--release" => {
                 apply_mode_flag("denim build", "build", &mut mode_opt, BuildMode::Release)?;
                 i += 1;
+            }
+            "--target" => {
+                platform = parse_target_flag(args.get(i + 1))?;
+                i += 2;
             }
             "-o" => {
                 let Some(out) = args.get(i + 1) else {
@@ -1469,10 +1484,26 @@ fn parse_build_args<'a>(args: &'a [String]) -> Result<BuildArgs<'a>, ExitCode> {
         src_arg,
         out_arg,
         emit_c_arg,
+        platform,
     })
 }
 
-/// `denim build [--short] [-v|--verbose] [--profile] [-o <path>] [--emit-c <path>] [path]`:
+fn parse_target_flag(value: Option<&String>) -> Result<Platform, ExitCode> {
+    let Some(name) = value else {
+        eprintln!("denim build: missing target after `--target`\n\n  hint: run `denim help build`");
+        return Err(ExitCode::from(2));
+    };
+    Platform::from_target_name(name).ok_or_else(|| {
+        eprintln!(
+            "denim build: unknown target `{name}`\n\n  hint: the targets are {}; leave out `--target` to build for this machine",
+            platform::TARGET_NAMES
+        );
+        ExitCode::from(2)
+    })
+}
+
+/// `denim build [--short] [-v|--verbose] [--profile] [--target <os>-<arch>] [-o <path>]
+/// [--emit-c <path>] [path]`:
 /// reads a file or package, verifies `package.lock`, writes `package.lock` if missing plus the
 /// native binary (`out/<pkg>` with `out/.gitignore`, or `-o <path>`) and optional `--emit-c` file,
 /// and refuses stale lockfiles or errors.
@@ -1499,13 +1530,20 @@ fn cmd_build(args: &[String]) -> ExitCode {
         }
     };
     let mut stages = verbose::StageLog::new(parsed.verbose, parsed.profile);
+    stages.built_for(parsed.platform);
     stages.record_read(target.user_file_count, target.packages.len(), read_dur);
-    let build_paths = resolve_build_paths(&path, &target, parsed.mode, parsed.out_arg);
+    let build_paths =
+        resolve_build_paths(&path, &target, parsed.mode, parsed.platform, parsed.out_arg);
     let file_name = target.display_name.clone();
     let wants_panel = !(parsed.quiet || parsed.verbose || parsed.profile);
     let _panel = panel::start(wants_panel, panel::Action::Build, &file_name, started);
-    let compiled = match compile_target_to_c(&target, parsed.short_mode, parsed.quiet, &mut stages)
-    {
+    let compiled = match compile_target_to_c(
+        &target,
+        parsed.platform,
+        parsed.short_mode,
+        parsed.quiet,
+        &mut stages,
+    ) {
         Ok(res) => res,
         Err(diag) => {
             panel::stop();
@@ -1569,6 +1607,7 @@ fn cmd_build(args: &[String]) -> ExitCode {
     let link = match c_build::compile(
         "denim build",
         parsed.mode,
+        parsed.platform,
         &build_paths.c_path,
         &compiled.native,
         &target,
@@ -1582,6 +1621,7 @@ fn cmd_build(args: &[String]) -> ExitCode {
     match compile_c_with_clang(
         "denim build",
         parsed.mode,
+        parsed.platform,
         &build_paths.c_path,
         &build_paths.obj_path,
         &build_paths.out_path,
@@ -1702,16 +1742,21 @@ fn cmd_run(args: &[std::ffi::OsString]) -> ExitCode {
             &target.display_name,
             started,
         );
-        let compiled =
-            match compile_target_to_c(&target, parsed.short_mode, parsed.quiet, &mut stages) {
-                Ok(res) => res,
-                Err(diag) => {
-                    panel::stop();
-                    stages.print_only();
-                    eprint!("{diag}");
-                    return ExitCode::from(1);
-                }
-            };
+        let compiled = match compile_target_to_c(
+            &target,
+            Platform::Host,
+            parsed.short_mode,
+            parsed.quiet,
+            &mut stages,
+        ) {
+            Ok(res) => res,
+            Err(diag) => {
+                panel::stop();
+                stages.print_only();
+                eprint!("{diag}");
+                return ExitCode::from(1);
+            }
+        };
         if let Err(code) =
             build_into_run_cache(&cache, parsed.mode, &compiled, &target, &mut stages)
         {
@@ -1824,6 +1869,7 @@ fn resolve_build_paths(
     path: &Path,
     target: &LoadedTarget,
     mode: BuildMode,
+    platform: Platform,
     out_arg: Option<PathBuf>,
 ) -> BuildPaths {
     let (root, stem) = if let Some(ref root_dir) = target.root_dir {
@@ -1838,17 +1884,19 @@ fn resolve_build_paths(
     };
     let create_out = target.root_dir.is_some() || out_arg.is_none();
     let out_dir = create_out.then(|| root.join("out"));
-    let mode_dir = out_dir.as_ref().map(|d| d.join(mode.dir_name()));
+    // Another target has its own folder, so its files are never taken for this machine's.
+    let under_out = match platform.target_name() {
+        Some(name) => Path::new(name).join(mode.dir_name()),
+        None => PathBuf::from(mode.dir_name()),
+    };
+    let mode_dir = out_dir.as_ref().map(|d| d.join(&under_out));
     let build_dir = mode_dir.as_ref().map(|d| d.join("build"));
     let out_path = if let Some(explicit) = out_arg {
         explicit
     } else {
-        let bin_name = if cfg!(windows) {
-            format!("{stem}.exe")
-        } else {
-            stem.to_string()
-        };
-        root.join("out").join(mode.dir_name()).join(bin_name)
+        root.join("out")
+            .join(&under_out)
+            .join(platform.program_name(stem))
     };
     let (c_path, obj_path) = if let Some(ref bd) = build_dir {
         (bd.join(format!("{stem}.c")), bd.join(format!("{stem}.o")))
@@ -1858,7 +1906,13 @@ fn resolve_build_paths(
         &target.cache_fingerprint,
         mode,
     ) {
-        (cache.c_path(), cache.obj_path())
+        match platform.target_name() {
+            Some(name) => (
+                cache.bin_path.with_extension(format!("{name}.c")),
+                cache.bin_path.with_extension(format!("{name}.o")),
+            ),
+            None => (cache.c_path(), cache.obj_path()),
+        }
     } else {
         (out_path.with_extension("c"), out_path.with_extension("o"))
     };
@@ -1945,10 +1999,18 @@ fn build_into_run_cache(
         return Err(ExitCode::from(1));
     }
     stages.record_wrote(&c_path, compiled.lower_dur + write_dur);
-    let link = c_build::compile("denim run", mode, &c_path, &compiled.native, target)?;
+    let link = c_build::compile(
+        "denim run",
+        mode,
+        Platform::Host,
+        &c_path,
+        &compiled.native,
+        target,
+    )?;
     let cmds = compile_c_with_clang(
         "denim run",
         mode,
+        Platform::Host,
         &c_path,
         &obj_path,
         &cache.bin_path,
@@ -2619,19 +2681,21 @@ pub(crate) const CLANG_RELEASE_FLAGS: &[&str] = &[
 pub(crate) fn compile_c_with_clang(
     cmd_name: &str,
     mode: BuildMode,
+    platform: Platform,
     c_path: &Path,
     obj_path: &Path,
     bin_path: &Path,
     link: &c_build::NativeLink,
 ) -> Result<Vec<(String, std::time::Duration)>, ExitCode> {
-    if cfg!(target_os = "macos") {
+    if platform.os() == denim_lower::TargetOs::MacOs {
         return compile_c_with_clang_macos_repro(cmd_name, mode, c_path, obj_path, bin_path, link);
     }
     let c_arg = target::normalize_display_path(c_path);
     let bin_arg = target::normalize_display_path(bin_path);
-    let mut args: Vec<String> = mode
-        .clang_c_flags()
+    let mut args: Vec<String> = platform
+        .clang_flags()
         .iter()
+        .chain(mode.clang_c_flags())
         .map(|s| (*s).to_string())
         .collect();
     args.extend(link.lto.link_flags().iter().map(|f| (*f).to_string()));

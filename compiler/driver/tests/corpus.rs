@@ -303,6 +303,7 @@ fn compile_to_c_pair(file_name: &str, source: &str) -> Result<CPair, String> {
     summary.sync_certified(&mir);
     let opts = denim_lower::LowerOptions {
         is_test_build: false,
+        ..denim_lower::LowerOptions::default()
     };
     let ghost_errors = denim_lower::check_alloc_none_ghosts(&mir, opts);
     if !ghost_errors.is_empty() {
@@ -562,6 +563,7 @@ fn find_post_check_rejection(
         mir,
         denim_lower::LowerOptions {
             is_test_build: false,
+            ..denim_lower::LowerOptions::default()
         },
     );
     let ghosts = denim_syntax::render_errors(&case.file_name, &case.source, &ghost_errors);

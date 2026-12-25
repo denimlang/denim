@@ -1,5 +1,6 @@
 //! Verbose (`-v` / `--verbose`) stage recording, shared timing helper, and stderr output.
 
+use crate::platform::Platform;
 use std::fmt::Write as _;
 use std::io::Write as _;
 use std::path::Path;
@@ -38,6 +39,7 @@ pub(crate) struct StageLog {
     prove_fn_times: Vec<(String, Duration)>,
     prove_cache: Option<(usize, usize)>,
     program_run: Option<(String, Duration)>,
+    platform: Platform,
 }
 
 impl StageLog {
@@ -50,7 +52,13 @@ impl StageLog {
             prove_fn_times: Vec::new(),
             prove_cache: None,
             program_run: None,
+            platform: Platform::Host,
         }
+    }
+
+    /// For `build --target`, so that `-v` names the right system.
+    pub(crate) fn built_for(&mut self, platform: Platform) {
+        self.platform = platform;
     }
 
     pub(crate) fn disabled() -> Self {
@@ -87,8 +95,11 @@ impl StageLog {
         let text = if self.verbose {
             let file_word = noun(files, "file", "files");
             let pkg_word = noun(packages, "package", "packages");
-            let host = host_target();
-            format!("{files} {file_word} in {packages} {pkg_word}, {host}")
+            let built_for = self
+                .platform
+                .target_name()
+                .map_or_else(host_target, ToString::to_string);
+            format!("{files} {file_word} in {packages} {pkg_word}, {built_for}")
         } else {
             String::new()
         };

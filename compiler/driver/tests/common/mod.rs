@@ -373,6 +373,7 @@ pub fn compile_and_run_sanitized(dir: &std::path::Path, src: &str, is_test: bool
         &mut mir,
         denim_lower::LowerOptions {
             is_test_build: is_test,
+            ..denim_lower::LowerOptions::default()
         },
     );
     mir.test_harness = is_test;

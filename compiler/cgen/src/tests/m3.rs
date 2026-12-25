@@ -203,6 +203,7 @@ fn main() {
         &mut mir,
         denim_lower::LowerOptions {
             is_test_build: false,
+            ..denim_lower::LowerOptions::default()
         },
     );
     let c = emit_c(&mir);
@@ -264,6 +265,7 @@ fn main() {
         &mut mir,
         denim_lower::LowerOptions {
             is_test_build: false,
+            ..denim_lower::LowerOptions::default()
         },
     );
     let c = emit_c(&mir);
