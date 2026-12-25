@@ -42,6 +42,33 @@ python3 scripts/bench_ports.py --port puff --opt -O2 -O3 --runs 7
 python3 scripts/bench_ports.py --denim ./target/release/denim
 ```
 
+### `scripts/build_toolchain.py`
+
+Assembles the C toolchain that ships with Denim, for one host, from pinned official archives (llvm-mingw, and an LLVM release for `dsymutil`). It writes `target/toolchain/<host>/` and keeps the downloads in `target/toolchain/downloads/`. macOS hosts can only be assembled on macOS.
+
+```sh
+python3 scripts/build_toolchain.py --host macos-arm64
+```
+
+### `scripts/package_release.py`
+
+Packs a built `denim` and that toolchain into `target/release-archives/`: a `.zip` for Windows hosts, a `.tar.xz` for the others.
+
+```sh
+cargo build --release -p denim-driver
+python3 scripts/package_release.py --host macos-arm64 --denim target/release/denim
+```
+
+## Which C compiler `denim` runs
+
+In this order:
+
+1. `DENIM_CC`, if set: a `clang` or `gcc` of your choice, as a name or a path. The other tools still come from `PATH`.
+2. `libexec/denim-cc` beside the real `denim` program (a link to `denim` is followed), as in a release archive. Its linker, `dsymutil` and symbolizer are used too, never ones from `PATH`. On macOS it needs Apple's SDK: `SDKROOT`, else what `xcrun` reports, else the Command Line Tools.
+3. `clang` on `PATH`, which is what `cargo test` uses.
+
+`-v` shows the commands that ran.
+
 ## Useful `denim` CLI flags for compiler work
 
 When debugging compiler behavior, `denim` includes several built-in inspection options (see `denim help <command>` for full details):
@@ -49,7 +76,7 @@ When debugging compiler behavior, `denim` includes several built-in inspection o
 - `-v` / `--verbose` - prints each compiler stage and its timing to stderr
 - `--profile` - prints an aggregated per-stage timing breakdown
 - `denim build --emit-c <file.den>` - writes out the generated C11 so you can inspect `cgen` output directly
-- `denim build --target windows-x86_64 <file.den>` (or `windows-arm64`) - builds a Windows `.exe`; put a `clang` with mingw-w64, such as llvm-mingw's, first on `PATH`. With `--emit-c` it shows the Windows C
+- `denim build --target windows-x86_64 <file.den>` (or `windows-arm64`) - builds a Windows `.exe`; without the bundled toolchain, put a `clang` with mingw-w64, such as llvm-mingw's, first on `PATH`. With `--emit-c` it shows the Windows C
 - `denim report <path>` - prints checks that could not be proved statically, with source excerpts and fix hints
 - `denim fmt <path>` - formats `.den` source files
 - `denim fix <path>` - applies safe automatic rewrites

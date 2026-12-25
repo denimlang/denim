@@ -136,6 +136,7 @@ Handles multi-file packages and dependencies:
 The user-facing `denim` executable:
 
 - Command dispatch and CLI help (`src/main.rs`, `src/help.rs`, `src/target.rs`, `src/pkg_cmds.rs`, `src/lock.rs`).
+- Which C compiler and tools run: `DENIM_CC`, the toolchain beside `denim`, or `clang` on `PATH` (`src/toolchain.rs`).
 - Build/run cache (`src/run_cache.rs`), test runner (`src/test_runner.rs`), and trap symbolization (`src/trap.rs`).
 - Diagnostics and proof reports (`src/report/`): turns structured errors from `check` and unproved checks from `prove` into plain-English messages, source excerpts, and fix suggestions.
 - Editor support (`src/json_out.rs`, `src/complete.rs`, `src/hover.rs`, `src/definition.rs`): powers `denim check --json` for the LSP.
