@@ -2390,3 +2390,113 @@ fn bare_bones_proof_package_needs_nothing_from_the_compiler() {
     }
     assert_eq!(run_sanitized(&app, &[], &["z"]), PROOF_OUTPUT);
 }
+
+#[test]
+fn borrow_errors_give_the_line_in_their_own_file() {
+    let dir = write_tree(
+        "borrow-lines-two-files",
+        &[
+            (
+                "package.toml",
+                "[package]\nname = \"lines\"\nversion = \"0.1.0\"\n",
+            ),
+            (
+                "src/aaa.den",
+                "pub fn one() -> int {\n    return 1\n}\n\npub fn two() -> int { return 2 }\n",
+            ),
+            (
+                "src/main.den",
+                "// The file before this one has five lines.\n\n\
+                 fn main() {\n    mut xs := [..]int{1}\n    s := xs[..]\n    xs.push(2)\n    \
+                 print(s.len)\n    t := \"a\".clone()\n    u := own t\n    print(\"{t} {u}\")\n}\n",
+            ),
+        ],
+    );
+    let check = |dir: &std::path::Path| {
+        let out = crate::common::denim_cmd()
+            .arg("check")
+            .current_dir(dir)
+            .output()
+            .expect("denim check");
+        String::from_utf8_lossy(&out.stderr).into_owned()
+    };
+    let text = check(dir.path());
+    for part in [
+        "src/main.den:6:5",
+        "borrowed by `s` on line 5",
+        "`s` is still used on line 7",
+        "moved on line 9",
+        "do not use `t` after line 9",
+    ] {
+        assert!(text.contains(part), "missing `{part}` in:\n{text}");
+    }
+
+    let main = dir.path().join("src/main.den");
+    fs::write(
+        &main,
+        "// Comment.\n\nfn main() {\n    a := 1\n    a := 2\n    print(a)\n}\n",
+    )
+    .expect("write main.den");
+    let text = check(dir.path());
+    assert!(text.contains("`a` is already declared on line 4"), "{text}");
+}
+
+/// The suggested `assert` must compile and be enough, whatever the type converted from.
+#[test]
+fn suggested_assert_for_a_conversion_compiles() {
+    for (param, value, to, wanted) in [
+        (
+            "data: []u8",
+            "data.len",
+            "c_uint",
+            "i64(data.len) <= 4294967295",
+        ),
+        ("data: []u8", "data.len", "u8", "data.len <= 255"),
+        ("n: int", "n", "u32", "n >= 0 && i64(n) <= 4294967295"),
+        ("n: int", "n", "u64", "n >= 0"),
+        ("n: u64", "n", "u32", "n <= 4294967295"),
+        ("n: i64", "n", "i32", "n >= -2147483648 && n <= 2147483647"),
+        ("n: c_ulong", "n", "u8", "u64(n) <= 255"),
+        ("n: c_long", "n", "u8", "i64(n) >= 0 && i64(n) <= 255"),
+    ] {
+        let write = |body: &str| {
+            write_tree(
+                "suggested-assert",
+                &[
+                    (
+                        "package.toml",
+                        "[package]\nname = \"conv\"\nversion = \"0.1.0\"\n",
+                    ),
+                    (
+                        "src/lib.den",
+                        &format!(
+                            "pub fn f({param}) -> {to} {{\n{body}    return {to}({value})\n}}\n"
+                        ),
+                    ),
+                ],
+            )
+        };
+        let check = |dir: &std::path::Path| {
+            crate::common::denim_cmd()
+                .arg("check")
+                .current_dir(dir)
+                .output()
+                .expect("denim check")
+        };
+        let without = check(write("").path());
+        let text = String::from_utf8_lossy(&without.stderr);
+        let suggested = format!("assert({wanted})");
+        assert!(
+            text.contains(&suggested),
+            "missing `{suggested}` in:\n{text}"
+        );
+
+        let with = check(write(&format!("    {suggested}\n")).path());
+        let text = String::from_utf8_lossy(&with.stdout);
+        assert!(
+            with.status.success() && text.contains(" 0 run at runtime"),
+            "`{suggested}` is not enough:\n{text}{}",
+            String::from_utf8_lossy(&with.stderr)
+        );
+    }
+}

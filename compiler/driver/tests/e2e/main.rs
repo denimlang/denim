@@ -17,6 +17,7 @@ mod generics;
 mod language;
 mod lockfile_checks;
 mod packages;
+mod proofs;
 mod ptr;
 mod ptr_views;
 mod raw_ptr;

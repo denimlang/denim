@@ -1,0 +1,25 @@
+// A struct carried by a variant keeps its rules too.
+// error-line: 21
+// error-contains: the rule `valid(idx)` cannot be checked for a constant
+fn valid(v: []int) -> bool {
+    for i in 0..v.len {
+        if v[i] < 0 || v[i] >= 4 { return false }
+    }
+    return true
+}
+
+struct Table {
+    idx: [4]int
+    assert(valid(idx))
+}
+
+enum Slot {
+    Used(t: Table)
+    Free
+}
+
+const BAD = Slot.Used(Table{})
+
+fn main() {
+    print("{BAD=}")
+}

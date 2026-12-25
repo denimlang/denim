@@ -12,6 +12,7 @@ mod interval;
 
 use std::collections::{BTreeMap, HashSet};
 
+use denim_certify::linear::ElemStep;
 use denim_mir::{MirFn, MirLocalId, MirModule, MirType, Place, PlaceBase, Projection};
 use denim_sema::{IntKind, IntWidth};
 
@@ -162,6 +163,13 @@ pub enum Sym {
         subfields: Vec<usize>,
         leaf: SymLeaf,
     },
+    /// Length of a container reached through an index: `ks[oi].segs.len` has the root `ks`
+    /// and the step `[oi].segs`. Forgotten by any write that could change an element, and by
+    /// a write to a local used as an index.
+    ElemLen {
+        root: PlaceKey,
+        steps: Vec<ElemStep>,
+    },
     /// Immutable ghost snapshot of a parameter's value/field/len/tag at function entry,
     /// used to compute relational postconditions (`post(x) == pre(x) + 1`, `ret < pre(xs.len)`).
     EntryParam {
@@ -196,7 +204,7 @@ impl Sym {
     pub const fn place_key(&self) -> Option<&PlaceKey> {
         match self {
             Self::Place(pk) | Self::Len(pk) | Self::Tag(pk) => Some(pk),
-            Self::Payload { place, .. } => Some(place),
+            Self::Payload { place, .. } | Self::ElemLen { root: place, .. } => Some(place),
             Self::EntryParam { .. } | Self::CallPre { .. } | Self::MaxInt | Self::MinInt => None,
         }
     }
@@ -370,7 +378,7 @@ impl<'a> FnEnv<'a> {
         match sym {
             Sym::Place(pk) => leaf_bounds_for_type(self.place_type(pk), SymLeaf::Value),
             Sym::Len(pk) => len_bounds_for_type(self.place_type(pk)),
-            Sym::Tag(_) => Interval::at_least(0),
+            Sym::Tag(_) | Sym::ElemLen { .. } => Interval::at_least(0),
             Sym::Payload {
                 place,
                 variant,
@@ -419,7 +427,9 @@ impl<'a> FnEnv<'a> {
     pub fn sym_int_kind(&self, sym: &Sym) -> Option<IntKind> {
         match sym {
             Sym::Place(pk) => self.place_type(pk)?.as_int(),
-            Sym::Len(_) | Sym::Tag(_) | Sym::MaxInt | Sym::MinInt => Some(IntKind::Int),
+            Sym::Len(_) | Sym::Tag(_) | Sym::ElemLen { .. } | Sym::MaxInt | Sym::MinInt => {
+                Some(IntKind::Int)
+            }
             Sym::Payload {
                 place,
                 variant,

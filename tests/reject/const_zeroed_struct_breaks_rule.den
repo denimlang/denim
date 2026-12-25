@@ -1,0 +1,13 @@
+// error-line: 9
+// error-contains: constant breaks the rule `lo + size > 0`
+struct Block {
+    pub lo: int
+    pub size: int
+    assert(lo + size > 0)
+}
+
+const BLOCKS = [2]Block{}
+
+fn main() {
+    print(BLOCKS[1].lo)
+}

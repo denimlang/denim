@@ -875,7 +875,7 @@ fn l6_reject_fixes_shadowing_and_alloc_none() {
         (
             "jagged.den",
             "fn main() {\n    _ := [[4], [5, 6]]\n}\n",
-            "fix │ _ := [..][..]int{[..]int{4}, [..]int{5, 6}}",
+            "fix │ _ := [..][..]int{ {4}, {5, 6} }",
         ),
         (
             "bracket_for_list.den",
@@ -1032,7 +1032,7 @@ const R6_REJECT_CASES: &[(&str, &str, &[&str], &[&str])] = &[
         "fn main() {\n    _ := [[4], [5, 6]]\n}\n",
         &[
             "expected 1 element, got 2",
-            "fix │ _ := [..][..]int{[..]int{4}, [..]int{5, 6}}",
+            "fix │ _ := [..][..]int{ {4}, {5, 6} }",
         ],
         &["expected 1 elements"],
     ),
@@ -2909,6 +2909,45 @@ fn large_const_table_and_large_switch_check_quickly() {
         switch_elapsed.as_secs() < 15,
         "1,500-arm switch took too long to check: {switch_elapsed:?}"
     );
+}
+
+#[test]
+fn deeply_nested_struct_parameter_checks_quickly() {
+    use std::fmt::Write as _;
+    use std::time::Instant;
+
+    let dir = temp_dir("deep-struct-param");
+    for levels in [13, 16] {
+        let mut src = String::from("struct S0 {\n    a: int\n    b: int\n}\n");
+        for i in 1..=levels {
+            let inner = i - 1;
+            let _ = writeln!(src, "struct S{i} {{\n    a: S{inner}\n    b: S{inner}\n}}");
+        }
+        let _ = write!(
+            src,
+            "fn f(x: S{levels}) -> bool {{\n    return true\n}}\n\nfn main() {{\n    print(1)\n}}\n"
+        );
+        let path = dir.join(format!("deep_{levels}.den"));
+        fs::write(&path, &src).expect("write deep struct file");
+
+        // About 0.1 s; 13 levels took 16 s while every nested struct had its address taken.
+        let start = Instant::now();
+        let out = crate::common::denim_cmd()
+            .arg("check")
+            .arg(&path)
+            .output()
+            .expect("denim check deep struct");
+        let elapsed = start.elapsed();
+        assert!(
+            out.status.success(),
+            "{levels} levels failed:\n{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert!(
+            elapsed.as_secs() < 5,
+            "{levels} levels of structs took too long to check: {elapsed:?}"
+        );
+    }
 }
 
 #[test]
@@ -5475,7 +5514,7 @@ fn main() {
         "typed list:\n{after1}"
     );
     assert!(
-        after1.contains("[..][..]int{[..]int{1}, [..]int{2, 3}}"),
+        after1.contains("[..][..]int{ {1}, {2, 3} }"),
         "nested list:\n{after1}"
     );
     assert!(after1.contains("[..]os.Var{"), "pkg.Type:\n{after1}");

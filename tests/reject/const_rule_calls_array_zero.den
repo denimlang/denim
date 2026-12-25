@@ -1,0 +1,20 @@
+// Every element of a zeroed array is a zeroed struct.
+// error-line: 16
+// error-contains: the rule `valid(idx)` cannot be checked for a constant
+fn valid(v: []int) -> bool {
+    for i in 0..v.len {
+        if v[i] < 0 || v[i] >= 4 { return false }
+    }
+    return true
+}
+
+struct Table {
+    idx: [4]int
+    assert(valid(idx))
+}
+
+const BAD = [2]Table{}
+
+fn main() {
+    print(BAD[1].idx[0])
+}

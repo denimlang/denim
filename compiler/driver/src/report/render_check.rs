@@ -184,6 +184,7 @@ pub(super) fn build_unproved_report(
                     fact.operands().len()
                 ],
                 diffs: Vec::new(),
+                fact_limit_reached: false,
             };
             &fallback
         }
@@ -939,7 +940,11 @@ fn is_temp_place_sym(sym: &Sym, ctx: &ReportCtx<'_>) -> bool {
             let loc = &ctx.func.locals[pk.base_local_id().0];
             loc.is_temp && loc.source_expr.is_none() && !ctx.temp_len_names.contains_key(&loc.id)
         }
-        Sym::Tag(_) | Sym::Payload { .. } | Sym::EntryParam { .. } | Sym::CallPre { .. } => true,
+        Sym::Tag(_)
+        | Sym::Payload { .. }
+        | Sym::ElemLen { .. }
+        | Sym::EntryParam { .. }
+        | Sym::CallPre { .. } => true,
         Sym::MaxInt | Sym::MinInt => false,
     }
 }
@@ -1035,7 +1040,10 @@ fn fmt_sym_name(sym: &Sym, ctx: &ReportCtx<'_>) -> String {
         Sym::Place(pk) => format_place_key(pk, ctx),
         Sym::Len(pk) => format!("{}.len", format_place_key(pk, ctx)),
         Sym::Tag(pk) => format!("{}.tag", format_place_key(pk, ctx)),
-        Sym::Payload { .. } | Sym::EntryParam { .. } | Sym::CallPre { .. } => "_t0".to_string(),
+        Sym::Payload { .. }
+        | Sym::ElemLen { .. }
+        | Sym::EntryParam { .. }
+        | Sym::CallPre { .. } => "_t0".to_string(),
         Sym::MaxInt => "int.MAX".to_string(),
         Sym::MinInt => "int.MIN".to_string(),
     }
@@ -1728,7 +1736,7 @@ fn sym_known_lo(core: &CoreState, sym: &Sym, ctx: &ReportCtx<'_>) -> Option<i128
             Some(MirType::Array { len, .. }) => i128::try_from(*len).ok(),
             _ => Some(0),
         },
-        Sym::Tag(_) => Some(0),
+        Sym::Tag(_) | Sym::ElemLen { .. } => Some(0),
         Sym::Place(pk) => place_key_ty(pk, ctx).and_then(|ty| static_type_bounds(ty).lo),
         Sym::Payload { .. } | Sym::EntryParam { .. } | Sym::CallPre { .. } => None,
         Sym::MaxInt => Some(i32::MAX as i128),

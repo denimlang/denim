@@ -3,6 +3,7 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 
+use denim_certify::linear::ElemIndex;
 use denim_mir::MirLocalId;
 
 use super::core::ordered_pair;
@@ -365,6 +366,14 @@ impl AbsState {
         {
             bools.retain(|id, _| live_bools.contains(id));
             let is_dead_temp = |s: &Sym| {
+                if let Sym::ElemLen { root, steps } = s {
+                    let is_live = |id: MirLocalId| live_locals.contains(&id);
+                    return !is_live(root.base_local_id())
+                        || !steps.iter().all(|step| match step.index {
+                            ElemIndex::Local(id) => is_live(MirLocalId(id)),
+                            ElemIndex::Const(_) => true,
+                        });
+                }
                 let Some(lid) = s.base_local_id() else {
                     return false;
                 };

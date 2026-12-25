@@ -1,0 +1,25 @@
+// error-line: 22
+// error-contains: this call stores a view of `b.items` in the value that owns its text
+
+// The view may come from an element read by a loop.
+struct Item {
+    name: string
+}
+struct Box {
+    items: [..]Item
+    best: string
+
+    fn pick(mut self) {
+        for it in self.items {
+            if it.name.len > self.best.len {
+                self.best = it.name
+            }
+        }
+    }
+}
+fn main() {
+    mut b := Box{items: [..]Item{Item{name: "abcdef {1}"}}, best: ""}
+    b.pick()
+    b.items.clear()
+    print(b.best)
+}

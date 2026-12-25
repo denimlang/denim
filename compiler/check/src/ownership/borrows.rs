@@ -24,6 +24,7 @@ use super::ranges::{
     holder_slice_range_for_target, push_unique_borrow_check, same_container_place,
     split_trailing_index,
 };
+use super::text_owner::{FieldPath, field_of_place, given_locals, held_by};
 use super::verify::{VerifyCtx, check_operand_use, check_place_access};
 use super::{ActiveLoan, FlowState, MovePath, Pos};
 
@@ -139,6 +140,13 @@ pub(super) fn collect_place_borrows(
     let loan_roots = collect_mut_loan_roots(func);
     let mut borrows: HashMap<MirLocalId, Vec<Place>> = HashMap::new();
     let mut mut_borrows: HashMap<MirLocalId, Vec<Place>> = HashMap::new();
+    if flow_info.is_some_and(|info| info.counts_unowned_text) {
+        for id in given_locals(func) {
+            if mir.ty_may_borrow(&func.locals[id.0].ty) {
+                borrows.insert(id, vec![held_by(id)]);
+            }
+        }
+    }
     for bb in &func.blocks {
         for stmt in &bb.stmts {
             if let MirStmt::LoanStart {
@@ -295,10 +303,10 @@ fn places_lent_for_writing(
     writable
 }
 
-struct BorrowWrite {
-    place: Place,
-    borrowed: Vec<Place>,
-    is_call_arg: bool,
+pub(super) struct BorrowWrite {
+    pub(super) place: Place,
+    pub(super) borrowed: Vec<Place>,
+    pub(super) is_call_arg: bool,
 }
 
 impl BorrowWrite {
@@ -358,7 +366,7 @@ impl BorrowWrite {
     }
 }
 
-fn stmt_borrow_writes(
+pub(super) fn stmt_borrow_writes(
     mir: &MirModule,
     func: &MirFn,
     stmt: &MirStmt,
@@ -470,13 +478,24 @@ impl CallBorrows<'_> {
         if let Some(d) = dest
             && !owns_nothing(self.mir, &d.ty)
         {
-            found.push(BorrowWrite::stored(d, borrowed(&csum.ret_origin)));
+            let viewed = match (self.flow_info, &csum.text) {
+                (Some(info), Some(text)) if info.counts_unowned_text => {
+                    self.returned_views(&text.ret_views, args, &cf.param_modes)
+                }
+                _ => borrowed(&csum.ret_origin),
+            };
+            found.push(BorrowWrite::stored(d, viewed));
         }
+        let own_views_apart = self.flow_info.is_some_and(|info| info.counts_unowned_text);
         for (k, (written, arg)) in csum.mut_write_origins.iter().zip(args).enumerate() {
             if !written.sources.is_empty()
                 && let Some(place) = operand_place(arg)
-                && let Some(written) = without_held(written, k)
+                && let Some(mut written) = without_held(written, k)
             {
+                if own_views_apart {
+                    written.sources.remove(&OriginSource::Param(k));
+                    written.sources.remove(&OriginSource::ParamSlot(k));
+                }
                 found.push(BorrowWrite::call_arg(place.clone(), borrowed(&written)));
             }
         }
@@ -485,6 +504,7 @@ impl CallBorrows<'_> {
         };
         for (k, (written, arg)) in csum.mut_write_origins.iter().zip(args).enumerate() {
             if csum.held_through[k]
+                && !own_views_apart
                 && let Some(place) = operand_place(arg)
                 && let Some(held) = only_held(written, k)
             {
@@ -526,6 +546,27 @@ impl CallBorrows<'_> {
         );
         found.extend(env.borrowed_writes(writes));
         found
+    }
+
+    fn returned_views(
+        &self,
+        views: &BTreeSet<(usize, Option<FieldPath>)>,
+        args: &[Operand],
+        param_modes: &[ParamMode],
+    ) -> Vec<Place> {
+        let mut out = Vec::new();
+        for (k, path) in views {
+            let Some(arg) = args.get(*k).and_then(operand_place) else {
+                continue;
+            };
+            collect_place_existing_borrows(self.mir, arg, self.borrows, &mut out);
+            if let Some(path) = path
+                && param_modes.get(*k) != Some(&ParamMode::Own)
+            {
+                push_unique_place(&mut out, field_of_place(self.mir, arg, path));
+            }
+        }
+        out
     }
 
     fn indirect(
@@ -702,7 +743,10 @@ impl<'a> PlaceEnv<'a> {
                 mir.ty_may_borrow(&p.ty) || mir.contains_mut_ptr(&p.ty) || p.ty.contains_fn_or_cap()
             })
             .map(|(p, written)| {
-                let places = self.places(&written);
+                let mut places = self.places(&written);
+                if self.info.counts_unowned_text {
+                    places.retain(|viewed| *viewed != p);
+                }
                 BorrowWrite::call_arg(p, places)
             })
             .collect()
@@ -1238,7 +1282,14 @@ fn collect_string_view_borrows(
     out: &mut Vec<Place>,
 ) {
     collect_place_existing_borrows(mir, place, borrows, out);
-    let may_own = flow_info.is_none_or(|info| place_may_own(mir, func, place, info));
+    let source = behind_local_ptr(func, place);
+    let may_own = match (&source, flow_info) {
+        (Some(source), Some(info)) => place_may_own(mir, func, source, info),
+        (None, Some(info)) => {
+            is_behind_local_ptr(func, place) || place_may_own(mir, func, place, info)
+        }
+        (_, None) => true,
+    };
     if may_own {
         push_unique_place(out, place.clone());
     }
@@ -1287,6 +1338,53 @@ fn collect_use_place_borrows(
     } else if !owns_nothing(mir, dest_ty) {
         collect_place_existing_borrows(mir, p, borrows, out);
     }
+}
+
+pub(super) fn is_behind_local_ptr(func: &MirFn, place: &Place) -> bool {
+    matches!(place.base, PlaceBase::Deref(id)
+        if !func.locals[id.0].is_param && matches!(func.locals[id.0].ty, MirType::Ptr(_)))
+}
+
+fn behind_local_ptr(func: &MirFn, place: &Place) -> Option<Place> {
+    let PlaceBase::Deref(ptr) = place.base else {
+        return None;
+    };
+    if !is_behind_local_ptr(func, place) {
+        return None;
+    }
+    let mut pointed_at = None;
+    for stmt in func.blocks.iter().flat_map(|bb| &bb.stmts) {
+        match stmt {
+            MirStmt::Assign { place, rvalue, .. } if place.base == PlaceBase::Local(ptr) => {
+                match rvalue.as_ref() {
+                    Rvalue::Use(Operand::AddrOf(target))
+                        if place.projections.is_empty()
+                            && pointed_at.is_none()
+                            && !matches!(target.base, PlaceBase::Global(_)) =>
+                    {
+                        pointed_at = Some(target);
+                    }
+                    _ => return None,
+                }
+            }
+            MirStmt::Call {
+                dest: Some(dest), ..
+            }
+            | MirStmt::CallIndirect {
+                dest: Some(dest), ..
+            }
+            | MirStmt::ConceptCall {
+                dest: Some(dest), ..
+            } if dest.base == PlaceBase::Local(ptr) => {
+                return None;
+            }
+            _ => {}
+        }
+    }
+    let mut whole = pointed_at?.clone();
+    whole.projections.extend_from_slice(&place.projections);
+    whole.ty = place.ty.clone();
+    Some(whole)
 }
 
 fn rvalue_borrowed_places(
@@ -1367,12 +1465,15 @@ fn rvalue_borrowed_places(
                 push_unique_place(&mut out, place.clone());
             }
         }
-        Rvalue::AddrOfPayload { place, .. }
-        | Rvalue::ListPop { place, .. }
-        | Rvalue::Replace { place, .. }
+        Rvalue::AddrOfPayload { place, .. } if !owns_nothing(mir, dest_ty) => {
+            collect_place_existing_borrows(mir, place, borrows, &mut out);
+        }
+        Rvalue::ListPop { place, .. } | Rvalue::Replace { place, .. }
             if !owns_nothing(mir, dest_ty) =>
         {
-            collect_place_existing_borrows(mir, place, borrows, &mut out);
+            let source = behind_local_ptr(func, place);
+            let source = source.as_ref().unwrap_or(place);
+            collect_place_existing_borrows(mir, source, borrows, &mut out);
         }
         Rvalue::MakeClosure {
             is_own: false,
@@ -1383,19 +1484,37 @@ fn rvalue_borrowed_places(
                 expand_place_borrows(mir, &c.outer_place, borrows, &mut out);
             }
         }
-        Rvalue::ListClone { place, .. } | Rvalue::ListTryClone { place, .. }
-            if crate::views::clone_keeps_original(mir, summaries, &place.ty) =>
-        {
-            collect_place_existing_borrows(mir, place, borrows, &mut out);
-        }
-        Rvalue::ValueClone { place, ty }
-        | Rvalue::ValueTryClone { place, ty, .. }
-        | Rvalue::CloneIn { place, ty }
-        | Rvalue::TryCloneIn { place, ty, .. }
-            if crate::views::clone_keeps_original(mir, summaries, &place.ty)
-                || crate::views::clone_keeps_original(mir, summaries, ty) =>
-        {
-            collect_place_existing_borrows(mir, place, borrows, &mut out);
+        Rvalue::ListClone { place, .. }
+        | Rvalue::ListTryClone { place, .. }
+        | Rvalue::ValueClone { place, .. }
+        | Rvalue::ValueTryClone { place, .. }
+        | Rvalue::CloneIn { place, .. }
+        | Rvalue::TryCloneIn { place, .. } => {
+            let cloned_ty = match rv {
+                Rvalue::ValueClone { ty, .. }
+                | Rvalue::ValueTryClone { ty, .. }
+                | Rvalue::CloneIn { ty, .. }
+                | Rvalue::TryCloneIn { ty, .. } => ty,
+                _ => &place.ty,
+            };
+            for ty in [&place.ty, cloned_ty] {
+                if crate::views::clone_keeps_original(mir, summaries, ty) {
+                    collect_place_existing_borrows(mir, place, borrows, &mut out);
+                }
+                for returned in crate::views::custom_clone_origins(mir, summaries, ty) {
+                    for p in summary_origin_borrowed_places(
+                        mir,
+                        func,
+                        returned,
+                        &[Operand::Copy(place.clone())],
+                        &[ParamMode::Read],
+                        flow_info,
+                        borrows,
+                    ) {
+                        push_unique_place(&mut out, p);
+                    }
+                }
+            }
         }
         Rvalue::StdIntrinsic {
             kind: denim_mir::StdIntrinsic::BytesToStr,
@@ -1447,6 +1566,12 @@ fn rvalue_borrowed_places(
         }
         Rvalue::Use(Operand::Copy(p) | Operand::Move(p)) => {
             collect_use_place_borrows(mir, p, dest_ty, borrows, &mut out);
+            if flow_info.is_some_and(|info| info.counts_unowned_text)
+                && matches!(rv, Rvalue::Use(Operand::Copy(_)))
+                && !mir.is_copy_type(dest_ty)
+            {
+                push_unique_place(&mut out, p.clone());
+            }
         }
         _ => {}
     }
@@ -1606,7 +1731,7 @@ fn both_raw_memory_values(
 }
 
 /// Whether a value of type `ty` is, holds or points at a value of type `wanted`.
-fn holds_type(
+pub(super) fn holds_type(
     mir: &MirModule,
     ty: &MirType,
     wanted: &MirType,
@@ -1673,6 +1798,7 @@ pub(super) fn check_aggregate_aliasing(
             }
         }
     }
+    check_call_move_conflicts(ctx, &ops, &[], &accesses, "value", span, line);
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1696,7 +1822,7 @@ pub(super) fn check_call_aliasing_and_uses(
             }
         }
     }
-    check_call_move_conflicts(ctx, args, arg_spans, &accesses, span, line);
+    check_call_move_conflicts(ctx, args, arg_spans, &accesses, "call", span, line);
     for (idx, arg) in args.iter().enumerate() {
         let mode = param_modes.get(idx).copied().unwrap_or(ParamMode::Read);
         if mode == ParamMode::Mut || matches!(arg, Operand::AddrOf(_)) {
@@ -1718,6 +1844,7 @@ fn check_call_move_conflicts(
     args: &[Operand],
     arg_spans: &[Span],
     accesses: &[Access],
+    used_in: &str,
     fallback_span: Span,
     line: u32,
 ) {
@@ -1760,7 +1887,7 @@ fn check_call_move_conflicts(
                 .filter(|s| s.end > s.start)
                 .unwrap_or(fallback_span);
             let err = CheckError::new(
-                format!("`{name}` is moved and also used in this call"),
+                format!("`{name}` is moved and also used in this {used_in}"),
                 move_span,
             )
             .with_fix(format!("call `{name}.clone()` before moving `{name}`"));

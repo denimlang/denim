@@ -1,0 +1,20 @@
+// Unchecked, this constant would let `data[t.idx[i]]` read past the end with its check removed.
+// error-line: 16
+// error-contains: the rule `valid(idx)` cannot be checked for a constant
+fn valid(v: []int) -> bool {
+    for i in 0..v.len {
+        if v[i] < 0 || v[i] >= 4 { return false }
+    }
+    return true
+}
+
+struct Table {
+    idx: [4]int
+    assert(valid(idx))
+}
+
+const BAD = Table{idx: [900, 0, 0, 0]}
+
+fn main() {
+    print(BAD.idx[0])
+}

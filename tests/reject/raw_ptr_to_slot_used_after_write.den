@@ -1,0 +1,14 @@
+// error-line: 11
+// error-contains: cannot mutate `ps` while it is mutably borrowed by `q`
+
+// A pointer to the element itself is used after the element is set.
+fn main() {
+    mut b := [3]u8{}
+    unsafe {
+        mut ps := [Some(RawMutPtr(b[0])), None]
+        q := RawMutPtr(ps[0])
+
+        ps[0] = None
+        print(q.read() == None)
+    }
+}

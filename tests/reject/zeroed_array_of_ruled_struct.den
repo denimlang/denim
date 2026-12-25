@@ -1,0 +1,11 @@
+// Zeroed structs in an array must keep their rules, as a zeroed struct does.
+// error-line: 9
+// error-contains: value violates rule on `Num`
+struct Num {
+    pub v: i32 > 0
+}
+
+fn main() {
+    xs := [3]Num{}
+    print(int(xs[0].v))
+}

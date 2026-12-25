@@ -1518,6 +1518,9 @@ pub struct MirFn {
     /// `(entry_bb, after_bb)` regions for prover-only `EntryAssume` instantiations so
     /// `denim-lower` bypasses them unconditionally before C codegen.
     pub entry_assume_regions: Vec<(BlockId, BlockId)>,
+    /// What the source asks of a caller, in order: the span of each parameter whose type has a
+    /// rule and of each top `assert`. The `EntryAssume` checks they become carry the same span.
+    pub written_reqs: Vec<Span>,
     pub span: Span,
     /// 1-based source line where this function or closure begins.
     pub decl_line: u32,

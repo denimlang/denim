@@ -1,0 +1,14 @@
+// error-line: 10
+// error-contains: this function needs a `x` that does not own its text
+
+// Who calls a function value is not known, so its text may be owned.
+fn run(f: fn(mut string), mut s: string) {
+    f(mut s)
+}
+fn main() {
+    mut s := "abcdef {1}"
+    run((mut x: string) => {
+        x = x[1..]
+        }, mut s)
+    print(s)
+}

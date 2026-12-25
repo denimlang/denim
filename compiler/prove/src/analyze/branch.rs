@@ -370,11 +370,49 @@ fn refine_le(
     }
     if ok && let (Some(sa), Some(sb)) = (&a.sym, &b.sym) {
         refine_scaled_le(core, sa, sb, offset, env);
+        refine_le_quotient(core, sa, sb, offset, env);
     }
     if ok {
         ok &= core.derive_from_lin_bounds(env);
     }
     ok
+}
+
+/// Undoes a division in a guard: `a <= s / k + offset` with `s >= 0` gives
+/// `k * a <= s + k * offset`, also with `s` written out when it is `x - y` or `c - y`.
+/// Division rounds towards zero, so for a negative `s` this would be wrong.
+fn refine_le_quotient(core: &mut CoreState, sa: &Sym, sb: &Sym, offset: i128, env: &FnEnv<'_>) {
+    let Some(ExprDef::DivConst(s, k)) = core.expr_defs.get(sb).cloned() else {
+        return;
+    };
+    let Some(slack) = k.checked_mul(offset) else {
+        return;
+    };
+    if core.interval_of(&s, env).lo.is_none_or(|lo| lo < 0) {
+        return;
+    }
+    let ca = resolve_non_temp_alias(core, sa, env);
+    let cs = resolve_non_temp_alias(core, &s, env);
+    if let Some(ExprDef::Sub(x, y)) = core.expr_defs.get(&s).cloned() {
+        let cx = resolve_non_temp_alias(core, &x, env);
+        let cy = resolve_non_temp_alias(core, &y, env);
+        core.add_lin_bound(vec![(ca.clone(), k), (cy, 1), (cx, -1)], slack);
+    }
+    let sums: Vec<(Sym, i128)> = core
+        .lin_bounds
+        .iter()
+        .filter_map(|(terms, &rhs)| match terms.as_slice() {
+            [(s1, 1), (s2, 1)] if *s1 == s => Some((s2.clone(), rhs)),
+            [(s1, 1), (s2, 1)] if *s2 == s => Some((s1.clone(), rhs)),
+            _ => None,
+        })
+        .collect();
+    for (other, rhs) in sums {
+        if let Some(bound) = rhs.checked_add(slack) {
+            core.add_lin_bound(vec![(ca.clone(), k), (other, 1)], bound);
+        }
+    }
+    core.add_lin_bound(vec![(ca, k), (cs, -1)], slack);
 }
 
 fn refine_scaled_le(core: &mut CoreState, sa: &Sym, sb: &Sym, offset: i128, env: &FnEnv<'_>) {

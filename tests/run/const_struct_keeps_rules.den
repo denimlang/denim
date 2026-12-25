@@ -1,0 +1,36 @@
+// Rules inside constants: a sibling field, a condition, an element rule, a payload and a length.
+// expect: 2 3 4 5 6
+const LIMIT = 10
+
+type Small = int in 0..LIMIT
+
+struct Pair {
+    pub lo: int
+    pub hi: int >= lo
+}
+
+struct Block {
+    pub name: string
+    pub pair: Pair
+    pub parts: [2]Small
+    pub many: [3]Pair
+    assert(name.len > 0 && pair.hi < LIMIT)
+}
+
+enum Exit {
+    Code(code: int in 0..=255)
+    Killed
+}
+
+const BLOCK = Block{name: "a", pair: Pair{lo: 1, hi: 2}, parts: [3, 4]}
+const EXIT = Exit.Code(5)
+const PAIR = Some(Pair{lo: -1, hi: 6})
+
+fn main() {
+    code := switch EXIT {
+        case .Code(c): c
+        case .Killed: 0
+    }
+    hi := if p := PAIR then p.hi else 0
+    print("{BLOCK.pair.hi} {BLOCK.parts[0]} {BLOCK.parts[1]} {code} {hi}")
+}

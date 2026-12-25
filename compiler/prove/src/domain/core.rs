@@ -354,6 +354,11 @@ impl CoreState {
         Some(new_edges)
     }
 
+    /// Whether further ordering facts are dropped from here on.
+    pub(crate) fn at_fact_limit(&self) -> bool {
+        self.diffs.len() >= MAX_DIFFS
+    }
+
     fn apply_diff_edges(
         &mut self,
         x: &Sym,
@@ -883,6 +888,9 @@ impl CoreState {
     ) -> bool {
         if cx.abs() != 1 || cy == 0 {
             return true;
+        }
+        if cx == 1 && cy == -1 && !self.add_diff(x.clone(), y.clone(), rhs, env) {
+            return false;
         }
         let yiv = self.interval_of(y, env);
         let y_end = if cy < 0 { yiv.hi } else { yiv.lo };

@@ -1,0 +1,21 @@
+// `==` runs the type's own `eq`, which cannot run in a constant either.
+// error-line: 17
+// error-contains: the rule `k == K{n: 1}` cannot be checked for a constant
+struct K {
+    n: int
+
+    fn eq(self, other: K) -> bool {
+        return self.n % 10 == other.n % 10
+    }
+}
+
+struct U {
+    k: K
+    assert(k == K{n: 1})
+}
+
+const BAD = U{k: K{n: 2}}
+
+fn main() {
+    print(BAD.k.n)
+}

@@ -1874,7 +1874,7 @@ fn assumption_sources_mut_dirty_lent_refusals_and_port_counts_under_san() {
     assert!(puff_rep.status.success());
     let puff_out = String::from_utf8_lossy(&puff_rep.stdout);
     assert!(
-        puff_out.contains("201 checks, 197 proved, 4 run at runtime"),
+        puff_out.contains("207 checks, 201 proved, 6 run at runtime"),
         "puff proof count changed:\n{puff_out}"
     );
 }
@@ -1958,8 +1958,8 @@ fn m5d_19_seven_inferences_and_puff_alias_fix_under_san() {
     assert!(puff_rep.status.success());
     let puff_out = String::from_utf8_lossy(&puff_rep.stdout);
     assert!(
-        puff_out.contains("201 checks, 197 proved, 4 run at runtime"),
-        "expected puff.den 197/201, got:\n{puff_out}"
+        puff_out.contains("207 checks, 201 proved, 6 run at runtime"),
+        "expected puff.den 201/207, got:\n{puff_out}"
     );
     assert!(
         !puff_out.contains("fn puff"),
@@ -4130,6 +4130,24 @@ fn main() {
         out.status.success() && String::from_utf8_lossy(&out.stdout).trim() == "1 5 0",
         "expected loop over 6th field of Wide to prove termination and run:\nstdout:\n{}\nstderr:\n{}",
         String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
+#[test]
+fn field_rules_of_elements_are_known_when_read() {
+    let src =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/run/elem_field_rules_known.den");
+    let out = denim_cmd()
+        .env("DENIM_STRICT_CERTIFY", "1")
+        .arg("check")
+        .arg(&src)
+        .output()
+        .expect("denim check elem_field_rules_known");
+    let text = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        out.status.success() && text.contains(" 0 run at runtime"),
+        "{text}{}",
         String::from_utf8_lossy(&out.stderr)
     );
 }

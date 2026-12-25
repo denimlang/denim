@@ -584,6 +584,7 @@ impl<'a> Checker<'a> {
         value_mut: bool,
         ctx: &FnContext,
     ) -> Option<HirExpr> {
+        self.decide_type_args_from(&expr, expected);
         if expr.ty.is_error() || expr.ty.is_never() || expected.is_error() {
             return None;
         }

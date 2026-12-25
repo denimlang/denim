@@ -1,0 +1,12 @@
+// error-line: 10
+// error-contains: this call stores a view of `s` in the value that owns its text
+
+// Inside `cut` it is not known who owns the text, so the call is refused.
+fn cut(mut s: string) {
+    s = s[1..]
+}
+fn main() {
+    mut s := "abcdef".clone()
+    cut(mut s)
+    print(s)
+}

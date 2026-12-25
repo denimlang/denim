@@ -1126,6 +1126,7 @@ fn build_raw_clone_in_mir(
         rule_check_coll: None,
         test_assert_regions: Vec::new(),
         entry_assume_regions: Vec::new(),
+        written_reqs: Vec::new(),
         span: Span::new(0, 10),
         decl_line: 1,
     };
@@ -1505,6 +1506,7 @@ fn build_raw_option_view_copy_mir(use_clone_in: bool) -> denim_mir::MirModule {
         rule_check_coll: None,
         test_assert_regions: Vec::new(),
         entry_assume_regions: Vec::new(),
+        written_reqs: Vec::new(),
         span: Span::new(0, 5),
         decl_line: 1,
     })

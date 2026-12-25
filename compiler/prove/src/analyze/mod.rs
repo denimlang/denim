@@ -5,6 +5,7 @@ mod aggregate;
 mod branch;
 mod env;
 mod held;
+mod impossible_reqs;
 mod int_assign;
 mod invariants;
 mod loops;
@@ -28,6 +29,7 @@ use crate::summary::{
 
 pub(crate) use env::compute_liveness;
 pub use held::{CheckHistory, HeldQuery, check_histories};
+pub(crate) use impossible_reqs::impossible_requirements;
 pub(crate) use loops::collect_loop_exiting_blocks;
 pub use transfer::{
     invalidate_all_derefs_and_addr_taken, invalidate_place_key, invalidate_write, transfer_stmt,
@@ -578,6 +580,10 @@ fn fact_always_fails(state: &AbsState, fact: &CheckFact, env: &FnEnv<'_>) -> boo
     }
 }
 
+fn at_fact_limit(state: &AbsState) -> bool {
+    matches!(state, AbsState::Live { core, .. } if core.at_fact_limit())
+}
+
 /// Discharges `MirStmt::Check` statements in `func` using verified post-fixpoint `in_states`,
 /// callee `summaries`, and precomputed `fn_blocks_req`, marking proved checks in place.
 pub(crate) fn discharge_fn_with_barriers(
@@ -599,6 +605,7 @@ pub(crate) fn discharge_fn_with_barriers(
 
     // Phase 3: Discharge checks and collect report entries.
     let mut decisions: Vec<(usize, usize, bool, Option<CheckReportEntry>)> = Vec::new();
+    let mut fact_limit_reached = false;
     for (bb_idx, bb) in func.blocks.iter().enumerate() {
         let mut state = in_states[bb_idx].clone();
         for (stmt_idx, stmt) in bb.stmts.iter().enumerate() {
@@ -666,6 +673,7 @@ pub(crate) fn discharge_fn_with_barriers(
                 ));
             }
             transfer_stmt(&mut state, stmt, &env, summaries);
+            fact_limit_reached |= at_fact_limit(&state);
         }
     }
 
@@ -676,7 +684,10 @@ pub(crate) fn discharge_fn_with_barriers(
         if let MirStmt::Check { proved, .. } = &mut func.blocks[bb_idx].stmts[stmt_idx] {
             *proved = is_proved;
         }
-        if let Some(e) = entry {
+        if let Some(mut e) = entry {
+            if let Some(evidence) = &mut e.evidence {
+                evidence.fact_limit_reached = fact_limit_reached;
+            }
             entries.push(e);
         }
     }

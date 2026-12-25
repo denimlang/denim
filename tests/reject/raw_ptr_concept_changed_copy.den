@@ -1,0 +1,39 @@
+// The same when the second pointer started as a copy of the first and was changed.
+// error-line: 33
+// error-contains: cannot hold a borrow of inner local
+concept Sink {
+    unsafe fn accept(self, a: RawMutPtr[string], b: RawMutPtr[string])
+}
+
+struct Copy2 {
+    n: int
+
+    unsafe fn accept(self, a: RawMutPtr[string], b: RawMutPtr[string]) {
+        a.write(b.read())
+    }
+}
+
+fn via[T: Sink](s: T, p: RawMutPtr[string], q: RawMutPtr[string]) {
+    mut r := p
+    r = q
+    unsafe {
+        s.accept(p, r)
+    }
+}
+
+fn main() {
+    c := Copy2{n: 1}
+    mut far := ["a", "b"]
+    if far.len == 2 {
+        xs := "inner text".clone()
+        mut near := [xs[..]]
+        unsafe {
+            pf := RawMutPtr(far[0])
+            pn := RawMutPtr(near[0])
+            via(c, pf, pn)
+        }
+    }
+    if far.len > 1 {
+        print(far[0])
+    }
+}

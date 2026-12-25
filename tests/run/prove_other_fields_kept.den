@@ -1,0 +1,66 @@
+// expect: 3 8 3 9
+// expect: 7 9 3
+// Writing one field, or an element of one, keeps what is known about the others, also when
+// the struct holds other structs with rules of their own.
+struct Stack {
+    items: [..]int
+    depth: int
+    top: int
+    assert(depth <= 100)
+}
+
+struct Reader {
+    data: []u8
+    pos: int
+    max_depth: int in 1..=1024
+    seen: [..]int
+    stack: Stack
+
+    fn skip_space(mut self) {
+        if self.pos < self.data.len {
+            self.pos += 1
+        }
+    }
+
+    fn mark(mut self, word: int) -> int {
+        assert(self.stack.depth > 0)
+        assert(word >= 0 && word < self.seen.len)
+        self.seen[word] = 7
+        a := 10 / self.stack.depth
+        self.skip_space()
+        return a + 10 / self.stack.depth / self.max_depth
+    }
+
+    fn inside(mut self, at: int) -> int {
+        assert(self.stack.depth > 0 && self.pos > 0)
+        assert(at >= 0 && at < self.stack.items.len)
+        self.stack.items[at] = 9
+        self.stack.top = 2
+        self.stack.items.push(1)
+        return 10 / self.stack.depth / self.pos + 10 / self.stack.top
+    }
+}
+
+fn outer(mut r: Reader, word: int) -> int {
+    assert(r.stack.depth > 0)
+    if word >= 0 && word < r.seen.len {
+        r.seen[word] = 9
+    }
+    r.skip_space()
+    return 10 / r.stack.depth
+}
+
+fn main() {
+    data := [u8(32), 32, 97]
+    stack := Stack{items: [..]int{1, 2}, depth: 3, top: 1}
+    mut r := Reader{data: data, pos: 0, max_depth: 8, seen: [..]int{5, 6}, stack: own stack}
+    a := r.mark(0)
+    if r.pos < 1 || r.stack.items.len < 2 || r.stack.depth != 3 {
+        return
+    }
+    k := r.inside(1)
+    b := r.stack.items.len
+    c := outer(mut r, 1)
+    print("{a} {k} {b} {r.stack.items[1]}")
+    print("{r.seen[0]} {r.seen[1]} {c}")
+}

@@ -1,0 +1,10 @@
+// error-line: 7
+// error-contains: `words` cannot hold a view of its own text
+
+// A list cannot be given a view of its own element.
+fn main() {
+    mut words := [..]string{"abcdef".clone(), "ghijkl".clone()}
+    words.push(words[0][1..])
+    words[0] = "zz".clone()
+    print(words[2])
+}

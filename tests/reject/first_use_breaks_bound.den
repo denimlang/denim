@@ -1,0 +1,7 @@
+// error-line: 5
+// error-contains: `f64` does not satisfy `Key`
+// error-contains: `f64` decided from first use
+fn main() {
+    mut s := Set.new()
+    _ := s.add(1.5)
+}

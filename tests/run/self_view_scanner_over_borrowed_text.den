@@ -1,0 +1,55 @@
+// expect: ab c
+// expect: ab,c,d 1
+// expect: d 1
+// expect: 3
+// expect: b,c,d 1
+// expect: x
+// A string that only views its text may be moved along it, also in a field, through a `mut`
+// parameter, and in a struct that owns other things.
+struct Scan {
+    text: string
+    word: string
+    seen: [..]int
+    names: [..]string
+
+    fn new(text: string) -> Scan {
+        return Scan{text: text, word: "", seen: [..]int{}, names: [..]string{}}
+    }
+
+    fn next(mut self) -> bool {
+        if self.text.len == 0 {
+            return false
+        }
+        end := self.text.index_of(",") or self.text.len
+        self.word = self.text[..end]
+        self.text = if end < self.text.len then self.text[end + 1..] else ""
+        self.seen.push(end)
+        self.names.push("n{end}")
+        return true
+    }
+}
+
+fn skip(mut s: string) {
+    if s.len > 0 {
+        s = s[1..]
+    }
+}
+
+fn main() {
+    text := "ab,c,d {1}"
+    mut s := Scan.new(text)
+    _ := s.next()
+    first := s.word.clone()
+    _ := s.next()
+    print("{first} {s.word}")
+    print(text)
+    for s.next() {}
+    print(s.word)
+    print(s.seen.len)
+    mut rest := text[..]
+    skip(mut rest)
+    print(rest)
+    mut fixed := "ax"
+    fixed = fixed[1..]
+    print(fixed)
+}

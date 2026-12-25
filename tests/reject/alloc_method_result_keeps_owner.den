@@ -1,0 +1,77 @@
+// A struct holding an allocator made from a field of `self` keeps `self` borrowed.
+// error-line: 75
+// error-contains: cannot mutate `o` while it is borrowed
+use std.mem
+
+struct Forward: mem.Allocator {
+    last_alloc: int
+    last_resize: int
+    last_free: int
+
+    unsafe fn allocate(mut self, parent: Alloc, len: int > 0, align: int > 0) -> Option[RawMutPtr[u8]] {
+        self.last_alloc = align
+        return unsafe { parent.allocate(len, align) }
+    }
+
+    unsafe fn resize(mut self, parent: Alloc, p: RawMutPtr[u8], old: int > 0, new: int > 0, align: int > 0) -> Option[RawMutPtr[u8]] {
+        self.last_resize = align
+        return unsafe { parent.resize(p, old, new, align) }
+    }
+
+    unsafe fn free(mut self, parent: Alloc, p: RawMutPtr[u8], len: int > 0, align: int > 0) {
+        self.last_free = align
+        unsafe {
+            parent.free(p, len, align)
+        }
+    }
+}
+
+
+fn fwd() -> mem.Root[Forward] {
+    return mem.Root[Forward].new(Forward{last_alloc: 0, last_resize: 0, last_free: 0})
+}
+
+struct Hold {
+    al: Alloc
+    n: int
+
+    fn fresh(self) -> Hold {
+        return Hold{al: mem.current(), n: 1}
+    }
+}
+
+struct Own {
+    root: mem.Root[Forward]
+
+    fn hold(self) -> Hold {
+        return Hold{al: self.root.alloc(), n: 1}
+    }
+}
+
+fn hold_of(o: Own) -> Hold {
+    return Hold{al: o.root.alloc(), n: 1}
+}
+
+struct Both {
+    root: mem.Root[Forward]
+    al: Alloc
+
+    fn clone(self) -> Both {
+        return Both{root: fwd(), al: self.root.alloc()}
+    }
+}
+
+fn touch(a: Alloc) {
+    with Alloc = a {
+        mut xs := [..]int{}
+        xs.push(1)
+        print(xs.len)
+    }
+}
+
+fn main() {
+    mut o := Own{root: fwd()}
+    h := o.hold()
+    o = Own{root: fwd()}
+    touch(h.al)
+}

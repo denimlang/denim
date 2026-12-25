@@ -1,0 +1,66 @@
+// The field rules of a struct read out of an array, list or view are known.
+// expect: 3 3 3 4 2 7 9
+struct Node {
+    pub start: i32 >= 0
+}
+
+struct Span {
+    pub lo: int >= 0
+    pub hi: int >= lo
+    pub node: Node
+}
+
+struct Named {
+    pub name: string
+    pub size: int >= 0
+}
+
+fn at(nodes: []Node, idx: int in 0..nodes.len) -> int >= 0 {
+    n := nodes[idx]
+    return int(n.start)
+}
+
+fn direct(nodes: []Node, idx: int in 0..nodes.len) -> int >= 0 {
+    return int(nodes[idx].start)
+}
+
+fn first(nodes: []Node) -> int >= 0 {
+    for n in nodes {
+        return int(n.start)
+    }
+    return 0
+}
+
+fn width(spans: []Span, idx: int in 0..spans.len) -> int >= 0 {
+    s := spans[idx]
+    return s.hi - s.lo
+}
+
+fn inner(spans: []Span, idx: int in 0..spans.len) -> int >= 0 {
+    s := spans[idx]
+    return int(s.node.start)
+}
+
+fn owning(items: []Named, idx: int in 0..items.len) -> int >= 0 {
+    item := items[idx]
+    return item.size
+}
+
+fn changed(mut nodes: []Node, idx: int in 0..nodes.len) -> int >= 0 {
+    nodes[idx].start = 9
+    return int(nodes[idx].start)
+}
+
+fn main() {
+    mut nodes := [Node{start: 3}, Node{start: 5}]
+    spans := [Span{lo: 1, hi: 5, node: Node{start: 2}}]
+    items := [..]Named{Named{name: "a".clone(), size: 7}}
+    a := at(nodes[..], 0)
+    b := direct(nodes[..], 0)
+    c := first(nodes[..])
+    d := width(spans[..], 0)
+    e := inner(spans[..], 0)
+    f := owning(items[..], 0)
+    g := changed(mut nodes[..], 1)
+    print("{a} {b} {c} {d} {e} {f} {g}")
+}

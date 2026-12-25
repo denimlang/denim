@@ -641,6 +641,7 @@ impl FnBuilder<'_, '_> {
                     let dty = dest.ty.clone();
                     self.emit_elem_rule_assume(Operand::Copy(dest.clone()), &dty, &erule, hir_fn);
                 }
+                self.emit_elem_field_rule_assumes(&src, &dest, hir_fn);
                 self.note_imm_index_read_and_instantiate(&src, &dest, expr.span);
             }
             HirExprKind::Field {
@@ -1401,6 +1402,12 @@ impl FnBuilder<'_, '_> {
                         hir_fn,
                     );
                 }
+                if *len > 0 {
+                    self.emit_zeroed_struct_checks(&elem_ty, expr.span, hir_fn);
+                    if self.terminated {
+                        return;
+                    }
+                }
                 self.emit_assign(dest, Rvalue::ArrayZero { len: *len, elem_ty });
             }
             HirExprKind::StructLit { struct_id, fields } => {
@@ -1569,7 +1576,7 @@ impl FnBuilder<'_, '_> {
         );
     }
 
-    fn lower_struct_lit(
+    pub(super) fn lower_struct_lit(
         &mut self,
         struct_id: StructId,
         fields: &[(usize, HirExpr)],
@@ -1709,6 +1716,13 @@ impl FnBuilder<'_, '_> {
                         return;
                     }
                     Some(self.operand_for_move(tmp_place))
+                }
+                MirType::Array { .. } => {
+                    self.emit_zeroed_struct_checks(&field_ty, self.current_span, hir_fn);
+                    if self.terminated {
+                        return;
+                    }
+                    None
                 }
                 _ => None,
             };

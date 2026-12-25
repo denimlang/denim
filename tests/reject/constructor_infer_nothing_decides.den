@@ -1,6 +1,7 @@
-// error-line: 4
+// error-line: 5
 // error-contains: cannot infer type argument `K` in call to `Map.new`
+// error-contains: m := Map[string, int].new()
 fn main() {
-    mut m := Map.new()
-    m.set("a", 1)
+    m := Map.new()
+    print("{m.len()}")
 }

@@ -1,0 +1,37 @@
+// A pointer from another parameter may be stored: `near` holds a view of `xs`, and `far` lives on.
+// error-line: 31
+// error-contains: cannot hold a borrow of inner local
+concept Sink {
+    unsafe fn accept(self, a: RawMutPtr[string], b: RawMutPtr[string])
+}
+
+struct Copy2 {
+    n: int
+
+    unsafe fn accept(self, a: RawMutPtr[string], b: RawMutPtr[string]) {
+        a.write(b.read())
+    }
+}
+
+fn via[T: Sink](s: T, p: RawMutPtr[string], q: RawMutPtr[string]) {
+    unsafe {
+        s.accept(p, q)
+    }
+}
+
+fn main() {
+    c := Copy2{n: 1}
+    mut far := ["a", "b"]
+    if far.len == 2 {
+        xs := "inner text".clone()
+        mut near := [xs[..]]
+        unsafe {
+            pf := RawMutPtr(far[0])
+            pn := RawMutPtr(near[0])
+            via(c, pf, pn)
+        }
+    }
+    if far.len > 1 {
+        print(far[0])
+    }
+}

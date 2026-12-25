@@ -1,0 +1,13 @@
+// error-line: 9
+// error-contains: `s` cannot hold a view of its own text
+
+// `mem.replace` stores as well.
+use std.mem
+fn main() {
+    mut s := "abcdef {1}"
+    if true {
+        old := mem.replace(mut s, s[1..])
+        print(old)
+    }
+    print(s)
+}

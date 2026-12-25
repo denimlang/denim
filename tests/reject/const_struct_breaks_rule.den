@@ -1,0 +1,13 @@
+// A constant is never built by code, so its struct rules are checked when it is compiled.
+// error-line: 9
+// error-contains: constant breaks the rule `hi >= lo`
+struct Pair {
+    pub lo: int
+    pub hi: int >= lo
+}
+
+const PAIRS = [Pair{lo: 1, hi: 2}, Pair{lo: 3, hi: 2}]
+
+fn main() {
+    print(PAIRS[1].hi)
+}

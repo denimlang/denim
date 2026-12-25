@@ -515,6 +515,83 @@ impl<'a> RecipeFinder<'a> {
         );
     }
 
+    /// Works out the range of each variable from the ranges of the others in every fact, and
+    /// adds each better limit as a fact: `4096 * q <= n` and `n <= 1000000000` give
+    /// `q <= 244140`. For sums of many terms, whose elimination passes the cap.
+    pub(crate) fn derive_ranges(&mut self) {
+        const ROUNDS: usize = 2;
+        for _ in 0..ROUNDS {
+            let mut improved = false;
+            for slot_id in 0..self.slots.len() {
+                let slot = &self.slots[slot_id];
+                let ineq = slot.ineq.as_ref().clone();
+                if ineq.lhs.terms.len() < 2 || mentions_min_max(&ineq) || is_diff_shape(&ineq) {
+                    continue;
+                }
+                let reversed = slot.is_eq.then(|| ineq.checked_neg()).flatten();
+                for (side, weight) in [(Some(ineq), 1), (reversed, -1)] {
+                    let Some(side) = side else {
+                        continue;
+                    };
+                    for var in side.lhs.terms.keys() {
+                        improved |= self.derive_limit(slot_id, weight, &side, var).is_some();
+                    }
+                }
+            }
+            if !improved {
+                return;
+            }
+        }
+    }
+
+    /// The limit that `fact` puts on `var` when every other variable is at its own limit.
+    fn derive_limit(
+        &mut self,
+        slot_id: usize,
+        slot_weight: i128,
+        fact: &Ineq,
+        var: &Var,
+    ) -> Option<()> {
+        let coeff = *fact.lhs.terms.get(var)?;
+        let mut weights = BTreeMap::from([(slot_id, slot_weight)]);
+        let mut rhs = fact.rhs;
+        for (other, &c) in &fact.lhs.terms {
+            if other == var {
+                continue;
+            }
+            // Both bounds are of the form `±other <= bound`.
+            let (bound, combo) = if c < 0 {
+                self.diff_graph.tightest_bound_upper(other)?
+            } else {
+                self.diff_graph.tightest_bound_lower(other)?
+            };
+            if combo.needs_round {
+                return None;
+            }
+            let scale = c.checked_abs()?;
+            rhs = rhs.checked_add(bound.checked_mul(scale)?)?;
+            for (id, w) in combo.weights {
+                let sum = weights.entry(id).or_insert(0);
+                *sum = sum.checked_add(w.checked_mul(scale)?)?;
+            }
+        }
+        let limit = rhs.div_euclid(coeff.checked_abs()?);
+        let known = if coeff > 0 {
+            self.diff_graph.tightest_bound_upper(var)
+        } else {
+            self.diff_graph.tightest_bound_lower(var)
+        };
+        if known.is_some_and(|(bound, _)| bound <= limit) {
+            return None;
+        }
+        let mut combo = RawCombination::from_map(weights);
+        combo.needs_round = coeff.abs() > 1;
+        let fact_ref = self.append_guard_combo(&combo);
+        let derived = Ineq::new(LinExpr::term(var.clone(), coeff.signum()), limit);
+        self.register_slot(Cow::Owned(derived), false, fact_ref);
+        Some(())
+    }
+
     fn available_facts(&self) -> Vec<AvailableFact<'_>> {
         self.slots
             .iter()

@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use denim_mir::{MirModule, MirType};
 use denim_sema::{IntKind, IntWidth};
 
-use super::vars::{BaseVar, MAX_MAXINT, MIN_MAXINT, PlacePath, Var, VarLeaf};
+use super::vars::{BaseVar, ElemStep, MAX_MAXINT, MIN_MAXINT, PlacePath, Var, VarLeaf};
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct LinExpr {
@@ -517,6 +517,18 @@ impl FactBank {
             };
             self.known_vars.insert(base.clone());
             self.current.insert(base, ver);
+        }
+    }
+
+    pub fn forget_elem_lens(&mut self, changed: impl Fn(&[ElemStep]) -> bool) {
+        let affected: Vec<BaseVar> = self
+            .known_vars
+            .iter()
+            .filter(|base| matches!(base, BaseVar::ElemLen { steps, .. } if changed(steps)))
+            .cloned()
+            .collect();
+        for base in affected {
+            self.bump_var(&base);
         }
     }
 

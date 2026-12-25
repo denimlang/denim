@@ -1,0 +1,14 @@
+// The same for a view put into the element inside the loop.
+// error-line: 12
+// error-contains: cannot mutate `xs` while it is borrowed by `out`
+fn main() {
+    mut xs := [..]int{1}
+    mut views := [..]Option[[]int]{None}
+    mut out := [..]Option[[]int]{}
+    for mut v in views {
+        v = xs[..]
+        out.push(v.take())
+    }
+    xs.push(2)
+    print(out.len)
+}

@@ -274,6 +274,17 @@ impl CoreState {
                 out.diffs.insert(key, ca);
             }
         }
+        // A difference that `self` knows only from the ranges (`start <= i` while both are 0)
+        // is lost with them, so it is written down when `next` still has it. Only plain orders:
+        // with other bounds a loop such as the one in `sort_merge_run_by` settles too late.
+        for (key, &cb) in &next.diffs {
+            if !self.diffs.contains_key(key)
+                && cb <= 0
+                && self.diff_bound_for_key(key, env) == Some(0)
+            {
+                out.diffs.insert(key.clone(), 0);
+            }
+        }
         for pair in &self.diseqs_const {
             if next.diseqs_const.contains(pair) {
                 if let Some(&l) = self.prov.diseq_const_line.get(pair) {

@@ -1,0 +1,10 @@
+// error-line: 7
+// error-contains: allocation
+use std.mem
+
+fn main() {
+    with Alloc = mem.none {
+        rows := [..][..]int{ {1} }
+        print("{rows.len}")
+    }
+}

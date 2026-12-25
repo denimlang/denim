@@ -1,0 +1,11 @@
+// error-line: 8
+// error-contains: `o` cannot hold a view of its own text
+
+// A view inside an `Option` still views the old value.
+fn main() {
+    mut o := Some("abcdef {1}")
+    if v := o {
+        o = Some(v[1..])
+    }
+    print(o or "none")
+}

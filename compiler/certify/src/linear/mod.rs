@@ -26,7 +26,9 @@ pub use recipe::{
 pub use summary::{
     LinearSummary, ReturnCert, SummaryFact, SummaryIneq, SummaryLookup, SummaryVar, WriteEffect,
 };
-pub use vars::{AtomVar, BaseVar, MIN_MAXINT, PlacePath, Var, VarLeaf, payload_tag};
+pub use vars::{
+    AtomVar, BaseVar, ElemIndex, ElemStep, MIN_MAXINT, PlacePath, Var, VarLeaf, payload_tag,
+};
 pub use verify::{
     EdgeCert, IntSpecCerts, LinearBlockCert, LinearCertRejection, LinearCertReport, LinearFnCert,
     LinearModuleCert, certify_linear_module, corrupt_first_linear_fact,

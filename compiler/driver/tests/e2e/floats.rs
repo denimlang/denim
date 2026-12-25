@@ -56,7 +56,7 @@ const FLOAT_ERROR_CASES: &[(&str, &str, &str, bool)] = &[
     ),
     (
         "mix_int_float",
-        "fn main() {\n    x := 1 + 2.0\n    print(\"{x}\")\n}\n",
+        "fn main() {\n    n := 1\n    x := n + 2.0\n    print(\"{x}\")\n}\n",
         "mix",
         true,
     ),

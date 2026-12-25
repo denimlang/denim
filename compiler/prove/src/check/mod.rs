@@ -1279,5 +1279,6 @@ pub fn collect_unproved_evidence(
         core: core.clone(),
         operands,
         diffs,
+        fact_limit_reached: false,
     })
 }

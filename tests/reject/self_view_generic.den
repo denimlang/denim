@@ -1,0 +1,23 @@
+// error-line: 21
+// error-contains: this call stores a view of `a.s` in the value that owns its text
+
+// Through a concept method of a generic function.
+concept Cutter {
+    fn cut(mut self)
+}
+struct A {
+    s: string
+
+    fn cut(mut self) {
+        self.s = self.s[1..]
+    }
+}
+fn twice[T: Cutter](mut c: T) {
+    c.cut()
+    c.cut()
+}
+fn main() {
+    mut a := A{s: "abcdef {1}"}
+    twice(mut a)
+    print(a.s)
+}

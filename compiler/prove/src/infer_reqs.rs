@@ -1157,6 +1157,7 @@ fn build_req_wrapper(
         rule_check_coll: None,
         test_assert_regions: Vec::new(),
         entry_assume_regions: Vec::new(),
+        written_reqs: Vec::new(),
         span: target.span,
         decl_line: target.decl_line,
     };

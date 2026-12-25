@@ -1,0 +1,14 @@
+// error-line: 12
+// error-contains: this call frees the text of `b` while a view of it is still used
+
+// The view is kept in another parameter.
+fn f(mut a: string, mut b: string) {
+    a = b[1..]
+    b = "x"
+}
+fn main() {
+    mut b := "abcdef {1}"
+    mut a := "q {1}"
+    f(mut a, mut b)
+    print(a)
+}

@@ -565,15 +565,22 @@ fn find_post_check_rejection(
         },
     );
     let ghosts = denim_syntax::render_errors(&case.file_name, &case.source, &ghost_errors);
-    if let Some(first_contract) = summary
+    let broken_contracts = summary
         .entries
         .iter()
         .filter(|e| e.statically_refuted || e.pub_missing_req.is_some())
-        .min_by_key(|e| e.span.start)
+        .map(|e| e.span);
+    let impossible_reqs = summary
+        .impossible_reqs
+        .iter()
+        .filter_map(|(_, spans)| spans.last().copied());
+    if let Some(first_contract) = broken_contracts
+        .chain(impossible_reqs)
+        .min_by_key(|span| span.start)
     {
         let first = failing_check_output(case)?;
         return Ok(Rejection {
-            line: byte_offset_to_line(&case.source, first_contract.span.start),
+            line: byte_offset_to_line(&case.source, first_contract.start),
             all: format!("{first}{ghosts}"),
             first,
             from_check: false,

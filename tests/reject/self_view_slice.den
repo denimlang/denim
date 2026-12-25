@@ -1,0 +1,11 @@
+// error-line: 8
+// error-contains: `s` cannot hold a view of its own text or elements
+
+// A string that owns its text cannot be set to a view of that text.
+fn main() {
+    mut s := "abcdef {1}"
+    for i in 0..2 {
+        s = s[1..]
+    }
+    print(s)
+}

@@ -4,6 +4,8 @@ mod borrows;
 mod diag;
 mod ranges;
 mod rule_lend;
+mod self_views;
+mod text_owner;
 mod verify;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -26,6 +28,9 @@ use diag::{exact_stmt_span, stmt_line};
 use ranges::{SliceOrigin, SliceRange, collect_slice_origins, holder_slice_range_for_target};
 use rule_lend::{PendingRuleCheck, apply_pending_edits, record_ended_mut_loan};
 use verify::{VerifyCtx, check_operand_use, verify_and_step_stmt};
+
+pub(crate) use self_views::check_self_views;
+pub(crate) use text_owner::TextSummary;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) struct Pos {
@@ -493,6 +498,7 @@ fn verify_block_stmts(
             place_borrows,
             mut_borrowed_places,
             slice_origins,
+            live_after: block_live_before.get(stmt_idx + 1),
             borrows_made_here: synthetic_loans
                 .get(&(bb_id, stmt_idx))
                 .map_or(&[], Vec::as_slice),
@@ -509,6 +515,7 @@ fn verify_block_stmts(
             prev_line,
             skip_loan_holder: None,
             freeing_at_scope_end: false,
+            storing_plain_value: false,
             access_range: None,
         };
         verify_and_step_stmt(&mut ctx, stmt, pos, span, use_line);
@@ -611,6 +618,7 @@ fn verify_terminator(
         place_borrows,
         mut_borrowed_places,
         slice_origins,
+        live_after: None,
         borrows_made_here: &[],
         write_counts,
         state,
@@ -625,6 +633,7 @@ fn verify_terminator(
         prev_line: term_line,
         skip_loan_holder: None,
         freeing_at_scope_end: false,
+        storing_plain_value: false,
         access_range: None,
     };
     match &bb.terminator {

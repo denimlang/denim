@@ -35,10 +35,17 @@ pub(crate) fn check_errors_to_syntax_errors(
     out
 }
 
+/// `line` counts through every file of the program; the reader wants the one in the file of `fn_id`.
+fn shown_line(mir: &MirModule, fn_id: FnId, line: u32) -> u32 {
+    mir.resolve_loc(Span::new(0, 0), line, mir.functions[fn_id.0].span)
+        .1
+}
+
 /// A value with a `drop` keeps what it borrows until it drops, not until its last use.
 fn holder_drops_hint(mir: &MirModule, fn_id: FnId, holder: MirLocalId, line: u32) -> String {
     let local = &mir.functions[fn_id.0].locals[holder.0];
     let what = if local.is_temp {
+        let line = shown_line(mir, fn_id, line);
         format!("the value made on line {line}")
     } else {
         format!("`{}`", local.name)
@@ -227,6 +234,9 @@ fn static_check_fix_hint(kind: CheckFix) -> Option<&'static str> {
         CheckFix::OwnParamViewStore => {
             "borrow from a non-`own` parameter, or copy the elements out with `.clone()`"
         }
+        CheckFix::NestedElemRule => {
+            "store one row at a time, `to[i] = from[i]` in a loop, or write the rows out as `[[a, b], [c, d]]`"
+        }
         CheckFix::ViewInOwnedSlot => {
             "copy the view with `.clone()` before storing it in a `ref`, `Lock`, or other owned slot"
         }
@@ -260,6 +270,7 @@ fn build_arena_fix(source: &str, span: Span, kind: CheckFix) -> Option<(Span, St
         | CheckFix::ViewInOwnedSlotParam
         | CheckFix::BorrowIntoTypeParam
         | CheckFix::BorrowIndexElem
+        | CheckFix::NestedElemRule
         | CheckFix::TakeOrReplace { .. }
         | CheckFix::CellCopy { .. }
         | CheckFix::HolderDrops { .. }
@@ -415,6 +426,8 @@ fn apply_inner_local_borrow_hint(
         if close_line >= src_line && src.decl_depth > dest.decl_depth {
             diag.secondary
                 .push((close_span, format!("`{}` dies here", src.name)));
+            let close_line = shown_line(mir, fn_id, close_line as u32);
+            let dest_line = shown_line(mir, fn_id, dest_line as u32);
             diag.hint = Some(format!(
                 "`{}` dies at the end of the block on line {close_line}; declare `{}` before `{}` (line {dest_line})",
                 src.name, src.name, dest.name

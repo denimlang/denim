@@ -132,6 +132,12 @@ fn is_plain(rvalue: &Rvalue) -> bool {
         Rvalue::Use(_)
             | Rvalue::Binary { .. }
             | Rvalue::Unary { .. }
+            | Rvalue::ConstFloat { .. }
+            | Rvalue::Widen { .. }
+            | Rvalue::Convert { .. }
+            | Rvalue::IntFits { .. }
+            | Rvalue::Len { .. }
+            | Rvalue::ReadTag(_)
             | Rvalue::ViewAddrOf { .. }
             | Rvalue::PtrCast { .. }
     )
@@ -545,9 +551,66 @@ fn exposed_locals(mir: &MirModule, func: &MirFn, makers: &HashSet<usize>) -> BTr
         ..
     } = sharing;
     let roots: HashSet<usize> = given_out.into_iter().map(|i| groups.root(i)).collect();
+    let addressed = addressed_locals(func);
     (0..func.locals.len())
         .filter(|&i| roots.contains(&groups.root(i)))
+        .filter(|&i| addressed.contains(&i) || !keeps_elements_elsewhere(&func.locals[i].ty))
         .collect()
+}
+
+/// A value that is only a pointer to its elements and their number. A pointer made from it
+/// reaches the elements, never the number, unless the address of the local itself is taken.
+fn keeps_elements_elsewhere(ty: &MirType) -> bool {
+    matches!(
+        ty,
+        MirType::View { .. } | MirType::List { .. } | MirType::String
+    )
+}
+
+/// The locals whose own storage something points to.
+fn addressed_locals(func: &MirFn) -> HashSet<usize> {
+    let mut addressed = HashSet::new();
+    let mut add = |op: &Operand| {
+        if let Operand::AddrOf(place) = op {
+            addressed.extend(local_of(place));
+        }
+    };
+    let mut pointed_at = Vec::new();
+    for stmt in func.blocks.iter().flat_map(|b| &b.stmts) {
+        match stmt {
+            MirStmt::Assign { rvalue, .. } => {
+                rvalue.visit_operands(&mut add);
+                if let Rvalue::ViewAddrOf { place, .. } | Rvalue::AddrOfPayload { place, .. } =
+                    rvalue.as_ref()
+                {
+                    pointed_at.extend(local_of(place));
+                }
+            }
+            MirStmt::Call { args, .. }
+            | MirStmt::CallIndirect { args, .. }
+            | MirStmt::ConceptCall { args, .. } => args.iter().for_each(&mut add),
+            MirStmt::ListPush { value, .. }
+            | MirStmt::ListInsert { value, .. }
+            | MirStmt::AtomicStore { value, .. }
+            | MirStmt::LockSet { value, .. }
+            | MirStmt::RawWrite { value, .. } => add(value),
+            MirStmt::Check { .. }
+            | MirStmt::ListReserve { .. }
+            | MirStmt::ListClear { .. }
+            | MirStmt::ListTruncate { .. }
+            | MirStmt::Swap { .. }
+            | MirStmt::LoanStart { .. }
+            | MirStmt::LoanEnd(_)
+            | MirStmt::RefMakeMutEnd { .. }
+            | MirStmt::LiveEnd { .. }
+            | MirStmt::Drop { .. }
+            | MirStmt::ContextPush { .. }
+            | MirStmt::ContextPop { .. }
+            | MirStmt::Print { .. } => {}
+        }
+    }
+    addressed.extend(pointed_at);
+    addressed
 }
 
 /// Finds the exposed locals of every function.

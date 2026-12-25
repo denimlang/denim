@@ -1,0 +1,7 @@
+// error-line: 5
+// error-contains: this row needs its type written
+// error-contains: [..]Option[[..]f64]{ [..]f64{1.0}, None }
+fn main() {
+    rows := [..]Option[[..]f64]{ {1.0}, None }
+    print("{rows.len}")
+}

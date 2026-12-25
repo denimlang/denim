@@ -8,6 +8,8 @@ use denim_mir::{
     Terminator,
 };
 
+use denim_sema::{IntKind, IntWidth};
+
 use crate::PubMissingReq;
 use crate::domain::{AbsState, FnEnv};
 use crate::summary::find_mutated_value_params;
@@ -174,18 +176,14 @@ pub(super) fn check_pub_missing_req(
                 handle_code: format!("if {s_str} < 0 || {s_str} >= {w} {{ return ... }}"),
             })
         }
-        CheckFact::InIntRange { value, to, .. } => {
+        CheckFact::InIntRange { value, from, to } => {
             let (ok, v_str, _) = operand_from_untouched(func, value, untouched, len_temps)?;
             if !ok {
                 return None;
             }
-            let lo = to.min_value_for(func.int_width);
-            let hi = to.max_value_for(func.int_width);
-            Some(PubMissingReq {
-                missing_fact: format!("{v_str} >= {lo} && {v_str} <= {hi}"),
-                require_code: Some(format!("assert({v_str} >= {lo} && {v_str} <= {hi})")),
-                handle_code: format!("if {v_str} < {lo} || {v_str} > {hi} {{ return ... }}"),
-            })
+            let is_len = matches!(value, Operand::Copy(p) | Operand::Move(p)
+                if matches!(p.base, PlaceBase::Local(id) if len_temps.contains_key(&id)));
+            conversion_req(&v_str, is_len, *from, *to, func.int_width)
         }
         CheckFact::Assert {
             origin: AssertOrigin::CallerReq { .. },
@@ -203,6 +201,48 @@ pub(super) fn check_pub_missing_req(
         req.require_code = None;
     }
     Some(req)
+}
+
+/// What `to(value)` needs of its caller, in code that compiles: a side that always holds is left
+/// out, and a bound the type of `value` cannot hold on every target is compared in 64 bits.
+fn conversion_req(
+    value: &str,
+    is_len: bool,
+    from: IntKind,
+    to: IntKind,
+    width: IntWidth,
+) -> Option<PubMissingReq> {
+    let lo = to.min_value_for(width);
+    let hi = to.max_value_for(width);
+    let written = |bound: i128| {
+        if !from.is_c_type() && from.fits_i128_for(bound, width) {
+            value.to_string()
+        } else if from.is_unsigned() {
+            format!("u64({value})")
+        } else {
+            format!("i64({value})")
+        }
+    };
+    let mut keeps = Vec::new();
+    let mut breaks = Vec::new();
+    let smallest = if is_len { 0 } else { from.possible_min_value() };
+    if smallest < lo {
+        keeps.push(format!("{} >= {lo}", written(lo)));
+        breaks.push(format!("{} < {lo}", written(lo)));
+    }
+    if from.possible_max_value() > hi {
+        keeps.push(format!("{} <= {hi}", written(hi)));
+        breaks.push(format!("{} > {hi}", written(hi)));
+    }
+    if keeps.is_empty() {
+        return None;
+    }
+    let req = keeps.join(" && ");
+    Some(PubMissingReq {
+        missing_fact: req.clone(),
+        require_code: Some(format!("assert({req})")),
+        handle_code: format!("if {} {{ return ... }}", breaks.join(" || ")),
+    })
 }
 
 fn check_in_bounds_req(

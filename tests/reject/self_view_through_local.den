@@ -1,0 +1,12 @@
+// error-line: 9
+// error-contains: `s` cannot hold a view of its own text
+
+// The view may go through another local first.
+fn main() {
+    mut s := "abcdef {1}"
+    mut t := s[1..]
+    if t.len > 2 {
+        s = t
+    }
+    print(s)
+}

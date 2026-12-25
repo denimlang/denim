@@ -1,0 +1,16 @@
+// The rows of a plain nested array are not checked in one go, and the error says what to write.
+// error-line: 11
+// error-contains: store one row at a time
+type Cell = int >= 0
+
+struct GameState {
+    board: [2][2]Cell
+}
+
+fn make(b: [2][2]int) -> GameState {
+    return GameState{board: b}
+}
+
+fn main() {
+    print(make([[1, 2], [3, 4]]).board[1][1])
+}

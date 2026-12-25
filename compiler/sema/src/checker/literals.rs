@@ -3,7 +3,7 @@
 use std::collections::HashMap;
 
 use denim_syntax::Span;
-use denim_syntax::ast::{Expr, ExprKind, FieldInit, TypeExpr, TypeKind};
+use denim_syntax::ast::{Expr, ExprKind, FieldInit, ListLitExpr, TypeExpr, TypeKind};
 
 use crate::diagnostic::SemaError;
 use crate::hir::{HirExpr, HirExprKind, HirStruct};
@@ -114,7 +114,7 @@ impl<'a> Checker<'a> {
     }
 
     /// Detects jagged nested array literals like `[[4], [5, 6]]` and reports them with a
-    /// `fix │ [..][..]int{[..]int{4}, [..]int{5, 6}}` code fix.
+    /// `fix │ [..][..]int{ {4}, {5, 6} }` code fix.
     fn check_empty_array_lit(
         &mut self,
         span: Span,
@@ -265,35 +265,55 @@ impl<'a> Checker<'a> {
         }
     }
 
+    /// The rows inside leave their type out, since the outer literal states it.
     fn format_array_lit_as_list_with_ty(&self, elems: &[Expr], elem_ty: Option<&str>) -> String {
-        let ty_str = elem_ty.unwrap_or("T");
-        let inner_ty = ty_str.strip_prefix("[..]");
+        format!(
+            "[..]{}{}",
+            elem_ty.unwrap_or("T"),
+            self.format_list_body(elems)
+        )
+    }
+
+    fn format_list_body(&self, elems: &[Expr]) -> String {
+        let is_row = |e: &Expr| matches!(e.kind, ExprKind::ArrayLit(_));
         let parts: Vec<String> = elems
             .iter()
             .map(|e| match &e.kind {
-                ExprKind::ArrayLit(inner) if inner.is_empty() => {
-                    format!("[..]{}{{}}", inner_ty.unwrap_or("T"))
-                }
-                ExprKind::ArrayLit(inner) => self.format_array_lit_as_list_with_ty(inner, inner_ty),
+                ExprKind::ArrayLit(inner) => self.format_list_body(inner),
                 _ => self.slice(e.span).to_string(),
             })
             .collect();
-        format!("[..]{ty_str}{{{}}}", parts.join(", "))
+        let body = parts.join(", ");
+        if elems.first().is_some_and(is_row) {
+            format!("{{ {body} }}")
+        } else {
+            format!("{{{body}}}")
+        }
     }
 
     pub(super) fn check_list_lit(
         &mut self,
-        lit: &denim_syntax::ast::ListLitExpr,
+        lit: &ListLitExpr,
         span: Span,
         expected: Option<&Type>,
         ctx: &mut FnContext,
     ) -> HirExpr {
-        let Some(ty_expr) = &lit.ty else {
-            return self.check_untyped_list_lit(&lit.elems, span, expected, ctx);
-        };
+        match &lit.ty {
+            Some(ty_expr) => self.check_typed_list_lit(ty_expr, &lit.elems, span, ctx),
+            None => self.check_untyped_list_lit(lit, span, expected, ctx),
+        }
+    }
+
+    fn check_typed_list_lit(
+        &mut self,
+        ty_expr: &TypeExpr,
+        elems: &[Expr],
+        span: Span,
+        ctx: &mut FnContext,
+    ) -> HirExpr {
         let resolved_ty = self.resolve_type(ty_expr);
         if resolved_ty.is_error() {
-            for e in &lit.elems {
+            for e in elems {
                 crate::hir_walk::walk_ast_expr_idents(e, &mut |name, _| {
                     if let Some(lid) = ctx.lookup(name) {
                         ctx.mark_used(lid);
@@ -308,7 +328,7 @@ impl<'a> Checker<'a> {
         };
         let elem_rule = self.extract_elem_rule(ty_expr, &Type::List(elem_ty.clone()), ctx);
         if !self.validate_list_elem_type(&elem_ty, span) {
-            for e in &lit.elems {
+            for e in elems {
                 crate::hir_walk::walk_ast_expr_idents(e, &mut |name, _| {
                     if let Some(lid) = ctx.lookup(name) {
                         ctx.mark_used(lid);
@@ -317,7 +337,7 @@ impl<'a> Checker<'a> {
             }
             return hir_error(span);
         }
-        if lit.elems.is_empty() {
+        if elems.is_empty() {
             return HirExpr {
                 kind: HirExprKind::ListZero {
                     elem: (*elem_ty).clone(),
@@ -327,9 +347,20 @@ impl<'a> Checker<'a> {
                 span,
             };
         }
-        let mut hir_elems = Vec::with_capacity(lit.elems.len());
+        // Rows leave their type out only where it is written here as `[..]`, so that every
+        // allocation can be seen; behind an alias or a type parameter it is written.
+        let row_ty = match &ty_expr.kind {
+            TypeKind::List { elem } if matches!(elem.kind, TypeKind::List { .. }) => Some(&**elem),
+            _ => None,
+        };
+        if let Some(row_ty) = row_ty
+            && self.checking_std_pkg.is_none()
+        {
+            self.hint_repeated_row_types(elems, span, row_ty);
+        }
+        let mut hir_elems = Vec::with_capacity(elems.len());
         let mut had_error = false;
-        for elem in &lit.elems {
+        for elem in elems {
             let is_own = matches!(&elem.kind, ExprKind::Own(_));
             let arg_text = self.slice(elem.span).trim().to_string();
             if !Self::type_expects_ptr(&elem_ty) && !is_own {
@@ -337,7 +368,12 @@ impl<'a> Checker<'a> {
             }
             let prev_own = ctx.needs_own_on_unwrap;
             ctx.needs_own_on_unwrap = !is_own;
-            let raw = self.check_expr(elem, Some(&elem_ty), ctx);
+            let raw = match (&elem.kind, row_ty) {
+                (ExprKind::ListLit(row), Some(row_ty)) if row.is_row => {
+                    self.check_typed_list_lit(row_ty, &row.elems, elem.span, ctx)
+                }
+                _ => self.check_expr(elem, Some(&elem_ty), ctx),
+            };
             ctx.needs_own_on_unwrap = prev_own;
             if raw.ty.is_error() {
                 had_error = true;
@@ -406,19 +442,77 @@ impl<'a> Checker<'a> {
         }
     }
 
+    /// Rows such as `[..]f64{2.0}` in a `[..][..]f64{...}`: the type is already written outside.
+    fn hint_repeated_row_types(&mut self, elems: &[Expr], span: Span, row_ty: &TypeExpr) {
+        let row_text = self.slice(row_ty.span).to_string();
+        let repeated = |e: &Expr| match &e.kind {
+            ExprKind::ListLit(row) => row.ty.as_ref().map(|t| t.span),
+            _ => None,
+        };
+        let repeated: Vec<Option<Span>> = elems
+            .iter()
+            .map(|e| repeated(e).filter(|ty_span| self.slice(*ty_span) == row_text))
+            .collect();
+        let message =
+            format!("`{row_text}` is not needed here; the list around it gives the row its type");
+        let description = format!("removed the repeated `{row_text}`");
+        if self.slice(span).contains('\n') {
+            for ty_span in repeated.into_iter().flatten() {
+                self.hints
+                    .push(SemaError::hint(message.clone(), ty_span).with_safe_fix(
+                        ty_span,
+                        "",
+                        description.clone(),
+                    ));
+            }
+            return;
+        }
+        let Some(first) = repeated.iter().copied().flatten().next() else {
+            return;
+        };
+        let rows: Vec<&str> = elems
+            .iter()
+            .zip(&repeated)
+            .map(|(e, ty_span)| {
+                let start = ty_span.map_or(e.span.start, |t| t.end);
+                self.slice(Span::new(start, e.span.end)).trim()
+            })
+            .collect();
+        let body = rows.join(", ");
+        // Spaced as `denim fmt` writes it.
+        let pad = if body.starts_with('{') { " " } else { "" };
+        let before_first = self.slice(Span::new(span.start, elems[0].span.start));
+        let opening = span.start + before_first.trim_end().len();
+        let fix_span = Span::new(opening, span.end - 1);
+        self.hints
+            .push(SemaError::hint(message, first).with_safe_fix(
+                fix_span,
+                format!("{pad}{body}{pad}"),
+                description,
+            ));
+    }
+
     fn check_untyped_list_lit(
         &mut self,
-        elems: &[Expr],
+        lit: &ListLitExpr,
         span: Span,
         expected: Option<&Type>,
         ctx: &mut FnContext,
     ) -> HirExpr {
+        let elems = &lit.elems;
         for e in elems {
             crate::hir_walk::walk_ast_expr_idents(e, &mut |name, _| {
                 if let Some(lid) = ctx.lookup(name) {
                     ctx.mark_used(lid);
                 }
             });
+        }
+        if lit.is_row
+            && let Some(expected) = expected
+            && !expected.is_error()
+        {
+            self.report_row_needs_type(lit, span, expected);
+            return hir_error(span);
         }
         let expected_elem = match expected.map(|t| peel_lift_target(t).peel_alias()) {
             Some(Type::List(el)) if !el.is_error() => Some(el.as_ref().clone()),
@@ -447,7 +541,14 @@ impl<'a> Checker<'a> {
         } else {
             None
         };
-        let mut err = SemaError::new("list literal needs an element type", span);
+        let mut err = SemaError::new(
+            if lit.is_row {
+                "this row needs its type written"
+            } else {
+                "list literal needs an element type"
+            },
+            span,
+        );
         if let Some(el_ty) = inferred_elem {
             let el_name = self.type_name(&el_ty);
             let src = self.slice(span);
@@ -467,6 +568,40 @@ impl<'a> Checker<'a> {
         }
         self.errors.push(err);
         hir_error(span)
+    }
+
+    /// A bare `{1, 2}` where the type written around it does not start with `[..][..]`.
+    fn report_row_needs_type(&mut self, row: &ListLitExpr, span: Span, expected: &Type) {
+        let target = peel_lift_target(expected);
+        let text = self.slice(span).to_string();
+        let written = match target.peel_alias() {
+            Type::List(elem) => Some(format!("[..]{}{text}", self.type_name(elem))),
+            Type::Array { len, elem } if row.elems.is_empty() => {
+                Some(format!("[{len}]{}{{}}", self.type_name(elem)))
+            }
+            Type::Array { .. } => {
+                let inner = text.trim_start_matches('{').trim_end_matches('}').trim();
+                let has_rows = row
+                    .elems
+                    .iter()
+                    .any(|e| matches!(&e.kind, ExprKind::ListLit(lit) if lit.is_row));
+                (!has_rows).then(|| format!("[{inner}]"))
+            }
+            _ => None,
+        };
+        let err = if let Some(written) = written {
+            let err = SemaError::new("this row needs its type written", span);
+            if text.contains('\n') {
+                err.with_fix("write the type before the `{`")
+            } else {
+                err.with_code_fix(span, written)
+            }
+        } else {
+            let name = self.type_name(target);
+            SemaError::new(format!("expected `{name}`, got a row of a list"), span)
+                .with_fix(format!("write a value of type `{name}`"))
+        };
+        self.errors.push(err);
     }
 
     pub(super) fn check_struct_or_array_zero_lit(

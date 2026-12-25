@@ -1,0 +1,14 @@
+// error-line: 12
+// error-contains: this call stores a view of `words` in the value that owns its text
+
+// A `mut []string` parameter writes into the list of the caller.
+fn cut(mut xs: []string) {
+    if xs.len > 0 {
+        xs[0] = xs[0][1..]
+    }
+}
+fn main() {
+    mut words := [..]string{"abcdef {1}", "xyz {2}"}
+    cut(mut words)
+    print(words[0])
+}

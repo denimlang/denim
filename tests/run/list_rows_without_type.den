@@ -1,0 +1,46 @@
+// expect: c = [[[1, 2], []], [], [[3]]] 3 2 2 0 0 3
+// expect: d = [[7, 8], [9], [1]] 4
+// expect: 3 4 make() = [["a"], [], ["b", "c"]]
+// expect: r = [[1]]
+// expect: e = [[4], [], [5]]
+// Rows of a nested list leave their type out, at any depth, and build the same lists.
+type Row = [..]f64
+
+struct Grid { rows: [..][..]int }
+
+fn count(g: [][..]int) -> int {
+    mut n := 0
+    for r in g { n += r.len }
+    return n
+}
+
+fn make() -> [..][..]string { return [..][..]string{ {"a"}, {}, {"b", "c"} } }
+
+fn main() {
+    a := [..][..]f64{ {12.0, 23.0}, {2.0}, {} }
+    mut b := [..][..]f64{}
+    b.push([..]f64{12.0, 23.0})
+    b.push([..]f64{2.0})
+    b.push([..]f64{})
+    assert(a == b)
+    c := [..][..][..]int{ { {1, 2}, {} }, {}, { {3} } }
+    print("{c=} {c.len} {c[0].len} {c[0][0].len} {c[0][1].len} {c[1].len} {c[2][0][0]}")
+    moved := [..]int{7, 8}
+    d := [..][..]int{own moved, {9}, [..]int{1}.clone()}
+    print("{d=} {count(d)}")
+    g := Grid{rows: [..][..]int{
+        {1, 2},
+        {
+            3,
+            4,
+        },
+        {},
+    }}
+    print("{g.rows.len} {g.rows[1][1]} {make()=}")
+    r := [..]Row{[..]f64{1}}
+    print("{r=}")
+    mut e := [..][..]int{ {}, {} }
+    e[0].push(4)
+    e.push([..]int{5})
+    print("{e=}")
+}

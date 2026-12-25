@@ -1,6 +1,6 @@
 //! Struct invariant lowering: construction/boundary checks and entry assumptions.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use denim_sema::hir::{
     HirBlock, HirConst, HirExpr, HirExprKind, HirField, HirFn, HirModule, HirParam, HirRule,
@@ -112,8 +112,7 @@ impl FnBuilder<'_, '_> {
                 && let Some(ref rule) = fdef.rule
             {
                 if !bound_self && !fdef.rule_deps.is_empty() {
-                    self.self_local =
-                        Some(self.bind_place_as_self(struct_place, struct_ty.clone()));
+                    self.bind_place_as_self(struct_place, struct_ty.clone());
                     bound_self = true;
                 }
                 let msg = self.build_struct_field_rule_message(
@@ -158,7 +157,7 @@ impl FnBuilder<'_, '_> {
         // 2. Whole-struct `assert(...)` and `test assert(...)` invariants.
         if !sdef.invariants.is_empty() {
             if !bound_self {
-                self.self_local = Some(self.bind_place_as_self(struct_place, struct_ty));
+                self.bind_place_as_self(struct_place, struct_ty);
             }
             self.emit_struct_inv_checks(sid, changed_fields, span, hir_fn);
         }
@@ -199,7 +198,7 @@ impl FnBuilder<'_, '_> {
         self.current_span = span;
         self.current_line = self.line_index.line_of(span.start);
         if !fdef.rule_deps.is_empty() {
-            self.self_local = Some(self.bind_place_as_self(struct_place, MirType::Struct(sid)));
+            self.bind_place_as_self(struct_place, MirType::Struct(sid));
         }
         let msg = self.build_struct_field_rule_message(
             sid,
@@ -229,6 +228,29 @@ impl FnBuilder<'_, '_> {
         self.in_contract_emit = prev_in;
         self.current_span = saved_span;
         self.current_line = saved_line;
+    }
+
+    /// Checks the rules of the zeroed structs that fill an array of `elem_ty`, by building one
+    /// of them: they are all the same.
+    pub(in crate::lower) fn emit_zeroed_struct_checks(
+        &mut self,
+        elem_ty: &MirType,
+        span: Span,
+        hir_fn: &HirFn,
+    ) {
+        let mut leaf = elem_ty;
+        while let MirType::Array { len, elem } = leaf {
+            if *len == 0 {
+                return;
+            }
+            leaf = elem;
+        }
+        if let MirType::Struct(sid) = leaf
+            && type_has_rules(self.hir_mod, &Type::Struct(*sid), &mut HashSet::new())
+        {
+            let zeroed = Place::local(self.alloc_temp(leaf.clone()), leaf.clone());
+            self.lower_struct_lit(*sid, &[], zeroed, span, hir_fn);
+        }
     }
 
     fn emit_struct_inv_checks(
@@ -308,25 +330,33 @@ impl FnBuilder<'_, '_> {
         }
     }
 
-    fn bind_place_as_self(
-        &mut self,
-        place: &Place,
-        struct_ty: MirType,
-    ) -> (MirLocalId, bool, MirType) {
-        if place.projections.is_empty() {
-            match place.base {
-                PlaceBase::Local(id) => return (id, false, struct_ty),
-                PlaceBase::Deref(id) => return (id, true, struct_ty),
-                PlaceBase::Global(_) => {}
+    /// Makes `self` in the rules of a struct mean `place`. The caller restores `self_local` and
+    /// `self_place_override`.
+    fn bind_place_as_self(&mut self, place: &Place, struct_ty: MirType) {
+        self.self_place_override = None;
+        // A field of a local is named directly. A pointer to it would count as a way to write
+        // the whole local, and every fact about its other fields would be lost.
+        let only_fields = place
+            .projections
+            .iter()
+            .all(|p| matches!(p, Projection::Field { .. }));
+        self.self_local = match place.base {
+            PlaceBase::Local(id) if place.projections.is_empty() => Some((id, false, struct_ty)),
+            PlaceBase::Deref(id) if place.projections.is_empty() => Some((id, true, struct_ty)),
+            PlaceBase::Local(_) | PlaceBase::Deref(_) if only_fields => {
+                self.self_place_override = Some(place.clone());
+                None
             }
-        }
-        let ptr_ty = MirType::Ptr(Box::new(struct_ty.clone()));
-        let ptr_tmp = self.alloc_temp_no_drop(ptr_ty.clone());
-        self.emit_assign(
-            Place::local(ptr_tmp, ptr_ty),
-            Rvalue::Use(Operand::AddrOf(place.clone())),
-        );
-        (ptr_tmp, true, struct_ty)
+            _ => {
+                let ptr_ty = MirType::Ptr(Box::new(struct_ty.clone()));
+                let ptr_tmp = self.alloc_temp_no_drop(ptr_ty.clone());
+                self.emit_assign(
+                    Place::local(ptr_tmp, ptr_ty),
+                    Rvalue::Use(Operand::AddrOf(place.clone())),
+                );
+                Some((ptr_tmp, true, struct_ty))
+            }
+        };
     }
 
     fn field_place(base: &Place, sid: StructId, field_idx: usize, field_ty: MirType) -> Place {
@@ -410,7 +440,7 @@ impl FnBuilder<'_, '_> {
         let struct_ty = MirType::Struct(sid);
         let saved_self = self.self_local.clone();
         let saved_self_override = self.self_place_override.take();
-        self.self_local = Some(self.bind_place_as_self(struct_place, struct_ty));
+        self.bind_place_as_self(struct_place, struct_ty);
         for (f_idx, fdef) in sdef.fields.iter().enumerate() {
             let f_ty = self.lower_ty(&fdef.ty);
             let f_place = Self::field_place(struct_place, sid, f_idx, f_ty.clone());
@@ -427,7 +457,9 @@ impl FnBuilder<'_, '_> {
                     hir_fn,
                 );
             }
-            if let Type::Struct(nested_sid) = fdef.ty {
+            if let Type::Struct(nested_sid) = fdef.ty
+                && type_has_rules(self.hir_mod, &fdef.ty, &mut HashSet::new())
+            {
                 self.in_contract_emit = false;
                 self.emit_struct_entry_assumes(nested_sid, &f_place, hir_fn);
                 self.in_contract_emit = true;
@@ -437,7 +469,9 @@ impl FnBuilder<'_, '_> {
             if inv.is_test {
                 continue;
             }
-            if self.try_register_forall_assert(&inv.cond, hir_fn) {
+            if struct_place.projections.is_empty()
+                && self.try_register_forall_assert(&inv.cond, hir_fn)
+            {
                 continue;
             }
             if !inv.walks_list && !expr_has_call(&inv.cond) {
@@ -459,6 +493,121 @@ impl FnBuilder<'_, '_> {
         self.self_local = saved_self;
         self.self_place_override = saved_self_override;
         self.in_contract_emit = prev;
+    }
+
+    /// States for the prover the field rules of a value just read out of an array, list or view
+    /// into `dest`. They hold there: a write to an element is checked at once, and only a
+    /// checked value is stored whole.
+    pub(in crate::lower) fn emit_elem_field_rule_assumes(
+        &mut self,
+        src: &Place,
+        dest: &Place,
+        hir_fn: &HirFn,
+    ) {
+        let Some(last_index) = src
+            .projections
+            .iter()
+            .rposition(|p| matches!(p, Projection::Index { .. }))
+        else {
+            return;
+        };
+        let after_index = &src.projections[last_index + 1..];
+        if self.in_contract_emit
+            || self.place_touches_dirty(src)
+            || !after_index
+                .iter()
+                .all(|p| matches!(p, Projection::Field { .. }))
+        {
+            return;
+        }
+        if let MirType::Struct(sid) = dest.ty {
+            self.emit_read_struct_assumes(sid, dest, hir_fn);
+        } else if let Some(Projection::Field {
+            struct_id,
+            field_idx,
+            ..
+        }) = after_index.last()
+            && let Some(field) = self.hir_mod.structs[struct_id.0].fields.get(*field_idx)
+            && let Some(rule) = &field.rule
+            && self.rule_bounds_are_plain(rule, false)
+        {
+            self.emit_elem_rule_assume(Operand::Copy(dest.clone()), &dest.ty, rule, hir_fn);
+        }
+    }
+
+    /// As `emit_elem_field_rule_assumes`, for a whole struct already in `dest`.
+    pub(in crate::lower) fn emit_read_struct_assumes(
+        &mut self,
+        sid: StructId,
+        dest: &Place,
+        hir_fn: &HirFn,
+    ) {
+        if self.in_contract_emit
+            || !type_has_rules(self.hir_mod, &Type::Struct(sid), &mut HashSet::new())
+        {
+            return;
+        }
+        // A rule may name a sibling field, read through `self`. Only a whole local can be
+        // `self` without taking an address, so deeper structs keep rules with constant bounds.
+        let is_whole = dest.projections.is_empty();
+        let saved_self = self.self_local.clone();
+        let saved_override = self.self_place_override.take();
+        if is_whole {
+            self.bind_place_as_self(dest, MirType::Struct(sid));
+        }
+        for (f_idx, fdef) in self.hir_mod.structs[sid.0].fields.iter().enumerate() {
+            let f_place = Self::field_place(dest, sid, f_idx, self.lower_ty(&fdef.ty));
+            if let Some(rule) = &fdef.rule
+                && self.rule_bounds_are_plain(rule, is_whole)
+            {
+                let f_ty = f_place.ty.clone();
+                self.emit_elem_rule_assume(Operand::Copy(f_place.clone()), &f_ty, rule, hir_fn);
+            }
+            if let MirType::Struct(inner) = f_place.ty {
+                self.emit_read_struct_assumes(inner, &f_place, hir_fn);
+            }
+        }
+        self.self_local = saved_self;
+        self.self_place_override = saved_override;
+    }
+
+    /// Whether every bound of `rule` is a constant or, with `siblings`, another field of the
+    /// same struct. Working out any other bound could need a check of its own.
+    fn rule_bounds_are_plain(&self, rule: &HirRule, siblings: bool) -> bool {
+        let is_plain = |bound: &HirExpr| {
+            let mut bound = bound;
+            while let HirExprKind::Widen { expr, .. } = &bound.kind {
+                bound = expr;
+            }
+            eval_const_int_mir(bound, &self.hir_mod.consts).is_some()
+                || siblings
+                    && matches!(&bound.kind, HirExprKind::Field { object, .. }
+                        if matches!(object.kind, HirExprKind::SelfRef))
+        };
+        match &rule.kind {
+            HirRuleKind::Cmp { rhs, .. } => is_plain(rhs),
+            HirRuleKind::Range { lo, hi, .. } => is_plain(lo) && is_plain(hi),
+        }
+    }
+}
+
+/// Whether a value of type `ty` carries any rule, its own or one of a struct inside it.
+/// `seen` visits each struct type once, however often the types repeat it.
+fn type_has_rules(module: &HirModule, ty: &Type, seen: &mut HashSet<StructId>) -> bool {
+    match ty.peel_alias() {
+        Type::Array { elem, .. } => type_has_rules(module, elem, seen),
+        Type::Distinct(did) => type_has_rules(module, &module.distincts[did.0].repr_ty, seen),
+        Type::Struct(sid) => {
+            let sdef = &module.structs[sid.0];
+            seen.insert(*sid)
+                && (!sdef.invariants.is_empty()
+                    || sdef.fields.iter().any(|field| {
+                        field.rule.is_some()
+                            || field.elem_rule.is_some()
+                            || type_has_rules(module, &field.ty, seen)
+                    }))
+        }
+        _ => false,
     }
 }
 
@@ -750,6 +899,7 @@ fn build_struct_rule_check_fn(
         rule_check_coll: None,
         test_assert_regions: builder.test_assert_regions,
         entry_assume_regions: builder.entry_assume_regions,
+        written_reqs: Vec::new(),
         span: s.span,
         decl_line: line_index.line_of(s.span.start),
     };

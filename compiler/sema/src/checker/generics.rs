@@ -1479,12 +1479,10 @@ impl<'a> Checker<'a> {
         out
     }
 
-    /// Infers generic type arguments:
-    /// 1. From explicit type arguments or receiver bindings (`initial_bindings`).
-    /// 2. From call arguments WITHOUT lifting (unifying parameter patterns against arg types).
-    /// 3. On conflict where one lifts into the other, reports one error with fix `f[Option[int]](...)`.
+    /// The type parameters that the arguments of a call decide. `None` when two of them disagree,
+    /// which is reported.
     #[allow(clippy::too_many_arguments)]
-    pub(super) fn infer_generic_type_args(
+    pub(super) fn type_args_from_call_args(
         &mut self,
         callee_name: &str,
         type_params: &[TypeParamId],
@@ -1493,7 +1491,7 @@ impl<'a> Checker<'a> {
         args: &[CallArg],
         call_span: Span,
         ctx: &mut FnContext,
-    ) -> Option<Vec<(TypeParamId, Type)>> {
+    ) -> Option<HashMap<TypeParamId, (Type, Span)>> {
         let mut bindings: HashMap<TypeParamId, (Type, Span)> = HashMap::new();
         for (tp, ty) in initial_bindings {
             bindings.insert(*tp, (ty.clone(), call_span));
@@ -1527,44 +1525,86 @@ impl<'a> Checker<'a> {
                 return None;
             }
         }
+        Some(bindings)
+    }
 
+    /// Infers generic type arguments:
+    /// 1. From explicit type arguments or receiver bindings (`initial_bindings`).
+    /// 2. From call arguments WITHOUT lifting (unifying parameter patterns against arg types).
+    /// 3. On conflict where one lifts into the other, reports one error with fix `f[Option[int]](...)`.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn infer_generic_type_args(
+        &mut self,
+        callee_name: &str,
+        type_params: &[TypeParamId],
+        initial_bindings: &[(TypeParamId, Type)],
+        param_sigs: &[ParamSig],
+        args: &[CallArg],
+        call_span: Span,
+        ctx: &mut FnContext,
+    ) -> Option<Vec<(TypeParamId, Type)>> {
+        let bindings = self.type_args_from_call_args(
+            callee_name,
+            type_params,
+            initial_bindings,
+            param_sigs,
+            args,
+            call_span,
+            ctx,
+        )?;
         let mut result = Vec::with_capacity(type_params.len());
         for &tp in type_params {
             if let Some((ty, _)) = bindings.get(&tp) {
                 result.push((tp, ty.clone()));
             } else {
-                let tp_name = self.type_params[tp.0].name.clone();
-                let fix = if callee_name.contains('.') {
-                    let known: Vec<String> = type_params
-                        .iter()
-                        .map(|tp| match bindings.get(tp) {
-                            Some((ty, _)) => self.type_name(ty),
-                            None => self.type_params[tp.0].name.clone(),
-                        })
-                        .collect();
-                    format!(
-                        "write `{}(...)`, with real types inside `[...]`",
-                        with_type_args(callee_name, &known.join(", "))
-                    )
-                } else {
-                    format!("specify it explicitly: `{callee_name}[...](...)`")
-                };
-                self.errors.push(
-                    SemaError::new(
-                        format!(
-                            "cannot infer type argument `{tp_name}` in call to `{callee_name}`"
-                        ),
-                        call_span,
-                    )
-                    .with_fix(fix),
-                );
+                self.report_undecided_type_arg(callee_name, type_params, tp, &bindings, call_span);
                 return None;
             }
         }
         Some(result)
     }
 
-    fn type_mentions_any_param(&self, ty: &Type, params: &[TypeParamId]) -> bool {
+    /// Nothing decided `tp`: the fix writes the type arguments, with an example type for each
+    /// one that `known` leaves out.
+    pub(super) fn report_undecided_type_arg(
+        &mut self,
+        callee_name: &str,
+        type_params: &[TypeParamId],
+        tp: TypeParamId,
+        known: &HashMap<TypeParamId, (Type, Span)>,
+        call_span: Span,
+    ) {
+        let tp_name = self.type_params[tp.0].name.clone();
+        let err = SemaError::new(
+            format!("cannot infer type argument `{tp_name}` in call to `{callee_name}`"),
+            call_span,
+        );
+        let call_src = self.slice(call_span).to_string();
+        let err = if !callee_name.contains('.') {
+            err.with_fix(format!("specify it explicitly: `{callee_name}[...](...)`"))
+        } else if let Some(example) = self.example_type_args(type_params, known)
+            && let Some(open) = call_src.find('(')
+            && !call_src.contains('\n')
+        {
+            let callee = with_type_args(callee_name, &example);
+            err.with_code_fix(call_span, format!("{callee}{}", &call_src[open..]))
+        } else {
+            let names: Vec<String> = type_params
+                .iter()
+                .map(|tp| match known.get(tp) {
+                    Some((ty, _)) => self.type_name(ty),
+                    None => self.type_params[tp.0].name.clone(),
+                })
+                .collect();
+            err.with_fix(format!(
+                "write `{}(...)`, with real types inside `[...]`",
+                with_type_args(callee_name, &names.join(", "))
+            ))
+        };
+        self.errors.push(err);
+    }
+
+    pub(super) fn type_mentions_any_param(&self, ty: &Type, params: &[TypeParamId]) -> bool {
         match ty {
             Type::TypeParam { id, .. } => params.contains(id),
             Type::Alias { target, .. } => self.type_mentions_any_param(target, params),
@@ -1709,7 +1749,7 @@ impl<'a> Checker<'a> {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn unify_type_pattern(
+    pub(super) fn unify_type_pattern(
         &mut self,
         callee_name: &str,
         type_params: &[TypeParamId],

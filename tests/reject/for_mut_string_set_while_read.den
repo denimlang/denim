@@ -1,0 +1,11 @@
+// A string element that is still read cannot be replaced either.
+// error-line: 8
+// error-contains: cannot mutate `a` while it is borrowed by `s`
+fn main() {
+    mut names := [..]string{"a".clone()}
+    for mut a in names {
+        s := a
+        a = "b".clone()
+        print(s)
+    }
+}

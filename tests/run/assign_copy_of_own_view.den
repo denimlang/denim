@@ -1,0 +1,27 @@
+// The new value is made before the old one is freed, also when it is read through a view.
+// expect: bcdef 1
+// expect: cdef 1cdef 1
+// expect: 2 3
+// expect: ef 1cdef 1!
+// expect: bc 1
+fn cut(mut s: string) {
+    s = s[1..].clone()
+}
+
+fn main() {
+    mut s := "abcdef {1}"
+    s = s[1..].clone()
+    print(s)
+    cut(mut s)
+    s = "{s[..]}{s}"
+    print(s)
+    mut xs := [..]int{1, 2, 3}
+    xs = xs[1..].clone()
+    print("{xs[0]} {xs[1]}")
+    s = "{s[2..]}!"
+    print(s)
+    mut words := [..]string{"abc {1}", "x"}
+    words[0] = words[0][1..].clone()
+    words.push(words[0][..1].clone())
+    print(words[0])
+}

@@ -1,0 +1,7 @@
+// error-line: 5
+// error-contains: cannot infer type argument `V` in call to `Map.new`
+// error-contains: m := Map[u8, int].new()
+fn main() {
+    m := Map.new()
+    print("{m.contains(u8(3))}")
+}

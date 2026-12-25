@@ -1,0 +1,170 @@
+// expect: 7
+// expect: 2147483647
+// expect: too big
+// expect: 907
+// expect: 40
+// expect: 1000305217
+// expect: -1000305217
+// expect: 2
+// expect: 5 3
+// expect: 3
+// expect: 1
+// expect: 9
+const TOP: int = 2147483647
+
+enum Refused {
+    TooBig
+    NotADigit
+}
+
+// `acc <= (TOP - d) / 10` leaves room for `acc * 10 + d`.
+fn below_const(xs: []u8) -> Result[int, Refused] {
+    mut acc := 0
+    for c in xs {
+        if c < 48 || c > 57 {
+            return Err(.NotADigit)
+        }
+        d := int(c) - 48
+        if acc > (TOP - d) / 10 {
+            return Err(.TooBig)
+        }
+        acc = acc * 10 + d
+    }
+    return acc
+}
+
+fn below_limit(xs: []u8) -> Result[int, Refused] {
+    mut acc := 0
+    for c in xs {
+        if c < 48 || c > 57 {
+            return Err(.NotADigit)
+        }
+        d := int(c) - 48
+        if acc > (int.MAX - d) / 10 {
+            return Err(.TooBig)
+        }
+        acc *= 10
+        acc += d
+    }
+    return acc
+}
+
+fn row_end(xs: []int, row: int) -> int {
+    assert(row >= 0)
+    if row < xs.len / 4 {
+        return xs[row * 4 + 3]
+    }
+    return 0
+}
+
+fn sum_of_parts(n: int) -> int {
+    assert(n >= 0 && n <= 1000000000)
+    return n + n / 4096 + n / 16384 + n / 33554432 + 13
+}
+
+fn sum_below_zero(n: int) -> int {
+    assert(n >= -1000000000 && n <= 0)
+    return n + n / 4096 + n / 16384 + n / 33554432 - 13
+}
+
+fn every_third(n: int) -> int {
+    mut a := 0
+    mut b := 0
+    for a < n {
+        a += 1
+        if a % 3 == 0 {
+            b += 1
+        }
+    }
+    return b
+}
+
+// Every jump of more than one byte is guarded, so `run_start <= i <= raw.len` holds.
+fn last_run(raw: []u8) -> int {
+    mut i := 0
+    mut run_start := 0
+    mut longest := 0
+    for i < raw.len {
+        c := raw[i]
+        if c == 92 {
+            run := raw[run_start..i].len
+            if run > longest {
+                longest = run
+            }
+            if raw.len - i < 6 {
+                return longest
+            }
+            i += 6
+            run_start = i
+        } else {
+            step := if c < 128 then 1 else 2
+            if raw.len - i < step {
+                return longest
+            }
+            i += step
+        }
+    }
+    return raw[run_start..i].len
+}
+
+fn every_fourth(data: []u8) -> int {
+    mut off := 0
+    mut n := 0
+    for data.len - off >= 4 {
+        n = int(data[off + 3])
+        off += 4
+    }
+    return n
+}
+
+struct Down {
+    left: int
+
+    fn start(self) -> Down {
+        return self
+    }
+
+    fn next(mut self) -> Option[int] {
+        if self.left <= 0 {
+            return None
+        }
+        self.left -= 1
+        return self.left
+    }
+}
+
+// Nothing limits `entries`, so its check stays; `folders < entries` proves the other one.
+fn count(it: Down) {
+    mut entries := 0
+    mut folders := 0
+    for x in it {
+        entries += 1
+        if x > 1 {
+            folders += 1
+        }
+    }
+    print("{entries} {folders}")
+}
+
+fn main() -> Result[void, Refused] {
+    a := below_const("7")?
+    print("{a}")
+    b := below_const("2147483647")?
+    print("{b}")
+    c := below_const("2147483648") or 0
+    if c == 0 {
+        print("too big")
+    }
+    d := below_limit("907")?
+    print("{d}")
+    print("{row_end([1, 2, 3, 4, 5, 6, 7, 40], 1)}")
+    print("{sum_of_parts(1000000000)}")
+    print("{sum_below_zero(-1000000000)}")
+    print("{every_third(8)}")
+    count(Down{left: 5})
+    escaped := "ab\\u0041xyz"
+    print("{last_run(escaped)}")
+    ended := "a\\"
+    print("{last_run(ended)}")
+    print("{every_fourth([1, 2, 3, 4, 5, 6, 7, 9, 10])}")
+}

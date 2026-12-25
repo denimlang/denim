@@ -417,6 +417,8 @@ impl<'a> Checker<'a> {
         const MAX_PASSES: usize = 8;
         let mut predecided: HashMap<Span, (Type, Span)> = HashMap::new();
         let mut decider_spans: Vec<Span> = Vec::new();
+        // Checking this body may load a std package, whose bodies then pass through here too.
+        let outer_calls = std::mem::take(&mut self.undecided_calls);
         let mut pass = 1;
         loop {
             let err_len = self.errors.len();
@@ -429,9 +431,16 @@ impl<'a> Checker<'a> {
             ctx.predecided_locals.clone_from(&predecided);
             ctx.decider_spans.clone_from(&decider_spans);
             ctx.bare_decls.clone_from(bare_decls);
+            self.undecided_calls.start_pass();
             let checked = check(self, &mut ctx);
-            let changed = record_decided_locals(&ctx, &mut predecided, &mut decider_spans);
-            if !changed || pass == MAX_PASSES {
+            self.undecided_calls.in_body = false;
+            let locals_changed = record_decided_locals(&ctx, &mut predecided, &mut decider_spans);
+            // Locals first: in `m.set("a", n)` the type of `n` may have just changed.
+            let changed = locals_changed || self.undecided_calls.record_pass(&mut decider_spans);
+            let settled = !changed || pass >= MAX_PASSES;
+            // No stand-in type may be left in a body that is kept.
+            if settled && !self.undecided_calls.fail_waiting() {
+                self.undecided_calls = outer_calls;
                 return (ctx, checked);
             }
             self.errors.truncate(err_len);

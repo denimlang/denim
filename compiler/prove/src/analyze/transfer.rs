@@ -2,6 +2,10 @@
 
 use std::collections::BTreeMap;
 
+use denim_certify::linear::{
+    ElemIndex,
+    meaning::{keeps_elements, written_local},
+};
 use denim_mir::{
     CheckFact, MirLocalId, MirStmt, MirType, Operand, ParamMode, Place, PlaceBase, Projection,
     Rvalue,
@@ -92,6 +96,24 @@ pub fn transfer_stmt(
 ) {
     transfer_stmt_effects(state, stmt, env, summaries);
     forget_exposed(state, stmt, env);
+    forget_elem_lens(state, stmt, env);
+}
+
+/// Forgets each `ks[oi].segs.len` that `stmt` may have changed, by the certifier's own rule.
+fn forget_elem_lens(state: &mut AbsState, stmt: &MirStmt, env: &FnEnv<'_>) {
+    let all = !keeps_elements(stmt) || env.module.exposure.forget_after(env.func, stmt).is_some();
+    let written = written_local(stmt);
+    if !all && written.is_none() {
+        return;
+    }
+    state.forget_matching(|s| {
+        let Sym::ElemLen { steps, .. } = s else {
+            return false;
+        };
+        all || steps
+            .iter()
+            .any(|step| matches!(step.index, ElemIndex::Local(id) if Some(id) == written))
+    });
 }
 
 /// What a raw pointer kept by C or Denim code may have written during `stmt`.
@@ -342,6 +364,7 @@ fn sym_may_alias_typed_write(
     match sym {
         Sym::Len(_) => may_len,
         Sym::Tag(_) | Sym::Payload { .. } => may_tag,
+        Sym::ElemLen { .. } => true,
         Sym::Place(_) => {
             if let (Some(wt_root), PlaceBaseKey::Deref(other_id)) = (written_root_ty, spk.base)
                 && let Some(other_root) = deref_root_type(other_id, env)
@@ -459,12 +482,31 @@ fn invalidate_place_write(
     }
 }
 
+/// `self.stack.items` for the element place `self.stack.items[i].x`, or `None` when the path goes
+/// through a pointer or a `ref`, which may lead anywhere.
+fn field_holding_elements(place: &Place) -> Option<PlaceKey> {
+    let direct = place
+        .projections
+        .iter()
+        .all(|p| matches!(p, Projection::Field { .. } | Projection::Index { .. }));
+    if !direct {
+        return None;
+    }
+    let mut field = place.clone();
+    let first_index = place
+        .projections
+        .iter()
+        .position(|p| matches!(p, Projection::Index { .. }))?;
+    field.projections.truncate(first_index);
+    PlaceKey::from_place(&field)
+}
+
 /// Invalidates facts when writing through an indexed element (`arr[i] = x`, `self.data[i] = x`):
 /// - Cannot modify `Sym::Len(_)` unless the written element itself may contain a `View`/`String`.
 /// - Cannot modify `Sym::Tag(_)` unless the written element itself may contain an enum/Option/Result.
 /// - Cannot alias a `Deref(other)` whose root pointee type cannot overlap the indexed element type.
-/// - When `self` is the sole pointer and we write `(*self).field_k[i]`, other struct fields of `*self`
-///   cannot alias.
+/// - Writing `self.field_k[i]` leaves the other fields of `self` alone: elements lie inside the
+///   field or in memory only it owns or views.
 fn invalidate_indexed_write(
     state: &mut AbsState,
     place: &Place,
@@ -478,15 +520,7 @@ fn invalidate_indexed_write(
             None
         }
     });
-    let sole_deref_field = if env.ptr_local_count == 1
-        && env.addr_taken_locals.is_empty()
-        && let PlaceBase::Deref(pid) = place.base
-        && let Some(Projection::Field { field_idx, .. }) = place.projections.first()
-    {
-        Some((pid.0, *field_idx))
-    } else {
-        None
-    };
+    let written_field = field_holding_elements(place);
     state.forget_matching(|s| {
         let Some(spk) = s.place_key() else {
             return false;
@@ -500,10 +534,9 @@ fn invalidate_indexed_write(
         if matches!(s, Sym::Tag(_) | Sym::Payload { .. }) && !may_tag {
             return false;
         }
-        if let Some((pid, fidx)) = sole_deref_field
-            && spk.base == PlaceBaseKey::Deref(pid)
-            && let Some(&sym_first_field) = spk.fields.first()
-            && sym_first_field != fidx
+        if let Some(field) = &written_field
+            && spk.base == field.base
+            && !spk.overlaps_write(field)
         {
             return false;
         }

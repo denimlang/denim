@@ -291,12 +291,9 @@ fn needs_space_between(
     ) {
         return false;
     }
-    if cur.kind == TokenKind::LBrace {
+    if cur.kind == TokenKind::LBrace && prev.kind != TokenKind::LBrace {
         return !info.tight_lbraces.contains(&cur.span.start)
-            && !matches!(
-                prev.kind,
-                TokenKind::LParen | TokenKind::LBracket | TokenKind::LBrace
-            );
+            && !matches!(prev.kind, TokenKind::LParen | TokenKind::LBracket);
     }
     if prev.kind == TokenKind::LBrace {
         return cur.kind != TokenKind::RBrace
@@ -310,6 +307,10 @@ fn needs_space_between(
         return false;
     }
     if cur.kind == TokenKind::Dot {
+        // `ref .Num(2)` counts a variant, while `ref.same(a, b)` calls a function.
+        if matches!(&prev.kind, TokenKind::Ident(name) if name == "ref" || name == "weak") {
+            return prev.span.end < cur.span.start;
+        }
         return !matches!(
             prev.kind,
             TokenKind::Ident(_)
@@ -638,10 +639,19 @@ fn collect_compound_expr_braces(source: &str, expr: &Expr, info: &mut BraceInfo)
         ExprKind::ListLit(lit) => {
             let search_start = lit.ty.as_ref().map_or(expr.span.start, |t| t.span.end);
             if let Some(lb) = find_first_lbrace(source, search_start, expr.span.end) {
-                info.tight_lbraces.insert(lb);
-                info.no_inner_space_lbraces.insert(lb);
-                if let Some(rb) = find_last_rbrace(source, lb, expr.span.end) {
-                    info.no_inner_space_rbraces.insert(rb);
+                if !lit.is_row {
+                    info.tight_lbraces.insert(lb);
+                }
+                // `{ {1}, {2} }`: a space keeps two opening braces apart.
+                let starts_with_row = lit
+                    .elems
+                    .first()
+                    .is_some_and(|e| matches!(&e.kind, ExprKind::ListLit(first) if first.is_row));
+                if !starts_with_row {
+                    info.no_inner_space_lbraces.insert(lb);
+                    if let Some(rb) = find_last_rbrace(source, lb, expr.span.end) {
+                        info.no_inner_space_rbraces.insert(rb);
+                    }
                 }
             }
             for elem in &lit.elems {

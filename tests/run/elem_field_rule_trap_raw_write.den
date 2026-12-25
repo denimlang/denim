@@ -1,0 +1,16 @@
+// A raw pointer to an element is checked too.
+// trap: elem_field_rule_trap_raw_write.den:13
+// trap-contains: start >= 0
+struct Node {
+    pub start: i32 >= 0
+}
+
+fn main() {
+    mut nodes := [..]Node{Node{start: 3}}
+    unsafe {
+        p := RawMutPtr(nodes[0].start)
+        q := p.cast[u8]().offset(3)
+        q.write(255)
+    }
+    print(int(nodes[0].start))
+}

@@ -1,0 +1,7 @@
+// error-line: 5
+// error-contains: this row needs its type written
+// error-contains: [[..]int{1}, [..]int{2, 3}]
+fn main() {
+    rows := [[..]int{1}, {2, 3}]
+    print("{rows.len}")
+}

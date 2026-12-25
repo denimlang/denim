@@ -45,6 +45,7 @@ pub enum CheckFix {
     ViewInOwnedSlotParam,
     BorrowIntoTypeParam,
     BorrowIndexElem,
+    NestedElemRule,
     HolderDrops {
         fn_id: FnId,
         holder: MirLocalId,
@@ -152,7 +153,9 @@ impl CheckError {
 pub fn check_module(source: &str, mir: &mut MirModule) -> Vec<CheckError> {
     let mut errors = Vec::new();
     let fn_count = mir.functions.len();
-    let (escape_summaries, keeping_fns) = views::infer_escape_summaries(mir);
+    let (mut escape_summaries, keeping_fns) = views::infer_escape_summaries(mir);
+    let mut self_view_errors = Vec::new();
+    ownership::check_self_views(source, mir, &mut escape_summaries, &mut self_view_errors);
     let impure_fns = ghost::compute_impure_fns(mir);
 
     let mut inst_reported = std::collections::HashSet::new();
@@ -186,6 +189,8 @@ pub fn check_module(source: &str, mir: &mut MirModule) -> Vec<CheckError> {
         struct_rules::check_fn_struct_rules(source, mir, fn_idx, &mut errors);
     }
 
+    self_view_errors.retain(|new| errors.iter().all(|e| e.span != new.span));
+    errors.append(&mut self_view_errors);
     errors.sort_by_key(|e| (e.span.start, e.span.end));
     errors.dedup_by(|a, b| a.span == b.span && a.message == b.message);
     errors

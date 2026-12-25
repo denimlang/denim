@@ -1,0 +1,24 @@
+// Filling a ruled nested array from a plain one: written out, and one row at a time.
+// expect: 4 3 2
+type Cell = int > 0
+
+struct GameState {
+    board: [2][2]Cell
+}
+
+fn written_out(b: [2][2]int) -> GameState {
+    return GameState{board: [[b[0][0], b[0][1]], [b[1][0], b[1][1]]]}
+}
+
+fn by_row(b: [2][2]int) -> GameState {
+    mut g := GameState{board: [[1, 1], [1, 1]]}
+    for i in 0..2 {
+        g.board[i] = b[i]
+    }
+    return g
+}
+
+fn main() {
+    b := [[1, 2], [3, 4]]
+    print("{written_out(b).board[1][1]} {by_row(b).board[1][0]} {by_row(b).board[0][1]}")
+}

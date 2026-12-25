@@ -1,0 +1,8 @@
+// error-line: 6
+// error-contains: expected `int`, got `f64`
+// error-contains: mut sum := 0.0
+fn main() {
+    mut sum := 0
+    sum += 1.5
+    print("{sum}")
+}

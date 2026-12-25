@@ -84,6 +84,7 @@ fn empty_fn(locals: Vec<MirLocal>, param_count: usize) -> MirFn {
         rule_check_coll: None,
         test_assert_regions: Vec::new(),
         entry_assume_regions: Vec::new(),
+        written_reqs: Vec::new(),
         span: Span::new(0, 0),
         decl_line: 1,
     }
@@ -2390,4 +2391,80 @@ fn row_27c_slice_rebind_resets_len() {
         find_bank_fact(&bank, &Ineq::var_le(len(&bank, 0), 16)).is_none(),
         "stale `.len <= 16` bound must not survive whole-slice rebinding"
     );
+}
+
+/// `xs[i].len` twice gives the same number, until `i` or an element is written.
+#[test]
+fn row_15b_len_through_an_index() {
+    let mir = empty_mir();
+    let row = MirType::List {
+        elem: Box::new(MirType::Int(IntKind::Int)),
+    };
+    let rows = MirType::View {
+        elem: Box::new(row.clone()),
+    };
+    let elem = |index: usize| Place {
+        base: denim_mir::PlaceBase::Local(MirLocalId(0)),
+        projections: vec![Projection::Index {
+            index: Operand::Copy(int_place(index)),
+            elem_ty: row.clone(),
+            container: IndexContainer::View,
+        }],
+        ty: row.clone(),
+    };
+    let read_len = |dst: usize, index: usize| {
+        assign(
+            int_place(dst),
+            Rvalue::Len {
+                place: elem(index),
+                container: LenContainer::List,
+            },
+        )
+    };
+    let copy =
+        |dst: usize, src: usize| assign(int_place(dst), Rvalue::Use(Operand::Copy(int_place(src))));
+    let same_len_after = |between: Vec<MirStmt>, second_index: usize| {
+        let mut bank = FactBank::new();
+        step_one(&mut bank, &read_len(3, 1), &mir);
+        for stmt in &between {
+            step_one(&mut bank, stmt, &mir);
+        }
+        step_one(&mut bank, &read_len(4, second_index), &mir);
+        let var = |id: usize| bank.current_var(&BaseVar::place_val(PlacePath::local(id)));
+        let names = |dst: Var| -> BTreeSet<Var> {
+            let is_elem_len = |v: &&Var| {
+                v.as_single()
+                    .is_some_and(|a| matches!(a.base, BaseVar::ElemLen { .. }))
+            };
+            bank.facts
+                .iter()
+                .filter(|f| f.is_eq && f.body.lhs.terms.contains_key(&dst))
+                .flat_map(|f| f.body.lhs.terms.keys().filter(is_elem_len).cloned())
+                .collect()
+        };
+        let (first, second) = (names(var(3)), names(var(4)));
+        assert!(!first.is_empty() && !second.is_empty());
+        first.intersection(&second).next().is_some()
+    };
+
+    assert!(same_len_after(vec![copy(5, 6)], 1));
+    assert!(same_len_after(vec![copy(2, 1)], 2));
+    assert!(!same_len_after(vec![copy(1, 6)], 1));
+    assert!(!same_len_after(vec![], 2));
+    assert!(!same_len_after(
+        vec![assign(
+            elem(2),
+            Rvalue::ListZero {
+                elem_ty: MirType::Int(IntKind::Int),
+            },
+        )],
+        1
+    ));
+    assert!(!same_len_after(
+        vec![assign(
+            Place::local(MirLocalId(0), rows.clone()),
+            Rvalue::Use(Operand::Copy(Place::local(MirLocalId(7), rows.clone()))),
+        )],
+        1
+    ));
 }

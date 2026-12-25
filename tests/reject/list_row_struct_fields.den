@@ -1,0 +1,12 @@
+// error-line: 10
+// error-contains: a row of a list cannot have fields
+// error-contains: write the struct's name before the `{`
+struct Point {
+    x: int
+    y: int
+}
+
+fn main() {
+    points := [..]Point{ {x: 1, y: 2} }
+    print("{points.len}")
+}

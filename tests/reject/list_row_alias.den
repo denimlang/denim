@@ -1,0 +1,9 @@
+// error-line: 7
+// error-contains: this row needs its type written
+// error-contains: [..]Row{ [..]f64{1.0} }
+type Row = [..]f64
+
+fn main() {
+    rows := [..]Row{ {1.0} }
+    print("{rows.len}")
+}

@@ -174,7 +174,9 @@ impl DropLowerer<'_> {
             return;
         }
 
-        if rvalue_is_trivial_no_read(&rvalue) || can_drop_before_assign_in_place(&place, &rvalue) {
+        if rvalue_is_trivial_no_read(&rvalue)
+            || can_drop_before_assign_in_place(self.mir, self.f, &place, &rvalue)
+        {
             new_stmts.push(MirStmt::Drop {
                 place: place.clone(),
                 ty: place.ty.clone(),
@@ -644,14 +646,35 @@ fn rvalue_is_trivial_no_read(rv: &Rvalue) -> bool {
     }
 }
 
-fn can_drop_before_assign_in_place(place: &Place, rv: &Rvalue) -> bool {
+fn can_drop_before_assign_in_place(mir: &MirModule, f: &MirFn, place: &Place, rv: &Rvalue) -> bool {
     if !place.projections.is_empty() {
         return false;
     }
     let PlaceBase::Local(id) = place.base else {
         return false;
     };
-    !rvalue_mentions_local_or_indirection(rv, id)
+    !rvalue_mentions_local_or_indirection(rv, id) && !may_read_behind_view(mir, f, rv)
+}
+
+/// Whether computing `rv` may read memory that one of its locals only views. That memory can
+/// belong to the assigned place, as in `s = s[1..].clone()`, where the clone reads a view of `s`.
+fn may_read_behind_view(mir: &MirModule, f: &MirFn, rv: &Rvalue) -> bool {
+    let only_moves_values = matches!(
+        rv,
+        Rvalue::Use(_)
+            | Rvalue::OptionSome(_)
+            | Rvalue::ResultOk(_)
+            | Rvalue::ResultErr(_)
+            | Rvalue::StructLit { .. }
+            | Rvalue::EnumLit { .. }
+            | Rvalue::ArrayLit { .. }
+            | Rvalue::ListLit { .. }
+    );
+    let mut reads_view = false;
+    if !only_moves_values {
+        rv.visit_locals(&mut |id| reads_view |= mir.ty_may_borrow(&f.locals[id.0].ty));
+    }
+    reads_view
 }
 
 fn place_mentions_local_or_indirection(p: &Place, target: MirLocalId) -> bool {

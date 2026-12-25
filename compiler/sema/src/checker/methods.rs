@@ -1248,25 +1248,53 @@ impl<'a> Checker<'a> {
             self.require_unsafe(&format!("calling `unsafe fn {}`", sig.name), span, ctx);
         }
         let mut type_params = sig.type_params.clone();
+        let mut owner_bindings = owner_bindings.to_vec();
         let mut callee_name = sig.name.clone();
         if owner_bindings.is_empty()
             && let Some((_, owner_params)) =
                 sig.owner.and_then(|owner| self.owner_type_bindings(owner))
         {
-            type_params.splice(0..0, owner_params.into_iter().map(|(id, _)| id));
+            let owner_params: Vec<_> = owner_params.into_iter().map(|(id, _)| id).collect();
             callee_name = format!("{type_name}.{}", method.name);
+            let mut all_params = owner_params.clone();
+            all_params.extend(&type_params);
+            let Some(from_args) = self.type_args_from_call_args(
+                &callee_name,
+                &all_params,
+                &[],
+                &sig.params,
+                args,
+                span,
+                ctx,
+            ) else {
+                self.mark_call_args_used(args, ctx);
+                return hir_error(span);
+            };
+            if owner_params.iter().all(|id| from_args.contains_key(id)) {
+                type_params = all_params;
+            } else if let Some(bindings) =
+                self.type_args_from_first_use(&callee_name, span, &owner_params, from_args)
+            {
+                owner_bindings = bindings;
+            } else {
+                self.mark_call_args_used(args, ctx);
+                return hir_error(span);
+            }
         }
-        let Some((subst, subst_params, ret_ty)) = self.resolve_generic_call_sig(
+        let err_before = self.errors.len();
+        let resolved = self.resolve_generic_call_sig(
             &callee_name,
             &type_params,
-            owner_bindings,
+            &owner_bindings,
             &explicit,
             &sig.params,
             &sig.return_type,
             args,
             span,
             ctx,
-        ) else {
+        );
+        self.note_first_use_in_refused_call(err_before, span);
+        let Some((subst, subst_params, ret_ty)) = resolved else {
             self.mark_call_args_used(args, ctx);
             return hir_error(span);
         };
@@ -1374,6 +1402,7 @@ impl<'a> Checker<'a> {
                 if explicit.is_empty() {
                     self.suppress_lit_conv_hint = true;
                 }
+                let err_before = self.errors.len();
                 let mut hir_args = self.check_writer_interp_arg(
                     &sig.name,
                     true,
@@ -1381,6 +1410,15 @@ impl<'a> Checker<'a> {
                     &ret_ty,
                     args,
                     span,
+                    ctx,
+                );
+                let owner_params: Vec<_> = owner_bindings.iter().map(|(id, _)| *id).collect();
+                self.note_first_use_of_type_args(
+                    err_before,
+                    &hir_recv,
+                    &owner_params,
+                    &sig.params,
+                    args,
                     ctx,
                 );
                 self.suppress_lit_conv_hint = prev_suppress;

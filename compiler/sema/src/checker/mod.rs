@@ -12,6 +12,7 @@ mod claims;
 mod closure;
 mod coerce;
 mod const_eval;
+mod const_rules;
 mod constructors;
 mod context;
 mod contracts;
@@ -24,6 +25,7 @@ mod error_sets;
 mod exhaustiveness;
 mod expr;
 mod first_use;
+mod first_use_args;
 mod fns;
 mod format_check;
 mod generics;
@@ -200,6 +202,8 @@ struct Checker<'a> {
     hints: Vec<SemaError>,
     /// Set while checking arguments whose types decide a type parameter, so none is called redundant.
     suppress_lit_conv_hint: bool,
+    /// Calls such as `Map.new()` whose type arguments wait for the first use.
+    undecided_calls: first_use_args::UndecidedCalls,
     /// How many `name: T` declarations were checked, so bodies without one skip the set-once check.
     set_later_decls: usize,
     /// The value of the top-level `const` or `mut` global being checked, and whether it is a
@@ -261,6 +265,8 @@ struct Checker<'a> {
     current_pkg_deps: HashMap<String, String>,
     current_pkg_test_deps: HashMap<String, String>,
     active_file_idx: usize,
+    /// Where each file met so far starts in `source`, which holds all of them.
+    file_starts: Vec<usize>,
     file_used_pkgs: Vec<HashSet<String>>,
     interp_part_spans: HashSet<Span>,
     definitions: Vec<(Span, Span)>,
@@ -328,10 +334,12 @@ impl<'a> Checker<'a> {
             current_pkg_deps: HashMap::new(),
             current_pkg_test_deps: HashMap::new(),
             active_file_idx: 0,
+            file_starts: Vec::new(),
             file_used_pkgs: Vec::new(),
             interp_part_spans: HashSet::new(),
             definitions: Vec::new(),
             suppress_lit_conv_hint: false,
+            undecided_calls: first_use_args::UndecidedCalls::default(),
             set_later_decls: 0,
             c_externs: Vec::new(),
             shown_pkgs: HashMap::new(),

@@ -1,0 +1,16 @@
+// The same for an array field that the literal leaves out.
+// error-line: 14
+// error-contains: value violates rule on `Num`
+struct Num {
+    pub v: i32 > 0
+}
+
+struct Table {
+    nums: [2][2]Num
+    size: int
+}
+
+fn main() {
+    t := Table{size: 1}
+    print(int(t.nums[0][1].v))
+}

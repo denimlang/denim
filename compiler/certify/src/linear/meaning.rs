@@ -3,15 +3,15 @@
 use std::collections::BTreeSet;
 
 use denim_mir::{
-    CheckFact, MirConstInit, MirFn, MirModule, MirStmt, MirType, Operand, Place, PlaceBase, Rvalue,
-    Terminator,
+    CheckFact, MirConstInit, MirFn, MirModule, MirStmt, MirType, Operand, Place, PlaceBase,
+    Projection, Rvalue, Terminator,
 };
 use denim_sema::{BinaryOp, IntKind, UnaryOp};
 
 use super::facts::{Affine, FactBank, Ineq, NeFact, int_kind_bounds_ineqs};
 use super::goals::{operand_affine, operand_const_int};
 use super::summary::{SummaryLookup, apply_call, is_mut_fn_operand};
-use super::vars::{BaseVar, PlacePath, Var, VarLeaf, deref_mir_type, payload_tag};
+use super::vars::{BaseVar, ElemIndex, PlacePath, Var, VarLeaf, deref_mir_type, payload_tag};
 
 #[must_use]
 pub fn build_entry_bank(func: &MirFn, mir: &MirModule) -> FactBank {
@@ -187,9 +187,120 @@ pub fn step_stmt(
             forget_all_addr_taken(bank, func, addr_taken, mir);
         }
     }
-    if let Some(exposed) = mir.exposure.forget_after(func, stmt) {
+    let exposed = mir.exposure.forget_after(func, stmt);
+    if let Some(exposed) = exposed {
         forget_all_addr_taken(bank, func, exposed, mir);
     }
+    if exposed.is_some() || !keeps_elements(stmt) {
+        bank.forget_elem_lens(|_| true);
+    } else if let Some(written) = written_local(stmt) {
+        bank.forget_elem_lens(|steps| {
+            steps
+                .iter()
+                .any(|step| step.index == ElemIndex::Local(written))
+        });
+    }
+}
+
+#[must_use]
+pub fn keeps_elements(stmt: &MirStmt) -> bool {
+    match stmt {
+        MirStmt::Check { .. }
+        | MirStmt::LoanStart { .. }
+        | MirStmt::LoanEnd(_)
+        | MirStmt::LiveEnd { .. }
+        | MirStmt::ContextPush { .. }
+        | MirStmt::ContextPop { .. }
+        | MirStmt::Drop { .. }
+        | MirStmt::Print { .. } => true,
+        MirStmt::Assign { place, rvalue, .. } => {
+            (is_own_storage(place) || is_number(&place.ty)) && rvalue_only_reads(rvalue)
+        }
+        MirStmt::Call { dest, args, .. } => {
+            dest.as_ref().is_none_or(is_own_storage) && args.iter().all(is_plain_argument)
+        }
+        _ => false,
+    }
+}
+
+#[must_use]
+pub fn written_local(stmt: &MirStmt) -> Option<usize> {
+    let place = match stmt {
+        MirStmt::Assign { place, .. } => place,
+        MirStmt::Call { dest, .. } => dest.as_ref()?,
+        _ => return None,
+    };
+    match place.base {
+        PlaceBase::Local(id) => Some(id.0),
+        PlaceBase::Deref(_) | PlaceBase::Global(_) => None,
+    }
+}
+
+fn is_own_storage(place: &Place) -> bool {
+    matches!(place.base, PlaceBase::Local(_))
+        && place
+            .projections
+            .iter()
+            .all(|proj| matches!(proj, Projection::Field { .. }))
+}
+
+fn rvalue_only_reads(rvalue: &Rvalue) -> bool {
+    let only_reads = matches!(
+        rvalue,
+        Rvalue::Use(_)
+            | Rvalue::ConstFloat { .. }
+            | Rvalue::Unary { .. }
+            | Rvalue::Binary { .. }
+            | Rvalue::Widen { .. }
+            | Rvalue::Convert { .. }
+            | Rvalue::IntFits { .. }
+            | Rvalue::Len { .. }
+            | Rvalue::ArrayToView { .. }
+            | Rvalue::ListToView { .. }
+            | Rvalue::Slice { .. }
+            | Rvalue::ReadString(_)
+            | Rvalue::ReadTag(_)
+            | Rvalue::ReadPayload {
+                move_out: false,
+                ..
+            }
+            | Rvalue::ArrayLit { .. }
+            | Rvalue::ArrayZero { .. }
+            | Rvalue::ListLit { .. }
+            | Rvalue::ListZero { .. }
+            | Rvalue::StructLit { .. }
+            | Rvalue::EnumLit { .. }
+            | Rvalue::OptionSome(_)
+            | Rvalue::OptionNone
+            | Rvalue::ResultOk(_)
+            | Rvalue::ResultErr(_)
+    );
+    let mut takes_address = false;
+    rvalue.visit_operands(|op| takes_address |= matches!(op, Operand::AddrOf(_)));
+    only_reads && !takes_address
+}
+
+fn is_plain_argument(arg: &Operand) -> bool {
+    match arg {
+        Operand::ConstInt(..)
+        | Operand::ConstIntLimit { .. }
+        | Operand::ConstBool(_)
+        | Operand::ConstString(_)
+        | Operand::ConstRef(_) => true,
+        Operand::Copy(place) | Operand::Move(place) => match &place.ty {
+            MirType::View { elem } => is_plain_type(elem),
+            ty => is_plain_type(ty),
+        },
+        Operand::AddrOf(_) | Operand::FnRef(_) => false,
+    }
+}
+
+const fn is_number(ty: &MirType) -> bool {
+    matches!(ty, MirType::Int(_) | MirType::Bool | MirType::Float(_))
+}
+
+const fn is_plain_type(ty: &MirType) -> bool {
+    is_number(ty) || matches!(ty, MirType::String)
 }
 
 #[must_use]
@@ -1280,18 +1391,89 @@ fn step_len(
     src: &Place,
     mir: &MirModule,
 ) {
-    let src_len = if let MirType::Array { len, .. } = src.ty {
-        i128::try_from(len).ok().map(Affine::constant)
+    let src_lens = if let MirType::Array { len, .. } = src.ty {
+        i128::try_from(len)
+            .ok()
+            .map(Affine::constant)
+            .into_iter()
+            .collect()
+    } else if let Some(path) = PlacePath::from_place(src) {
+        vec![Affine::var(bank.current_var(&BaseVar::place_len(path)))]
     } else {
-        PlacePath::from_place(src).map(|p| Affine::var(bank.current_var(&BaseVar::place_len(p))))
+        elem_lens(bank, src)
     };
     reset_dst(bank, dst, dst_ty, mir);
-    if let (Some(dst), Some(len_aff)) = (dst, src_len) {
+    if let Some(dst) = dst {
         let p = bank.current_var(&BaseVar::place_val(dst.clone()));
-        if let Some(eq) = Affine::var(p).eq_ineq(&len_aff) {
-            bank.add_eq(eq);
+        for len_aff in src_lens {
+            if let Some(eq) = Affine::var(p.clone()).eq_ineq(&len_aff) {
+                bank.add_eq(eq);
+            }
         }
     }
+}
+
+fn elem_lens(bank: &mut FactBank, src: &Place) -> Vec<Affine> {
+    let Some(BaseVar::ElemLen { root, steps }) = BaseVar::elem_len(src) else {
+        return Vec::new();
+    };
+    let mut names = vec![steps.clone()];
+    for (pos, step) in steps.iter().enumerate() {
+        let ElemIndex::Local(index) = step.index else {
+            continue;
+        };
+        for equal in equal_locals(bank, index) {
+            let mut renamed = names.clone();
+            for name in &mut renamed {
+                name[pos].index = ElemIndex::Local(equal);
+            }
+            names.extend(renamed);
+        }
+    }
+    let mut lens = Vec::new();
+    for steps in names {
+        let len = bank.current_var(&BaseVar::ElemLen {
+            root: root.clone(),
+            steps,
+        });
+        if let Some(ge0) = Ineq::var_ge(len.clone(), 0) {
+            bank.add_ineq(ge0);
+        }
+        bank.add_ineq(Ineq::diff_le(len.clone(), Var::max_int(), 0));
+        lens.push(Affine::var(len));
+    }
+    lens
+}
+
+fn equal_locals(bank: &FactBank, local: usize) -> BTreeSet<usize> {
+    let var = bank.current_var(&BaseVar::place_val(PlacePath::local(local)));
+    let mut equal = BTreeSet::new();
+    for fact in &bank.facts {
+        if !fact.guards.is_empty()
+            || !fact.is_eq
+            || fact.body.rhs != 0
+            || fact.body.lhs.terms.len() != 2
+            || fact.body.lhs.terms.values().sum::<i128>() != 0
+            || !fact.body.lhs.terms.contains_key(&var)
+        {
+            continue;
+        }
+        for other in fact.body.lhs.terms.keys() {
+            if let Some(atom) = other.as_single()
+                && let BaseVar::Place {
+                    path,
+                    leaf: VarLeaf::Value,
+                } = &atom.base
+                && !path.deref
+                && path.fields.is_empty()
+                && path.local != local
+                && bank.current_var(&atom.base) == *other
+            {
+                equal.insert(path.local);
+            }
+        }
+    }
+    equal
 }
 
 fn step_read_tag(

@@ -1148,6 +1148,7 @@ fn build_elem_rule_check_fn(
         rule_check_coll: None,
         test_assert_regions: Vec::new(),
         entry_assume_regions: Vec::new(),
+        written_reqs: Vec::new(),
         span: key.rule_span,
         decl_line,
     }
@@ -1234,6 +1235,7 @@ fn build_coll_rule_check_fn(
         rule_check_coll: Some(key.spec.clone()),
         test_assert_regions: Vec::new(),
         entry_assume_regions: Vec::new(),
+        written_reqs: Vec::new(),
         span: key.rule_span,
         decl_line,
     }

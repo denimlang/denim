@@ -371,12 +371,12 @@ impl Parser<'_> {
             return self.parse_list_lit(lbracket);
         }
 
-        let first = self.parse_expr_bp(0, true)?;
+        let first = self.parse_row_or_expr()?;
         let missing_first_comma = !self.at(&TokenKind::Comma)
             && !self.at(&TokenKind::RBracket)
             && !self.at_eof()
             && !self.at_item_start()
-            && can_start_expr(self.peek_kind());
+            && (can_start_expr(self.peek_kind()) || self.at(&TokenKind::LBrace));
         if self.eat_span(&TokenKind::Comma).is_some() || missing_first_comma {
             return self.parse_array_elems_after_first(lbracket, first, missing_first_comma);
         }
@@ -559,6 +559,26 @@ impl Parser<'_> {
         result
     }
 
+    /// An element of a list or array literal. `{1, 2}` is a row of a nested list, which has no
+    /// type of its own; the type checker decides whether one may stand here.
+    fn parse_row_or_expr(&mut self) -> Option<Expr> {
+        if self.at(&TokenKind::LBrace) {
+            return self.parse_list_row();
+        }
+        self.parse_expr_bp(0, true)
+    }
+
+    #[inline(never)]
+    fn parse_list_row(&mut self) -> Option<Expr> {
+        let lbrace = self.advance_span();
+        if !self.enter_nesting(lbrace) {
+            return None;
+        }
+        let row = self.parse_list_lit_body(lbrace.start, None, None, lbrace);
+        self.leave_nesting();
+        row
+    }
+
     #[inline(never)]
     fn parse_list_lit_body(
         &mut self,
@@ -567,11 +587,13 @@ impl Parser<'_> {
         list_ty: Option<TypeExpr>,
         lbrace: Span,
     ) -> Option<Expr> {
+        let is_row = start == lbrace.start;
         self.skip_newlines();
         if let Some(rbrace) = self.eat_span(&TokenKind::RBrace) {
             return Some(Expr {
                 kind: ExprKind::ListLit(Box::new(ListLitExpr {
                     ty: list_ty,
+                    is_row,
                     elems: Vec::new(),
                 })),
                 span: Span::new(start, rbrace.end),
@@ -597,11 +619,14 @@ impl Parser<'_> {
             }
             let elem_text = elem_span.map_or("T", |s| self.slice(s));
             let err_span = Span::new(inner_start, inner_end.max(inner_start));
-            self.push_error(
+            self.push_error(if is_row {
+                SyntaxError::new("a row of a list cannot have fields", err_span)
+                    .with_fix("write the struct's name before the `{`")
+            } else {
                 SyntaxError::new("list literal `[..]T{}` cannot have fields", err_span).with_fix(
                     format!("write `[..]{elem_text}{{}}` and add elements with `.push(...)`"),
-                ),
-            );
+                )
+            });
             let end = self
                 .expect_closing(
                     &TokenKind::RBrace,
@@ -614,6 +639,7 @@ impl Parser<'_> {
             return Some(Expr {
                 kind: ExprKind::ListLit(Box::new(ListLitExpr {
                     ty: list_ty,
+                    is_row,
                     elems: Vec::new(),
                 })),
                 span: Span::new(start, end),
@@ -640,7 +666,7 @@ impl Parser<'_> {
                 self.push_error(err);
                 inner
             } else {
-                self.parse_expr_bp(0, true)?
+                self.parse_row_or_expr()?
             };
             let elem_end = elem.span;
             elems.push(elem);
@@ -651,7 +677,7 @@ impl Parser<'_> {
                 if !self.at(&TokenKind::RBrace)
                     && !self.at_eof()
                     && !self.at_item_start()
-                    && can_start_expr(self.peek_kind())
+                    && (can_start_expr(self.peek_kind()) || self.at(&TokenKind::LBrace))
                 {
                     self.report_missing_list_comma(elem_end);
                     continue;
@@ -670,7 +696,11 @@ impl Parser<'_> {
             "list literal opened here",
         )?;
         Some(Expr {
-            kind: ExprKind::ListLit(Box::new(ListLitExpr { ty: list_ty, elems })),
+            kind: ExprKind::ListLit(Box::new(ListLitExpr {
+                ty: list_ty,
+                is_row,
+                elems,
+            })),
             span: Span::new(start, rbrace.end),
         })
     }
@@ -713,14 +743,14 @@ impl Parser<'_> {
             && !self.at_item_start()
             && !self.depth_exceeded
         {
-            let elem = self.parse_expr_bp(0, true)?;
+            let elem = self.parse_row_or_expr()?;
             let elem_span = elem.span;
             elems.push(elem);
             if self.eat_span(&TokenKind::Comma).is_none() {
                 if !self.at(&TokenKind::RBracket)
                     && !self.at_eof()
                     && !self.at_item_start()
-                    && can_start_expr(self.peek_kind())
+                    && (can_start_expr(self.peek_kind()) || self.at(&TokenKind::LBrace))
                 {
                     self.report_missing_array_comma(elem_span);
                     continue;

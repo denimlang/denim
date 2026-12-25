@@ -1,0 +1,22 @@
+// A rule broken through a lent element stops the program before the element is read again.
+// trap: elem_field_rule_trap_after_with.den:19
+// trap-contains: start >= 0
+struct Node {
+    pub start: i32 >= 0
+}
+
+fn below(xs: []int) -> i32 {
+    mut n := i32(0)
+    for x in xs {
+        n = i32(x)
+    }
+    return n
+}
+
+fn main() {
+    mut nodes := [..]Node{Node{start: 3}}
+    with mut n := nodes[0].start {
+        n = below([-4][..])
+    }
+    print(int(nodes[0].start))
+}

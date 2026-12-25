@@ -298,11 +298,11 @@ pub fn try_to_upper(s: string) -> Result[string, AllocError] {
 }
 
 pub fn equal_fold(a: string, b: string) -> bool {
-    ab := []u8(a)
-    bb := []u8(b)
-    if ab.len != bb.len {
+    if a.len != b.len {
         return false
     }
+    ab := []u8(a)
+    bb := []u8(b)
     mut i := 0
     for i < ab.len {
         mut ca := ab[i]

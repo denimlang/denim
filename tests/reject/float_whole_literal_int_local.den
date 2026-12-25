@@ -1,0 +1,8 @@
+// error-line: 7
+// error-contains: expected `f64`, got `int`
+// error-contains: f64(n)
+fn f(x: f64) { _ := x }
+fn main() {
+    n := 3
+    f(n)
+}

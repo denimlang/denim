@@ -1,0 +1,48 @@
+// expect: 6 2 100 9 1 101
+// Requirements that leave only a few values are fine, and a check in the body that
+// contradicts them is only a branch never taken.
+type Percent = int in 0..=100
+
+struct Digit {
+    n: int in 0..=9
+}
+
+fn between(x: int) -> int {
+    assert(x > 5)
+    assert(x < 7)
+    return x
+}
+
+fn either(x: int) -> int {
+    assert(x < 3 || x > 5)
+    assert(x == 2 || x == 4 || x == 6)
+    return x
+}
+
+fn top(x: Percent) -> int {
+    assert(x > 99)
+    return x
+}
+
+fn nine(d: Digit) -> int {
+    assert(d.n > 8)
+    return d.n
+}
+
+fn dead_branch(x: int) -> int {
+    assert(x > 5)
+    if x < 3 {
+        return 0
+    }
+    return 1
+}
+
+fn only[T: Int](x: T) -> T {
+    assert(x > 100)
+    assert(x < 102)
+    return x
+}
+
+fn main() {
+    print("{between(6)} {either(2)} {top(100)} {nine(Digit{n: 9})} {dead_branch(6)} {only(101)}")
+}

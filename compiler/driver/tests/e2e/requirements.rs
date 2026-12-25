@@ -1364,3 +1364,87 @@ fn main() {
         "pub fn without written len >= old promise must not preserve len across call"
     );
 }
+
+/// Nobody calls these functions, so without this error a library author would see a clean
+/// report: nothing after the contradiction can be reached, and it all counts as proved.
+#[test]
+fn requirements_no_caller_can_meet_are_an_error_under_every_setting() {
+    let dir = temp_dir("impossible_reqs");
+    let src = "\
+type Percent = int in 0..=100
+
+struct Pair {
+    a: int
+    b: int
+    assert(a < b)
+
+    pub fn same(self) -> int {
+        assert(self.a == self.b)
+        return 1
+    }
+}
+
+pub fn both(x: int) -> int {
+    assert(x > 5 && x < 3)
+    xs := [1, 2]
+    return xs[x]
+}
+
+pub fn over(x: Percent, y: int > 200) -> int {
+    assert(x > y)
+    return x
+}
+
+pub fn alternatives(x: u8) -> int {
+    assert(x > 5 || x == 2)
+    assert(x < 1)
+    return 1
+}
+
+pub fn every_int[T: Int](x: T) -> T {
+    assert(x > 5)
+    assert(x < 3)
+    return x
+}
+
+pub fn only_signed[T: Int](x: T) -> T {
+    assert(x < 0)
+    return x
+}
+
+pub fn never() {
+    assert(false)
+}
+";
+    for unproved in ["runtime", "error"] {
+        let pkg = dir.join(unproved);
+        fs::create_dir_all(pkg.join("src")).expect("mkdir src");
+        fs::write(
+            pkg.join("package.toml"),
+            format!(
+                "[package]\nname = \"lib\"\nversion = \"0.1.0\"\n[checks]\nunproved = \"{unproved}\"\n"
+            ),
+        )
+        .expect("write package.toml");
+        fs::write(pkg.join("src/lib.den"), src).expect("write lib.den");
+        // The second run reads the proof store, which must not hide the error.
+        for _ in 0..2 {
+            let out = denim_cmd()
+                .args(["check", pkg.to_str().unwrap()])
+                .output()
+                .expect("denim check");
+            let err = String::from_utf8_lossy(&out.stderr);
+            assert!(!out.status.success(), "{unproved}: accepted:\n{err}");
+            for line in [
+                "requirement `self.a == self.b`",
+                "requirement `x > 5 && x < 3`",
+                "requirements `x: Percent` and `y: int > 200` and `x > y`",
+                "requirements `x > 5 || x == 2` and `x < 1`",
+                "requirements `x > 5` and `x < 3`",
+            ] {
+                assert!(err.contains(line), "{unproved}: no `{line}` in:\n{err}");
+            }
+            assert_eq!(err.matches("no caller can meet").count(), 5, "{err}");
+        }
+    }
+}

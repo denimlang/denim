@@ -1,0 +1,13 @@
+// A string element that is still viewed cannot be taken: its buffer would be freed with `out`.
+// error-line: 9
+// error-contains: cannot mutate `a` while it is borrowed by `s`
+fn main() {
+    mut names := [..]string{"a".clone()}
+    mut out := [..]string{}
+    for mut a in names {
+        s := a[..]
+        out.push(a.take())
+        out.clear()
+        print(s)
+    }
+}

@@ -1670,3 +1670,64 @@ fn main() {
         String::from_utf8_lossy(&run.stderr)
     );
 }
+
+/// A row that repeats the type of the list around it is a hint, and `denim fix` removes the type.
+#[test]
+fn denim_fix_removes_the_type_of_list_rows() {
+    let dir = common::temp_dir("fix-list-rows");
+    let path = dir.join("rows.den");
+    fs::write(
+        &path,
+        "\
+type Row = [..]int
+
+fn main() {
+    a := [..][..]int{[..]int{1, 2}, {3}, [..]int{}}
+    b := [..][..][..]int{[..][..]int{[..]int{1}}, {}}
+    c := [..][..]int{
+        [..]int{1},
+        {2},
+    }
+    kept := [..]Row{[..]int{1}}
+    print(\"{a=} {b=} {c=} {kept=}\")
+}
+",
+    )
+    .expect("write rows.den");
+    let run = |args: &[&str]| {
+        common::denim_cmd()
+            .current_dir(&dir)
+            .args(args)
+            .output()
+            .expect("denim")
+    };
+    let before = run(&["run", "rows.den"]);
+    let hints = String::from_utf8_lossy(&before.stderr).to_string();
+    assert!(
+        hints.contains("hint: `[..]int` is not needed here"),
+        "{hints}"
+    );
+    assert!(run(&["fix", "rows.den"]).status.success());
+    let fixed = fs::read_to_string(&path).expect("read rows.den");
+    assert_eq!(
+        fixed,
+        "\
+type Row = [..]int
+
+fn main() {
+    a := [..][..]int{ {1, 2}, {3}, {} }
+    b := [..][..][..]int{ { {1} }, {} }
+    c := [..][..]int{
+        {1},
+        {2},
+    }
+    kept := [..]Row{[..]int{1}}
+    print(\"{a=} {b=} {c=} {kept=}\")
+}
+"
+    );
+    assert!(run(&["fmt", "--check", "rows.den"]).status.success());
+    let after = run(&["run", "rows.den"]);
+    assert_eq!(after.stdout, before.stdout);
+    assert!(!String::from_utf8_lossy(&after.stderr).contains("hint:"));
+}

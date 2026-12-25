@@ -3,9 +3,10 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use denim_certify::linear::{
-    BaseVar, CheckCert, EdgeCert, FactProof, FactRef, LinearBlockCert, LinearFnCert, LinearSummary,
-    NeProof, PlacePath, Recipe, ReturnCert, StateAtom, StateFact, StateIneq, StateNe, StateTerm,
-    Step, SummaryFact, SummaryIneq, SummaryVar, VarLeaf, WriteEffect,
+    BaseVar, CheckCert, EdgeCert, ElemIndex, ElemStep, FactProof, FactRef, LinearBlockCert,
+    LinearFnCert, LinearSummary, NeProof, PlacePath, Recipe, ReturnCert, StateAtom, StateFact,
+    StateIneq, StateNe, StateTerm, Step, SummaryFact, SummaryIneq, SummaryVar, VarLeaf,
+    WriteEffect,
 };
 
 const MAGIC: [u8; 4] = *b"PRTC";
@@ -126,6 +127,24 @@ impl Encoder {
                 self.write_usize(*field_idx);
                 self.write_usize_slice(subfields);
                 self.write_var_leaf(*leaf);
+            }
+            BaseVar::ElemLen { root, steps } => {
+                self.write_u8(5);
+                self.write_place_path(root);
+                self.write_usize(steps.len());
+                for step in steps {
+                    match step.index {
+                        ElemIndex::Const(v) => {
+                            self.write_bool(true);
+                            self.write_i128(v);
+                        }
+                        ElemIndex::Local(id) => {
+                            self.write_bool(false);
+                            self.write_usize(id);
+                        }
+                    }
+                    self.write_usize_slice(&step.fields);
+                }
             }
             BaseVar::EntryParam {
                 param_idx,
@@ -589,6 +608,21 @@ impl<'a> Decoder<'a> {
                 fields: self.read_usize_vec()?,
                 leaf: self.read_var_leaf()?,
             }),
+            5 => {
+                let root = self.read_place_path()?;
+                let len = self.read_len()?;
+                let mut steps = Vec::with_capacity(len.min(16));
+                for _ in 0..len {
+                    let index = if self.read_bool()? {
+                        ElemIndex::Const(self.read_i128()?)
+                    } else {
+                        ElemIndex::Local(self.read_usize()?)
+                    };
+                    let fields = self.read_usize_vec()?;
+                    steps.push(ElemStep { index, fields });
+                }
+                Some(BaseVar::ElemLen { root, steps })
+            }
             _ => None,
         }
     }

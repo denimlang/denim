@@ -1,0 +1,35 @@
+// What `take()` or `pop()` gives in a `for mut` loop is a value of its own.
+// expect: 2 a 3
+// expect: 1 2 0
+// expect: q 3
+fn drain(mut names: [..]string) -> [..]string {
+    mut out := [..]string{}
+    for mut a in names {
+        out.push(a.take())
+    }
+    names.push("z".clone())
+    return out
+}
+
+fn main() {
+    mut names := [..]string{"a".clone(), "b".clone()}
+    mut out := [..]string{}
+    for mut a in names {
+        out.push(a.take())
+    }
+    names.push("z".clone())
+    print("{out.len} {out[0]} {names.len}")
+
+    mut rows := [..][..]int{[..]int{1}}
+    mut taken := [..][..]int{}
+    for mut row in rows {
+        taken.push(row.take())
+    }
+    rows.push([..]int{2})
+    print("{taken[0][0]} {rows.len} {rows[0].len}")
+
+    mut more := [..]string{"q".clone()}
+    drained := drain(mut more)
+    more.push("k".clone())
+    print("{drained[0]} {more.len}")
+}

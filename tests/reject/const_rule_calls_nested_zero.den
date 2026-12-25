@@ -1,0 +1,24 @@
+// A zeroed struct inside a zeroed struct is written nowhere, and is checked all the same.
+// error-line: 20
+// error-contains: the rule `valid(idx)` cannot be checked for a constant
+fn valid(v: []int) -> bool {
+    for i in 0..v.len {
+        if v[i] < 0 || v[i] >= 4 { return false }
+    }
+    return true
+}
+
+struct Table {
+    idx: [4]int
+    assert(valid(idx))
+}
+
+struct Outer {
+    t: Table
+}
+
+const BAD = Outer{}
+
+fn main() {
+    print(BAD.t.idx[0])
+}

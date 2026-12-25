@@ -49,8 +49,9 @@ pub(super) struct DiffGraph {
     node_count: usize,
     edges: Vec<DiffEdge>,
     adj: Vec<Vec<usize>>,
-    /// Cached per-source shortest-path trees (cleared whenever a new edge is added).
-    sssp_cache: Vec<Option<SsspResult>>,
+    /// Shortest-path trees found so far, by source (cleared whenever a new edge is added). A map,
+    /// so that adding edges one after another before the first search costs nothing to clear.
+    sssp_cache: BTreeMap<usize, SsspResult>,
     /// Cached result of global negative-cycle search (`None` = not yet checked).
     cached_neg_cycle: Option<Option<RawCombination>>,
     /// Direct constant contradiction `0 <= c < 0`, if one was added directly.
@@ -64,7 +65,7 @@ impl DiffGraph {
             node_count: 1, // node 0 is ZERO_NODE
             edges: Vec::new(),
             adj: vec![Vec::new()],
-            sssp_cache: vec![None],
+            sssp_cache: BTreeMap::new(),
             cached_neg_cycle: None,
             direct_contradiction: None,
         }
@@ -102,7 +103,7 @@ impl DiffGraph {
                         sign: -1,
                     });
                 }
-                self.sssp_cache.fill(None);
+                self.sssp_cache.clear();
                 self.cached_neg_cycle = None;
             }
         }
@@ -170,7 +171,7 @@ impl DiffGraph {
             return Some((0, RawCombination::empty()));
         }
         self.ensure_sssp(src);
-        let SsspResult::Tree { dist, parent } = self.sssp_cache[src].as_ref()? else {
+        let SsspResult::Tree { dist, parent } = self.sssp_cache.get(&src)? else {
             return None;
         };
         let bound = dist[dst]?;
@@ -204,7 +205,6 @@ impl DiffGraph {
         let id = self.node_count;
         self.node_count += 1;
         self.adj.push(Vec::new());
-        self.sssp_cache.push(None);
         self.var_to_node.insert(var.clone(), id);
         id
     }
@@ -295,7 +295,7 @@ impl DiffGraph {
             return Some(RawCombination::empty());
         }
         self.ensure_sssp(src);
-        match self.sssp_cache[src].as_ref()? {
+        match self.sssp_cache.get(&src)? {
             SsspResult::NegCycle(combo) => Some(combo.clone()),
             SsspResult::Tree { dist, parent } => {
                 if dist[dst].is_some_and(|d| d <= bound) {
@@ -309,7 +309,7 @@ impl DiffGraph {
 
     /// Computes and caches the single-source Bellman-Ford (SPFA) tree from `src` once.
     fn ensure_sssp(&mut self, src: usize) {
-        if self.sssp_cache[src].is_some() {
+        if self.sssp_cache.contains_key(&src) {
             return;
         }
         let n = self.node_count;
@@ -340,14 +340,14 @@ impl DiffGraph {
                         && cand < 0
                         && let Some(combo) = self.extract_cycle(src, &parent)
                     {
-                        self.sssp_cache[src] = Some(SsspResult::NegCycle(combo));
+                        self.sssp_cache.insert(src, SsspResult::NegCycle(combo));
                         return;
                     }
                     if !in_queue[edge.to] {
                         relax_count[edge.to] += 1;
                         if relax_count[edge.to] >= n {
                             if let Some(combo) = self.extract_cycle(edge.to, &parent) {
-                                self.sssp_cache[src] = Some(SsspResult::NegCycle(combo));
+                                self.sssp_cache.insert(src, SsspResult::NegCycle(combo));
                             }
                             return;
                         }
@@ -358,7 +358,8 @@ impl DiffGraph {
             }
         }
 
-        self.sssp_cache[src] = Some(SsspResult::Tree { dist, parent });
+        self.sssp_cache
+            .insert(src, SsspResult::Tree { dist, parent });
     }
 
     /// Queue-based Bellman-Ford seeded from endpoints of negative edges to detect any negative cycle.

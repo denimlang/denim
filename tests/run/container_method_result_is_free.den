@@ -1,0 +1,45 @@
+// A container made by a method or a function borrows only what the summary says it takes.
+// expect: 1 2
+// expect: 0 0 3
+use std.mem
+
+struct Bag {
+    items: [..]int
+    al: Alloc
+
+    fn new() -> Bag {
+        return Bag{items: [..]int{}, al: mem.current()}
+    }
+
+    fn clone(self) -> Bag {
+        mut out := Bag.new()
+        for x in self.items {
+            out.items.push(x)
+        }
+        return out
+    }
+
+    fn empty(self) -> Bag {
+        return Bag{items: [..]int{}, al: mem.current()}
+    }
+
+    fn push(mut self, x: int) {
+        self.items.push(x)
+    }
+}
+
+fn beside(b: Bag) -> Bag {
+    return Bag.new()
+}
+
+fn main() {
+    mut d := Bag.new()
+    d.push(1)
+    copy := d.clone()
+    d.push(2)
+    print("{copy.items.len} {d.items.len}")
+    a := d.empty()
+    b := beside(d)
+    d.push(3)
+    print("{a.items.len} {b.items.len} {d.items.len}")
+}

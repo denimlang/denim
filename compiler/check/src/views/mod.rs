@@ -20,15 +20,15 @@ use calls::{
 pub(crate) use keeping::KeepingFns;
 use origin::{
     BorrowCopy, RvalueSite, ScopeCause, is_fn_type, is_owned_slot_place, operand_origin,
-    place_origin, propagate_origins, rvalue_origin, type_has_fn_with_resource, type_has_weak,
-    type_holds_resource,
+    place_origin, rvalue_origin, type_has_fn_with_resource, type_has_weak, type_holds_resource,
 };
 pub(crate) use origin::{
     CallbackCall, ClosureEnv, ClosureRefInfo, FlowInfo, Origin, OriginSource, arg_places,
     callee_env_place, clone_keeps_original, collect_callback_writes, collect_mut_loan_roots,
-    collect_param_callback_writes, is_number_cast, mut_arg_places, owns_nothing, place_may_own,
-    place_traverses_view, pointed_elsewhere, result_may_point_into_callee, root_local_of_place,
-    strip_ptr, type_always_owns_storage, type_contains_raw_mut_ptr, type_contains_raw_ptr,
+    collect_param_callback_writes, custom_clone_origins, holds_text, is_number_cast,
+    mut_arg_places, owns_nothing, place_may_own, place_traverses_view, pointed_elsewhere,
+    propagate_origins, result_may_point_into_callee, root_local_of_place, strip_ptr,
+    type_always_owns_storage, type_contains_raw_mut_ptr, type_contains_raw_ptr,
 };
 pub(crate) use summary::{
     CallSubst, FnEscapeSummary, infer_escape_summaries, only_held, without_held,

@@ -15,10 +15,10 @@ use denim_certify::linear::{
     verify::{is_certifiable_check, load_block_bank_for_width},
 };
 use denim_mir::{
-    CheckFact, MirFn, MirLocalId, MirModule, MirStmt, MirType, Operand, Place, PlaceBase, Rvalue,
-    Terminator,
+    BasicBlock, CheckFact, MirFn, MirLocalId, MirModule, MirStmt, MirType, Operand, Place,
+    PlaceBase, Rvalue, Terminator,
 };
-use denim_sema::IntKind;
+use denim_sema::{BinaryOp, IntKind};
 
 use crate::analyze::compute_liveness;
 use crate::domain::{
@@ -1051,18 +1051,30 @@ fn prove_all(
 
 fn prove_check_cert(bank: &FactBank, fact: &CheckFact, mir: &MirModule) -> Option<CheckCert> {
     let mut finder = RecipeFinder::new(bank);
+    prove_check_with(&mut finder, bank, fact, mir).or_else(|| {
+        finder.derive_ranges();
+        prove_check_with(&mut finder, bank, fact, mir)
+    })
+}
+
+fn prove_check_with(
+    finder: &mut RecipeFinder<'_>,
+    bank: &FactBank,
+    fact: &CheckFact,
+    mir: &MirModule,
+) -> Option<CheckCert> {
     let Some(goal) = check_goal(bank, fact, mir) else {
         return finder.prove_dead().map(|r| CheckCert::all(vec![r]));
     };
     match goal {
-        Goal::All(ineqs) => prove_all(&mut finder, &ineqs)
+        Goal::All(ineqs) => prove_all(finder, &ineqs)
             .or_else(|| finder.prove_dead().map(|r| vec![r]))
             .map(CheckCert::all),
         Goal::AnyAll(branches) => branches
             .iter()
             .enumerate()
             .find_map(|(branch, ineqs)| {
-                prove_all(&mut finder, ineqs).map(|recipes| CheckCert {
+                prove_all(finder, ineqs).map(|recipes| CheckCert {
                     branch,
                     recipes,
                     ne_proof: None,
@@ -1884,9 +1896,11 @@ fn insert_fact(out: &mut BTreeSet<OrdStateFact>, sf: StateFact) {
 
 fn sym_needed(sym: &Sym, needed: &HashSet<MirLocalId>) -> bool {
     match sym {
-        Sym::Place(pk) | Sym::Len(pk) | Sym::Tag(pk) | Sym::Payload { place: pk, .. } => {
-            needed.contains(&pk.base_local_id())
-        }
+        Sym::Place(pk)
+        | Sym::Len(pk)
+        | Sym::Tag(pk)
+        | Sym::Payload { place: pk, .. }
+        | Sym::ElemLen { root: pk, .. } => needed.contains(&pk.base_local_id()),
         Sym::EntryParam { .. } | Sym::MaxInt | Sym::MinInt => true,
         Sym::CallPre { .. } => false,
     }
@@ -1894,9 +1908,11 @@ fn sym_needed(sym: &Sym, needed: &HashSet<MirLocalId>) -> bool {
 
 fn sym_local(sym: &Sym) -> Option<MirLocalId> {
     match sym {
-        Sym::Place(pk) | Sym::Len(pk) | Sym::Tag(pk) | Sym::Payload { place: pk, .. } => {
-            Some(pk.base_local_id())
-        }
+        Sym::Place(pk)
+        | Sym::Len(pk)
+        | Sym::Tag(pk)
+        | Sym::Payload { place: pk, .. }
+        | Sym::ElemLen { root: pk, .. } => Some(pk.base_local_id()),
         Sym::EntryParam { .. } | Sym::CallPre { .. } | Sym::MaxInt | Sym::MinInt => None,
     }
 }
@@ -1920,6 +1936,55 @@ fn single_missing_bridge(
         missing
     } else {
         None
+    }
+}
+
+/// Keeps the variables that show a proved sum or product cannot overflow: `a` for `b + 1`
+/// when `b < a`, or `n` for `b * 10` when `10 * b <= n`. Only that proof needs them, and
+/// neither the check nor a branch names them.
+fn add_overflow_witnesses(bb: &BasicBlock, core: &CoreState, needed: &mut HashSet<MirLocalId>) {
+    for stmt in &bb.stmts {
+        let MirStmt::Check { fact, .. } = stmt else {
+            continue;
+        };
+        let CheckFact::ArithNoOverflow {
+            op: BinaryOp::Add | BinaryOp::Mul,
+            lhs,
+            rhs,
+            ..
+        } = fact.as_ref()
+        else {
+            continue;
+        };
+        if !is_certifiable_check(stmt) {
+            continue;
+        }
+        for op in [lhs, rhs] {
+            let (Operand::Copy(place) | Operand::Move(place)) = op else {
+                continue;
+            };
+            let Some(sym) = PlaceKey::from_place(place).map(Sym::Place) else {
+                continue;
+            };
+            if core.intervals.get(&sym).is_some_and(|iv| iv.hi.is_some()) {
+                continue;
+            }
+            let above: Vec<MirLocalId> = core
+                .diffs
+                .iter()
+                .filter(|((low, _), bound)| *low == sym && **bound < 0)
+                .filter_map(|((_, high), _)| sym_local(high))
+                .collect();
+            if !above.iter().any(|id| needed.contains(id)) {
+                needed.extend(above.first());
+            }
+            for terms in core.lin_bounds.keys() {
+                let limits_sym = terms.iter().any(|(s, c)| *s == sym && *c > 0);
+                if limits_sym && terms.iter().any(|(_, c)| *c < 0) {
+                    needed.extend(terms.iter().filter_map(|(s, _)| sym_local(s)));
+                }
+            }
+        }
     }
 }
 
@@ -2019,6 +2084,7 @@ fn compute_needed_locals(
                 step_needed_stmt(stmt, reaches_goal[bi], sums, &mut needed);
             }
             if let Some(AbsState::Live { core, .. }) = in_states.get(bi) {
+                add_overflow_witnesses(bb, core, &mut needed);
                 expand_needed_bridges(core, &mut needed);
             }
             if needed != needed_in[bi] {
@@ -2424,6 +2490,10 @@ fn conv_sym(sym: &Sym) -> Option<BaseVar> {
             field_idx: *field_idx,
             subfields: subfields.clone(),
             leaf: conv_leaf(*leaf),
+        },
+        Sym::ElemLen { root, steps } => BaseVar::ElemLen {
+            root: conv_place_path(root),
+            steps: steps.clone(),
         },
         Sym::EntryParam {
             param_idx,

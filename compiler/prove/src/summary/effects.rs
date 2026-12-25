@@ -334,7 +334,11 @@ fn direct_param_pre(
                 leaf,
             })
         }
-        Sym::Payload { .. } | Sym::CallPre { .. } | Sym::MaxInt | Sym::MinInt => None,
+        Sym::Payload { .. }
+        | Sym::ElemLen { .. }
+        | Sym::CallPre { .. }
+        | Sym::MaxInt
+        | Sym::MinInt => None,
     }
 }
 

@@ -1,0 +1,14 @@
+// error-line: 11
+// error-contains: `b.rest` cannot hold a view of `b.buf`
+
+// A `[]T` field cannot view a list of the same value.
+struct B {
+    buf: [..]u8
+    rest: []u8
+}
+fn main() {
+    mut b := B{buf: [..]u8{65, 66, 67}, rest: []u8("x")}
+    b.rest = b.buf[1..]
+    b.buf = [..]u8{1}
+    print(b.rest[0])
+}

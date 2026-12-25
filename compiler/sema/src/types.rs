@@ -617,6 +617,21 @@ impl FloatKind {
         }
     }
 
+    /// Bits of a whole-number literal written where this float type is expected, or `None`
+    /// when this type cannot hold the number exactly.
+    #[must_use]
+    pub fn exact_whole_bits(self, mag: u128, neg: bool) -> Option<u64> {
+        let precision = match self {
+            Self::F32 => f32::MANTISSA_DIGITS,
+            Self::F64 => f64::MANTISSA_DIGITS,
+        };
+        let digits = u128::BITS - mag.leading_zeros();
+        if mag != 0 && digits - mag.trailing_zeros() > precision {
+            return None;
+        }
+        self.parse_literal(&mag.to_string(), neg)
+    }
+
     /// Parses a decimal float literal string directly into this type's IEEE bits.
     /// Returns `None` if the literal overflows this float type (becomes infinite).
     #[must_use]

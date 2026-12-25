@@ -1,0 +1,16 @@
+// error-line: 9
+// error-contains: `self.s` cannot hold a view of its own text
+
+// `drop` is called on values that own their text.
+struct P {
+    s: string
+
+    fn drop(mut self) {
+        self.s = self.s[1..]
+        print(self.s)
+    }
+}
+fn main() {
+    p := P{s: "abcdef {1}"}
+    print("{p.s.len}")
+}

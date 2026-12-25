@@ -197,6 +197,7 @@ impl FnBuilder<'_, '_> {
                     let dty = dest.ty.clone();
                     self.emit_elem_rule_assume(Operand::Copy(dest.clone()), &dty, &erule, hir_fn);
                 }
+                self.emit_elem_field_rule_assumes(&src, &dest, hir_fn);
                 self.note_imm_index_read_and_instantiate(&src, &dest, value.span);
             }
             self.check_hover_probe(info.span);
@@ -204,7 +205,18 @@ impl FnBuilder<'_, '_> {
         }
         self.lower_into_collection_dest(value, dest, dst_hir_rule.as_ref(), value.span, hir_fn);
         self.check_hover_probe(info.span);
-        if self.is_view_or_opt_view(&ty) {
+        // What a function's result borrows is in its summary, which `check/` reads. Only a
+        // slice or pointer is lent here as well: a type that just holds an `Alloc`, such as a
+        // container, would keep every argument borrowed even if the result takes nothing.
+        let is_user_call = matches!(
+            value.kind,
+            HirExprKind::Call { .. }
+                | HirExprKind::MethodCall {
+                    method: HirMethod::User(_) | HirMethod::ValueClone,
+                    ..
+                }
+        );
+        if self.is_view_or_opt_view(&ty) && (!is_user_call || self.holds_slice_or_ptr(&ty)) {
             let borrowed = self.extract_view_borrow_places(value, hir_fn);
             let loan_mutable = info.mutable && !matches!(ty, MirType::Struct(_));
             for bp in borrowed {

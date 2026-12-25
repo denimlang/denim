@@ -1,0 +1,14 @@
+// error-line: 11
+// error-contains: `p.tail` cannot hold a view of `p.name`
+
+// A field cannot view the text of another field of the same value.
+struct P {
+    name: string
+    tail: string
+}
+fn main() {
+    mut p := P{name: "abcdef".clone(), tail: ""}
+    p.tail = p.name[1..]
+    p.name = "x".clone()
+    print(p.tail)
+}

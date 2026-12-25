@@ -1,0 +1,27 @@
+// Two pointers made from one parameter point into the same memory, so passing both on stores neither.
+// expect: 3 1
+// expect: 2
+concept Sink {
+    unsafe fn accept(self, a: RawMutPtr[string], b: RawMutPtr[string])
+}
+
+struct Count {
+    n: int
+
+    unsafe fn accept(self, a: RawMutPtr[string], b: RawMutPtr[string]) {
+        print("{a.slice(1)[0].len} {b.slice(1)[0].len}")
+    }
+}
+
+fn via[T: Sink](s: T, p: RawMutPtr[string]) {
+    unsafe {
+        s.accept(p, p.offset(1))
+    }
+}
+
+fn main() {
+    mut l := [..]string{"abc".clone(), "d".clone()}
+    c := Count{n: 1}
+    via(c, unsafe { RawMutPtr(l[0]) })
+    print(l.len)
+}

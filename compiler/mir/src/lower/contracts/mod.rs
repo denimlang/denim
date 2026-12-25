@@ -197,6 +197,8 @@ impl FnBuilder<'_, '_> {
             } else {
                 Place::local(mir_id, ty.clone())
             };
+            self.written_reqs.push(p.span);
+            let saved_span = std::mem::replace(&mut self.current_span, p.span);
             if let Some(ref rule) = p.rule {
                 self.emit_rule_check(
                     Operand::Copy(place.clone()),
@@ -223,6 +225,7 @@ impl FnBuilder<'_, '_> {
                 }
                 _ => {}
             }
+            self.current_span = saved_span;
         }
 
         // 2. Method receiver rules (`self: Range` or ruled `distinct` receiver).
@@ -256,6 +259,7 @@ impl FnBuilder<'_, '_> {
                     if self.try_register_forall_assert(cond, hir_fn) {
                         continue;
                     }
+                    self.written_reqs.push(stmt.span);
                     let spec = super::conds::AssertSpec {
                         prefix: "requirement failed",
                         kind: CheckKind::Assert,

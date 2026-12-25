@@ -1,0 +1,10 @@
+// error-line: 5
+// error-contains: expected `T`, got a row of a list
+// error-contains: write a value of type `T`
+fn wrap[T](own x: T) -> [..]T {
+    return [..]T{ {own x} }
+}
+
+fn main() {
+    print("{wrap(1).len}")
+}

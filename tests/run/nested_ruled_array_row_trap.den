@@ -1,0 +1,20 @@
+// A row that breaks the rule stops the program before it is stored.
+// trap: nested_ruled_array_row_trap.den:13
+// trap-contains: rule failed
+type Cell = int > 0
+
+struct GameState {
+    board: [2][2]Cell
+}
+
+fn by_row(b: [2][2]int) -> GameState {
+    mut g := GameState{board: [[1, 1], [1, 1]]}
+    for i in 0..2 {
+        g.board[i] = b[i]
+    }
+    return g
+}
+
+fn main() {
+    print(by_row([[1, 2], [3, 0]]).board[1][1])
+}

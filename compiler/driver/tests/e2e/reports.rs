@@ -1242,9 +1242,9 @@ fn main() {
         "expected per-file headlines in multi-file report:\n{full_out}"
     );
 
-    // Verify `puff.den:431:13` omits interval-implied Floyd-Warshall diffs (`ndist <= r.hold + 30`).
+    // Verify `puff.den:436:13` omits interval-implied Floyd-Warshall diffs (`ndist <= r.hold + 30`).
     let puff_path = format!(
-        "{}:431:13",
+        "{}:436:13",
         std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../../tests/ports/puff/puff.den")
             .display()
@@ -1252,7 +1252,7 @@ fn main() {
     let puff_rep = crate::common::denim_cmd()
         .args(["report", &puff_path])
         .output()
-        .expect("denim report puff.den:431:13");
+        .expect("denim report puff.den:436:13");
     assert!(
         puff_rep.status.success(),
         "{}",
@@ -1353,8 +1353,8 @@ fn reachable_rem_loop_reports_normal_reasons_never_unreachable_and_ports_hold() 
     );
     let puff_out = String::from_utf8_lossy(&puff.stdout);
     assert!(
-        puff_out.contains("201 checks, 197 proved, 4 run at runtime (2 walk a list)"),
-        "puff proved count must stay 197/201:\n{puff_out}"
+        puff_out.contains("207 checks, 201 proved, 6 run at runtime (4 walk a list)"),
+        "puff proved count must stay 201/207:\n{puff_out}"
     );
 }
 
@@ -1843,4 +1843,52 @@ fn main() {
     for pos in ["9:26", "10:12", "12:11", "14:14", "16:12"] {
         assert_eq!(at(pos), none, "{pos}");
     }
+}
+
+/// 70 variables in order hold more facts than the prover keeps, so the report must not read as
+/// if only the code could be wrong. The limit belongs to one function: `few` gets no such hint.
+#[test]
+fn an_unproved_check_past_the_fact_limit_says_so() {
+    let dir = temp_dir("fact_limit");
+    let names: Vec<String> = (0..70).map(|i| format!("v{i}")).collect();
+    let guards: String = names
+        .windows(2)
+        .map(|w| format!("    if {} >= {} {{ return 0 }}\n", w[0], w[1]))
+        .collect();
+    let numbers: Vec<String> = (0..70).map(|i| i.to_string()).collect();
+    let src = format!(
+        "\
+fn many({params}: int, xs: []int, k: int) -> int {{
+{guards}    print(\"go\")
+    return xs[k]
+}}
+
+fn few(xs: []int, k: int) -> int {{
+    print(\"go\")
+    return xs[k]
+}}
+
+fn main() {{
+    xs := [1, 2]
+    a := many({args}, xs, xs.len - 1)
+    b := few(xs, xs.len - 1)
+    print(\"{{a}} {{b}}\")
+}}
+",
+        params = names.join(": int, "),
+        args = numbers.join(", "),
+    );
+    let path = dir.join("limit.den");
+    fs::write(&path, src).expect("write limit.den");
+    let out = crate::common::denim_cmd()
+        .args(["report", path.to_str().unwrap()])
+        .output()
+        .expect("denim report");
+    let report = String::from_utf8_lossy(&out.stdout);
+    assert!(out.status.success(), "{report}");
+    assert!(
+        report.contains("split `many` into smaller functions"),
+        "{report}"
+    );
+    assert!(!report.contains("split `few`"), "{report}");
 }

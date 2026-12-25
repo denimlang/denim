@@ -1,0 +1,12 @@
+// error-line: 7
+// error-contains: this call stores a view of `s` in the value that owns its text
+
+// A closure that changes a captured string is checked where it is made.
+fn main() {
+    mut s := "abcdef {1}"
+    mut f := mut () => {
+        s = s[1..]
+    }
+    f()
+    print(s)
+}

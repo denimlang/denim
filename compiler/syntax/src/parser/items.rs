@@ -18,7 +18,7 @@ enum VariantPayload {
 
 impl Parser<'_> {
     pub(super) fn parse_source_file(&mut self) -> SourceFile {
-        let start = self.current().span.start;
+        let start = self.base_offset;
         let mut items = Vec::new();
         self.skip_newlines();
 

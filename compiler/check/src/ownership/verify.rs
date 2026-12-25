@@ -36,6 +36,7 @@ pub(super) struct VerifyCtx<'a> {
     pub place_borrows: &'a HashMap<MirLocalId, Vec<Place>>,
     pub mut_borrowed_places: &'a HashMap<MirLocalId, Vec<Place>>,
     pub slice_origins: &'a HashMap<MirLocalId, Vec<SliceOrigin>>,
+    pub live_after: Option<&'a HashSet<MirLocalId>>,
     pub borrows_made_here: &'a [(u32, MirLocalId, Place, Option<Place>, bool)],
     pub write_counts: &'a [usize],
     pub state: &'a mut FlowState,
@@ -50,6 +51,7 @@ pub(super) struct VerifyCtx<'a> {
     pub prev_line: u32,
     pub skip_loan_holder: Option<MirLocalId>,
     pub freeing_at_scope_end: bool,
+    pub storing_plain_value: bool,
     pub access_range: Option<SliceRange>,
 }
 
@@ -105,7 +107,7 @@ pub(super) fn verify_and_step_stmt(
         } => {
             check_call_aliasing_and_uses(ctx, args, arg_spans, arg_modes, pos, span, line);
             if let Some(d) = dest {
-                clear_moved_on_write(ctx.func, ctx.state, d, pos);
+                verify_call_dest(ctx, d, pos, span, line);
             }
         }
         MirStmt::ListPush { .. }
@@ -343,6 +345,12 @@ fn step_loan_end(ctx: &mut VerifyCtx<'_>, id: u32, pos: Pos) {
 }
 
 fn verify_call_dest(ctx: &mut VerifyCtx<'_>, dest: &Place, pos: Pos, span: Span, line: u32) {
+    ctx.storing_plain_value = !ctx.mir.needs_drop(&dest.ty);
+    verify_dest_access(ctx, dest, pos, span, line);
+    ctx.storing_plain_value = false;
+}
+
+fn verify_dest_access(ctx: &mut VerifyCtx<'_>, dest: &Place, pos: Pos, span: Span, line: u32) {
     if dest.projections.is_empty()
         && let PlaceBase::Local(id) = dest.base
     {
@@ -548,7 +556,7 @@ fn verify_call_indirect(
         }
     }
     if let Some(d) = dest {
-        clear_moved_on_write(ctx.func, ctx.state, d, pos);
+        verify_call_dest(ctx, d, pos, span, line);
     }
     record_temp_mut_call_ends(
         ctx.mir,

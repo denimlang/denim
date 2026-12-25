@@ -4,7 +4,7 @@ use denim_syntax::Span;
 
 use crate::diagnostic::SemaError;
 use crate::hir::{HirExpr, HirExprKind, HirField, is_copy_type};
-use crate::types::{IntKind, LocalId, Type};
+use crate::types::{FloatKind, IntKind, LocalId, Type};
 
 use super::Checker;
 use super::context::{FnContext, LocalOrigin};
@@ -188,6 +188,7 @@ impl<'a> Checker<'a> {
     }
 
     pub(super) fn coerce_or_error(&mut self, expr: HirExpr, expected: &Type) -> HirExpr {
+        self.decide_type_args_from(&expr, expected);
         if expr.ty.is_error() || expected.is_error() || expr.ty.is_never() || expr.ty == *expected {
             return expr;
         }
@@ -237,6 +238,10 @@ impl<'a> Checker<'a> {
                 )
             };
             err = err.with_fix(fix);
+        } else if expr.ty.as_int().is_some()
+            && let Some(float) = expected.as_float()
+        {
+            err = err.with_fix(Self::int_as_float_fix(&expr, float, &expr_text));
         } else if let Type::List(exp_el) = expected.peel_alias()
             && matches!(expr.ty.peel_alias(), Type::Array { len, .. } if *len > 0)
             && matches!(expr.kind, HirExprKind::ArrayLit(_))
@@ -312,6 +317,17 @@ impl<'a> Checker<'a> {
 
         self.errors.push(err);
         hir_error(expr.span)
+    }
+
+    fn int_as_float_fix(expr: &HirExpr, float: FloatKind, text: &str) -> String {
+        if let HirExprKind::Binary { lhs, rhs, .. } = &expr.kind
+            && matches!(lhs.kind, HirExprKind::IntLit(_))
+            && matches!(rhs.kind, HirExprKind::IntLit(_))
+        {
+            return "two whole numbers give an integer; write one side as a float, such as `1.0`"
+                .to_string();
+        }
+        format!("write `{}({text})`", float.name())
     }
 
     fn try_report_char_as_string(
@@ -487,6 +503,7 @@ impl<'a> Checker<'a> {
         callee_name: Option<&str>,
         ctx: &FnContext,
     ) -> HirExpr {
+        self.decide_type_args_from(&expr, expected);
         if expr.ty.is_error() || expected.is_error() {
             return expr;
         }

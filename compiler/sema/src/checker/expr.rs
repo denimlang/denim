@@ -29,6 +29,7 @@ impl<'a> Checker<'a> {
             ctx.needs_own_on_unwrap = false;
             ctx.in_return_expr = false;
         }
+        let expected = expected.filter(|ty| !self.is_undecided_type_arg(ty));
         match &expr.kind {
             ExprKind::IntLit(v) => self.check_int_lit(*v, false, expr.span, expected),
             ExprKind::FloatLit(raw) => self.check_float_lit(raw, false, expr.span, expected),
@@ -465,7 +466,11 @@ impl<'a> Checker<'a> {
         let hir_inner = match op {
             UnaryOp::Neg | UnaryOp::BitNot => {
                 self.emit_redundant_deref_hint(inner);
-                let e = self.check_expr(inner, expected.map(peel_lift_target), ctx);
+                // `~2` stays an integer, so that the error names the missing float conversion.
+                let inner_expected = expected
+                    .map(peel_lift_target)
+                    .filter(|t| op == UnaryOp::Neg || self.expected_float(t).is_none());
+                let e = self.check_expr(inner, inner_expected, ctx);
                 self.auto_deref_ptr(e)
             }
             UnaryOp::Not => {
@@ -771,6 +776,9 @@ impl<'a> Checker<'a> {
         {
             return self.check_int_param_lit(mag, negative, span, tp_ty, name);
         }
+        if let Some((kind, float_ty)) = expected.and_then(|t| self.expected_float(t)) {
+            return self.check_whole_float_lit(mag, negative, span, kind, float_ty);
+        }
         let distinct_id = expected.and_then(|t| self.distinct_id_of(t));
         let (target, res_ty, target_label) = match distinct_id {
             Some(did) => match self.distinct_defs[did.0].repr_ty.as_int() {
@@ -883,6 +891,52 @@ impl<'a> Checker<'a> {
         hir_error(span)
     }
 
+    /// The float type a number literal takes where `expected` is wanted, if it is one.
+    fn expected_float(&self, expected: &Type) -> Option<(FloatKind, Type)> {
+        let kind = self.peel_distinct(expected).as_float()?;
+        let ty = match self.distinct_id_of(expected) {
+            Some(did) => Type::Distinct(did),
+            None => Type::Float(kind),
+        };
+        Some((kind, ty))
+    }
+
+    /// A whole-number literal such as `2` where a float is expected: the same bits as `2.0`.
+    fn check_whole_float_lit(
+        &mut self,
+        mag: u128,
+        negative: bool,
+        span: Span,
+        kind: FloatKind,
+        ty: Type,
+    ) -> HirExpr {
+        if let Some(bits) = kind.exact_whole_bits(mag, negative) {
+            return HirExpr {
+                kind: HirExprKind::FloatLit { bits, kind },
+                ty,
+                span,
+            };
+        }
+        let sign = if negative { "-" } else { "" };
+        let nearest = kind
+            .parse_literal(&mag.to_string(), negative)
+            .map(|bits| match kind {
+                FloatKind::F32 => {
+                    format!("{:.1}", f32::from_bits(u32::try_from(bits).unwrap_or(0)))
+                }
+                FloatKind::F64 => format!("{:.1}", f64::from_bits(bits)),
+            });
+        let err = SemaError::new(
+            format!("`{}` cannot hold `{sign}{mag}` exactly", kind.name()),
+            span,
+        );
+        self.errors.push(match nearest {
+            Some(text) => err.with_code_fix(span, text),
+            None => err.with_fix("use a smaller value or `f64`"),
+        });
+        hir_error(span)
+    }
+
     fn check_float_lit(
         &mut self,
         raw: &str,
@@ -891,20 +945,9 @@ impl<'a> Checker<'a> {
         expected: Option<&Type>,
     ) -> HirExpr {
         let expected = expected.map(peel_lift_target);
-        let (kind, res_ty) = match expected {
-            Some(ty) if ty.as_float().is_some() => {
-                let k = ty.as_float().unwrap();
-                (k, Type::Float(k))
-            }
-            Some(ty) if self.distinct_id_of(ty).is_some() => {
-                if let Some(k) = self.peel_distinct(ty).as_float() {
-                    (k, ty.clone())
-                } else {
-                    (FloatKind::F64, Type::Float(FloatKind::F64))
-                }
-            }
-            _ => (FloatKind::F64, Type::Float(FloatKind::F64)),
-        };
+        let (kind, res_ty) = expected
+            .and_then(|t| self.expected_float(t))
+            .unwrap_or((FloatKind::F64, Type::Float(FloatKind::F64)));
 
         let Some(bits) = kind.parse_literal(raw, neg) else {
             let shown = if neg {

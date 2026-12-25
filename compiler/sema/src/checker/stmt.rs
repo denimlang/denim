@@ -187,7 +187,13 @@ impl<'a> Checker<'a> {
         } else {
             return false;
         };
-        let prev_line = denim_syntax::render::byte_pos_to_line_col(self.source, prev_span.start).0;
+        let line_of = |pos| denim_syntax::render::byte_pos_to_line_col(self.source, pos).0;
+        let file_start = self
+            .file_starts
+            .iter()
+            .filter(|&&s| s <= prev_span.start)
+            .max();
+        let prev_line = line_of(prev_span.start) - file_start.map_or(0, |&s| line_of(s) - 1);
         self.errors.push(
             SemaError::new(
                 format!(
@@ -350,6 +356,12 @@ impl<'a> Checker<'a> {
             name.span,
             LocalOrigin::LocalDecl,
         );
+        let init_span = super::first_use::strip_parens(value).span;
+        if let Some((_, _, first_use)) = self.undecided_calls.decided_from_use(init_span).last() {
+            ctx.locals_from_undecided_calls.insert(local, init_span);
+            let ty = ctx.locals[local.0].ty.clone();
+            ctx.decided_from_use.insert(local, (ty, *first_use));
+        }
         if let Some((decided_ty, decide_span)) = predecided {
             ctx.decided_from_use
                 .insert(local, (decided_ty, decide_span));
@@ -645,6 +657,11 @@ impl<'a> Checker<'a> {
             }
             return Some(hir_error(value.span));
         }
+        if super::expr::is_untyped_float_expr(value)
+            && self.report_float_into_whole_local(lid, "f64", value.span, ctx)
+        {
+            return Some(hir_error(value.span));
+        }
         if !super::first_use::is_undecided_or_literal_expr(value, ctx) {
             let err_len = self.errors.len();
             let hint_len = self.hints.len();
@@ -670,8 +687,42 @@ impl<'a> Checker<'a> {
             self.errors.truncate(err_len);
             self.hints.truncate(hint_len);
             self.definitions.truncate(def_len);
+            if let Some(float) = rhs.ty.as_float()
+                && self.report_float_into_whole_local(lid, float.name(), value.span, ctx)
+            {
+                return Some(hir_error(value.span));
+            }
         }
         None
+    }
+
+    /// `mut sum := 0` then `sum += 1.5`: a local set from a whole number is never a float, so
+    /// the fix writes `0.0` where it was set. Returns whether the error was reported.
+    fn report_float_into_whole_local(
+        &mut self,
+        lid: crate::types::LocalId,
+        float: &str,
+        value_span: Span,
+        ctx: &FnContext,
+    ) -> bool {
+        let Some(pending) = ctx
+            .pending_locals
+            .get(&lid)
+            .filter(|p| p.kind == super::first_use::PendingKind::IntLit && p.decided.is_none())
+        else {
+            return false;
+        };
+        let written = self.slice(pending.init_span).to_string();
+        let digits = written.strip_prefix('-').unwrap_or(&written);
+        if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
+            return false;
+        }
+        self.errors.push(
+            SemaError::new(format!("expected `int`, got `{float}`"), value_span)
+                .with_label("expected `int` here")
+                .with_code_fix(pending.init_span, format!("{written}.0")),
+        );
+        true
     }
 
     fn check_float_compound_assign(

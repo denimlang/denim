@@ -1,0 +1,134 @@
+// expect: 2 true
+// expect: k 2.5
+// expect: true
+// expect: node
+// expect: 1
+// expect: 2
+// expect: x h2.b = Some([4])
+// expect: 10
+// expect: 4
+// expect: 0
+// expect: 0 0 0
+// expect: 1 0
+// expect: 0
+// expect: 1
+// expect: 2
+// expect: 1
+// The first use after `Map.new()` decides its type arguments, for std types and a user's own.
+struct Bag[T] {
+    xs: [..]T
+    last: Option[T]
+
+    fn new() -> Bag[T] {
+        return Bag[T]{xs: [..]T{}, last: None}
+    }
+
+    fn add(mut self, own x: T) {
+        self.xs.push(own x)
+    }
+
+    fn twin() -> Bag[T] {
+        mut b := Bag.new()
+        c := Bag[T].new()
+        if c.xs.len == 0 { b = own c }
+        return b
+    }
+}
+
+struct Half[A, B] {
+    a: A
+    b: Option[B]
+
+    fn new(own a: A) -> Half[A, B] {
+        return Half[A, B]{a: own a, b: None}
+    }
+
+    fn set(mut self, own b: B) { self.b = own b }
+}
+
+struct Adder[N: Int] {
+    sum: N
+
+    fn zero() -> Adder[N] { return Adder[N]{sum: 0} }
+    fn add(mut self, n: N) { self.sum = self.sum + n }
+}
+
+struct Config {
+    names: Map[string, int]
+}
+
+fn count(m: Map[string, int]) -> int { return m.len() }
+fn fill(mut m: Map[int, bool]) { m.set(3, true) }
+fn made() -> Map[u8, string] {
+    m := Map.new()
+    return m
+}
+fn direct() -> Result[Option[Set[string]], string] { return Set.new() }
+
+fn main() {
+    mut m := Map.new()
+    m.set("a", 1)
+    m.set("b", 2)
+    print("{m.len()} {m.contains("a")}")
+
+    mut apart := Map.new()
+    if apart.contains("k") { print("no") }
+    apart.set("k", 2.5)
+    for e in apart { print("{e.key} {e.value}") }
+
+    mut s := Set.new()
+    _ := s.add(u8(7))
+    print("{s.contains(7)}")
+
+    mut p := Pool.new()
+    h := p.add("node")
+    if node := p.get(h) { print("{node}") }
+    mut ap := AddPool.new()
+    _ := ap.add([..]int{1, 2})
+    print("{ap.len()}")
+
+    mut b := Bag.new()
+    b.xs.push(1.5)
+    b.add(2)
+    print("{b.xs[1]}")
+
+    mut h2 := Half.new("x")
+    h2.set([..]int{4})
+    print("{h2.a} {h2.b=}")
+
+    mut a := Adder.zero()
+    a.add(u32(5) + 1)
+    a.add(4)
+    print("{a.sum}")
+    mut a2 := Adder.zero()
+    a2.add(4)
+    print("{a2.sum}")
+
+    t := Bag[int].twin()
+    print("{t.xs.len}")
+    c := Config{names: Map.new()}
+    e := Map.new()
+    print("{count(e)} {c.names.len()} {count(Map.new())}")
+    mut f := Map.new()
+    fill(mut f)
+    print("{f.len()} {made().len()}")
+    got := direct() or None
+    if g := got { print("{g.len()}") }
+
+    n := 3
+    mut later := Map.new()
+    later.set(n, n + 1)
+    takes(n)
+    print("{later.len()}")
+
+    mut calls := Map.new()
+    calls.set("a", 1)
+    _ := calls.update("a", v => v += 1)
+    if v := calls.get("a") { print("{v}") }
+    first := Map.new()
+    mut second := own first
+    second.set(false, 'x')
+    print("{second.len()}")
+}
+
+fn takes(n: u8) { _ := n }

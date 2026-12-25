@@ -709,7 +709,7 @@ impl<'a> Checker<'a> {
             Type::Option(inner) => inner.as_ref(),
             _ => other_ty,
         };
-        if is_untyped_float_expr(expr) && self.peel_distinct(target).is_float() {
+        if is_number_literal(expr) && self.peel_distinct(target).is_float() {
             return Some(target.clone());
         }
         if let Some(did) = self.distinct_id_of(target)
@@ -753,7 +753,13 @@ impl<'a> Checker<'a> {
         let rhs_needs_hint =
             is_untyped_int_expr(rhs) || rhs_flt || needs_expected_type_hint(rhs) || rhs_arr;
 
-        let (l, r) = if lhs_needs_hint && !rhs_needs_hint {
+        let (l, r) = if mixes_float_and_whole_literal(lhs, rhs) {
+            let float = Type::Float(FloatKind::F64);
+            (
+                self.check_expr(lhs, Some(&float), ctx),
+                self.check_expr(rhs, Some(&float), ctx),
+            )
+        } else if lhs_needs_hint && !rhs_needs_hint {
             let r = self.check_expr(rhs, None, ctx);
             let r_val_ty = r.ty.ptr_inner().map_or(&r.ty, |(t, _)| t);
             let hint = self.equality_hint_for_other(lhs, r_val_ty);
@@ -816,43 +822,25 @@ impl<'a> Checker<'a> {
         rhs: &Expr,
         hint: Option<IntKind>,
         hint_ty: Option<&Type>,
+        allow_float: bool,
         ctx: &mut FnContext,
     ) -> (HirExpr, HirExpr) {
         let lhs_untyped = is_untyped_int_expr(lhs);
         let rhs_untyped = is_untyped_int_expr(rhs);
-        let (l, r) = if lhs_untyped && rhs_untyped {
-            (
-                self.check_expr(lhs, hint_ty, ctx),
-                self.check_expr(rhs, hint_ty, ctx),
-            )
-        } else if lhs_untyped {
+        let (l, r) = if lhs_untyped && !rhs_untyped {
             let r = self.check_expr(rhs, hint_ty, ctx);
-            let l = if let Some(did) = self.distinct_id_of(&r.ty)
-                && self.distinct_defs[did.0].repr_ty.as_int().is_some()
-            {
-                self.check_expr(lhs, Some(&Type::Distinct(did)), ctx)
-            } else {
-                let target_k =
-                    choose_literal_target(lhs, r.ty.as_int(), hint, self.active_int_width);
-                self.check_expr(lhs, target_k.map(Type::Int).as_ref(), ctx)
-            };
+            let l = self.check_whole_literal_beside(lhs, &r.ty, hint, allow_float, ctx);
             (l, r)
-        } else if rhs_untyped {
+        } else if rhs_untyped && !lhs_untyped {
             let l = self.check_expr(lhs, hint_ty, ctx);
-            let r = if let Some(did) = self.distinct_id_of(&l.ty)
-                && self.distinct_defs[did.0].repr_ty.as_int().is_some()
-            {
-                self.check_expr(rhs, Some(&Type::Distinct(did)), ctx)
-            } else {
-                let target_k =
-                    choose_literal_target(rhs, l.ty.as_int(), hint, self.active_int_width);
-                self.check_expr(rhs, target_k.map(Type::Int).as_ref(), ctx)
-            };
+            let r = self.check_whole_literal_beside(rhs, &l.ty, hint, allow_float, ctx);
             (l, r)
         } else {
+            // Two whole-number literals stay integers: `1 / 2` is never `0.5`.
+            let int_hint = hint_ty.filter(|t| self.underlying_int_kind(t).is_some());
             (
-                self.check_expr(lhs, hint_ty, ctx),
-                self.check_expr(rhs, hint_ty, ctx),
+                self.check_expr(lhs, int_hint, ctx),
+                self.check_expr(rhs, int_hint, ctx),
             )
         };
         if let HirExprKind::Local(lid) = l.kind
@@ -868,6 +856,35 @@ impl<'a> Checker<'a> {
             self.note_local_binary_use(lid, &l.ty, r.span, lhs.span, false, ctx);
         }
         (l, r)
+    }
+
+    /// Checks a whole-number literal that stands beside a value of type `other`.
+    fn check_whole_literal_beside(
+        &mut self,
+        literal: &Expr,
+        other: &Type,
+        hint: Option<IntKind>,
+        allow_float: bool,
+        ctx: &mut FnContext,
+    ) -> HirExpr {
+        if allow_float && let Some(float) = self.float_behind(other) {
+            return self.check_expr(literal, Some(&float), ctx);
+        }
+        if let Some(did) = self.distinct_id_of(other)
+            && self.distinct_defs[did.0].repr_ty.as_int().is_some()
+        {
+            return self.check_expr(literal, Some(&Type::Distinct(did)), ctx);
+        }
+        let target = choose_literal_target(literal, other.as_int(), hint, self.active_int_width);
+        self.check_expr(literal, target.map(Type::Int).as_ref(), ctx)
+    }
+
+    /// `ty`, or what a pointer to it reaches, when that is a float.
+    fn float_behind(&self, ty: &Type) -> Option<Type> {
+        let target = ty.ptr_inner().map_or(ty, |(inner, _)| inner);
+        self.peel_distinct(target)
+            .is_float()
+            .then(|| target.clone())
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1000,35 +1017,27 @@ impl<'a> Checker<'a> {
     ) -> (HirExpr, HirExpr) {
         let lhs_flt = allow_float && is_untyped_float_expr(lhs);
         let rhs_flt = allow_float && is_untyped_float_expr(rhs);
-        if lhs_flt && rhs_flt {
-            let flt_hint = hint_ty.filter(|t| self.peel_distinct(t).is_float());
+        let flt_hint = hint_ty.filter(|t| self.peel_distinct(t).is_float());
+        if (lhs_flt && rhs_flt) || (allow_float && mixes_float_and_whole_literal(lhs, rhs)) {
+            let float = flt_hint.cloned().unwrap_or(Type::Float(FloatKind::F64));
             return (
-                self.check_expr(lhs, flt_hint, ctx),
-                self.check_expr(rhs, flt_hint, ctx),
+                self.check_expr(lhs, Some(&float), ctx),
+                self.check_expr(rhs, Some(&float), ctx),
             );
         }
         if lhs_flt {
             let r = self.check_expr(rhs, hint_ty, ctx);
-            let l_hint = if self.peel_distinct(&r.ty).is_float() {
-                Some(&r.ty)
-            } else {
-                hint_ty.filter(|t| self.peel_distinct(t).is_float())
-            };
-            let l = self.check_expr(lhs, l_hint, ctx);
+            let other = self.float_behind(&r.ty);
+            let l = self.check_expr(lhs, other.as_ref().or(flt_hint), ctx);
             return (l, r);
         }
         if rhs_flt {
             let l = self.check_expr(lhs, hint_ty, ctx);
-            let r_hint = if self.peel_distinct(&l.ty).is_float() {
-                Some(&l.ty)
-            } else {
-                hint_ty.filter(|t| self.peel_distinct(t).is_float())
-            };
-            let r = self.check_expr(rhs, r_hint, ctx);
+            let other = self.float_behind(&l.ty);
+            let r = self.check_expr(rhs, other.as_ref().or(flt_hint), ctx);
             return (l, r);
         }
-        let int_hint_ty = hint_ty.filter(|t| self.underlying_int_kind(t).is_some());
-        self.check_int_pair_operands(lhs, rhs, hint, int_hint_ty, ctx)
+        self.check_int_pair_operands(lhs, rhs, hint, hint_ty, allow_float, ctx)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1228,6 +1237,16 @@ impl<'a> Checker<'a> {
             span,
         })
     }
+}
+
+fn is_number_literal(expr: &Expr) -> bool {
+    is_untyped_int_expr(expr) || is_untyped_float_expr(expr)
+}
+
+/// `1 + 2.0` or `2.0 + 1`: the whole number beside the float is a float too.
+fn mixes_float_and_whole_literal(lhs: &Expr, rhs: &Expr) -> bool {
+    (is_untyped_float_expr(lhs) && is_untyped_int_expr(rhs))
+        || (is_untyped_int_expr(lhs) && is_untyped_float_expr(rhs))
 }
 
 fn is_likely_enum_variant_expr(expr: &Expr) -> bool {

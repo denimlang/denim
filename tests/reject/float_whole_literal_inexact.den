@@ -1,0 +1,8 @@
+// error-line: 7
+// error-contains: `f32` cannot hold `16777217` exactly
+// error-contains: f(16777216.0)
+fn f(x: f32) { _ := x }
+
+fn main() {
+    f(16777217)
+}

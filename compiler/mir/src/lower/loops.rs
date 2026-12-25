@@ -594,13 +594,17 @@ impl FnBuilder<'_, '_> {
             iter_erule.is_some(),
             span,
         );
-        if !iter_is_dirty && let Some(ref erule) = iter_erule {
-            let ep = if mutable {
+        if !iter_is_dirty {
+            let elem = if mutable {
                 Place::deref(bid, elem_ty.clone())
             } else {
                 Place::local(bid, elem_ty.clone())
             };
-            self.emit_elem_rule_assume(Operand::Copy(ep), &elem_ty, erule, hir_fn);
+            if let Some(ref erule) = iter_erule {
+                self.emit_elem_rule_assume(Operand::Copy(elem), &elem_ty, erule, hir_fn);
+            } else if let MirType::Struct(sid) = elem_ty {
+                self.emit_read_struct_assumes(sid, &elem, hir_fn);
+            }
         }
         self.loop_stack.push(LoopTargets {
             break_bb: exit_bb,

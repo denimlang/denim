@@ -1,0 +1,26 @@
+// error-line: 20
+// error-contains: cannot mutate `b` while it is borrowed by `v`
+
+// The result of a concept method replaces a value like any other assignment.
+concept Make {
+    fn make(self) -> [..]int
+}
+
+struct A {
+    n: int
+
+    fn make(self) -> [..]int {
+        return [..]int{self.n}
+    }
+}
+
+fn go[T: Make](t: T) {
+    mut b := [..]int{4, 5}
+    v := b[..]
+    b = t.make()
+    print(v[1])
+}
+
+fn main() {
+    go(A{n: 1})
+}

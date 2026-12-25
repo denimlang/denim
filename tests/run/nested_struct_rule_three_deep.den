@@ -1,0 +1,28 @@
+// A rule three structs down is still known at entry, beside structs that carry none.
+// expect: 7
+struct Plain {
+    n: int
+}
+
+struct Low {
+    plain: Plain
+    v: int >= 0
+}
+
+struct Mid {
+    plain: Plain
+    low: Low
+}
+
+struct Top {
+    plain: Plain
+    mid: Mid
+}
+
+fn read(t: Top) -> int >= 0 {
+    return t.mid.low.v
+}
+
+fn main() {
+    print(read(Top{plain: Plain{n: -1}, mid: Mid{plain: Plain{n: -2}, low: Low{plain: Plain{n: -3}, v: 7}}}))
+}

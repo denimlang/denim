@@ -151,6 +151,7 @@ pub(crate) struct FlowInfo {
     pub(super) opaque_stored_fns: HashSet<MirLocalId>,
     pub(crate) ptr_targets: HashMap<MirLocalId, BTreeSet<MirLocalId>>,
     pub(crate) raw: RawPointers,
+    pub(crate) counts_unowned_text: bool,
 }
 
 #[derive(Default)]
@@ -920,7 +921,7 @@ impl ClosureEnv for FlowEnv<'_> {
     }
 }
 
-pub(super) fn propagate_origins(
+pub(crate) fn propagate_origins(
     mir: &MirModule,
     func: &MirFn,
     summaries: &[FnEscapeSummary],
@@ -1041,6 +1042,7 @@ fn seed_origins(mir: &MirModule, func: &MirFn, summaries: &[FnEscapeSummary]) ->
         opaque_stored_fns: HashSet::new(),
         ptr_targets,
         raw,
+        counts_unowned_text: false,
     }
 }
 
@@ -1702,18 +1704,73 @@ pub(super) fn concept_result_origin(
     result
 }
 
+fn raw_param_behind(func: &MirFn, arg: &Operand) -> Option<MirLocalId> {
+    let is_raw_ptr = |ty: &MirType| matches!(ty, MirType::RawPtr(_) | MirType::RawMutPtr(_));
+    let mut arg = arg;
+    let mut seen = HashSet::new();
+    loop {
+        let (Operand::Copy(place) | Operand::Move(place)) = arg else {
+            return None;
+        };
+        let PlaceBase::Local(id) = place.base else {
+            return None;
+        };
+        if !place.projections.is_empty()
+            || !is_raw_ptr(&place.ty)
+            || func.locals[id.0].is_mut
+            || !seen.insert(id)
+        {
+            return None;
+        }
+        let mut assigned = None;
+        for stmt in func.blocks.iter().flat_map(|bb| &bb.stmts) {
+            let (written, rvalue) = match stmt {
+                MirStmt::Assign { place, rvalue, .. } => (Some(place), Some(rvalue.as_ref())),
+                MirStmt::Call { dest, .. }
+                | MirStmt::CallIndirect { dest, .. }
+                | MirStmt::ConceptCall { dest, .. } => (dest.as_ref(), None),
+                _ => (None, None),
+            };
+            if written.is_some_and(|w| w.base == PlaceBase::Local(id)) {
+                if assigned.is_some() {
+                    return None;
+                }
+                assigned = Some(rvalue?);
+            }
+        }
+        let is_param = func.params.contains(&id);
+        arg = match assigned {
+            None if is_param => return Some(id),
+            Some(Rvalue::Use(from)) if !is_param => from,
+            Some(Rvalue::Binary { lhs, .. }) if !is_param => lhs,
+            Some(Rvalue::PtrCast { operand, from, to })
+                if !is_param && is_raw_ptr(from) && is_raw_ptr(to) =>
+            {
+                operand
+            }
+            _ => return None,
+        };
+    }
+}
+
 pub(super) fn concept_raw_write_origin(
     mir: &MirModule,
     func: &MirFn,
     info: &FlowInfo,
-    (written_idx, written): (usize, &Place),
+    (args, written_idx): (&[Operand], usize),
     arg_origins: &CallArgOrigins,
     arg_modes: &[ParamMode],
-    worst: &Origin,
+    ctx_alloc: &Origin,
 ) -> Option<Origin> {
+    let written = operand_place(&args[written_idx])?;
     if !type_contains_raw_mut_ptr(mir, &written.ty) {
         return None;
     }
+    let written_param = raw_param_behind(func, &args[written_idx]);
+    let same_memory: Vec<bool> = args
+        .iter()
+        .map(|arg| written_param.is_some() && raw_param_behind(func, arg) == written_param)
+        .collect();
     let (targets, _) = info.raw_written(mir, func, written, true)?;
     let pointee = match strip_ptr(&written.ty) {
         MirType::RawMutPtr(inner) => Some(inner.as_ref()),
@@ -1733,11 +1790,17 @@ pub(super) fn concept_raw_write_origin(
     };
     let mut stored = Origin::empty();
     if memory_may(&|ty| !owns_nothing(mir, ty)) {
-        stored = worst.clone();
+        let vals: Vec<Origin> = arg_origins
+            .vals
+            .iter()
+            .zip(&same_memory)
+            .map(|(val, &same)| if same { Origin::empty() } else { val.clone() })
+            .collect();
+        stored = opaque_stored_worst_case(mir, &vals, &arg_origins.tys, ctx_alloc);
     }
     if memory_may(&|ty| mir.ty_may_borrow(ty) || type_contains_raw_ptr(mir, ty)) {
         for (k, ty) in arg_origins.tys.iter().enumerate() {
-            if k == written_idx && pointee.is_some() {
+            if same_memory[k] || (k == written_idx && pointee.is_some()) {
                 continue;
             }
             stored = stored.join(&arg_origins.vals[k]);
@@ -1794,10 +1857,10 @@ fn step_concept_call_origin(
                 ctx.mir,
                 ctx.func,
                 info,
-                (i, ap),
+                (args, i),
                 &arg_origins,
                 arg_modes,
-                &worst,
+                &ctx_alloc,
             )
         {
             changed |= join_arg_write_origin(ctx.mir, ctx.func, ap, &stored, true, info);
@@ -2347,6 +2410,43 @@ pub(crate) fn is_number_cast(from: &MirType, to: &MirType) -> bool {
 pub(crate) fn owns_nothing(mir: &MirModule, ty: &MirType) -> bool {
     let inner = strip_ptr(ty);
     mir.is_copy_type(inner) && !mir.is_view_type(inner) && !type_contains_raw_ptr(mir, inner)
+}
+
+pub(crate) fn holds_text(mir: &MirModule, ty: &MirType) -> bool {
+    holds_text_inner(mir, ty, &mut HashSet::new())
+}
+
+fn holds_text_inner(mir: &MirModule, ty: &MirType, seen: &mut HashSet<MirType>) -> bool {
+    match ty {
+        MirType::String => true,
+        MirType::Ptr(inner)
+        | MirType::Array { elem: inner, .. }
+        | MirType::List { elem: inner }
+        | MirType::Option(inner)
+        | MirType::Ref { inner }
+        | MirType::Weak { inner }
+        | MirType::Lock { inner } => holds_text_inner(mir, inner, seen),
+        MirType::Result { ok, err } => {
+            holds_text_inner(mir, ok, seen) || holds_text_inner(mir, err, seen)
+        }
+        MirType::Struct(id) => {
+            seen.insert(ty.clone())
+                && mir
+                    .structs
+                    .get(id.0)
+                    .is_some_and(|s| s.fields.iter().any(|f| holds_text_inner(mir, &f.ty, seen)))
+        }
+        MirType::Enum(id) => {
+            seen.insert(ty.clone())
+                && mir.enums.get(id.0).is_some_and(|e| {
+                    e.variants
+                        .iter()
+                        .flat_map(|v| &v.fields)
+                        .any(|f| holds_text_inner(mir, &f.ty, seen))
+                })
+        }
+        _ => false,
+    }
 }
 
 pub(crate) fn type_holds_view_below_top(mir: &MirModule, ty: &MirType) -> bool {
@@ -2947,6 +3047,14 @@ pub(crate) fn clone_keeps_original(
         })
 }
 
+pub(crate) fn custom_clone_origins<'a>(
+    mir: &MirModule,
+    summaries: &'a [FnEscapeSummary],
+    ty: &MirType,
+) -> impl Iterator<Item = &'a Origin> {
+    custom_clone_summaries(mir, summaries, ty).map(|s| &s.ret_origin)
+}
+
 fn custom_clone_summaries<'a>(
     mir: &MirModule,
     summaries: &'a [FnEscapeSummary],
@@ -3516,6 +3624,9 @@ fn is_own_drop_param(mir: &MirModule, func: &MirFn, id: MirLocalId) -> bool {
 }
 
 pub(crate) fn place_may_own(mir: &MirModule, func: &MirFn, place: &Place, info: &FlowInfo) -> bool {
+    if info.counts_unowned_text && holds_text(mir, &place.ty) {
+        return true;
+    }
     if matches!(place.base, PlaceBase::Local(id) if func.locals[id.0].is_borrowed) {
         return false;
     }

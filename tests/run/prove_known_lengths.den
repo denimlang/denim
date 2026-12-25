@@ -1,0 +1,64 @@
+// expect: 4
+// expect: 142
+// expect: true
+// expect: false
+// expect: 3 104
+// expect: 3
+fn pushed(x: int) -> int {
+    mut ks := [..]int{}
+    ks.push(x)
+    return ks[0]
+}
+
+fn fill(mut dst: []u8, n: int) -> Result[int, string] {
+    if n < 0 || n > 100 || dst.len < n + 142 {
+        return Err("too short")
+    }
+    dst[0] = 1
+    return n + 142
+}
+
+// `wire` keeps its 256 bytes, so an end within `wire.len` is within 256.
+fn encode(n: int) -> Result[int, string] {
+    mut wire := [256]u8{}
+    end := fill(mut wire, n)?
+    return wire[..end].len
+}
+
+fn same_letters(a: string, b: string) -> bool {
+    if a.len != b.len {
+        return false
+    }
+    ab := []u8(a)
+    bb := []u8(b)
+    mut i := 0
+    for i < ab.len {
+        if ab[i] != bb[i] {
+            return false
+        }
+        i += 1
+    }
+    return true
+}
+
+fn quiet() {
+}
+
+fn len_with_pointer(xs: []u8) -> u32 {
+    assert(xs.len > 0 && xs.len <= 1000)
+    n := u32(xs.len)
+    first := unsafe { xs.as_ptr().read() }
+    quiet()
+    print("{n} {first}")
+    return u32(xs.len)
+}
+
+fn main() -> Result[void, string] {
+    print("{pushed(4)}")
+    end := encode(0)?
+    print("{end}")
+    print("{same_letters("abc", "abc")}")
+    print("{same_letters("abc", "abd")}")
+    n := len_with_pointer("hey")
+    print("{n}")
+}

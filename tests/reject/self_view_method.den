@@ -1,0 +1,16 @@
+// error-line: 14
+// error-contains: this call stores a view of `p.rest` in the value that owns its text
+
+// The same for a field, with a method.
+struct Scan {
+    rest: string
+
+    fn next(mut self) {
+        self.rest = self.rest[1..]
+    }
+}
+fn main() {
+    mut p := Scan{rest: "abcdef".clone()}
+    p.next()
+    print(p.rest)
+}

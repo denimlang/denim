@@ -10,7 +10,7 @@ use denim_mir::{
     PlaceBase, Projection, Rvalue, Span, Terminator,
 };
 
-use crate::{CheckError, effective_span};
+use crate::{CheckError, CheckFix, effective_span};
 
 #[derive(Copy, Clone, PartialEq, Eq, Hash)]
 struct StmtPos {
@@ -683,6 +683,24 @@ impl<'a> ElemRuleChecker<'a> {
         ));
     }
 
+    fn emit_missing_collection_check(
+        &self,
+        errors: &mut Vec<CheckError>,
+        span: Span,
+        line: u32,
+        rule: &MirElemRule,
+    ) {
+        self.emit_missing_check(errors, span, line);
+        if matches!(rule, MirElemRule::Nested { .. })
+            && let Some(error) = errors.last_mut()
+        {
+            error.message = String::from(
+                "the rows of a nested array with an element rule are stored without a check",
+            );
+            error.check_fix = Some(CheckFix::NestedElemRule);
+        }
+    }
+
     fn emit_missing_check(&self, errors: &mut Vec<CheckError>, span: Span, line: u32) {
         let mut eff = effective_span(self.source, span, line);
         if eff.start == 0 && eff.end == 0 {
@@ -694,6 +712,10 @@ impl<'a> ElemRuleChecker<'a> {
             crate::line_of_offset(self.source, eff.start)
         };
         let message = if write_line > 0 {
+            let write_line = self
+                .mir
+                .resolve_loc(Span::new(0, 0), write_line, self.func.span)
+                .1;
             format!("element rule check missing for write on line {write_line}")
         } else {
             String::from("element rule check missing")
@@ -2292,7 +2314,12 @@ impl<'a> ElemRuleChecker<'a> {
         if !self.operand_satisfies_rule(value, end_pos, facts, &instantiated)
             && !self.has_preceding_coll_check_call(end_pos, value, &instantiated)
         {
-            self.emit_missing_check(errors, self.func.span, self.func.decl_line);
+            self.emit_missing_collection_check(
+                errors,
+                self.func.span,
+                self.func.decl_line,
+                &instantiated,
+            );
         }
     }
 
@@ -2373,7 +2400,7 @@ impl<'a> ElemRuleChecker<'a> {
                     self.operand_satisfies_rule(operand, loc.pos, facts, &rule)
                 });
             if !field_ok {
-                self.emit_missing_check(errors, loc.span, loc.line);
+                self.emit_missing_collection_check(errors, loc.span, loc.line, raw_rule);
             }
         }
     }
@@ -2475,7 +2502,7 @@ impl<'a> ElemRuleChecker<'a> {
                 || (!self.rvalue_satisfies_rule(loc.pos, rvalue, facts, &rule)
                     && !self.has_coll_check_call_after(loc.pos, place, &rule)) =>
             {
-                self.emit_missing_check(errors, loc.span, loc.line);
+                self.emit_missing_collection_check(errors, loc.span, loc.line, &rule);
             }
             PlaceRole::Element {
                 rule,
@@ -2569,7 +2596,7 @@ impl<'a> ElemRuleChecker<'a> {
                 if readonly_loan
                     || (!return_matches && !self.has_coll_check_call_after(pos, dest, &rule))
                 {
-                    self.emit_missing_check(errors, call.span, call.line);
+                    self.emit_missing_collection_check(errors, call.span, call.line, &rule);
                 }
             }
             PlaceRole::Element { .. } => {
@@ -2639,7 +2666,7 @@ impl<'a> ElemRuleChecker<'a> {
                 || self.has_preceding_coll_check_call(pos, arg, &expected_rule);
             if !ok {
                 let arg_span = call.arg_spans.get(arg_idx).copied().unwrap_or(call.span);
-                self.emit_missing_check(errors, arg_span, call.line);
+                self.emit_missing_collection_check(errors, arg_span, call.line, &expected_rule);
             }
         }
     }

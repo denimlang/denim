@@ -1,0 +1,14 @@
+// error-line: 7
+// error-contains: no caller can meet this function's requirements `x > 5` and `x < 3`
+// Nobody calls `pick`, so only the function itself can tell.
+fn pick(x: int) -> int {
+    assert(x > 5)
+    assert(x != 9)
+    assert(x < 3)
+    xs := [1, 2]
+    return xs[x]
+}
+
+fn main() {
+    print("hi")
+}

@@ -277,3 +277,46 @@ fn formats_unsafe_concept_methods() {
     assert_eq!(once, want);
     assert_eq!(crate::format_source(&once).expect("formats again"), want);
 }
+
+#[test]
+fn spaces_rows_of_a_nested_list() {
+    let src = "\
+fn main() {
+    a := [..][..]f64{{12.0,23.0},{  2.0 }, { }}
+    b := [..][..][..]int{{{1},{}},{}}
+    c := [..][..]int{ own row , {1} }
+    d := [..][..]int{
+      {1, 2},
+        {
+        3
+        }
+    }
+}
+";
+    let expected = "\
+fn main() {
+    a := [..][..]f64{ {12.0, 23.0}, {2.0}, {} }
+    b := [..][..][..]int{ { {1}, {} }, {} }
+    c := [..][..]int{own row, {1}}
+    d := [..][..]int{
+        {1, 2},
+        {
+            3,
+        },
+    }
+}
+";
+    let formatted = crate::format_source(src).expect("rows format");
+    assert_eq!(formatted, expected);
+    assert_eq!(
+        crate::format_source(&formatted).expect("formats again"),
+        expected
+    );
+}
+
+#[test]
+fn keeps_the_space_between_ref_and_a_variant() {
+    let src =
+        "fn main() {\n    e := Expr.Add(ref .Num(2), ref .Num(3))\n    same := ref.same(a, b)\n}\n";
+    assert_eq!(crate::format_source(src).expect("formats"), src);
+}

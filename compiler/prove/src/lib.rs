@@ -65,6 +65,9 @@ pub struct UnprovedEvidence {
     pub core: CoreState,
     pub operands: Vec<OperandFact>,
     pub diffs: Vec<(usize, usize, i128)>,
+    /// True when the prover held as many ordering facts about this function as it keeps, and
+    /// dropped further ones: the missing fact may be one of those.
+    pub fact_limit_reached: bool,
 }
 
 impl UnprovedEvidence {
@@ -125,6 +128,9 @@ pub struct ProofSummary {
     pub runtime_checks: usize,
     pub runtime_walks_list: usize,
     pub entries: Vec<CheckReportEntry>,
+    /// Functions no caller can call: the spans of the written requirements that contradict
+    /// each other.
+    pub impossible_reqs: Vec<(FnId, Vec<Span>)>,
     pub fn_times: Vec<(String, std::time::Duration)>,
     pub cached_fns: usize,
     pub total_fns: usize,
@@ -443,6 +449,11 @@ fn prove_module_inner(
         .map(|f| f.display_name_with_distincts(&mir.structs, &mir.enums, &mir.distincts))
         .collect();
     let mut functions = std::mem::take(&mut mir.functions);
+    let impossible_reqs = functions
+        .iter()
+        .filter(|f| f.instantiated_from.is_none())
+        .filter_map(|f| Some((f.id, impossible_requirements(mir, f)?)))
+        .collect();
     let (mut ps, scc_order) = init_prove_state(
         mir,
         &functions,
@@ -536,6 +547,7 @@ fn prove_module_inner(
             runtime_checks,
             runtime_walks_list,
             entries,
+            impossible_reqs,
             fn_times,
             cached_fns,
             total_fns,
@@ -1790,6 +1802,20 @@ fn eval_const_int_op(
         }
         _ => None,
     }
+}
+
+/// A template over integer types is impossible only when it is so for every integer type.
+fn impossible_requirements(mir: &MirModule, func: &denim_mir::MirFn) -> Option<Vec<Span>> {
+    let int_params = int_bound_type_params(func);
+    if !func.is_generic_template || int_params.is_empty() {
+        return analyze::impossible_requirements(mir, func);
+    }
+    let mut found = None;
+    for mapping in int_kind_specializations(&int_params) {
+        let one_kind = specialize_fn_for_int_kinds(func, &mapping);
+        found = Some(analyze::impossible_requirements(mir, &one_kind)?);
+    }
+    found
 }
 
 fn has_contract_errors(entries: &[CheckReportEntry]) -> bool {

@@ -761,9 +761,11 @@ pub struct TypeConvExpr {
 }
 
 /// Growable list literal: `[..]T{e0, e1}`, `[..]T{}`, or missing-type `[..]{e0, e1}`.
+/// A bare `{e0, e1}` inside another list or array literal is a row: `is_row`, with no `ty`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ListLitExpr {
     pub ty: Option<TypeExpr>,
+    pub is_row: bool,
     pub elems: Vec<Expr>,
 }
 

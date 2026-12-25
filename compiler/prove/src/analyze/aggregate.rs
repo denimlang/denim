@@ -130,6 +130,7 @@ fn collect_copied_subfields(
             Sym::Len(_) => out.push(FieldFact::len(path, *iv, Some(sym.clone()))),
             Sym::Tag(_)
             | Sym::Payload { .. }
+            | Sym::ElemLen { .. }
             | Sym::EntryParam { .. }
             | Sym::CallPre { .. }
             | Sym::MaxInt

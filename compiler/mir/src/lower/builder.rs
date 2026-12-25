@@ -128,6 +128,8 @@ pub(super) struct FnBuilder<'a, 'b> {
     pub(super) test_assert_regions: Vec<(BlockId, BlockId)>,
     /// `(entry_bb, after_bb)` regions for prover-only `EntryAssume` instantiations.
     pub(super) entry_assume_regions: Vec<(BlockId, BlockId)>,
+    /// Spans of the parameter rules and top `assert`s assumed at entry.
+    pub(super) written_reqs: Vec<Span>,
     /// Active pure `forall` loop assumptions in scope for the current function (`K3(d)`).
     pub(super) active_foralls: Vec<super::contracts::forall::ActiveForall>,
     /// Dominating immutable indexed reads `container[idx](.field)* -> val_local`.
@@ -214,6 +216,7 @@ impl<'a, 'b> FnBuilder<'a, 'b> {
             call_temp_loans: Vec::new(),
             test_assert_regions: Vec::new(),
             entry_assume_regions: Vec::new(),
+            written_reqs: Vec::new(),
             active_foralls: Vec::new(),
             imm_index_reads: Vec::new(),
             temp_counter: 0,
@@ -933,6 +936,7 @@ impl<'a, 'b> FnBuilder<'a, 'b> {
             rule_check_coll: None,
             test_assert_regions: self.test_assert_regions,
             entry_assume_regions: self.entry_assume_regions,
+            written_reqs: self.written_reqs,
             span: hir_fn.span,
             decl_line: self.line_index.line_of(hir_fn.span.start),
         };

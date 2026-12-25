@@ -1,6 +1,6 @@
 //! Variables of the linear facts: versioned values, lengths and tags of places, their products, and the `int` limits.
 
-use denim_mir::{MirType, PayloadKind, Place, PlaceBase, Projection};
+use denim_mir::{MirType, Operand, PayloadKind, Place, PlaceBase, Projection};
 
 pub const MIN_MAXINT: i128 = i32::MAX as i128;
 pub const MAX_MAXINT: i128 = i64::MAX as i128;
@@ -75,6 +75,18 @@ impl PlacePath {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum ElemIndex {
+    Const(i128),
+    Local(usize),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct ElemStep {
+    pub index: ElemIndex,
+    pub fields: Vec<usize>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum VarLeaf {
     Value,
     Len,
@@ -96,6 +108,10 @@ pub enum BaseVar {
         subfields: Vec<usize>,
         leaf: VarLeaf,
     },
+    ElemLen {
+        root: PlacePath,
+        steps: Vec<ElemStep>,
+    },
     EntryParam {
         param_idx: usize,
         fields: Vec<usize>,
@@ -107,9 +123,38 @@ impl BaseVar {
     #[must_use]
     pub fn place_path(&self) -> Option<&PlacePath> {
         match self {
-            Self::Place { path, .. } | Self::Payload { path, .. } => Some(path),
+            Self::Place { path, .. }
+            | Self::Payload { path, .. }
+            | Self::ElemLen { root: path, .. } => Some(path),
             Self::MaxInt | Self::MinInt | Self::EntryParam { .. } => None,
         }
+    }
+
+    #[must_use]
+    pub fn elem_len(place: &Place) -> Option<Self> {
+        let first = place
+            .projections
+            .iter()
+            .position(|proj| matches!(proj, Projection::Index { .. }))?;
+        let root = PlacePath::from_place(&Place {
+            base: place.base,
+            projections: place.projections[..first].to_vec(),
+            ty: place.ty.clone(),
+        })?;
+        let mut steps: Vec<ElemStep> = Vec::new();
+        for proj in &place.projections[first..] {
+            match proj {
+                Projection::Index { index, .. } => steps.push(ElemStep {
+                    index: elem_index(index)?,
+                    fields: Vec::new(),
+                }),
+                Projection::Field { field_idx, .. } => {
+                    steps.last_mut()?.fields.push(*field_idx);
+                }
+                Projection::RefDeref { .. } | Projection::PtrDeref { .. } => return None,
+            }
+        }
+        Some(Self::ElemLen { root, steps })
     }
 
     #[must_use]
@@ -139,6 +184,17 @@ impl BaseVar {
             path,
             leaf: VarLeaf::Tag,
         }
+    }
+}
+
+fn elem_index(index: &Operand) -> Option<ElemIndex> {
+    match index {
+        Operand::ConstInt(v, _) => Some(ElemIndex::Const(*v)),
+        Operand::Copy(place) if place.projections.is_empty() => match place.base {
+            PlaceBase::Local(id) => Some(ElemIndex::Local(id.0)),
+            PlaceBase::Deref(_) | PlaceBase::Global(_) => None,
+        },
+        _ => None,
     }
 }
 

@@ -187,6 +187,16 @@ pub(crate) fn entry_to_check_diagnostic(
     if let Some(keeps) = format_kept_ghosts(&kept_ghost_lines(source, mir, entry)) {
         hints.push(keeps);
     }
+    if entry
+        .evidence
+        .as_ref()
+        .is_some_and(|e| e.fact_limit_reached)
+    {
+        hints.push(format!(
+            "split `{}` into smaller functions: it has more facts than the prover keeps, so it may have dropped the one needed here",
+            entry.fn_name
+        ));
+    }
     if !hints.is_empty() {
         diag = diag.with_fix(hints.join("\n"));
     }
@@ -299,8 +309,49 @@ pub(crate) fn collect_contract_error_diags(
             diags.push(diag);
         }
     }
+    for (_, reqs) in &summary.impossible_reqs {
+        diags.push(build_impossible_reqs_diag(mir, reqs));
+    }
     diags.sort_by_key(|e| (e.span.start, e.span.end));
     diags
+}
+
+/// `reqs` cannot hold together: the last one gets the error, the others a second underline.
+fn build_impossible_reqs_diag(mir: &MirModule, reqs: &[denim_syntax::Span]) -> SyntaxError {
+    let texts: Vec<String> = reqs
+        .iter()
+        .filter_map(|&span| {
+            let raw = mir.source_expr(span)?;
+            let cond = raw
+                .strip_prefix("assert(")
+                .and_then(|r| r.strip_suffix(')'))
+                .unwrap_or(raw);
+            Some(format!("`{cond}`"))
+        })
+        .collect();
+    let word = if reqs.len() == 1 {
+        "requirement"
+    } else {
+        "requirements"
+    };
+    let named = if texts.len() == reqs.len() {
+        format!("this function's {word} {}", texts.join(" and "))
+    } else {
+        format!("this function's {word}")
+    };
+    let (&last, others) = reqs
+        .split_last()
+        .expect("a contradiction names a requirement");
+    let mut diag = SyntaxError::new(format!("no caller can meet {named}"), last);
+    diag = diag.with_label(match others.len() {
+        0 => "false for every value its types allow",
+        1 => "contradicts the other",
+        _ => "contradicts the others",
+    });
+    for &span in others {
+        diag = diag.with_secondary(span, "required here");
+    }
+    diag
 }
 
 fn build_always_fails_diag(mir: &MirModule, entry: &CheckReportEntry) -> SyntaxError {

@@ -1,0 +1,15 @@
+// error-line: 14
+// error-contains: `b` is changed here while a view of it is still used in this statement
+
+// The same for a view of a list.
+fn reset(mut b: [..]int) -> int {
+    b = [..]int{1}
+    return 1
+}
+fn show(s: []int, n: int) {
+    print("{s[0]}{n}")
+}
+fn main() {
+    mut b := [..]int{4, 5}
+    show(b[1..], reset(mut b))
+}

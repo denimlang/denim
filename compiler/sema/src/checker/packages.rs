@@ -387,6 +387,10 @@ impl<'a> Checker<'a> {
             self.resolve_enum_contracts(eid, decl);
         }
         self.propagate_instantiated_contracts();
+        for idx in const_start..all_consts.len() {
+            let value = all_consts[idx].value.clone();
+            self.check_const_type_rules(&value, all_consts);
+        }
 
         // Pass 2g: Check synchronized globals.
         for &(f_idx, gid, decl) in &decls.globals {
@@ -462,6 +466,8 @@ impl<'a> Checker<'a> {
         self.active_int_width = pkg.int_width;
         self.file_used_pkgs = vec![HashSet::new(); pkg.files.len()];
         self.active_file_idx = 0;
+        self.file_starts
+            .extend(pkg.files.iter().map(|f| f.span.start));
     }
 
     pub(super) fn activate_file(

@@ -1,0 +1,23 @@
+// error-line: 22
+// error-contains: this call frees the text of `r.s` while a view of it is still used
+
+// The view is returned, and another method replaced the text.
+struct R {
+    s: string
+
+    fn word(self) -> string {
+        return self.s[..1]
+    }
+    fn skip(mut self) {
+        self.s = "none"
+    }
+    fn next(mut self) -> string {
+        w := self.word()
+        self.skip()
+        return w
+    }
+}
+fn main() {
+    mut r := R{s: "abcdef {1}"}
+    print(r.next())
+}

@@ -1,0 +1,15 @@
+// error-line: 14
+// error-contains: `b` is changed here while a view of it is still used in this statement
+
+// Arguments are computed in order, and the second one frees what the first views.
+fn reset(mut b: string) -> int {
+    b = "x"
+    return 1
+}
+fn show(s: string, n: int) {
+    print("{s}{n}")
+}
+fn main() {
+    mut b := "abcdef {1}"
+    show(b[1..], reset(mut b))
+}

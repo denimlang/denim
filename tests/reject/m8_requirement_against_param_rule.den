@@ -1,0 +1,12 @@
+// error-line: 6
+// error-contains: no caller can meet this function's requirements `x: Percent` and `x > 200`
+type Percent = int in 0..=100
+
+fn over(x: Percent) -> int {
+    assert(x > 200)
+    return x
+}
+
+fn main() {
+    print("hi")
+}

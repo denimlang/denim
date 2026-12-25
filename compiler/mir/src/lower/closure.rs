@@ -83,6 +83,7 @@ impl FnBuilder<'_, '_> {
             rule_check_coll: None,
             test_assert_regions: Vec::new(),
             entry_assume_regions: Vec::new(),
+            written_reqs: Vec::new(),
             span: closure.span,
             decl_line: self.line_index.line_of(closure.span.start),
         });

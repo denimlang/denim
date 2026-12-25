@@ -1,0 +1,83 @@
+// expect: 9
+// expect: 21
+// expect: 7
+// expect: 5
+// expect: 2
+// expect: 1
+struct Seg {
+    a: int in 0..=100
+}
+
+struct Key {
+    segs: [..]Seg
+}
+
+struct Book {
+    keys: [..]Key
+}
+
+fn count(ks: []Key, oi: int) -> int {
+    assert(oi >= 0 && oi < ks.len)
+    mut n := 0
+    for si in 0..ks[oi].segs.len {
+        n = ks[oi].segs[si].a
+    }
+    return n
+}
+
+fn last_cell(grid: [][]int) -> int {
+    mut n := 0
+    for y in 0..grid.len {
+        for x in 0..grid[y].len {
+            n = grid[y][x]
+        }
+    }
+    return n
+}
+
+fn first(mut b: Book, oi: int) -> int {
+    assert(oi >= 0 && oi < b.keys.len)
+    if b.keys[oi].segs.len == 0 {
+        return 0
+    }
+    return b.keys[oi].segs[0].a
+}
+
+fn deep(b: Book) -> int {
+    mut n := 0
+    mut i := 0
+    for i < b.keys.len {
+        if b.keys[i].segs.len > 1 {
+            n = b.keys[i].segs[1].a
+        }
+        i += 1
+    }
+    return n
+}
+
+fn fill(mut grid: [..][..]int, v: int) {
+    for y in 0..grid.len {
+        for x in 0..grid[y].len {
+            grid[y][x] = v
+            if grid[y][x] != 8 {
+                print("wrong")
+            }
+        }
+    }
+}
+
+fn main() {
+    ks := [..]Key{Key{segs: [..]Seg{Seg{a: 1}, Seg{a: 9}}}}
+    print("{count(ks[..], 0)}")
+    row := [3, 21]
+    print("{last_cell([row[..], row[..]])}")
+    mut b := Book{keys: [..]Key{Key{segs: [..]Seg{Seg{a: 7}, Seg{a: 5}}}}}
+    a := first(mut b, 0)
+    print("{a}")
+    print("{deep(b)}")
+    mut grid := [..][..]int{[..]int{1, 2}, [..]int{3}}
+    fill(mut grid, 8)
+    for line in grid {
+        print("{line.len}")
+    }
+}

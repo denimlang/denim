@@ -19,6 +19,7 @@ use super::origin::{
     root_local_of_place, rvalue_origin, strip_ptr,
 };
 use super::origin::{concept_raw_write_origin, type_contains_raw_ptr};
+use crate::ownership::TextSummary;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(super) enum WriteTarget {
@@ -126,6 +127,7 @@ pub(crate) struct FnEscapeSummary {
     pub(super) shared_write_origin: Origin,
     pub(super) view_forbidden_params: Vec<bool>,
     pub(super) view_forbidden_captures: Vec<bool>,
+    pub(crate) text: Option<TextSummary>,
 }
 
 impl FnEscapeSummary {
@@ -157,6 +159,7 @@ impl FnEscapeSummary {
             shared_write_origin: Origin::empty(),
             view_forbidden_params: vec![false; func.params.len()],
             view_forbidden_captures: vec![false; func.closure_captures.len()],
+            text: None,
         }
     }
 
@@ -1768,10 +1771,10 @@ fn summarize_stmt(
                         ctx.mir,
                         ctx.func,
                         ctx.info,
-                        (i, ap),
+                        (args, i),
                         &arg_origins,
                         arg_modes,
-                        &worst,
+                        &ctx_alloc,
                     )
                 {
                     ctx.record_raw_write(ap, true, &stored, *span, out);

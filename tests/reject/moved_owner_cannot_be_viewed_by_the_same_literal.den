@@ -1,5 +1,5 @@
 // error-line: 11
-// error-contains: use of moved value `l`
+// error-contains: `l` is moved and also used in this value
 
 struct H {
     v: []int

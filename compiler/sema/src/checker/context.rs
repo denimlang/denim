@@ -166,6 +166,8 @@ pub(super) struct FnContext {
     pub(super) bare_decls: HashSet<Span>,
     /// Locals whose type was decided from their first use (for mismatch secondary spans).
     pub(super) decided_from_use: HashMap<LocalId, (Type, Span)>,
+    /// Locals set from a call such as `Map.new()`, with the call that waits for its type arguments.
+    pub(super) locals_from_undecided_calls: HashMap<LocalId, Span>,
     /// Uses of `decided_from_use` locals: `(use_span, decided_ty, decide_span)`.
     pub(super) decided_local_uses: Vec<(Span, Type, Span)>,
     /// Locals initialized with explicit `[..]T{}` or `T(lit)` tracked for redundant-type hints.
@@ -215,6 +217,7 @@ impl FnContext {
             decider_spans: Vec::new(),
             bare_decls: HashSet::new(),
             decided_from_use: HashMap::new(),
+            locals_from_undecided_calls: HashMap::new(),
             decided_local_uses: Vec::new(),
             redundant_decl_candidates: HashMap::new(),
         }

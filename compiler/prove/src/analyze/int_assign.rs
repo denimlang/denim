@@ -2,6 +2,7 @@
 
 use std::collections::BTreeMap;
 
+use denim_certify::linear::{BaseVar, ElemIndex};
 use denim_mir::{
     BinaryOp, LenContainer, MirLocalId, MirType, Operand, PayloadKind, Place, PlaceBase, Rvalue,
     UnaryOp,
@@ -305,12 +306,47 @@ fn try_in_place_affine_shift(
     if dest_k.is_wrapping() {
         return false;
     }
+    let step = match op {
+        BinaryOp::Add if a.sym.as_ref() == Some(dest_sym) => b.sym,
+        BinaryOp::Add => a.sym,
+        _ => None,
+    };
+    let ends = step.map_or_else(Vec::new, |step| {
+        sums_with(core, dest_sym, &resolve_non_temp_alias(core, &step, env))
+    });
+    let ends: Vec<(Sym, i128)> = ends
+        .into_iter()
+        .filter(|(end, _)| {
+            let beside_dest = end
+                .place_key()
+                .is_some_and(|pk| pk.base == dest_pk.base && !pk.overlaps_write(dest_pk));
+            beside_dest || lin_bound_survives_write(&[(end.clone(), 1)], dest_sym, dest_pk, env)
+        })
+        .collect();
     invalidate_aliases_only(state, dest_pk, env);
     if let AbsState::Live { core, .. } = state {
         core.shift_sym_by_interval(dest_sym, delta_iv, env);
+        for (end, bound) in ends {
+            core.add_diff(dest_sym.clone(), end, bound, env);
+        }
         let _ = core.derive_from_lin_bounds(env);
     }
     true
+}
+
+/// Each `end` with a known `dest + step - end <= bound`: after `dest += step`, `dest - end`
+/// has that bound.
+fn sums_with(core: &CoreState, dest: &Sym, step: &Sym) -> Vec<(Sym, i128)> {
+    if step == dest {
+        return Vec::new();
+    }
+    core.sum_bounds
+        .iter()
+        .filter(|((x, y, end), _)| {
+            end != dest && ((x == dest && y == step) || (x == step && y == dest))
+        })
+        .map(|((_, _, end), &bound)| (end.clone(), bound))
+        .collect()
 }
 
 fn capture_alias_prov(core: &CoreState, computed: &ComputedInt) -> Option<AliasProv> {
@@ -630,10 +666,13 @@ fn compute_int_rvalue(
                 ComputedInt::from_iv(Interval::exact(i128::try_from(*n).unwrap_or(0)))
             }
             LenContainer::View | LenContainer::List | LenContainer::String => {
-                compute_place_sym_rvalue(core, dest_sym, place, Sym::Len, env)
+                compute_place_sym_rvalue(core, dest_sym, len_sym(core, place, env), env)
             }
         },
-        Rvalue::ReadTag(place) => compute_place_sym_rvalue(core, dest_sym, place, Sym::Tag, env),
+        Rvalue::ReadTag(place) => {
+            let tag = PlaceKey::from_place(place).map(Sym::Tag);
+            compute_place_sym_rvalue(core, dest_sym, tag, env)
+        }
         Rvalue::Unary { op, operand, .. } => compute_int_unary(core, dest_k, *op, operand, env),
         Rvalue::Binary { op, lhs, rhs, .. } => {
             compute_int_binary(core, dest_sym, dest_k, *op, lhs, rhs, env)
@@ -642,17 +681,52 @@ fn compute_int_rvalue(
     }
 }
 
+/// The symbol for `place.len`, also when `place` holds an index (`ks[oi].segs.len`). An index
+/// held in a temporary is named by the local it was copied from, so two reads agree.
+fn len_sym(core: &CoreState, place: &Place, env: &FnEnv<'_>) -> Option<Sym> {
+    if let Some(pk) = PlaceKey::from_place(place) {
+        return Some(Sym::Len(pk));
+    }
+    let BaseVar::ElemLen { root, mut steps } = BaseVar::elem_len(place)? else {
+        return None;
+    };
+    for step in &mut steps {
+        if let ElemIndex::Local(id) = step.index {
+            let index = Sym::Place(PlaceKey {
+                base: PlaceBaseKey::Local(id),
+                fields: Vec::new(),
+            });
+            if let Sym::Place(PlaceKey {
+                base: PlaceBaseKey::Local(source),
+                fields,
+            }) = resolve_non_temp_alias(core, &index, env)
+                && fields.is_empty()
+            {
+                step.index = ElemIndex::Local(source);
+            }
+        }
+    }
+    let base = if root.deref {
+        PlaceBaseKey::Deref(root.local)
+    } else {
+        PlaceBaseKey::Local(root.local)
+    };
+    let root = PlaceKey {
+        base,
+        fields: root.fields,
+    };
+    Some(Sym::ElemLen { root, steps })
+}
+
 fn compute_place_sym_rvalue(
     core: &CoreState,
     dest_sym: &Sym,
-    place: &Place,
-    make_sym: fn(PlaceKey) -> Sym,
+    sym: Option<Sym>,
     env: &FnEnv<'_>,
 ) -> ComputedInt {
-    let Some(pk) = PlaceKey::from_place(place) else {
+    let Some(sym) = sym else {
         return ComputedInt::from_iv(Interval::at_least(0));
     };
-    let sym = make_sym(pk);
     let iv = core.interval_of(&sym, env);
     let mut out = ComputedInt::from_iv(iv);
     if &sym != dest_sym {
@@ -931,6 +1005,20 @@ fn record_scaled_mul_bounds(
     env: &FnEnv<'_>,
     out: &mut ComputedInt,
 ) {
+    // `k * src + rest <= d` becomes `dest + rest <= d`.
+    for (terms, &d) in &core.lin_bounds {
+        let mentions_dest = src != dest_sym && terms.iter().any(|(s, _)| s == dest_sym);
+        if terms.contains(&(src.clone(), k)) && !mentions_dest {
+            let renamed = terms.iter().map(|(s, c)| {
+                if s == src {
+                    (dest_sym.clone(), 1)
+                } else {
+                    (s.clone(), *c)
+                }
+            });
+            out.lin_bounds.push((renamed.collect(), d));
+        }
+    }
     if src == dest_sym {
         // In-place `code = code * k`: any `y - k * code_old <= d` becomes `y - code_new <= d`.
         for (terms, &d) in &core.lin_bounds {
@@ -1202,19 +1290,21 @@ fn compute_int_sub(
             if sa != dest_sym && sb != dest_sym {
                 let ca = resolve_non_temp_alias(core, sa, env);
                 let cb = resolve_non_temp_alias(core, sb, env);
-                out.expr_def = Some(ExprDef::Sub(ca, cb));
+                out.expr_def = Some(ExprDef::Sub(ca.clone(), cb.clone()));
                 // Query existing linear bounds relating `sa - sb` to any saved measure `m`:
                 // `sa - sb - m <= d`  =>  `dest - m <= d`.
                 for (terms, &d) in &core.lin_bounds {
                     if terms.len() == 3 {
-                        let ca = terms.iter().find(|(s, _)| s == sa).map(|(_, c)| *c);
-                        let cb = terms.iter().find(|(s, _)| s == sb).map(|(_, c)| *c);
-                        let other = terms.iter().find(|(s, _)| s != sa && s != sb);
-                        if let (Some(1), Some(-1), Some((m, -1))) = (ca, cb, other)
+                        let is_a = |s: &Sym| s == sa || *s == ca;
+                        let is_b = |s: &Sym| s == sb || *s == cb;
+                        let coeff_a = terms.iter().find(|(s, _)| is_a(s)).map(|(_, c)| *c);
+                        let coeff_b = terms.iter().find(|(s, _)| is_b(s)).map(|(_, c)| *c);
+                        let other = terms.iter().find(|(s, _)| !is_a(s) && !is_b(s));
+                        if let (Some(1), Some(-1), Some((m, -1))) = (coeff_a, coeff_b, other)
                             && m != dest_sym
                         {
                             out.upper_diffs.push((m.clone(), d));
-                        } else if let (Some(-1), Some(1), Some((m, 1))) = (ca, cb, other)
+                        } else if let (Some(-1), Some(1), Some((m, 1))) = (coeff_a, coeff_b, other)
                             && m != dest_sym
                         {
                             out.lower_diffs.push((m.clone(), d));
@@ -1230,13 +1320,11 @@ fn compute_int_sub(
                 });
                 if dest_tracks_sub && !dest_k.is_wrapping() {
                     out.lin_bounds.push((
-                        vec![(dest_sym.clone(), 1), (sa.clone(), -1), (sb.clone(), 1)],
+                        vec![(dest_sym.clone(), 1), (ca.clone(), -1), (cb.clone(), 1)],
                         0,
                     ));
-                    out.lin_bounds.push((
-                        vec![(dest_sym.clone(), -1), (sa.clone(), 1), (sb.clone(), -1)],
-                        0,
-                    ));
+                    out.lin_bounds
+                        .push((vec![(dest_sym.clone(), -1), (ca, 1), (cb, -1)], 0));
                 }
             }
         }

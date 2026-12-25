@@ -381,10 +381,10 @@ fn check_concept_call_summary(
                 ctx.mir,
                 ctx.func,
                 ctx.info,
-                (i, ap),
+                (args, i),
                 &arg_origins,
                 arg_modes,
-                &worst,
+                &ctx_alloc,
             )
         {
             let dest_depth = super::raw_write_depth(ctx, ap, true);

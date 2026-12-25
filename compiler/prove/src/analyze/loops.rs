@@ -282,6 +282,7 @@ fn find_mutated_locals(func: &MirFn, blocks: &BTreeSet<BlockId>) -> LoopMutation
 fn sym_is_loop_invariant(sym: &Sym, mutated: &LoopMutations) -> bool {
     match sym {
         Sym::Len(pk) => !mutated.len_mutated.contains(&pk.base_local_id()),
+        Sym::ElemLen { .. } => false,
         _ => match sym.base_local_id() {
             Some(lid) => !mutated.val_mutated.contains(&lid),
             None => true,

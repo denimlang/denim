@@ -1,0 +1,20 @@
+// error-line: 19
+// error-contains: expected `f64`, got `string`
+// error-contains: `T` decided as `f64` from first use
+struct Bag[T] {
+    xs: [..]T
+
+    fn new() -> Bag[T] {
+        return Bag[T]{xs: [..]T{}}
+    }
+
+    fn add(mut self, own x: T) {
+        self.xs.push(own x)
+    }
+}
+
+fn main() {
+    mut b := Bag.new()
+    b.add(1.5)
+    b.add("x")
+}

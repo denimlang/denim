@@ -1,0 +1,12 @@
+// error-line: 10
+// error-contains: `s` cannot hold a view of its own text
+
+// The view may come from a function.
+fn tail(s: string) -> string {
+    return s[1..]
+}
+fn main() {
+    mut s := "abcdef".clone()
+    s = tail(s)
+    print(s)
+}

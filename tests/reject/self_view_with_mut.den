@@ -1,0 +1,11 @@
+// error-line: 8
+// error-contains: cannot hold a view of `words`
+
+// A place lent with `with mut` is the same place.
+fn main() {
+    mut words := [..]string{"abcdef {1}", "xyz {2}"}
+    with mut w := words[0] {
+        w = w[1..]
+    }
+    print(words[0])
+}

@@ -1,0 +1,14 @@
+// error-line: 11
+// error-contains: `n` is moved and also used in this value
+
+// A literal cannot take a value and a view of it.
+struct P {
+    name: string
+    tail: string
+}
+fn main() {
+    n := "abcdef {1}"
+    mut p := P{tail: n[1..], name: own n}
+    p.name = "x"
+    print(p.tail)
+}

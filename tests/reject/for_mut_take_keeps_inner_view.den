@@ -1,0 +1,13 @@
+// The taken value still borrows what the element was a view of.
+// error-line: 11
+// error-contains: cannot mutate `xs` while it is borrowed by `out`
+fn main() {
+    mut xs := [..]int{1}
+    mut views := [..]Option[[]int]{xs[..]}
+    mut out := [..]Option[[]int]{}
+    for mut v in views {
+        out.push(v.take())
+    }
+    xs.push(2)
+    print(out.len)
+}

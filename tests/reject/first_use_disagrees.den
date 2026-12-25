@@ -1,0 +1,8 @@
+// error-line: 7
+// error-contains: expected `string`, got `int`
+// error-contains: `K` decided as `string` from first use
+fn main() {
+    mut m := Map.new()
+    m.set("a", 1)
+    m.set(2, 1)
+}

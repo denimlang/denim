@@ -8,10 +8,11 @@ use denim_mir::{
 };
 
 use crate::liveness::{can_reach, find_last_use_line};
+use crate::views::type_contains_raw_ptr;
 use crate::{CheckError, CheckFix, effective_span, push_unique};
 
 use super::borrows::{
-    Overlap, base_local, collect_place_existing_borrows, expand_place_borrows,
+    Overlap, base_local, collect_place_existing_borrows, expand_place_borrows, is_behind_local_ptr,
     operands_statically_equal, places_overlap, write_reaches_borrowed,
 };
 use super::ranges::{
@@ -98,10 +99,13 @@ pub(super) fn report_use_after_move(
     } else {
         (
             format!("`{name}` was already moved"),
-            format!("moved on line {}", origin.line),
+            format!(
+                "moved on line {}",
+                shown_line(ctx.mir, ctx.func, origin.line)
+            ),
             format!(
                 "call `{name}.clone()` before moving it, or do not use `{name}` after line {}",
-                origin.line
+                shown_line(ctx.mir, ctx.func, origin.line)
             ),
         )
     };
@@ -164,7 +168,10 @@ pub(super) fn report_use_of_partially_moved(
     } else {
         (
             format!("field `{field_name}` was already moved"),
-            format!("field `{field_name}` moved on line {}", origin.line),
+            format!(
+                "field `{field_name}` moved on line {}",
+                shown_line(ctx.mir, ctx.func, origin.line)
+            ),
             format!(
                 "call `{field_name}.clone()` before moving it, or use the remaining fields of `{whole_name}` directly"
             ),
@@ -185,13 +192,20 @@ pub(super) fn report_use_of_partially_moved(
     );
 }
 
+fn shown_line(mir: &MirModule, func: &MirFn, line: u32) -> u32 {
+    mir.resolve_loc(Span::new(0, 0), line, func.span).1
+}
+
 pub(super) fn describe_loan_secondary(mir: &MirModule, func: &MirFn, loan: &ActiveLoan) -> String {
     let holder_desc = describe_loan_holder(mir, func, loan);
     let holder = &func.locals[loan.holder.0];
     let borrowed = if holder.is_temp {
         format!("borrowed by {holder_desc}")
     } else {
-        format!("borrowed by {holder_desc} on line {}", loan.line)
+        format!(
+            "borrowed by {holder_desc} on line {}",
+            shown_line(mir, func, loan.line)
+        )
     };
     if held_until_drop(mir, func, loan) {
         format!("{borrowed}; dropping it runs a `drop`, which may read this")
@@ -210,16 +224,31 @@ pub(super) fn describe_loan_holder(mir: &MirModule, func: &MirFn, loan: &ActiveL
         return format!("`{}`", loc.name);
     }
     if held_until_drop(mir, func, loan) {
-        return format!("the value made on line {}", loan.line);
+        return format!(
+            "the value made on line {}",
+            shown_line(mir, func, loan.line)
+        );
     }
     match loan.kind {
-        LoanKind::Closure => format!("the closure on line {}", loan.line),
-        LoanKind::For => format!("the `for` loop on line {}", loan.line),
-        LoanKind::With => format!("the `with` block on line {}", loan.line),
-        LoanKind::Switch => format!("the `switch` arm on line {}", loan.line),
-        LoanKind::View => format!("the view on line {}", loan.line),
-        LoanKind::Call => format!("the call on line {}", loan.line),
-        LoanKind::Comparison => format!("the comparison on line {}", loan.line),
+        LoanKind::Closure => format!("the closure on line {}", shown_line(mir, func, loan.line)),
+        LoanKind::For => format!(
+            "the `for` loop on line {}",
+            shown_line(mir, func, loan.line)
+        ),
+        LoanKind::With => format!(
+            "the `with` block on line {}",
+            shown_line(mir, func, loan.line)
+        ),
+        LoanKind::Switch => format!(
+            "the `switch` arm on line {}",
+            shown_line(mir, func, loan.line)
+        ),
+        LoanKind::View => format!("the view on line {}", shown_line(mir, func, loan.line)),
+        LoanKind::Call => format!("the call on line {}", shown_line(mir, func, loan.line)),
+        LoanKind::Comparison => format!(
+            "the comparison on line {}",
+            shown_line(mir, func, loan.line)
+        ),
     }
 }
 
@@ -261,6 +290,7 @@ fn loan_conflict_fix(
         && matches!(loan.kind, LoanKind::View | LoanKind::Closure)
         && let Some(last_line) = find_last_use_line(func, loan.holder, conflict_line)
     {
+        let last_line = shown_line(mir, func, last_line);
         return format!(
             "{holder_desc} is still used on line {last_line}: move this after that line, or copy what you need first"
         );
@@ -350,6 +380,12 @@ fn loan_effective_targets(
         {
             targets.push(loan.target.clone());
         }
+        if loan.target.ty == MirType::String
+            && is_behind_local_ptr(func, &loan.target)
+            && !targets.contains(&loan.target)
+        {
+            targets.push(loan.target.clone());
+        }
         targets.retain(|t| base_local(t).is_none_or(|id| state.is_viewed(id)));
     } else {
         targets.push(loan.target.clone());
@@ -361,6 +397,18 @@ fn loan_effective_targets(
         }
     }
     targets
+}
+
+fn is_last_used_here(ctx: &VerifyCtx<'_>, loan: &ActiveLoan) -> bool {
+    let holder_ty = &ctx.func.locals[loan.holder.0].ty;
+    let holds_only_raw = type_contains_raw_ptr(ctx.mir, holder_ty)
+        && !ctx.mir.is_view_type(holder_ty)
+        && !ctx.mir.needs_drop(holder_ty);
+    loan.kind == LoanKind::View
+        && holds_only_raw
+        && ctx
+            .live_after
+            .is_some_and(|live| !live.contains(&loan.holder))
 }
 
 pub(super) fn check_loans_for_access(
@@ -443,6 +491,9 @@ pub(super) fn check_loans_for_access(
             || (is_ancestor && !is_loan_of_accessed)
             || (!is_write && !loan.mutable)
         {
+            continue;
+        }
+        if ctx.storing_plain_value && is_last_used_here(ctx, loan) {
             continue;
         }
         let target_root = match loan.target.base {

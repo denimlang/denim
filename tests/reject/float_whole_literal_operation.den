@@ -1,0 +1,7 @@
+// error-line: 6
+// error-contains: expected `f64`, got `int`
+// error-contains: such as `1.0`
+fn f(x: f64) { _ := x }
+fn main() {
+    f(1 / 2)
+}
