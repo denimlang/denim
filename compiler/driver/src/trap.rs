@@ -175,6 +175,21 @@ fn parse_trap_line(line: &str) -> Option<(&str, u32, &str)> {
     Some((file, line_num, msg))
 }
 
+/// Where a program is linked to be loaded: `ld64.lld` puts a 64-bit macOS program at
+/// 4 GiB, and a Linux program that can be moved starts at 0.
+const LINKED_AT: u64 = if cfg!(target_os = "macos") {
+    0x1_0000_0000
+} else {
+    0
+};
+
+/// A Windows program is linked far from 0 too, and there the symbolizer can be told so.
+const WINDOWS_FLAG: &str = if cfg!(windows) {
+    "--relative-address"
+} else {
+    "--inlining=true"
+};
+
 fn symbolize_addresses(
     tools: &Toolchain,
     bin_path: &Path,
@@ -182,10 +197,12 @@ fn symbolize_addresses(
     addrs: &[u64],
 ) -> Option<Vec<RawFrame>> {
     match tools.symbolizer() {
-        // It counts from the address a program is linked for, which on macOS is not 0,
-        // so it is told that these count from where the program was loaded.
         Symbolizer::Bundled(tool) => {
-            symbolize_with_llvm_symbolizer(&tool?, &["--relative-address"], bin_path, base, addrs)
+            // It takes addresses as the program was linked, so the distance moved in
+            // loading is what has to come off.
+            let moved = base.wrapping_sub(LINKED_AT);
+            let flags = ["--no-demangle", WINDOWS_FLAG];
+            symbolize_with_llvm_symbolizer(&tool?, &flags, bin_path, moved, addrs)
         }
         Symbolizer::System => symbolize_with_system(bin_path, base, addrs),
     }
@@ -199,7 +216,7 @@ fn symbolize_with_system(bin_path: &Path, base: u64, addrs: &[u64]) -> Option<Ve
 #[cfg(not(target_os = "macos"))]
 fn symbolize_with_system(bin_path: &Path, base: u64, addrs: &[u64]) -> Option<Vec<RawFrame>> {
     let tool = Path::new("llvm-symbolizer");
-    symbolize_with_llvm_symbolizer(tool, &[], bin_path, base, addrs)
+    symbolize_with_llvm_symbolizer(tool, &["--demangle=false"], bin_path, base, addrs)
         .or_else(|| symbolize_with_addr2line(bin_path, base, addrs))
 }
 
@@ -277,13 +294,8 @@ fn symbolize_with_llvm_symbolizer(
 ) -> Option<Vec<RawFrame>> {
     let mut cmd = Command::new(tool);
     cmd.args(extra_args);
-    cmd.args([
-        "--inlining=true",
-        "--demangle=false",
-        "--output-style=LLVM",
-        "-e",
-    ])
-    .arg(bin_path);
+    cmd.args(["--inlining=true", "--output-style=LLVM", "-e"])
+        .arg(bin_path);
     for &addr in addrs {
         let rel = if base > 0 && addr >= base {
             addr - base
