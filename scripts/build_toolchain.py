@@ -98,7 +98,7 @@ TARGET_ARCHES = ("x86_64", "aarch64")
 # What linking a Windows program takes: the startup objects, clang's default
 # mingw libraries, and what `std` asks for (`shell32`, `bcrypt`, `ntdll`).
 # `libm.a` is empty, and is here because C packages ask for `-lm`.
-WINDOWS_LIBS = (
+WINDOWS_RUNTIME_LIBS = (
     "crt2.o",
     "crtbegin.o",
     "crtend.o",
@@ -113,6 +113,33 @@ WINDOWS_LIBS = (
     "libntdll.a",
     "libshell32.a",
     "libuser32.a",
+)
+
+# The system DLLs that C packages commonly ask for, and winpthreads, whose
+# headers come with the others. Only its static library ships, so a program
+# needs no DLL of ours; `-lpthread` and `-lwinpthread` name the same one.
+WINDOWS_PACKAGE_LIBS = (
+    "libcomctl32.a",
+    "libcomdlg32.a",
+    "libcrypt32.a",
+    "libdbghelp.a",
+    "libdwmapi.a",
+    "libgdi32.a",
+    "libimm32.a",
+    "libiphlpapi.a",
+    "libole32.a",
+    "liboleaut32.a",
+    "libopengl32.a",
+    "libpthread.a",
+    "libsecur32.a",
+    "libsetupapi.a",
+    "libshlwapi.a",
+    "libuserenv.a",
+    "libuuid.a",
+    "libversion.a",
+    "libwinmm.a",
+    "libwinpthread.a",
+    "libws2_32.a",
 )
 
 # clang's own headers: the C ones, and the x86 and Arm intrinsics. The rest are
@@ -223,7 +250,7 @@ def mingw_files(system):
     for arch in TARGET_ARCHES:
         builtins = f"lib/clang/23/lib/windows/libclang_rt.builtins-{arch}.a"
         files[builtins] = [builtins]
-        for library in WINDOWS_LIBS:
+        for library in WINDOWS_RUNTIME_LIBS + WINDOWS_PACKAGE_LIBS:
             source = f"{arch}-w64-mingw32/lib/{library}"
             files[source] = [f"lib/targets/windows/{source}"]
     return files
