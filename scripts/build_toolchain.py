@@ -212,7 +212,13 @@ def mingw_files(system):
         # archives cannot count on links, so each name is a copy.
         files["bin/ld.lld.exe"] = [f"libexec/{name}.exe" for name in LLD_NAMES]
     files["LICENSE.TXT"] = ["licenses/LLVM.txt"]
-    for name in ("COPYING", "COPYING.MinGW-w64.txt", "COPYING.MinGW-w64-runtime.txt"):
+    # The winpthreads headers come with the others, so its licence does too.
+    for name in (
+        "COPYING",
+        "COPYING.MinGW-w64.txt",
+        "COPYING.MinGW-w64-runtime.txt",
+        "COPYING.winpthreads.txt",
+    ):
         files[f"x86_64-w64-mingw32/share/mingw32/{name}"] = [f"licenses/mingw-w64/{name}"]
     for arch in TARGET_ARCHES:
         builtins = f"lib/clang/23/lib/windows/libclang_rt.builtins-{arch}.a"
