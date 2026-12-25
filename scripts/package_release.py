@@ -8,12 +8,13 @@
 The archive holds one folder, `denim/`: the `denim` program built for that host,
 the toolchain's `libexec/`, `lib/` and `licenses/`, and Denim's own licence files.
 It is a `.zip` for Windows hosts and a `.tar.xz` for the others, written to
-`target/release-archives/`. The same inputs give the same bytes.
+`target/release-archives/`. The same commit and inputs give the same bytes.
 """
 
 import argparse
 import lzma
 import re
+import subprocess
 import sys
 import tarfile
 import time
@@ -39,6 +40,13 @@ def version():
     return found[1]
 
 
+def commit_time():
+    """The time `denim` gets in the archive. `denim --version` prints it, and `denim run`
+    tells one `denim` from another by it, so it must change with each release."""
+    git = ["git", "-C", str(ROOT), "log", "-1", "--format=%ct"]
+    return int(subprocess.run(git, capture_output=True, text=True, check=True).stdout)
+
+
 def contents(host, denim, toolchain):
     """Returns (name in the archive, file on disk, mode), sorted by name."""
     if not (toolchain / "toolchain.txt").is_file():
@@ -59,14 +67,14 @@ def contents(host, denim, toolchain):
     return sorted(entries)
 
 
-def write_tar(archive, entries):
+def write_tar(archive, entries, program_time):
     with lzma.open(archive, "wb", preset=9) as compressed:
         with tarfile.open(fileobj=compressed, mode="w|", format=tarfile.PAX_FORMAT) as tar:
             for name, path, mode in entries:
                 # A link to `denim` is followed; the links in the toolchain are kept.
                 follow = name == "denim/denim"
                 info = tarfile.TarInfo(name)
-                info.mtime = FILE_TIME
+                info.mtime = program_time if follow else FILE_TIME
                 info.mode = mode
                 if path.is_symlink() and not follow:
                     info.type = tarfile.SYMTYPE
@@ -82,15 +90,15 @@ def write_tar(archive, entries):
                         tar.addfile(info, file)
 
 
-def write_zip(archive, entries):
-    date = time.gmtime(FILE_TIME)[:6]
+def write_zip(archive, entries, program_time):
     with zipfile.ZipFile(archive, "w") as zip_file:
         for name, path, mode in entries:
             if path.is_dir():
                 continue
             if path.is_symlink() and name != "denim/denim.exe":
                 fail(f"{path} is a link, which a zip cannot carry to Windows")
-            info = zipfile.ZipInfo(name, date)
+            when = program_time if name == "denim/denim.exe" else FILE_TIME
+            info = zipfile.ZipInfo(name, time.gmtime(when)[:6])
             info.create_system = 3
             info.external_attr = (0o100000 | mode) << 16
             info.compress_type = zipfile.ZIP_DEFLATED
@@ -112,7 +120,7 @@ def main():
     name = f"denim-{version()}-{args.host}.{'zip' if windows else 'tar.xz'}"
     archive = args.out / name
     part = args.out / f"{name}.part"
-    (write_zip if windows else write_tar)(part, entries)
+    (write_zip if windows else write_tar)(part, entries, commit_time())
     part.replace(archive)
     print(f"{archive}: {archive.stat().st_size / 1e6:.0f} MB")
 
