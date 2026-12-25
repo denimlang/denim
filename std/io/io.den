@@ -404,7 +404,7 @@ fn write_some(fd: int in 0..=MAX_FD, data: []u8) -> Result[int in 0..=data.len, 
         case .Windows:
             handle := windows_handle(fd) or { return Err(uncoded()) }
             mut wrote := c_ulong(0)
-            ok := unsafe { WriteFile(handle, RawPtr(data[0]).cast[void](), c_ulong(data.len), RawMutPtr(wrote), None) }
+            ok := unsafe { dwin_write(handle, RawPtr(data[0]).cast[void](), c_ulong(data.len), RawMutPtr(wrote)) }
             if ok == 0 {
                 code := unsafe { GetLastError() }
                 // `ERROR_BROKEN_PIPE` and `ERROR_NO_DATA`: nobody reads any more.

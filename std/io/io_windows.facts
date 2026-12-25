@@ -5,7 +5,8 @@ extern fn GetStdHandle(which: c_ulong) -> Option[RawMutPtr[void]] {
 extern fn ReadFile(file: RawMutPtr[void], buf: RawMutPtr[void], n: c_ulong, got: RawMutPtr[c_ulong], overlapped: Option[RawMutPtr[void]]) -> c_int {
     caps []
 }
-extern fn WriteFile(file: RawMutPtr[void], buf: RawPtr[void], n: c_ulong, wrote: RawMutPtr[c_ulong], overlapped: Option[RawMutPtr[void]]) -> c_int {
+// `WriteFile`, but a console gets UTF-16. The C is what `print` writes with.
+extern fn dwin_write(file: RawMutPtr[void], buf: RawPtr[void], n: c_ulong, wrote: RawMutPtr[c_ulong]) -> c_int {
     caps []
 }
 extern fn GetLastError() -> c_ulong {

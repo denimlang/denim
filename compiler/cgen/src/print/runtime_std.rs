@@ -144,8 +144,10 @@ fn print_std_io_helpers(out: &mut String, file: &CFile) {
         );
     }
     if prints {
+        print_win_write_all(out);
         out.push_str(
-            "static inline int denim_rt_write_all(int fd, const void *buf, size_t n, intptr_t *out_n) {\n\
+            "#else\n\
+             static inline int denim_rt_write_all(int fd, const void *buf, size_t n, intptr_t *out_n) {\n\
              \x20\x20\x20\x20const uint8_t *p = (const uint8_t *)buf;\n\
              \x20\x20\x20\x20size_t total = 0;\n\
              \x20\x20\x20\x20while (total < n) {\n\
@@ -162,7 +164,8 @@ fn print_std_io_helpers(out: &mut String, file: &CFile) {
              \x20\x20\x20\x20}\n\
              \x20\x20\x20\x20if (out_n != NULL) { *out_n = (intptr_t)total; }\n\
              \x20\x20\x20\x20return 0;\n\
-             }\n",
+             }\n\
+             #endif\n",
         );
     }
     let has_sim_stream = file.std_helpers.contains(&StdRuntimeHelper::SimDiskFs)
@@ -213,6 +216,33 @@ fn print_std_io_helpers(out: &mut String, file: &CFile) {
              }\n",
         );
     }
+}
+
+/// `denim_rt_write_all` for Windows, with the same results: 0, 1 for a failure, and 2 when
+/// nobody reads the pipe any more. The C runtime's `write` would turn `\n` into `\r\n`.
+fn print_win_write_all(out: &mut String) {
+    out.push_str(
+        "#if defined(_WIN32)\n\
+         static inline int denim_rt_write_all(int fd, const void *buf, size_t n, intptr_t *out_n) {\n\
+         \x20\x20\x20\x20HANDLE file = GetStdHandle(fd == 2 ? STD_ERROR_HANDLE : STD_OUTPUT_HANDLE);\n\
+         \x20\x20\x20\x20const uint8_t *p = (const uint8_t *)buf;\n\
+         \x20\x20\x20\x20size_t total = 0;\n\
+         \x20\x20\x20\x20while (total < n) {\n\
+         \x20\x20\x20\x20\x20\x20\x20\x20size_t left = n - total;\n\
+         \x20\x20\x20\x20\x20\x20\x20\x20DWORD ask = left < 0x40000000u ? (DWORD)left : 0x40000000u;\n\
+         \x20\x20\x20\x20\x20\x20\x20\x20DWORD wrote = 0;\n\
+         \x20\x20\x20\x20\x20\x20\x20\x20int ok = dwin_write(file, p + total, ask, &wrote);\n\
+         \x20\x20\x20\x20\x20\x20\x20\x20if (!ok || wrote == 0) {\n\
+         \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20DWORD why = ok ? 0 : GetLastError();\n\
+         \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20if (out_n != NULL) { *out_n = (intptr_t)total; }\n\
+         \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20return why == ERROR_BROKEN_PIPE || why == ERROR_NO_DATA ? 2 : 1;\n\
+         \x20\x20\x20\x20\x20\x20\x20\x20}\n\
+         \x20\x20\x20\x20\x20\x20\x20\x20total += wrote;\n\
+         \x20\x20\x20\x20}\n\
+         \x20\x20\x20\x20if (out_n != NULL) { *out_n = (intptr_t)total; }\n\
+         \x20\x20\x20\x20return 0;\n\
+         }\n",
+    );
 }
 
 fn print_std_os_helpers(out: &mut String, file: &CFile) {

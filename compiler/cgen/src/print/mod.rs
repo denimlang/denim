@@ -94,7 +94,21 @@ fn needs_unistd_hdr(file: &CFile) -> bool {
     file.needs_unistd_h || file.std_helpers.contains(&StdRuntimeHelper::FsOpen)
 }
 
+/// Writes through `WriteFile`, or as UTF-16 to a console; `std.io`'s shim has the same file.
+const WIN_CONSOLE: &str = include_str!("../../runtime/win_console.h");
+
+fn needs_write_all(file: &CFile) -> bool {
+    file.std_helpers.contains(&StdRuntimeHelper::FmtStdout)
+        || file.std_helpers.contains(&StdRuntimeHelper::FmtStderr)
+}
+
 fn print_includes(out: &mut String, file: &CFile) {
+    // Microsoft's headers warn about `getenv` and `fopen`, and warnings are errors.
+    out.push_str(
+        "#if defined(_WIN32) && !defined(_CRT_SECURE_NO_WARNINGS)\n\
+         #define _CRT_SECURE_NO_WARNINGS\n\
+         #endif\n",
+    );
     let needs_fmt_int = file.std_helpers.contains(&StdRuntimeHelper::FmtI64)
         || file.std_helpers.contains(&StdRuntimeHelper::FmtU64);
     if file.needs_trap {
@@ -149,13 +163,10 @@ fn print_includes(out: &mut String, file: &CFile) {
 }
 
 fn print_posix_and_trap_includes(out: &mut String, file: &CFile) {
-    let needs_write_all = file.std_helpers.contains(&StdRuntimeHelper::StreamWrite)
-        || file.std_helpers.contains(&StdRuntimeHelper::FmtStdout)
-        || file.std_helpers.contains(&StdRuntimeHelper::FmtStderr);
-    if needs_write_all {
+    if needs_write_all(file) || file.std_helpers.contains(&StdRuntimeHelper::StreamWrite) {
         out.push_str("#include <signal.h>\n");
     }
-    if file.std_helpers.contains(&StdRuntimeHelper::FsOpen) {
+    if needs_unistd_hdr(file) {
         // A dropped stream of a file is closed by the runtime, and Windows has `close` elsewhere.
         out.push_str(
             "#if defined(_WIN32)\n\
@@ -165,8 +176,6 @@ fn print_posix_and_trap_includes(out: &mut String, file: &CFile) {
              #include <unistd.h>\n\
              #endif\n",
         );
-    } else if file.needs_unistd_h {
-        out.push_str("#include <unistd.h>\n");
     }
     if file.needs_trap {
         out.push_str(
@@ -184,22 +193,48 @@ fn print_posix_and_trap_includes(out: &mut String, file: &CFile) {
     }
 }
 
-fn print_trap_runtime(out: &mut String) {
+/// How a crash report is written: on Windows `stderr` goes the way `eprint` does, so that
+/// text beyond ASCII shows in a console too.
+fn print_trap_output(out: &mut String) {
     out.push_str(
-        "\nstatic void denim_rt_fputs_escaped(FILE *f, const char *s, size_t n) {\n\
+        "\nstatic void denim_rt_trap_out(FILE *f, const char *s, size_t n) {\n\
+         #if defined(_WIN32)\n\
+         \x20\x20\x20\x20if (f == stderr) {\n\
+         \x20\x20\x20\x20\x20\x20\x20\x20DWORD wrote = 0;\n\
+         \x20\x20\x20\x20\x20\x20\x20\x20(void)dwin_write(GetStdHandle(STD_ERROR_HANDLE), s, (DWORD)n, &wrote);\n\
+         \x20\x20\x20\x20\x20\x20\x20\x20return;\n\
+         \x20\x20\x20\x20}\n\
+         #endif\n\
+         \x20\x20\x20\x20(void)fwrite(s, 1, n, f);\n\
+         }\n\
+         static void denim_rt_trap_at(FILE *f, const char *file, int32_t line) {\n\
+         \x20\x20\x20\x20char at[32];\n\
+         \x20\x20\x20\x20size_t len = 0;\n\
+         \x20\x20\x20\x20while (file[len] != '\\0') { len++; }\n\
+         \x20\x20\x20\x20int n = snprintf(at, sizeof(at), \":%d: trap: \", (int)line);\n\
+         \x20\x20\x20\x20denim_rt_trap_out(f, file, len);\n\
+         \x20\x20\x20\x20denim_rt_trap_out(f, at, (size_t)n);\n\
+         }\n",
+    );
+}
+
+fn print_trap_runtime(out: &mut String) {
+    print_trap_output(out);
+    out.push_str(
+        "static void denim_rt_fputs_escaped(FILE *f, const char *s, size_t n) {\n\
          \x20\x20\x20\x20static const char hex[] = \"0123456789abcdef\";\n\
          \x20\x20\x20\x20for (size_t i = 0; i < n; i++) {\n\
          \x20\x20\x20\x20\x20\x20\x20\x20unsigned char c = (unsigned char)s[i];\n\
-         \x20\x20\x20\x20\x20\x20\x20\x20if (c == '\\n') { fputs(\"\\\\n\", f); }\n\
-         \x20\x20\x20\x20\x20\x20\x20\x20else if (c == '\\r') { fputs(\"\\\\r\", f); }\n\
-         \x20\x20\x20\x20\x20\x20\x20\x20else if (c == '\\t') { fputs(\"\\\\t\", f); }\n\
-         \x20\x20\x20\x20\x20\x20\x20\x20else if (c == '\\0') { fputs(\"\\\\0\", f); }\n\
+         \x20\x20\x20\x20\x20\x20\x20\x20if (c == '\\n') { denim_rt_trap_out(f, \"\\\\n\", 2); }\n\
+         \x20\x20\x20\x20\x20\x20\x20\x20else if (c == '\\r') { denim_rt_trap_out(f, \"\\\\r\", 2); }\n\
+         \x20\x20\x20\x20\x20\x20\x20\x20else if (c == '\\t') { denim_rt_trap_out(f, \"\\\\t\", 2); }\n\
+         \x20\x20\x20\x20\x20\x20\x20\x20else if (c == '\\0') { denim_rt_trap_out(f, \"\\\\0\", 2); }\n\
          \x20\x20\x20\x20\x20\x20\x20\x20else if (c < 0x20 || c == 0x7f) {\n\
          \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20char esc[4];\n\
          \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20esc[0] = '\\\\'; esc[1] = 'x'; esc[2] = hex[c >> 4]; esc[3] = hex[c & 0xf];\n\
-         \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20(void)fwrite(esc, 1, 4, f);\n\
+         \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20denim_rt_trap_out(f, esc, 4);\n\
          \x20\x20\x20\x20\x20\x20\x20\x20} else {\n\
-         \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20fputc((int)c, f);\n\
+         \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20denim_rt_trap_out(f, s + i, 1);\n\
          \x20\x20\x20\x20\x20\x20\x20\x20}\n\
          \x20\x20\x20\x20}\n\
          }\n\
@@ -208,8 +243,8 @@ fn print_trap_runtime(out: &mut String) {
          \x20\x20\x20\x20(void)fflush(stdout);\n\
          \x20\x20\x20\x20const char *tf_path = getenv(\"DENIM_TRAP_FILE\");\n\
          \x20\x20\x20\x20FILE *tf = (tf_path != NULL && tf_path[0] != '\\0') ? fopen(tf_path, \"w\") : NULL;\n\
-         \x20\x20\x20\x20fprintf(stderr, \"%s:%d: trap: \", file, (int)line);\n\
-         \x20\x20\x20\x20if (tf != NULL) { fprintf(tf, \"%s:%d: trap: \", file, (int)line); }\n\
+         \x20\x20\x20\x20denim_rt_trap_at(stderr, file, line);\n\
+         \x20\x20\x20\x20if (tf != NULL) { denim_rt_trap_at(tf, file, line); }\n\
          \x20\x20\x20\x20char sbuf[512];\n\
          \x20\x20\x20\x20va_start(ap, fmt);\n\
          \x20\x20\x20\x20va_copy(ap2, ap);\n\
@@ -231,8 +266,8 @@ fn print_trap_runtime(out: &mut String) {
          \x20\x20\x20\x20\x20\x20\x20\x20}\n\
          \x20\x20\x20\x20}\n\
          \x20\x20\x20\x20va_end(ap2);\n\
-         \x20\x20\x20\x20fputc('\\n', stderr);\n\
-         \x20\x20\x20\x20if (tf != NULL) { fputc('\\n', tf); }\n\
+         \x20\x20\x20\x20denim_rt_trap_out(stderr, \"\\n\", 1);\n\
+         \x20\x20\x20\x20if (tf != NULL) { denim_rt_trap_out(tf, \"\\n\", 1); }\n\
          \x20\x20\x20\x20FILE *meta = (tf != NULL) ? tf : (getenv(\"DENIM_TRAP_FRAMES\") != NULL ? stderr : NULL);\n\
          \x20\x20\x20\x20if (meta != NULL) {\n\
          \x20\x20\x20\x20\x20\x20\x20\x20if (check_id > 0) {\n\
@@ -267,6 +302,10 @@ fn print_trap_runtime(out: &mut String) {
 }
 
 fn print_runtime_preamble(out: &mut String, file: &CFile) {
+    if file.needs_trap || needs_write_all(file) {
+        let _ = write!(out, "\n#if defined(_WIN32)\n{WIN_CONSOLE}#endif\n");
+    }
+
     // Runtime trap & checked helpers (emitted only when used)
     if file.needs_trap {
         print_trap_runtime(out);

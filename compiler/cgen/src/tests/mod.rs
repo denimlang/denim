@@ -5,6 +5,7 @@ mod m1;
 mod m2;
 mod m3;
 mod traps;
+mod win_console;
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -140,8 +141,26 @@ pub(super) fn compile_m3_to_c(file_name: &str, src: &str, is_test_build: bool) -
         "certify rejected checks in `{file_name}`: {:?}",
         report.rejections
     );
-    denim_lower::lower_module(&mut mir, denim_lower::LowerOptions { is_test_build });
+    denim_lower::lower_module(
+        &mut mir,
+        denim_lower::LowerOptions {
+            is_test_build,
+            ..denim_lower::LowerOptions::default()
+        },
+    );
     emit_c(&mir)
+}
+
+/// The C without `runtime/win_console.h`, which is the same text in every program that
+/// prints and is tested in `win_console.rs`.
+pub(super) fn without_windows_console(c: &str) -> String {
+    let start = "#if defined(_WIN32)\n/* Writing on Windows";
+    let end = "#endif\n#endif\n";
+    let Some(from) = c.find(start) else {
+        return c.to_string();
+    };
+    let to = from + c[from..].find(end).expect("the block ends") + end.len();
+    format!("{}{}", &c[..from], &c[to..])
 }
 
 pub(super) fn clang_available() -> bool {
@@ -242,8 +261,11 @@ pub(super) fn build_and_run_c_mode(tag: &str, c_source: &str, check_leaks: bool)
 #[test]
 #[allow(clippy::too_many_lines)]
 fn snapshot_emitted_c_for_m1_sum_program() {
-    let c = compile_to_c("sum.den", M1_SUM_PROGRAM);
+    let c = without_windows_console(&compile_to_c("sum.den", M1_SUM_PROGRAM));
     insta::assert_snapshot!(c, @r#"
+    #if defined(_WIN32) && !defined(_CRT_SECURE_NO_WARNINGS)
+    #define _CRT_SECURE_NO_WARNINGS
+    #endif
     #if defined(__linux__) && !defined(_GNU_SOURCE)
     #define _GNU_SOURCE
     #endif
@@ -260,7 +282,12 @@ fn snapshot_emitted_c_for_m1_sum_program() {
     #include <stdlib.h>
     #include <string.h>
     #include <signal.h>
+    #if defined(_WIN32)
+    #define _CRT_NONSTDC_NO_WARNINGS
+    #include <io.h>
+    #else
     #include <unistd.h>
+    #endif
     #if defined(__has_include)
     #if __has_include(<execinfo.h>)
     #include <execinfo.h>
@@ -274,20 +301,39 @@ fn snapshot_emitted_c_for_m1_sum_program() {
 
     _Static_assert(sizeof(intptr_t) == 4 || sizeof(intptr_t) == 8, "denim requires 32-bit or 64-bit int");
 
+
+    static void denim_rt_trap_out(FILE *f, const char *s, size_t n) {
+    #if defined(_WIN32)
+        if (f == stderr) {
+            DWORD wrote = 0;
+            (void)dwin_write(GetStdHandle(STD_ERROR_HANDLE), s, (DWORD)n, &wrote);
+            return;
+        }
+    #endif
+        (void)fwrite(s, 1, n, f);
+    }
+    static void denim_rt_trap_at(FILE *f, const char *file, int32_t line) {
+        char at[32];
+        size_t len = 0;
+        while (file[len] != '\0') { len++; }
+        int n = snprintf(at, sizeof(at), ":%d: trap: ", (int)line);
+        denim_rt_trap_out(f, file, len);
+        denim_rt_trap_out(f, at, (size_t)n);
+    }
     static void denim_rt_fputs_escaped(FILE *f, const char *s, size_t n) {
         static const char hex[] = "0123456789abcdef";
         for (size_t i = 0; i < n; i++) {
             unsigned char c = (unsigned char)s[i];
-            if (c == '\n') { fputs("\\n", f); }
-            else if (c == '\r') { fputs("\\r", f); }
-            else if (c == '\t') { fputs("\\t", f); }
-            else if (c == '\0') { fputs("\\0", f); }
+            if (c == '\n') { denim_rt_trap_out(f, "\\n", 2); }
+            else if (c == '\r') { denim_rt_trap_out(f, "\\r", 2); }
+            else if (c == '\t') { denim_rt_trap_out(f, "\\t", 2); }
+            else if (c == '\0') { denim_rt_trap_out(f, "\\0", 2); }
             else if (c < 0x20 || c == 0x7f) {
                 char esc[4];
                 esc[0] = '\\'; esc[1] = 'x'; esc[2] = hex[c >> 4]; esc[3] = hex[c & 0xf];
-                (void)fwrite(esc, 1, 4, f);
+                denim_rt_trap_out(f, esc, 4);
             } else {
-                fputc((int)c, f);
+                denim_rt_trap_out(f, s + i, 1);
             }
         }
     }
@@ -296,8 +342,8 @@ fn snapshot_emitted_c_for_m1_sum_program() {
         (void)fflush(stdout);
         const char *tf_path = getenv("DENIM_TRAP_FILE");
         FILE *tf = (tf_path != NULL && tf_path[0] != '\0') ? fopen(tf_path, "w") : NULL;
-        fprintf(stderr, "%s:%d: trap: ", file, (int)line);
-        if (tf != NULL) { fprintf(tf, "%s:%d: trap: ", file, (int)line); }
+        denim_rt_trap_at(stderr, file, line);
+        if (tf != NULL) { denim_rt_trap_at(tf, file, line); }
         char sbuf[512];
         va_start(ap, fmt);
         va_copy(ap2, ap);
@@ -319,8 +365,8 @@ fn snapshot_emitted_c_for_m1_sum_program() {
             }
         }
         va_end(ap2);
-        fputc('\n', stderr);
-        if (tf != NULL) { fputc('\n', tf); }
+        denim_rt_trap_out(stderr, "\n", 1);
+        if (tf != NULL) { denim_rt_trap_out(tf, "\n", 1); }
         FILE *meta = (tf != NULL) ? tf : (getenv("DENIM_TRAP_FRAMES") != NULL ? stderr : NULL);
         if (meta != NULL) {
             if (check_id > 0) {
@@ -375,6 +421,27 @@ fn snapshot_emitted_c_for_m1_sum_program() {
         (void)signal(SIGPIPE, SIG_IGN);
     #endif
     }
+    #if defined(_WIN32)
+    static inline int denim_rt_write_all(int fd, const void *buf, size_t n, intptr_t *out_n) {
+        HANDLE file = GetStdHandle(fd == 2 ? STD_ERROR_HANDLE : STD_OUTPUT_HANDLE);
+        const uint8_t *p = (const uint8_t *)buf;
+        size_t total = 0;
+        while (total < n) {
+            size_t left = n - total;
+            DWORD ask = left < 0x40000000u ? (DWORD)left : 0x40000000u;
+            DWORD wrote = 0;
+            int ok = dwin_write(file, p + total, ask, &wrote);
+            if (!ok || wrote == 0) {
+                DWORD why = ok ? 0 : GetLastError();
+                if (out_n != NULL) { *out_n = (intptr_t)total; }
+                return why == ERROR_BROKEN_PIPE || why == ERROR_NO_DATA ? 2 : 1;
+            }
+            total += wrote;
+        }
+        if (out_n != NULL) { *out_n = (intptr_t)total; }
+        return 0;
+    }
+    #else
     static inline int denim_rt_write_all(int fd, const void *buf, size_t n, intptr_t *out_n) {
         const uint8_t *p = (const uint8_t *)buf;
         size_t total = 0;
@@ -393,6 +460,7 @@ fn snapshot_emitted_c_for_m1_sum_program() {
         if (out_n != NULL) { *out_n = (intptr_t)total; }
         return 0;
     }
+    #endif
 
     typedef struct { char data[1024]; } denim_rt_io_buf;
 
@@ -528,6 +596,6 @@ fn snapshot_emitted_c_for_m1_sum_program() {
         return 0;
     }
 
-    const char denim_rt_c_hash[] = "22db2776b68ecfc6432a5e195618c098";
+    const char denim_rt_c_hash[] = "d38fd74917c97a7971c9caa943bf2b7a";
     "#);
 }

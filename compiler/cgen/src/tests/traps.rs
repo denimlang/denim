@@ -1,6 +1,6 @@
 //! End-to-end runtime trap tests for overflow, bounds, division by zero, shifts, `panic`, and conversions.
 
-use super::{build_and_run_c, compile_to_c, compile_to_c_proved};
+use super::{build_and_run_c, compile_to_c, compile_to_c_proved, without_windows_console};
 
 #[test]
 fn end_to_end_runtime_trap_overflow_reports_file_and_line() {
@@ -409,7 +409,7 @@ fn main() {
         "proved C with 0 runtime checks should omit denim_rt_trap:\n{proved_c}"
     );
     assert!(
-        !proved_c.contains("#include <stdlib.h>"),
+        !without_windows_console(&proved_c).contains("#include <stdlib.h>"),
         "proved C with no traps should omit <stdlib.h>:\n{proved_c}"
     );
 

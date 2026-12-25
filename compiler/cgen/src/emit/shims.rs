@@ -81,6 +81,8 @@ pub(super) fn emit_shim_files(
         }
         let mut source = format!(
             "/* Shims for the C package `{}`. */\n#define _DEFAULT_SOURCE 1\n\
+             #if defined(_WIN32) && !defined(_CRT_SECURE_NO_WARNINGS)\n\
+             #define _CRT_SECURE_NO_WARNINGS\n#endif\n\
              #include <limits.h>\n#include <stdbool.h>\n#include <stddef.h>\n#include <stdint.h>\n",
             package.pkg
         );

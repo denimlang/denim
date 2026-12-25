@@ -149,7 +149,8 @@ impl StdCLib {
             libs: &[],
             file_name: "std/io/io_windows.facts",
             facts: include_str!("../../../std/io/io_windows.facts"),
-            prelude: "",
+            // What `print` writes through, so a console shows both alike.
+            prelude: include_str!("../../cgen/runtime/win_console.h"),
         },
         Self {
             pkg: StdPkg::Fs,
