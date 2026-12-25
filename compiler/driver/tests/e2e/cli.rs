@@ -5353,3 +5353,128 @@ fn denim_build_target_refuses_other_names() {
         assert!(err.contains("`--target`"), "{err}");
     }
 }
+
+/// The `clang` that `PATH` finds now, for a fake compiler to hand its work to.
+#[cfg(unix)]
+fn clang_on_path() -> PathBuf {
+    let path = std::env::var_os("PATH").expect("PATH is set");
+    std::env::split_paths(&path)
+        .map(|dir| dir.join("clang"))
+        .find(|file| file.is_file())
+        .expect("clang on PATH")
+}
+
+/// Writes a C compiler that notes its use in `log` and then compiles with the real `clang`.
+/// It drops the linker flags of a bundled toolchain, which has no real linker here.
+#[cfg(unix)]
+fn write_fake_cc(path: &Path, log: &Path) {
+    use std::os::unix::fs::PermissionsExt;
+    let script = format!(
+        "#!/bin/sh\n\
+         echo \"$*\" >> '{}'\n\
+         n=$#\n\
+         for a; do case $a in --ld-path=*|-fuse-ld=*) ;; *) set -- \"$@\" \"$a\";; esac; done\n\
+         shift $n\n\
+         exec '{}' \"$@\"\n",
+        log.display(),
+        clang_on_path().display()
+    );
+    fs::write(path, script).expect("write fake compiler");
+    fs::set_permissions(path, fs::Permissions::from_mode(0o755)).expect("make it runnable");
+}
+
+#[cfg(unix)]
+const HELLO: &str = "fn main() {\n    print(\"hello\")\n}\n";
+
+#[cfg(unix)]
+#[test]
+fn denim_cc_names_the_compiler_and_changing_it_rebuilds() {
+    if !clang_available() {
+        eprintln!("skipping `DENIM_CC` test: clang not found");
+        return;
+    }
+    let dir = temp_dir("denim-cc");
+    let src = dir.join("hello.den");
+    let cc = dir.join("my cc");
+    let log = dir.join("cc.log");
+    fs::write(&src, HELLO).expect("write hello.den");
+    write_fake_cc(&cc, &log);
+    let run = || {
+        let out = crate::common::denim_cmd()
+            .args(["run", "-v"])
+            .arg(&src)
+            .env("DENIM_CC", &cc)
+            .env("DENIM_CACHE_DIR", dir.join("cache"))
+            .output()
+            .expect("invoke denim run");
+        let stderr = String::from_utf8_lossy(&out.stderr).into_owned();
+        assert!(out.status.success(), "{stderr}");
+        assert_eq!(String::from_utf8_lossy(&out.stdout), "hello\n");
+        stderr
+    };
+    let uses = || fs::read_to_string(&log).map_or(0, |log| log.lines().count());
+
+    let first = run();
+    assert!(first.contains("my cc'"), "-v names the compiler: {first}");
+    let built = uses();
+    assert!(built > 0, "DENIM_CC was not used");
+    run();
+    assert_eq!(uses(), built, "a cached program is not built again");
+
+    let mut script = fs::read_to_string(&cc).expect("read fake compiler");
+    script.push_str("# a newer compiler\n");
+    fs::write(&cc, script).expect("change fake compiler");
+    run();
+    assert!(uses() > built, "a changed compiler rebuilds");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_toolchain_beside_denim_wins_over_clang_on_path() {
+    if !clang_available() {
+        eprintln!("skipping bundled toolchain test: clang not found");
+        return;
+    }
+    let dir = temp_dir("bundled-cc");
+    let src = dir.join("hello.den");
+    fs::write(&src, HELLO).expect("write hello.den");
+
+    let bundle = dir.join("with space/denim");
+    fs::create_dir_all(bundle.join("libexec")).expect("create the bundle");
+    let denim = bundle.join("denim");
+    fs::copy(crate::common::denim_bin(), &denim).expect("copy denim");
+    let bundled_log = dir.join("bundled.log");
+    write_fake_cc(&bundle.join("libexec/denim-cc"), &bundled_log);
+    for linker in ["ld.lld", "ld64.lld"] {
+        fs::write(bundle.join("libexec").join(linker), "").expect("write fake linker");
+    }
+
+    let other = dir.join("on-path");
+    fs::create_dir_all(&other).expect("create a PATH folder");
+    let path_log = dir.join("path.log");
+    write_fake_cc(&other.join("clang"), &path_log);
+    let mut path = std::ffi::OsString::from(&other);
+    path.push(":");
+    path.push(std::env::var_os("PATH").expect("PATH is set"));
+
+    let link = dir.join("denim-link");
+    std::os::unix::fs::symlink(&denim, &link).expect("link to denim");
+    let program = dir.join("hello");
+    let mut cmd = Command::new(&link);
+    let out = crate::common::share_proofs(&mut cmd)
+        .args(["build", "-o"])
+        .arg(&program)
+        .arg(&src)
+        .env("PATH", path)
+        .env_remove("DENIM_CC")
+        .output()
+        .expect("invoke the copied denim");
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let bundled = fs::read_to_string(&bundled_log).expect("the bundled compiler ran");
+    assert!(bundled.contains("hello"), "{bundled}");
+    assert!(!path_log.exists(), "`clang` on PATH was used");
+}

@@ -19,10 +19,12 @@ mod report;
 mod run_cache;
 mod target;
 mod test_runner;
+mod toolchain;
 mod trap;
 mod verbose;
 
 use crate::platform::Platform;
+use crate::toolchain::{Step, Toolchain};
 use std::fs;
 use std::io::{IsTerminal as _, Read as _, Write as _};
 
@@ -1604,7 +1606,9 @@ fn cmd_build(args: &[String]) -> ExitCode {
         return ExitCode::from(1);
     }
     stages.record_wrote(&build_paths.c_path, compiled.lower_dur + write_dur);
+    let tools = Toolchain::find();
     let link = match c_build::compile(
+        &tools,
         "denim build",
         parsed.mode,
         parsed.platform,
@@ -1618,13 +1622,17 @@ fn cmd_build(args: &[String]) -> ExitCode {
             return code;
         }
     };
+    let files = CFiles {
+        c: &build_paths.c_path,
+        obj: &build_paths.obj_path,
+        bin: &build_paths.out_path,
+    };
     match compile_c_with_clang(
+        &tools,
         "denim build",
         parsed.mode,
         parsed.platform,
-        &build_paths.c_path,
-        &build_paths.obj_path,
-        &build_paths.out_path,
+        &files,
         &link,
     ) {
         Ok(cmds) => stages.record_compiled_all(cmds),
@@ -1715,11 +1723,12 @@ fn cmd_run(args: &[std::ffi::OsString]) -> ExitCode {
         eprint!("{}", err.render_text());
         return ExitCode::from(1);
     }
-    let cache_fp = if safety_net_enabled() {
-        format!("{}-safety-net", target.cache_fingerprint)
-    } else {
-        target.cache_fingerprint.clone()
-    };
+    let tools = Toolchain::find();
+    let mut cache_fp = target.cache_fingerprint.clone();
+    if safety_net_enabled() {
+        cache_fp.push_str("-safety-net");
+    }
+    cache_fp.push_str(&tools.cache_stamp());
     let cache = match run_cache::RunCacheEntry::for_source(
         &path,
         &target.display_name,
@@ -1758,7 +1767,7 @@ fn cmd_run(args: &[std::ffi::OsString]) -> ExitCode {
             }
         };
         if let Err(code) =
-            build_into_run_cache(&cache, parsed.mode, &compiled, &target, &mut stages)
+            build_into_run_cache(&tools, &cache, parsed.mode, &compiled, &target, &mut stages)
         {
             panel::stop();
             stages.print_only();
@@ -1780,30 +1789,21 @@ fn cmd_run(args: &[std::ffi::OsString]) -> ExitCode {
         }
     }
 
-    execute_cached_binary(
-        &cache,
-        &target,
-        parsed.raw_path,
-        prog_args,
-        parsed.short_mode,
-        parsed.quiet,
-        &mut stages,
-    )
+    execute_cached_binary(&tools, &cache, &target, &parsed, prog_args, &mut stages)
 }
 
 fn execute_cached_binary(
+    tools: &Toolchain,
     cache: &run_cache::RunCacheEntry,
     target: &LoadedTarget,
-    raw_path: Option<&str>,
+    args: &OptionalFileArgs<'_>,
     prog_args: &[std::ffi::OsString],
-    short_mode: bool,
-    quiet: bool,
     stages: &mut verbose::StageLog,
 ) -> ExitCode {
     let mut cmd = Command::new(&cache.bin_path);
     // The runtime puts this in `args[0]` (see `denim_rt_argv_init`). Rust's std
     // can set argv[0] directly only on Unix, so we pass it this way everywhere.
-    let argv0 = match raw_path {
+    let argv0 = match args.raw_path {
         Some(p) => run_argv0(p),
         None => Path::new(".").join(&target.display_name),
     };
@@ -1833,9 +1833,10 @@ fn execute_cached_binary(
             if let Some(raw) = raw_trap
                 && raw.contains("denim-trap-frames: ")
             {
-                let proved = check_and_prove_target(target, short_mode, false, false, quiet).ok();
+                let proved =
+                    check_and_prove_target(target, args.short_mode, false, false, args.quiet).ok();
                 let suffix =
-                    trap::format_trap_suffix(&cache.bin_path, target, proved.as_ref(), &raw);
+                    trap::format_trap_suffix(tools, &cache.bin_path, target, proved.as_ref(), &raw);
                 eprint!("{suffix}");
             }
             let _ = std::io::stdout().flush();
@@ -1984,6 +1985,7 @@ fn signal_name(sig: i32) -> &'static str {
 }
 
 fn build_into_run_cache(
+    tools: &Toolchain,
     cache: &run_cache::RunCacheEntry,
     mode: BuildMode,
     compiled: &CompiledC,
@@ -2000,6 +2002,7 @@ fn build_into_run_cache(
     }
     stages.record_wrote(&c_path, compiled.lower_dur + write_dur);
     let link = c_build::compile(
+        tools,
         "denim run",
         mode,
         Platform::Host,
@@ -2007,15 +2010,12 @@ fn build_into_run_cache(
         &compiled.native,
         target,
     )?;
-    let cmds = compile_c_with_clang(
-        "denim run",
-        mode,
-        Platform::Host,
-        &c_path,
-        &obj_path,
-        &cache.bin_path,
-        &link,
-    )?;
+    let files = CFiles {
+        c: &c_path,
+        obj: &obj_path,
+        bin: &cache.bin_path,
+    };
+    let cmds = compile_c_with_clang(tools, "denim run", mode, Platform::Host, &files, &link)?;
     stages.record_compiled_all(cmds);
     if let Err(e) = cache.write_stamp(compiled.hints.as_deref()) {
         panel::stop();
@@ -2678,39 +2678,61 @@ pub(crate) const CLANG_RELEASE_FLAGS: &[&str] = &[
     "-fno-math-errno",
 ];
 
+/// The files of one `clang` build.
+pub(crate) struct CFiles<'a> {
+    pub c: &'a Path,
+    pub obj: &'a Path,
+    pub bin: &'a Path,
+}
+
 pub(crate) fn compile_c_with_clang(
+    tools: &Toolchain,
     cmd_name: &str,
     mode: BuildMode,
     platform: Platform,
-    c_path: &Path,
-    obj_path: &Path,
-    bin_path: &Path,
+    files: &CFiles<'_>,
     link: &c_build::NativeLink,
 ) -> Result<Vec<(String, std::time::Duration)>, ExitCode> {
     if platform.os() == denim_lower::TargetOs::MacOs {
-        return compile_c_with_clang_macos_repro(cmd_name, mode, c_path, obj_path, bin_path, link);
+        return compile_c_with_clang_macos_repro(tools, cmd_name, mode, files, link);
     }
-    let c_arg = target::normalize_display_path(c_path);
-    let bin_arg = target::normalize_display_path(bin_path);
-    let mut args: Vec<String> = platform
-        .clang_flags()
-        .iter()
-        .chain(mode.clang_c_flags())
-        .map(|s| (*s).to_string())
-        .collect();
+    let c_arg = target::normalize_display_path(files.c);
+    let bin_arg = target::normalize_display_path(files.bin);
+    let mut args = toolchain_args(tools, cmd_name, platform, Step::Link)?;
+    args.extend(
+        platform
+            .clang_flags()
+            .iter()
+            .chain(mode.clang_c_flags())
+            .map(|s| (*s).to_string()),
+    );
     args.extend(link.lto.link_flags().iter().map(|f| (*f).to_string()));
     args.push(c_arg);
     args.extend(link.objects.iter().map(|o| o.display().to_string()));
     args.push("-o".to_string());
     args.push(bin_arg);
     args.extend(link.libs.iter().cloned());
-    let cmd_str = verbose::format_shell_cmd("clang", &args);
+    let cmd_str = verbose::format_shell_cmd(&tools.cc_name(), &args);
 
-    let (compile_out, dur) = verbose::measure(|| Command::new("clang").args(&args).output());
-    check_clang_output(cmd_name, c_path, compile_out)?;
+    let (compile_out, dur) = verbose::measure(|| Command::new(tools.cc()).args(&args).output());
+    check_clang_output(tools, cmd_name, files.c, compile_out)?;
     let mut commands = link.commands.clone();
     commands.push((cmd_str, dur));
     Ok(commands)
+}
+
+/// The toolchain's own flags, or the reason it cannot build, printed.
+pub(crate) fn toolchain_args(
+    tools: &Toolchain,
+    cmd_name: &str,
+    platform: Platform,
+    step: Step,
+) -> Result<Vec<String>, ExitCode> {
+    tools.clang_args(platform, step).map_err(|reason| {
+        panel::stop();
+        eprintln!("{cmd_name}: {reason}");
+        ExitCode::from(1)
+    })
 }
 
 fn push_unique_prefix_map(args: &mut Vec<String>, dir: &Path) {
@@ -2721,13 +2743,17 @@ fn push_unique_prefix_map(args: &mut Vec<String>, dir: &Path) {
 }
 
 fn compile_c_with_clang_macos_repro(
+    tools: &Toolchain,
     cmd_name: &str,
     mode: BuildMode,
-    c_path: &Path,
-    obj_path: &Path,
-    bin_path: &Path,
+    files: &CFiles<'_>,
     link: &c_build::NativeLink,
 ) -> Result<Vec<(String, std::time::Duration)>, ExitCode> {
+    let &CFiles {
+        c: c_path,
+        obj: obj_path,
+        bin: bin_path,
+    } = files;
     let c_arg = target::normalize_display_path(c_path);
     let obj_arg = target::normalize_display_path(obj_path);
     let bin_arg = target::normalize_display_path(bin_path);
@@ -2742,11 +2768,8 @@ fn compile_c_with_clang_macos_repro(
         .unwrap_or_else(|| Path::new("."));
     let canon_c_dir = fs::canonicalize(c_dir).unwrap_or_else(|_| c_dir.to_path_buf());
 
-    let mut cc_args: Vec<String> = mode
-        .clang_c_flags()
-        .iter()
-        .map(|s| (*s).to_string())
-        .collect();
+    let mut cc_args = toolchain_args(tools, cmd_name, Platform::Host, Step::Compile)?;
+    cc_args.extend(mode.clang_c_flags().iter().map(|s| (*s).to_string()));
     if let Ok(cwd) = std::env::current_dir() {
         let canon_cwd = fs::canonicalize(&cwd).unwrap_or_else(|_| cwd.clone());
         push_unique_prefix_map(&mut cc_args, &cwd);
@@ -2757,16 +2780,17 @@ fn compile_c_with_clang_macos_repro(
     cc_args.extend(link.lto.compile_flags().iter().map(|f| (*f).to_string()));
     cc_args.extend(["-c".to_string(), c_arg, "-o".to_string(), obj_arg.clone()]);
 
-    let (cc_out, cc_dur) = verbose::measure(|| Command::new("clang").args(&cc_args).output());
-    check_clang_output(cmd_name, c_path, cc_out)?;
+    let (cc_out, cc_dur) = verbose::measure(|| Command::new(tools.cc()).args(&cc_args).output());
+    check_clang_output(tools, cmd_name, c_path, cc_out)?;
 
-    let mut link_args = vec![
+    let mut link_args = toolchain_args(tools, cmd_name, Platform::Host, Step::Link)?;
+    link_args.extend([
         mode.opt_flag().to_string(),
         "-g".to_string(),
         "-Wl,-reproducible".to_string(),
         format!("-Wl,-oso_prefix,{}/", canon_obj_dir.display()),
         obj_arg,
-    ];
+    ]);
     link_args.extend(link.objects.iter().map(|o| o.display().to_string()));
     link_args.extend(["-o".to_string(), bin_arg]);
     link_args.extend(link.libs.iter().cloned());
@@ -2779,31 +2803,35 @@ fn compile_c_with_clang_macos_repro(
         ));
     }
     let (link_out, link_dur) = verbose::measure(|| {
-        let output = Command::new("clang").args(&link_args).output();
+        let output = Command::new(tools.cc()).args(&link_args).output();
         if output.as_ref().is_ok_and(|o| o.status.success()) {
             let mut dsym_os = bin_path.as_os_str().to_os_string();
             dsym_os.push(".dSYM");
             let dsym_path = PathBuf::from(dsym_os);
             let _ = fs::remove_dir_all(&dsym_path);
-            let _ = Command::new("dsymutil")
-                .arg("--oso-prepend-path")
-                .arg(&canon_obj_dir)
-                .arg(bin_path)
-                .arg("-o")
-                .arg(&dsym_path)
-                .output();
+            if let Some(dsymutil) = tools.dsymutil() {
+                let _ = Command::new(dsymutil)
+                    .arg("--oso-prepend-path")
+                    .arg(&canon_obj_dir)
+                    .arg(bin_path)
+                    .arg("-o")
+                    .arg(&dsym_path)
+                    .output();
+            }
         }
         output
     });
-    check_clang_output(cmd_name, c_path, link_out)?;
+    check_clang_output(tools, cmd_name, c_path, link_out)?;
 
+    let name = tools.cc_name();
     let mut commands = link.commands.clone();
-    commands.push((verbose::format_shell_cmd("clang", &cc_args), cc_dur));
-    commands.push((verbose::format_shell_cmd("clang", &link_args), link_dur));
+    commands.push((verbose::format_shell_cmd(&name, &cc_args), cc_dur));
+    commands.push((verbose::format_shell_cmd(&name, &link_args), link_dur));
     Ok(commands)
 }
 
 fn format_clang_output_error(
+    cc_name: &str,
     cmd_name: &str,
     c_path: &Path,
     output: std::io::Result<std::process::Output>,
@@ -2814,16 +2842,17 @@ fn format_clang_output_error(
             "{cmd_name}: the generated C did not compile (this is a compiler bug): {}",
             target::normalize_display_path(c_path)
         )),
-        Err(e) => Err(format!("{cmd_name}: failed to invoke `clang`: {e}")),
+        Err(e) => Err(format!("{cmd_name}: failed to invoke `{cc_name}`: {e}")),
     }
 }
 
 fn check_clang_output(
+    tools: &Toolchain,
     cmd_name: &str,
     c_path: &Path,
     output: std::io::Result<std::process::Output>,
 ) -> Result<(), ExitCode> {
-    match format_clang_output_error(cmd_name, c_path, output) {
+    match format_clang_output_error(&tools.cc_name(), cmd_name, c_path, output) {
         Ok(()) => Ok(()),
         Err(msg) => {
             panel::stop();
@@ -2855,7 +2884,7 @@ mod clang_failure_tests {
             .arg("-o")
             .arg(&obj_path)
             .output();
-        let err = format_clang_output_error("denim build", &c_path, out)
+        let err = format_clang_output_error("clang", "denim build", &c_path, out)
             .expect_err("expected clang compilation failure");
         let _ = fs::remove_dir_all(&dir);
         assert!(err.contains("generated C did not compile"), "{err}");

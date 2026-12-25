@@ -17,6 +17,7 @@ use denim_syntax::SyntaxError;
 use crate::BuildMode;
 use crate::platform::Platform;
 use crate::target::{self, LoadedTarget};
+use crate::toolchain::{Step, Toolchain};
 use crate::{help, panel, run_cache, verbose};
 
 /// The C parts of one build, made while the module is at hand.
@@ -83,13 +84,13 @@ fn choose_lto(wanted: bool, os: TargetOs, lld_links: impl FnOnce() -> bool) -> L
 
 /// Whether this `clang` can do LTO with `lld`: an `lld` that is installed but too old
 /// for the `clang` fails here too. The probe compiles and links a program, so its
-/// answer is remembered per compiler: the `clang` and `ld.lld` that `PATH` finds.
-fn lld_links_with_lto(c_path: &Path, platform: Platform) -> bool {
-    let probe = || probe_lld(c_path, platform);
+/// answer is remembered per compiler and linker.
+fn lld_links_with_lto(tools: &Toolchain, c_path: &Path, platform: Platform) -> bool {
+    let probe = || probe_lld(tools, c_path, platform);
     let Ok(dir) = run_cache::resolve_cache_dir(BuildMode::Release) else {
         return probe() == Some(true);
     };
-    let mut key = format!("{}\n{}", tool_stamp("clang"), tool_stamp("ld.lld"));
+    let mut key = tools.linker_stamp(platform);
     for flag in platform.clang_flags() {
         key.push('\n');
         key.push_str(flag);
@@ -115,28 +116,14 @@ fn remembered(file: &Path, probe: impl FnOnce() -> Option<bool>) -> bool {
     answer
 }
 
-/// Which file `PATH` runs as `name`: a new install or upgrade changes it.
-fn tool_stamp(name: &str) -> String {
-    let found = std::env::var_os("PATH").and_then(|path| {
-        std::env::split_paths(&path)
-            .map(|dir| dir.join(name))
-            .find(|file| file.is_file())
-    });
-    let Some(file) = found else {
-        return String::new();
-    };
-    let (len, changed) = fs::metadata(&file)
-        .map(|meta| (meta.len(), meta.modified().ok()))
-        .unwrap_or_default();
-    format!("{}:{len}:{changed:?}", file.display())
-}
-
 /// `None` when the probe could not be run at all.
-fn probe_lld(c_path: &Path, platform: Platform) -> Option<bool> {
+fn probe_lld(tools: &Toolchain, c_path: &Path, platform: Platform) -> Option<bool> {
+    let tool_args = tools.clang_args(platform, Step::Link).ok()?;
     let source = c_path.with_extension("lto_probe.c");
     let binary = c_path.with_extension(platform.program_name("lto_probe"));
     fs::write(&source, "int main(void) { return 0; }\n").ok()?;
-    let linked = Command::new("clang")
+    let linked = Command::new(tools.cc())
+        .args(tool_args)
         .args(platform.clang_flags())
         .args(Lto::Lld.link_flags())
         .arg(&source)
@@ -182,6 +169,7 @@ pub(crate) fn shim_path(c_path: &Path, pkg: &str) -> PathBuf {
 
 /// Compiles the shims and the hand-written files into objects beside `c_path`.
 pub(crate) fn compile(
+    tools: &Toolchain,
     cmd_name: &str,
     mode: BuildMode,
     platform: Platform,
@@ -197,9 +185,15 @@ pub(crate) fn compile(
     let has_c = user_shims || !target.c.sources.is_empty();
     let mut link = NativeLink {
         lto: choose_lto(mode == BuildMode::Release && has_c, platform.os(), || {
-            lld_links_with_lto(c_path, platform)
+            lld_links_with_lto(tools, c_path, platform)
         }),
         ..NativeLink::default()
+    };
+    // Asked for only when there is C to compile, so a program without any needs no SDK here.
+    let tool_args = if native.shims.is_empty() && target.c.sources.is_empty() {
+        Vec::new()
+    } else {
+        crate::toolchain_args(tools, cmd_name, platform, Step::Compile)?
     };
     // Every mode flag, the warnings included, applies to the shims.
     let mut shim_flags: Vec<String> = platform
@@ -224,6 +218,8 @@ pub(crate) fn compile(
         ]
         .map(ToString::to_string),
     );
+    shim_flags.splice(0..0, tool_args.iter().cloned());
+    own_flags.splice(0..0, tool_args);
     for flag in link.lto.compile_flags() {
         shim_flags.push((*flag).to_string());
         own_flags.push((*flag).to_string());
@@ -240,7 +236,7 @@ pub(crate) fn compile(
             "-o".to_string(),
             obj.display().to_string(),
         ]);
-        let (cmd, out, dur) = run_clang(cmd_name, &args)?;
+        let (cmd, out, dur) = run_clang(tools, cmd_name, &args)?;
         if !out.status.success() {
             panel::stop();
             eprint!("{}", String::from_utf8_lossy(&out.stderr));
@@ -277,7 +273,7 @@ pub(crate) fn compile(
             "-o".to_string(),
             obj.display().to_string(),
         ]);
-        let (cmd, out, dur) = run_clang(cmd_name, &args)?;
+        let (cmd, out, dur) = run_clang(tools, cmd_name, &args)?;
         if !out.status.success() {
             panel::stop();
             report_shim_error(native, target, shim, &String::from_utf8_lossy(&out.stderr));
@@ -306,16 +302,17 @@ fn shim_needs<'a>(target: &'a LoadedTarget, pkg: &str) -> Option<(Option<&'a Pat
 }
 
 fn run_clang(
+    tools: &Toolchain,
     cmd_name: &str,
     args: &[String],
 ) -> Result<(String, std::process::Output, Duration), ExitCode> {
-    let cmd = verbose::format_shell_cmd("clang", args);
-    let (out, dur) = verbose::measure(|| Command::new("clang").args(args).output());
+    let cmd = verbose::format_shell_cmd(&tools.cc_name(), args);
+    let (out, dur) = verbose::measure(|| Command::new(tools.cc()).args(args).output());
     match out {
         Ok(out) => Ok((cmd, out, dur)),
         Err(e) => {
             panel::stop();
-            eprintln!("{cmd_name}: failed to invoke `clang`: {e}");
+            eprintln!("{cmd_name}: failed to invoke `{}`: {e}", tools.cc_name());
             Err(ExitCode::from(1))
         }
     }

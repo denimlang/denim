@@ -1,0 +1,367 @@
+//! Which C compiler, linker and debug-info tools a command runs.
+//!
+//! In order: `DENIM_CC`, then the toolchain that ships beside `denim`
+//! (`libexec/denim-cc`), then `clang` on `PATH`. With the bundled toolchain no linker,
+//! `dsymutil` or symbolizer is taken from `PATH`, so a build does not depend on what
+//! is installed.
+
+use std::cell::OnceCell;
+use std::env;
+use std::ffi::{OsStr, OsString};
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+use denim_lower::TargetOs;
+
+use crate::platform::Platform;
+
+/// The environment variable that names the C compiler to use.
+const CC_ENV: &str = "DENIM_CC";
+
+/// Where the Command Line Tools keep their SDK, for when `xcrun` cannot say.
+const COMMAND_LINE_TOOLS_SDK: &str = "/Library/Developer/CommandLineTools/SDKs/MacOSX.sdk";
+
+#[derive(Debug)]
+enum Source {
+    /// `clang` on `PATH`, with whatever else `PATH` has.
+    Path,
+    /// The compiler `DENIM_CC` names; everything else as with `Path`.
+    Chosen(OsString),
+    /// The `libexec` folder that ships beside `denim`.
+    Bundled(PathBuf),
+}
+
+/// What a `clang` command does, which decides the flags the toolchain adds to it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Step {
+    Compile,
+    /// Links, and may compile on the way.
+    Link,
+}
+
+/// Where call stacks are read from.
+pub(crate) enum Symbolizer {
+    /// The tools of this system, found on `PATH`.
+    System,
+    /// The bundled `llvm-symbolizer`; none if the bundle lacks it.
+    Bundled(Option<PathBuf>),
+}
+
+#[derive(Debug)]
+pub(crate) struct Toolchain {
+    source: Source,
+    /// Looked up at the first build that needs it, since asking `xcrun` takes time.
+    sdk: OnceCell<Result<String, String>>,
+}
+
+impl Toolchain {
+    pub(crate) fn find() -> Self {
+        Self::locate(env::var_os(CC_ENV), env::current_exe().ok().as_deref())
+    }
+
+    fn locate(chosen: Option<OsString>, exe: Option<&Path>) -> Self {
+        let source = match chosen.filter(|cc| !cc.is_empty()) {
+            Some(cc) => Source::Chosen(cc),
+            None => exe
+                .and_then(bundled_libexec)
+                .map_or(Source::Path, Source::Bundled),
+        };
+        Self {
+            source,
+            sdk: OnceCell::new(),
+        }
+    }
+
+    /// The program to start as the C compiler.
+    pub(crate) fn cc(&self) -> OsString {
+        match &self.source {
+            Source::Path => "clang".into(),
+            Source::Chosen(cc) => cc.clone(),
+            Source::Bundled(libexec) => tool_in(libexec, "denim-cc").into(),
+        }
+    }
+
+    /// The compiler as `-v` and error messages name it.
+    pub(crate) fn cc_name(&self) -> String {
+        self.cc().to_string_lossy().into_owned()
+    }
+
+    /// The flags to put before a command's own. Only the bundled toolchain has any:
+    /// it has to be told where the macOS SDK is and which linker to use.
+    pub(crate) fn clang_args(&self, platform: Platform, step: Step) -> Result<Vec<String>, String> {
+        let Source::Bundled(libexec) = &self.source else {
+            return Ok(Vec::new());
+        };
+        let mut args = Vec::new();
+        if platform == Platform::Host && cfg!(windows) {
+            // Only the mingw headers ship, so do not rely on clang's default.
+            args.push(format!("--target={}-w64-mingw32", env::consts::ARCH));
+        }
+        if platform.os() == TargetOs::MacOs {
+            args.push("-isysroot".to_string());
+            args.push(self.sdk.get_or_init(find_sdk).clone()?);
+        }
+        if step == Step::Link {
+            let linker = tool_in(libexec, linker_name(platform));
+            if !linker.is_file() {
+                return Err(format!(
+                    "the bundled linker `{}` is missing",
+                    linker.display()
+                ));
+            }
+            args.push("-fuse-ld=lld".to_string());
+            // A path, so that clang never looks for a linker on `PATH`.
+            args.push(format!("--ld-path={}", linker.display()));
+        }
+        Ok(args)
+    }
+
+    /// What collects the debug info of a macOS program; none if the bundle has none.
+    pub(crate) fn dsymutil(&self) -> Option<PathBuf> {
+        match &self.source {
+            Source::Bundled(libexec) => {
+                Some(tool_in(libexec, "dsymutil")).filter(|tool| tool.is_file())
+            }
+            Source::Path | Source::Chosen(_) => Some("dsymutil".into()),
+        }
+    }
+
+    pub(crate) fn symbolizer(&self) -> Symbolizer {
+        match &self.source {
+            Source::Bundled(libexec) => Symbolizer::Bundled(
+                Some(tool_in(libexec, "llvm-symbolizer")).filter(|tool| tool.is_file()),
+            ),
+            Source::Path | Source::Chosen(_) => Symbolizer::System,
+        }
+    }
+
+    /// What `denim run` adds to its cache key, so that a changed toolchain rebuilds.
+    /// Nothing for `clang` on `PATH`.
+    pub(crate) fn cache_stamp(&self) -> String {
+        match &self.source {
+            Source::Path => String::new(),
+            Source::Chosen(cc) => format!("\ncc {}", file_stamp(cc)),
+            Source::Bundled(libexec) => format!(
+                "\nbundle {}\n{}\n{:?}",
+                file_stamp(&self.cc()),
+                // Lists what the toolchain was made from. Its files all have one fixed
+                // time, so their stamps alone can miss an upgrade.
+                libexec
+                    .parent()
+                    .and_then(|root| fs::read_to_string(root.join("toolchain.txt")).ok())
+                    .unwrap_or_default(),
+                env::var_os("SDKROOT"),
+            ),
+        }
+    }
+
+    /// Which compiler and `lld` a test link would use: the answer of one holds until
+    /// either changes.
+    pub(crate) fn linker_stamp(&self, platform: Platform) -> String {
+        match &self.source {
+            Source::Path | Source::Chosen(_) => format!(
+                "{}\n{}",
+                file_stamp(&self.cc()),
+                file_stamp(OsStr::new("ld.lld"))
+            ),
+            Source::Bundled(libexec) => format!(
+                "{}\n{}{}",
+                file_stamp(&self.cc()),
+                file_stamp(tool_in(libexec, linker_name(platform)).as_os_str()),
+                self.cache_stamp()
+            ),
+        }
+    }
+}
+
+/// The `libexec` folder beside the real `denim` program, if it has a compiler.
+fn bundled_libexec(exe: &Path) -> Option<PathBuf> {
+    // `denim` may be run through a link from a folder that has no toolchain.
+    let real = fs::canonicalize(exe).ok()?;
+    let libexec = without_verbatim_prefix(real.parent()?).join("libexec");
+    tool_in(&libexec, "denim-cc").is_file().then_some(libexec)
+}
+
+/// Windows spells a canonical path `\\?\C:\...`, which not every tool reads.
+fn without_verbatim_prefix(path: &Path) -> PathBuf {
+    match path.to_str().and_then(|p| p.strip_prefix(r"\\?\")) {
+        Some(rest) if cfg!(windows) && !rest.starts_with("UNC") => PathBuf::from(rest),
+        _ => path.to_path_buf(),
+    }
+}
+
+fn tool_in(libexec: &Path, name: &str) -> PathBuf {
+    libexec.join(format!("{name}{}", env::consts::EXE_SUFFIX))
+}
+
+/// `lld` picks what it links for from the name it is started by.
+fn linker_name(platform: Platform) -> &'static str {
+    if platform.os() == TargetOs::MacOs {
+        "ld64.lld"
+    } else {
+        "ld.lld"
+    }
+}
+
+/// The file a program name stands for, with its size and time.
+fn file_stamp(program: &OsStr) -> String {
+    let path = Path::new(program);
+    let found = if path.components().count() > 1 {
+        Some(path.to_path_buf())
+    } else {
+        env::var_os("PATH").and_then(|dirs| {
+            env::split_paths(&dirs)
+                .map(|dir| dir.join(path))
+                .find(|file| file.is_file())
+        })
+    };
+    let Some(file) = found else {
+        return String::new();
+    };
+    let (len, changed) = fs::metadata(&file)
+        .map(|meta| (meta.len(), meta.modified().ok()))
+        .unwrap_or_default();
+    format!("{}:{len}:{changed:?}", file.display())
+}
+
+/// The macOS SDK with the C headers and `libSystem`, which the toolchain does not ship.
+fn find_sdk() -> Result<String, String> {
+    if let Some(root) = env::var_os("SDKROOT").filter(|root| !root.is_empty()) {
+        return existing_sdk(Path::new(&root)).ok_or_else(|| {
+            format!(
+                "`SDKROOT` is `{}`, which is not a macOS SDK; unset it or point it at one",
+                Path::new(&root).display()
+            )
+        });
+    }
+    // By its full path: `PATH` need not have the system's folders.
+    let asked = Command::new("/usr/bin/xcrun")
+        .args(["--sdk", "macosx", "--show-sdk-path"])
+        .output()
+        .ok()
+        .filter(|out| out.status.success())
+        .and_then(|out| String::from_utf8(out.stdout).ok())
+        .and_then(|out| existing_sdk(Path::new(out.trim())));
+    asked
+        .or_else(|| existing_sdk(Path::new(COMMAND_LINE_TOOLS_SDK)))
+        .ok_or_else(|| {
+            "no macOS SDK found; install Apple's Command Line Tools with \
+             `xcode-select --install`, or set `SDKROOT` to an SDK"
+                .to_string()
+        })
+}
+
+fn existing_sdk(path: &Path) -> Option<String> {
+    path.join("usr/include")
+        .is_dir()
+        .then(|| path.display().to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct Folder(PathBuf);
+
+    impl Folder {
+        /// A folder with `denim` in it, and the named tools in `libexec/`.
+        fn new(tag: &str, tools: &[&str]) -> Self {
+            let root = env::temp_dir().join(format!("denim-tools-{tag}-{}", std::process::id()));
+            let _ = fs::remove_dir_all(&root);
+            fs::create_dir_all(root.join("libexec")).unwrap();
+            fs::write(root.join("denim"), "").unwrap();
+            for tool in tools {
+                fs::write(tool_in(&root.join("libexec"), tool), "").unwrap();
+            }
+            Self(fs::canonicalize(root).unwrap())
+        }
+
+        fn denim(&self) -> PathBuf {
+            self.0.join("denim")
+        }
+    }
+
+    impl Drop for Folder {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn cc_of(tools: &Toolchain) -> PathBuf {
+        PathBuf::from(tools.cc())
+    }
+
+    #[test]
+    fn the_order_is_denim_cc_then_the_bundle_then_path() {
+        let bundle = Folder::new("order", &["denim-cc"]);
+        let plain = Folder::new("plain", &[]);
+        let denim = bundle.denim();
+
+        let chosen = Toolchain::locate(Some("gcc".into()), Some(&denim));
+        assert_eq!(chosen.cc_name(), "gcc");
+        let bundled = Toolchain::locate(None, Some(&denim));
+        assert_eq!(
+            cc_of(&bundled),
+            tool_in(&bundle.0.join("libexec"), "denim-cc")
+        );
+        // An empty variable chooses nothing.
+        let empty = Toolchain::locate(Some(OsString::new()), Some(&denim));
+        assert_eq!(cc_of(&empty), cc_of(&bundled));
+        for exe in [Some(plain.denim()), None] {
+            let tools = Toolchain::locate(None, exe.as_deref());
+            assert_eq!(tools.cc_name(), "clang");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_link_to_denim_still_finds_the_bundle() {
+        let bundle = Folder::new("linked", &["denim-cc"]);
+        let elsewhere = Folder::new("link", &[]);
+        let link = elsewhere.0.join("denim-link");
+        std::os::unix::fs::symlink(bundle.denim(), &link).unwrap();
+        let tools = Toolchain::locate(None, Some(&link));
+        assert_eq!(
+            cc_of(&tools),
+            tool_in(&bundle.0.join("libexec"), "denim-cc")
+        );
+    }
+
+    #[test]
+    fn without_a_bundle_nothing_is_added_to_a_command() {
+        for chosen in [None, Some("gcc".into())] {
+            let tools = Toolchain::locate(chosen, None);
+            let args = tools.clang_args(Platform::Host, Step::Link).unwrap();
+            assert!(args.is_empty(), "{args:?}");
+            assert_eq!(tools.dsymutil(), Some("dsymutil".into()));
+            assert!(matches!(tools.symbolizer(), Symbolizer::System));
+        }
+        assert_eq!(Toolchain::locate(None, None).cache_stamp(), "");
+    }
+
+    #[test]
+    fn a_bundle_never_takes_a_missing_tool_from_path() {
+        let bundle = Folder::new("missing", &["denim-cc"]);
+        let tools = Toolchain::locate(None, Some(&bundle.denim()));
+        assert_eq!(tools.dsymutil(), None);
+        assert!(matches!(tools.symbolizer(), Symbolizer::Bundled(None)));
+        let windows = Platform::WindowsX86_64;
+        let error = tools.clang_args(windows, Step::Link).unwrap_err();
+        assert!(error.contains("ld.lld"), "{error}");
+        assert!(tools.clang_args(windows, Step::Compile).unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_bundle_links_with_its_own_lld() {
+        let bundle = Folder::new("lld", &["denim-cc", "ld.lld", "dsymutil"]);
+        let tools = Toolchain::locate(None, Some(&bundle.denim()));
+        let libexec = bundle.0.join("libexec");
+        let args = tools
+            .clang_args(Platform::WindowsArm64, Step::Link)
+            .unwrap();
+        let linker = format!("--ld-path={}", tool_in(&libexec, "ld.lld").display());
+        assert_eq!(args, ["-fuse-ld=lld".to_string(), linker]);
+        assert_eq!(tools.dsymutil(), Some(tool_in(&libexec, "dsymutil")));
+    }
+}

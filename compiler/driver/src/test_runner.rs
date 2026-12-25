@@ -3,17 +3,18 @@
 use std::fs;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
-use std::process::{Command, ExitCode};
+use std::process::{Command, ExitCode, Output};
 
 use denim_syntax::SyntaxError;
 
 use crate::help;
 use crate::lock;
 use crate::target::{LoadedTarget, find_current_package_root, load_target_for_tests};
+use crate::toolchain::Toolchain;
 use crate::verbose::{self, StageLog};
 use crate::{
-    BuildMode, ProvedModule, apply_mode_flag, compile_c_with_clang, has_help_flag, line_col_of,
-    prepare_out_dir, reject_quiet_with_output, trap,
+    BuildMode, CFiles, ProvedModule, apply_mode_flag, compile_c_with_clang, has_help_flag,
+    line_col_of, prepare_out_dir, reject_quiet_with_output, trap,
 };
 
 struct TestArgs {
@@ -83,7 +84,7 @@ pub(crate) fn cmd_test(args: &[String]) -> ExitCode {
         Ok(v) => v,
         Err(code) => return code,
     };
-    let path = match parsed.target_arg {
+    let path = match &parsed.target_arg {
         Some(p) => PathBuf::from(p),
         None => match find_current_package_root("test") {
             Ok(root) => root,
@@ -154,7 +155,9 @@ pub(crate) fn cmd_test(args: &[String]) -> ExitCode {
     }
     stages.record_wrote(&build.c_path, lower_dur + write_dur);
     let native = crate::c_build::plan(&proved.mir, &target);
+    let tools = Toolchain::find();
     let link = match crate::c_build::compile(
+        &tools,
         "denim test",
         parsed.mode,
         crate::platform::Platform::Host,
@@ -168,13 +171,17 @@ pub(crate) fn cmd_test(args: &[String]) -> ExitCode {
             return code;
         }
     };
+    let files = CFiles {
+        c: &build.c_path,
+        obj: &build.obj_path,
+        bin: &build.bin_path,
+    };
     match compile_c_with_clang(
+        &tools,
         "denim test",
         parsed.mode,
         crate::platform::Platform::Host,
-        &build.c_path,
-        &build.obj_path,
-        &build.bin_path,
+        &files,
         &link,
     ) {
         Ok(cmds) => stages.record_compiled_all(cmds),
@@ -184,13 +191,13 @@ pub(crate) fn cmd_test(args: &[String]) -> ExitCode {
         }
     }
     run_selected_tests(
+        &tools,
         &build.bin_path,
         &target,
         &proved,
         &selected,
         &mut stages,
-        parsed.verbose,
-        parsed.quiet,
+        &parsed,
     )
 }
 
@@ -359,13 +366,13 @@ fn compile_tests_to_c(
 }
 
 fn run_selected_tests(
+    tools: &Toolchain,
     bin_path: &Path,
     target: &LoadedTarget,
     proved: &ProvedModule,
     selected: &[(usize, &str)],
     stages: &mut StageLog,
-    verbose: bool,
-    quiet: bool,
+    args: &TestArgs,
 ) -> ExitCode {
     let ((passed, failed, trapped), test_dur) = verbose::measure(|| {
         let mut passed = 0usize;
@@ -387,17 +394,17 @@ fn run_selected_tests(
                 }
             };
             if out.status.success() {
-                if !quiet {
+                if !args.quiet {
                     println!("ok   {name}");
                 }
                 passed += 1;
             } else if out.status.code() == Some(trap_code) {
                 println!("TRAP {name}");
-                print_failed_test_output(bin_path, target, proved, &out.stdout, &out.stderr);
+                print_failed_test_output(tools, bin_path, target, proved, &out);
                 trapped += 1;
             } else {
                 println!("FAIL {name}");
-                print_failed_test_output(bin_path, target, proved, &out.stdout, &out.stderr);
+                print_failed_test_output(tools, bin_path, target, proved, &out);
                 failed += 1;
             }
         }
@@ -411,10 +418,10 @@ fn run_selected_tests(
     } else {
         format!("{passed} passed, {failed} failed")
     };
-    if !quiet {
+    if !args.quiet {
         println!(
             "\n{}",
-            verbose::format_closing_line_stdout(&summary, verbose, help::stdout_color())
+            verbose::format_closing_line_stdout(&summary, args.verbose, help::stdout_color())
         );
     }
     if failed == 0 && trapped == 0 {
@@ -425,13 +432,13 @@ fn run_selected_tests(
 }
 
 fn print_failed_test_output(
+    tools: &Toolchain,
     bin_path: &Path,
     target: &LoadedTarget,
     proved: &ProvedModule,
-    stdout: &[u8],
-    stderr: &[u8],
+    out: &Output,
 ) {
-    let stderr_str = String::from_utf8_lossy(stderr);
+    let stderr_str = String::from_utf8_lossy(&out.stderr);
     let mut err_offset: Option<usize> = None;
     let mut filtered_stderr = String::new();
     for line in stderr_str.lines() {
@@ -443,7 +450,7 @@ fn print_failed_test_output(
         }
     }
     let formatted_stderr = if filtered_stderr.contains("denim-trap-frames: ") {
-        trap::format_trap_stderr(bin_path, target, Some(proved), &filtered_stderr)
+        trap::format_trap_stderr(tools, bin_path, target, Some(proved), &filtered_stderr)
     } else {
         filtered_stderr
     };
@@ -453,7 +460,7 @@ fn print_failed_test_output(
         let (line, _) = line_col_of(target.source_map.slice_entry(entry), local_off);
         println!("  failed at {}:{line}", entry.name);
     }
-    let stdout_str = String::from_utf8_lossy(stdout);
+    let stdout_str = String::from_utf8_lossy(&out.stdout);
     if !stdout_str.is_empty() {
         println!("  stdout:");
         for line in stdout_str.lines() {

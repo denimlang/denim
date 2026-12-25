@@ -3,7 +3,8 @@
 //! Under `denim run` and `denim test`, the compiled binary receives `DENIM_TRAP_FRAMES=1`.
 //! On a trap, `denim_rt_trap` prints one marked `denim-trap-frames:` line with the image load
 //! address and `backtrace()` return addresses. This module symbolizes each `addr - 1` (with
-//! inlined frames via `atos` on macOS, else `llvm-symbolizer` or `addr2line`), maps `denim_fn_*`
+//! inlined frames via the bundled `llvm-symbolizer`, else `atos` on macOS, else
+//! `llvm-symbolizer` or `addr2line`), maps `denim_fn_*`
 //! back to Denim function and package names, marks `← called from your code`, and appends
 //! `known`/`missing` lines from `report`. If no symbolizer is available, it prints the first
 //! trap line only.
@@ -18,6 +19,7 @@ use denim_prove::CheckReportEntry;
 use crate::ProvedModule;
 use crate::report;
 use crate::target::LoadedTarget;
+use crate::toolchain::{Symbolizer, Toolchain};
 
 /// Env var enabling raw frame address output to stderr in `denim_rt_trap` (used by `denim test`).
 pub(crate) const TRAP_FRAMES_ENV: &str = "DENIM_TRAP_FRAMES";
@@ -54,26 +56,29 @@ struct DisplayFrame {
 /// Strips any `denim-trap-frames:` marker line. If a trap occurred and a symbolizer is
 /// available, appends the formatted Denim call stack and prover `known`/`missing` lines.
 pub(crate) fn format_trap_stderr(
+    tools: &Toolchain,
     bin_path: &Path,
     target: &LoadedTarget,
     proved: Option<&ProvedModule>,
     raw_stderr: &str,
 ) -> String {
-    format_trap_output(bin_path, target, proved, raw_stderr, true)
+    format_trap_output(tools, bin_path, target, proved, raw_stderr, true)
 }
 
 /// Formats only the symbolized call stack and `known`/`missing` lines from a `DENIM_TRAP_FILE`
 /// side-channel payload written by `denim_rt_trap` (the trap line itself already went to stderr).
 pub(crate) fn format_trap_suffix(
+    tools: &Toolchain,
     bin_path: &Path,
     target: &LoadedTarget,
     proved: Option<&ProvedModule>,
     raw_trap_file: &str,
 ) -> String {
-    format_trap_output(bin_path, target, proved, raw_trap_file, false)
+    format_trap_output(tools, bin_path, target, proved, raw_trap_file, false)
 }
 
 fn format_trap_output(
+    tools: &Toolchain,
     bin_path: &Path,
     target: &LoadedTarget,
     proved: Option<&ProvedModule>,
@@ -108,7 +113,7 @@ fn format_trap_output(
         return out;
     };
     let addrs: Vec<u64> = pcs.into_iter().map(|pc| pc.saturating_sub(1)).collect();
-    let Some(raw_frames) = symbolize_addresses(bin_path, base, &addrs) else {
+    let Some(raw_frames) = symbolize_addresses(tools, bin_path, base, &addrs) else {
         return out;
     };
 
@@ -170,16 +175,32 @@ fn parse_trap_line(line: &str) -> Option<(&str, u32, &str)> {
     Some((file, line_num, msg))
 }
 
-fn symbolize_addresses(bin_path: &Path, base: u64, addrs: &[u64]) -> Option<Vec<RawFrame>> {
-    #[cfg(target_os = "macos")]
-    {
-        symbolize_with_atos(bin_path, base, addrs)
+fn symbolize_addresses(
+    tools: &Toolchain,
+    bin_path: &Path,
+    base: u64,
+    addrs: &[u64],
+) -> Option<Vec<RawFrame>> {
+    match tools.symbolizer() {
+        // It counts from the address a program is linked for, which on macOS is not 0,
+        // so it is told that these count from where the program was loaded.
+        Symbolizer::Bundled(tool) => {
+            symbolize_with_llvm_symbolizer(&tool?, &["--relative-address"], bin_path, base, addrs)
+        }
+        Symbolizer::System => symbolize_with_system(bin_path, base, addrs),
     }
-    #[cfg(not(target_os = "macos"))]
-    {
-        symbolize_with_llvm_symbolizer(bin_path, base, addrs)
-            .or_else(|| symbolize_with_addr2line(bin_path, base, addrs))
-    }
+}
+
+#[cfg(target_os = "macos")]
+fn symbolize_with_system(bin_path: &Path, base: u64, addrs: &[u64]) -> Option<Vec<RawFrame>> {
+    symbolize_with_atos(bin_path, base, addrs)
+}
+
+#[cfg(not(target_os = "macos"))]
+fn symbolize_with_system(bin_path: &Path, base: u64, addrs: &[u64]) -> Option<Vec<RawFrame>> {
+    let tool = Path::new("llvm-symbolizer");
+    symbolize_with_llvm_symbolizer(tool, &[], bin_path, base, addrs)
+        .or_else(|| symbolize_with_addr2line(bin_path, base, addrs))
 }
 
 #[cfg(target_os = "macos")]
@@ -247,13 +268,15 @@ fn parse_trailing_file_line(rest: &str) -> (Option<String>, Option<u32>) {
     (Some(file.to_string()), Some(line_num))
 }
 
-#[cfg(not(target_os = "macos"))]
 fn symbolize_with_llvm_symbolizer(
+    tool: &Path,
+    extra_args: &[&str],
     bin_path: &Path,
     base: u64,
     addrs: &[u64],
 ) -> Option<Vec<RawFrame>> {
-    let mut cmd = Command::new("llvm-symbolizer");
+    let mut cmd = Command::new(tool);
+    cmd.args(extra_args);
     cmd.args([
         "--inlining=true",
         "--demangle=false",
@@ -299,7 +322,6 @@ fn symbolize_with_addr2line(bin_path: &Path, base: u64, addrs: &[u64]) -> Option
     )))
 }
 
-#[cfg(not(target_os = "macos"))]
 fn parse_pair_symbolizer_output(stdout: &str) -> Vec<RawFrame> {
     let mut frames = Vec::new();
     let mut lines = stdout.lines().filter(|l| !l.trim().is_empty());
