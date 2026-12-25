@@ -109,8 +109,8 @@ impl StdCLib {
         Self {
             pkg: StdPkg::Os,
             name: "std_os_windows",
-            headers: &["windows.h"],
-            libs: &[],
+            headers: &["windows.h", "shellapi.h"],
+            libs: &["shell32"],
             file_name: "std/os/os_windows.facts",
             facts: include_str!("../../../std/os/os_windows.facts"),
             prelude: "",

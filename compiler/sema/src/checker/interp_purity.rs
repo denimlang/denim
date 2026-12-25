@@ -53,12 +53,12 @@ impl<'a> Checker<'a> {
         }
     }
 
-    /// The C functions through which `std.fs`, `std.io` and `std.os` act on the world, whatever
-    /// capability they need: reading a stream is an action too.
+    /// The C functions through which `std.fs` and `std.io` act on the world, whatever capability
+    /// they need: reading a stream is an action too. In `std.os` the capability alone decides:
+    /// `args` calls C on Windows and only reads values.
     fn std_system_calls(&self) -> HashSet<FnId> {
         let acts = |pkg: &str| {
-            StdCLib::from_name(pkg)
-                .is_some_and(|lib| matches!(lib.pkg, StdPkg::Fs | StdPkg::Io | StdPkg::Os))
+            StdCLib::from_name(pkg).is_some_and(|lib| matches!(lib.pkg, StdPkg::Fs | StdPkg::Io))
         };
         self.c_externs
             .iter()

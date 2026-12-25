@@ -23,7 +23,7 @@ Each standard library package has its own folder under `std/` with a matching `.
 | `std.rand` | `std/rand/rand.den` | Pseudo-random numbers, and random bytes from the system (`rand.fill`) |
 | `std.sim` | `std/sim/sim.den` | Deterministic simulation hooks (`--sim`) |
 | `std.strings` | `std/strings/strings.den` | String utilities and numeric parsing (`parse_f64`, etc.) |
-| `std.utf8` | `std/utf8/utf8.den` | UTF-8 validation and rune decoding |
+| `std.utf8` | `std/utf8/utf8.den` | UTF-8 validation, rune decoding and cuts between characters |
 
 `<pkg>.den` also holds the package's documentation: a `//` block starting on line 1, followed by a blank line. Editors show it, as Markdown, when hovering the package name, and go-to-definition on that name opens the file. Without the blank line the comment belongs to the declaration below it. The same rule covers user packages (`src/<package name>.den`); headers in other files are notes on that file only.
 
@@ -52,7 +52,7 @@ Most standard library code is plain Denim (for example `std/path/path.den`, `std
 
 What is still an intrinsic there, and why:
 
-- `__rt_os_args`: only the program's `main` is given the arguments.
+- `__rt_os_args`, on macOS and Linux: only the program's `main` is given the arguments. On Windows `os.args` reads the UTF-16 command line instead, since `main` gets it in the system's code page.
 - `__rt_os_exit`: an `extern fn` cannot be `never`, and the checkers know this call ends the program.
 - `__rt_stream_write`, `__rt_stream_read` and `__rt_stream_close`, for streams of `std.sim` only, which live in the program's own C. A stream that is dropped without `close` is also still closed by C (`denim_rt_stream_drop_raw`).
 

@@ -20,7 +20,12 @@ pub struct Var: Key {
 }
 
 pub fn args() -> []string {
-    return __rt_os_args()
+    switch target.os {
+        case .MacOs, .Linux:
+            return __rt_os_args()
+        case .Windows:
+            return windows_args()
+    }
 }
 
 pub fn cwd() -> string {
@@ -472,4 +477,137 @@ fn windows_vars() -> [..]Var {
     }
     sort_by_name(mut out)
     return out
+}
+
+// The arguments as they were first asked for, kept until the program ends. The ones `main` gets
+// are in the system's code page, which has no room for most names, so these come from the
+// command line in UTF-16.
+struct ArgBlock {
+    items: RawMutPtr[string]
+    count: int in 0..=MAX_LINE
+}
+
+// A command line, and so each argument and their number, stays below this many UTF-16 units.
+const MAX_LINE = 32768
+
+mut ARG_BLOCK: Atomic[u64] = Atomic.new(u64(0))
+
+fn windows_args() -> []string {
+    stored := ARG_BLOCK.load()
+    if stored != 0 {
+        return unsafe { block_args(stored) }
+    }
+    split := split_command_line() or { return no_args() }
+    made := copy_args(split)
+    unsafe {
+        _ := LocalFree(split.args.cast[void]())
+    }
+    block := made or { return no_args() }
+    if ARG_BLOCK.compare_exchange(0, unsafe { block.addr() }) {
+        return unsafe { block_args(block.addr()) }
+    }
+    // Another caller stored its copy first.
+    unsafe {
+        free(block)
+    }
+    return unsafe { block_args(ARG_BLOCK.load()) }
+}
+
+// No string is read through this pointer; it only may not be null.
+fn no_args() -> []string {
+    return unsafe { RawPtr[string](8).slice(0) }
+}
+
+unsafe fn block_args(at: u64) -> []string {
+    block := unsafe { RawPtr[ArgBlock](at).read() }
+    return unsafe { block.items.slice(block.count) }
+}
+
+struct WideArgs {
+    args: RawMutPtr[RawMutPtr[u16]]
+    count: int in 0..=MAX_LINE
+}
+
+fn split_command_line() -> Option[WideArgs] {
+    mut count := c_int(0)
+    args := unsafe { CommandLineToArgvW(GetCommandLineW().as_const(), RawMutPtr(count)) } or { return None }
+    if count < 0 || count > MAX_LINE {
+        unsafe {
+            _ := LocalFree(args.cast[void]())
+        }
+        return None
+    }
+    return WideArgs{args: args, count: int(count)}
+}
+
+const SLOT = 64
+
+// One piece of memory holds the block, then the strings, then their bytes, each with a 0 after it.
+fn copy_args(from: WideArgs) -> Option[RawMutPtr[void]] {
+    mut run_name := [MAX_LINE]u16{}
+    run_len := run_argv0(mut run_name)
+    mut units := run_len
+    for i in 0..from.count {
+        if units > MAX_LINE * 4 {
+            return None
+        }
+        units += unsafe { arg_len(from.args.add(i).read().as_const()) }
+    }
+    // `SLOT` bytes for the block and for each string: more than either takes, and a constant,
+    // so that the size is proved to fit.
+    if size_of[ArgBlock]() > SLOT || size_of[string]() > SLOT || units < 0 || units > MAX_LINE * 5 {
+        return None
+    }
+    texts := SLOT + from.count * SLOT
+    mem_block := unsafe { malloc(c_size(texts + units * 3 + from.count)) } or { return None }
+    items := unsafe { mem_block.cast[u8]().add(SLOT).cast[string]() }
+    mut out := unsafe { mem_block.cast[u8]().add(texts) }
+    for i in 0..from.count {
+        mut wide := unsafe { from.args.add(i).read().as_const() }
+        mut len := unsafe { arg_len(wide) }
+        if i == 0 && run_len > 0 {
+            wide = unsafe { RawMutPtr(run_name[0]).as_const() }
+            len = run_len
+        }
+        n := unsafe { wtf8_from_wide(wide, len, out) }
+        if n > MAX_LINE * 3 {
+            unsafe {
+                free(mem_block)
+            }
+            return None
+        }
+        unsafe {
+            out.add(n).write(0)
+            items.add(i).write(out.slice(n).raw_str())
+            out = out.add(n + 1)
+        }
+    }
+    unsafe {
+        mem_block.cast[ArgBlock]().write(ArgBlock{items: items, count: from.count})
+    }
+    return mem_block
+}
+
+unsafe fn arg_len(p: RawPtr[u16]) -> int in 0..=MAX_LINE {
+    for i in 0..MAX_LINE {
+        if unsafe { p.add(i).read() } == 0 {
+            return i
+        }
+    }
+    return MAX_LINE
+}
+
+// `denim run` starts the program from its cache; this is the name it would have after
+// `denim build`. 0 when the program was not started by `denim run`.
+fn run_argv0(mut name: [MAX_LINE]u16) -> int in 0..MAX_LINE {
+    mut key := [16]u16{}
+    key_len := unsafe { wide_from_wtf8([]u8("DENIM_RUN_ARGV0"), RawMutPtr(key[0])) } or { return 0 }
+    if key_len != 15 {
+        return 0
+    }
+    n := unsafe { GetEnvironmentVariableW(RawMutPtr(key[0]).as_const(), RawMutPtr(name[0]), c_ulong(MAX_LINE)) }
+    if n >= c_ulong(MAX_LINE) {
+        return 0
+    }
+    return int(n)
 }

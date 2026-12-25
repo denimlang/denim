@@ -1,0 +1,65 @@
+// expect: empty: line = [0, 0, 0]
+// expect: two bytes: line = [0, 0, 1, 1, 3, 4, 5, 6, 6]
+// expect: three bytes: line = [0, 0, 1, 1, 1, 4, 5, 5]
+// expect: four bytes: line = [0, 0, 0, 0, 0, 4, 5, 5]
+// expect: stray bytes after a character: line = [0, 0, 0, 0, 3, 4, 5, 5]
+// expect: half a character at the end: line = [0, 0, 1, 2, 3, 3]
+// expect: half a character in the middle: line = [0, 0, 1, 2, 3, 4, 4]
+// expect: overlong: line = [0, 0, 1, 2, 3, 3]
+// expect: surrogate: line = [0, 0, 0, 0, 3, 4, 4]
+// expect: last surrogate: line = [0, 0, 0, 0, 3, 3]
+// expect: not a surrogate: line = [0, 0, 1, 2, 3, 4, 4]
+// expect: [h] [hé] []
+// expect: [नम]
+// expect: [स्]
+// expect: [ते ]
+// expect: [🎉 é]
+// expect: 4 pieces
+
+// `utf8.floor` and `utf8.floor_slice` never cut a character in half.
+use std.utf8
+
+fn bytes(list: []u8) -> [..]u8 {
+    mut out := [..]u8{}
+    out.append(list)
+    return out
+}
+
+// Every cut from before the start to past the end.
+fn cuts(label: string, b: []u8) {
+    s := b.raw_str()
+    mut line := [..]int{}
+    for max in -1..=s.len + 1 {
+        at := utf8.floor(s, max)
+        assert(utf8.floor_slice(s, max) == s[0..at])
+        line.push(at)
+    }
+    print("{label}: {line=}")
+}
+
+fn main() {
+    cuts("empty", "")
+    cuts("two bytes", "héllo")
+    cuts("three bytes", "a€b")
+    cuts("four bytes", "🎉!")
+    cuts("stray bytes after a character", bytes([0xE2, 0x82, 0xAC, 0x80, 0x80]))
+    cuts("half a character at the end", bytes([0x61, 0xE2, 0x82]))
+    cuts("half a character in the middle", bytes([0xF0, 0x9F, 0x8E, 0x61]))
+    cuts("overlong", bytes([0xC0, 0x80, 0x61]))
+    cuts("surrogate", bytes([0xED, 0xA0, 0x80, 0x61]))
+    cuts("last surrogate", bytes([0xED, 0xBF, 0xBF]))
+    cuts("not a surrogate", bytes([0xED, 0xA0, 0x61, 0x62]))
+
+    print("[{utf8.floor_slice("héllo", 2)}] [{utf8.floor_slice("héllo", 3)}] [{utf8.floor_slice("é", 1)}]")
+
+    mut rest := "नमस्ते 🎉 é" [..]
+    mut pieces := 0
+    for rest.len > 0 {
+        piece := utf8.floor_slice(rest, 7)
+        assert(piece.len > 0 && piece.len <= 7)
+        print("[{piece}]")
+        rest = rest[piece.len..]
+        pieces += 1
+    }
+    print("{pieces} pieces")
+}

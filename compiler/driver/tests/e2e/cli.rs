@@ -5192,6 +5192,48 @@ fn quiet_after_double_dash_belongs_to_the_program() {
     assert_eq!(String::from_utf8_lossy(&out.stdout), "-q\n--quiet\n");
 }
 
+/// On Windows `main` gets the arguments in the system's code page, which cannot hold these.
+#[test]
+fn arguments_outside_ascii_reach_the_program_unchanged() {
+    if !clang_available() {
+        eprintln!("skipping non-ASCII argument test: clang not found");
+        return;
+    }
+    let dir = temp_dir("unicode-args");
+    let src = dir.join("args.den");
+    fs::write(
+        &src,
+        "use std.os\nuse std.fs\n\nfn main() -> Result[void, _] {\n    args := os.args()\n    text := fs.read(args[1])?\n    print(\"{args.len} {args[1]} {args[2]} {text}\")\n}\n",
+    )
+    .unwrap();
+    let name = "फ़ाइल-é-🎉.txt";
+    fs::write(dir.join(name), "found").unwrap();
+    let bin = dir.join(format!("args{}", std::env::consts::EXE_SUFFIX));
+    let built = crate::common::denim_cmd()
+        .arg("build")
+        .arg(&src)
+        .arg("-o")
+        .arg(&bin)
+        .output()
+        .expect("invoke denim build");
+    assert!(
+        built.status.success(),
+        "{}",
+        String::from_utf8_lossy(&built.stderr)
+    );
+    let out = std::process::Command::new(&bin)
+        .args([name, "a b\"c\\", ""])
+        .current_dir(&*dir)
+        .output()
+        .expect("run the program");
+    assert_eq!(
+        String::from_utf8_lossy(&out.stdout),
+        format!("4 {name} a b\"c\\ found\n"),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
 #[test]
 fn piped_output_has_no_progress_panel_or_escape_codes() {
     if !clang_available() {

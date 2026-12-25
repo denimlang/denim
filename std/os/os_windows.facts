@@ -12,3 +12,17 @@ extern fn CompareStringOrdinal(a: RawPtr[u16], a_len: c_int, b: RawPtr[u16], b_l
 extern fn GetCurrentDirectoryW(size: c_ulong, buf: Option[RawMutPtr[u16]]) -> c_ulong {
     caps [vars]
 }
+// The caller frees what this gives with `LocalFree`.
+extern fn CommandLineToArgvW(line: RawPtr[u16], count: RawMutPtr[c_int]) -> Option[RawMutPtr[RawMutPtr[u16]]] {
+    caps []
+}
+extern fn GetCommandLineW() -> RawMutPtr[u16] {
+    caps []
+}
+// `caps []`, since `args` asks only for the name `denim run` gives.
+extern fn GetEnvironmentVariableW(name: RawPtr[u16], buf: Option[RawMutPtr[u16]], size: c_ulong) -> c_ulong {
+    caps []
+}
+extern fn LocalFree(p: RawMutPtr[void]) -> Option[RawMutPtr[void]] {
+    caps []
+}

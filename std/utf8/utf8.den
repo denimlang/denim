@@ -3,6 +3,8 @@
 // `validate` and `decode` report bad input as `Error.Invalid(offset)`. `runes(b)` iterates code
 // points and never fails: each invalid byte gives `0xFFFD` and moves on by one.
 // `encode` gives `None` for a number that is not a valid code point.
+// `floor_slice(s, 80)` is the start of `s` in at most 80 bytes, without half a character at the
+// cut; `floor` gives the place of that cut.
 
 pub enum Error: Key {
     Invalid(offset: int)
@@ -189,4 +191,47 @@ pub fn validate(b: []u8) -> Result[void, Error] {
         }
     }
     return
+}
+
+// The last place at or before `max` where `s` can be cut without splitting a character: 0 for a
+// negative `max`, `s.len` for one past the end. Bytes that are not UTF-8 may be cut anywhere.
+//
+// Half of a surrogate pair, which Windows allows in file names, is three bytes here and stays
+// whole, so that the name still opens; `chars` gives a `�` for each of the three. What a reader
+// sees as one character can be several code points (a letter and its accent, some emoji), and a
+// cut may fall between those.
+pub fn floor(s: string, max: int) -> int in 0..=s.len {
+    if max <= 0 {
+        return 0
+    }
+    if max >= s.len {
+        return s.len
+    }
+    // A character has at most four bytes, so one that crosses `max` starts in the three before.
+    for back in 1..=3 {
+        if back <= max && len_at(s, max - back) > back {
+            return max - back
+        }
+    }
+    return max
+}
+
+// The start of `s`, at most `max` bytes and cut where `floor` says. It is empty when the first
+// character alone is longer than `max`, so a loop that takes piece after piece needs a `max` of
+// at least 4.
+pub fn floor_slice(s: string, max: int) -> string {
+    return s[0..floor(s, max)]
+}
+
+// How many bytes the character at `i` takes; 1 for a byte that is not part of one.
+fn len_at(b: []u8, i: int in 0..b.len) -> int in 1..=4 {
+    if b.len - i >= 3 && b[i] == 0xED && b[i + 1] >= 0xA0 && b[i + 1] <= 0xBF && is_cont(b[i + 2]) {
+        return 3
+    }
+    switch decode_at(b, i) {
+        case Some(d):
+            return d.len
+        case None:
+            return 1
+    }
 }
