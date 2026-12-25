@@ -150,6 +150,7 @@ impl<'a> Checker<'a> {
                 );
                 continue;
             }
+            self.reject_reserved_builtin_name(&p.name, "a type parameter", true);
             if is_builtin_type_name(&p.name.name) || is_builtin_concept_name(&p.name.name) {
                 self.errors.push(
                     SemaError::new(

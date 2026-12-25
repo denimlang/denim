@@ -246,6 +246,9 @@ impl<'a> Checker<'a> {
         c: &'src ConstDecl,
         out: &mut Vec<(usize, ConstId, &'src ConstDecl)>,
     ) {
+        if self.reject_reserved_builtin_name(&c.name, "a constant", true) {
+            return;
+        }
         if let Some(&prev_id) = self.const_map.get(&c.name.name) {
             let prev_span = self.const_infos[prev_id.0].span;
             self.errors.push(
@@ -340,6 +343,9 @@ impl<'a> Checker<'a> {
         g: &'src GlobalDecl,
         out: &mut Vec<(usize, GlobalId, &'src GlobalDecl)>,
     ) {
+        if self.reject_reserved_builtin_name(&g.name, "a global", true) {
+            return;
+        }
         if let Some(&prev_id) = self.global_map.get(&g.name.name) {
             let prev_span = self.global_infos[prev_id.0].span;
             self.errors.push(

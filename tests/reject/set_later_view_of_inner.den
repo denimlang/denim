@@ -1,0 +1,12 @@
+// error-line: 7
+// error-contains: `v` cannot hold a borrow of inner local `xs`
+fn main() {
+    v: []int
+    if true {
+        mut xs := [..]int{1}
+        v = xs[..]
+    } else {
+        v = []
+    }
+    print("{v.len}")
+}

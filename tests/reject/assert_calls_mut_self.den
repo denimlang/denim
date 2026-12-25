@@ -1,0 +1,14 @@
+// error-line: 12
+// error-contains: `assert` cannot call a `mut self` method
+struct C {
+    n: int
+    fn bump(mut self) -> int {
+        self.n = 1
+        return self.n
+    }
+}
+fn main() {
+    mut c := C{n: 0}
+    assert(c.bump() == 1)
+    print("{c.n}")
+}

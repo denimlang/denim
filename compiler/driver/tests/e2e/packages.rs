@@ -1,5 +1,6 @@
 //! Packages: fixed-folder layout, manifests, `use` of dependencies, visibility, and dependency authority (`allow`).
 
+use crate::c_ffi::{assert_ok, run_sanitized, write_tree};
 use crate::common::{clang_available, temp_dir};
 use std::fs;
 use std::process::Command;
@@ -2238,4 +2239,154 @@ fn random_bytes_in_a_dependency_need_random() {
     assert_eq!(String::from_utf8_lossy(&allowed.stdout).trim(), "33");
     let lock = fs::read_to_string(app.join("package.lock")).expect("read lock");
     assert!(lock.contains("caps = [\"random\"]"), "{lock}");
+}
+
+const PROOF_MAIN: &str = r#"
+use bare_bones_proof
+
+fn queue(tag: string) {
+    mut d := bare_bones_proof.Deque[string].new()
+    for i in 0..4 {
+        d.push_back("{tag}{i}")
+    }
+    _ := d.pop_front()
+    _ := d.pop_front()
+    // The ring wraps here, then grows while it is wrapped.
+    for i in 4..9 {
+        d.push_back("{tag}{i}")
+    }
+    d.push_front("{tag}front")
+    show_copy(d)
+    last := d.pop_back() or "none"
+    print("{d.len()} {last}")
+    mut line := ""
+    for _ in 0..7 {
+        s := d.pop_front() or "none"
+        line = "{line} {s}"
+    }
+    print("{line} left={d.len()} empty={d.pop_front() == None}")
+}
+
+fn show_copy(d: bare_bones_proof.Deque[string]) {
+    mut copy := d.clone()
+    first := copy.pop_front() or "none"
+    print("{copy.len()} {first} {copy.get(6) or "none"} {copy.get(7) or "none"} {d.len()}")
+}
+
+fn nested() {
+    mut rows := bare_bones_proof.Deque[bare_bones_proof.Deque[string]].new()
+    for i in 0..6 {
+        mut row := bare_bones_proof.Deque[string].new()
+        row.push_back("row {i}")
+        rows.push_back(own row)
+    }
+    row := rows.get(5) or { return }
+    print("{rows.len()} {row.get(0) or "none"}")
+}
+
+fn fill() -> int {
+    mut xs := [..]int{}
+    mut n := 0
+    for n < 10000 {
+        switch xs.try_push(n) {
+            case Ok(): n += 1
+            case Err(.OutOfMemory): break
+        }
+    }
+    return n
+}
+
+fn main() {
+    queue("heap")
+    nested()
+    mut b := bare_bones_proof.Bump.new()
+    with Alloc = b.alloc() {
+        queue("bump")
+    }
+    b.reset()
+    with Alloc = b.alloc() {
+        nested()
+    }
+    b.reset()
+    first := filled(b)
+    again := filled(b)
+    b.reset()
+    print("full={first > 0 && first < 1000} stays={again < first} reset={filled(b) == first}")
+
+    hello := [..]u8{104, 101, 108, 108, 111}
+    print("crc={bare_bones_proof.crc32(hello) or 0}")
+    mut data := [..]u8{}
+    for i in 0..5000 {
+        data.push(u8(i % 7))
+    }
+    packed := bare_bones_proof.compress(data) or { return }
+    plain := bare_bones_proof.decompress(packed, 5000) or { return }
+    print("smaller={packed.len < 100} same={plain == data}")
+    print("short={bare_bones_proof.decompress(packed, 4999) == None} damaged={bare_bones_proof.decompress(hello, 100) == None}")
+    none := [..]u8{}
+    packed_none := bare_bones_proof.compress(none) or { return }
+    plain_none := bare_bones_proof.decompress(packed_none, 0) or { return }
+    print("empty={plain_none.len}")
+}
+
+fn filled(b: bare_bones_proof.Bump) -> int {
+    with Alloc = b.alloc() {
+        return fill()
+    }
+}
+"#;
+
+const PROOF_OUTPUT: &str = "\
+7 heapfront heap8 none 8
+7 heap8
+ heapfront heap2 heap3 heap4 heap5 heap6 heap7 left=0 empty=true
+6 row 5
+7 bumpfront bump8 none 8
+7 bump8
+ bumpfront bump2 bump3 bump4 bump5 bump6 bump7 left=0 empty=true
+6 row 5
+full=true stays=true reset=true
+crc=907060870
+smaller=true same=true
+short=true damaged=true
+empty=0
+";
+
+/// `tests/packages/bare_bones_proof` holds a container, an allocator and a binding to zlib,
+/// written with what any package may use (principles.md, Constitution 15).
+#[test]
+fn bare_bones_proof_package_needs_nothing_from_the_compiler() {
+    if !clang_available() {
+        return;
+    }
+    let package = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../tests/packages/bare_bones_proof");
+    let read = |path: &str| fs::read_to_string(package.join(path)).expect("read package file");
+    let tree = [
+        "package.toml",
+        "facts/zlib.facts",
+        "src/deque.den",
+        "src/bump.den",
+        "src/zip.den",
+    ]
+    .map(|path| (format!("bare_bones_proof/{path}"), read(path)));
+    let mut files: Vec<(&str, &str)> = tree
+        .iter()
+        .map(|(path, content)| (path.as_str(), content.as_str()))
+        .collect();
+    files.push((
+        "app/package.toml",
+        "[package]\nname = \"app\"\nversion = \"0.1.0\"\n\n\
+         [deps]\nbare_bones_proof = { path = \"../bare_bones_proof\" }\n",
+    ));
+    files.push(("app/src/main.den", PROOF_MAIN));
+    let dir = write_tree("bare_bones_proof", &files);
+
+    assert_ok(&dir.path().join("bare_bones_proof"), &["check"]);
+    assert_ok(&dir.path().join("bare_bones_proof"), &["fmt", "--check"]);
+    let app = dir.path().join("app");
+    for mode in ["--debug", "--release"] {
+        assert_eq!(assert_ok(&app, &["run", mode]), PROOF_OUTPUT, "{mode}");
+    }
+    assert_eq!(run_sanitized(&app, &[], &["z"]), PROOF_OUTPUT);
 }

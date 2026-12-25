@@ -1,0 +1,9 @@
+// error-line: 6
+// error-contains: `n` cannot be set inside a `defer`, which runs last
+fn main() {
+    n: int
+    defer {
+        n = 1
+    }
+    print("{n}")
+}

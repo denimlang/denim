@@ -544,7 +544,10 @@ fn collect_stmt_braces(source: &str, stmt: &Stmt, info: &mut BraceInfo) {
         }
         StmtKind::Assert { cond, .. } => collect_expr_braces(source, cond, info),
         StmtKind::Return(Some(e)) | StmtKind::Expr(e) => collect_expr_braces(source, e, info),
-        StmtKind::Return(None) | StmtKind::Break | StmtKind::Continue => {}
+        StmtKind::Return(None)
+        | StmtKind::DeclareLater { .. }
+        | StmtKind::Break
+        | StmtKind::Continue => {}
     }
 }
 

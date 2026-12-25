@@ -1969,8 +1969,8 @@ fn check_json_complete_std_module_type_and_value_members() {
         "unexpected use std. completions:\n{use_json}"
     );
 
-    // 2. Value dot completion infers receiver type (`io.Stream`) and lists methods.
-    let val_src = "use std.io\nfn main() {\n    s := io.stdout()\n    s.\n}\n";
+    // 2. Value dot completion infers receiver type (`io.Input`) and lists methods.
+    let val_src = "use std.io\nfn main() {\n    s := io.stdin()\n    s.\n}\n";
     let val_out = run_denim_with_stdin(
         &dir,
         &["check", "--json", "--complete", "4:7", "--stdin", "a.den"],
@@ -1979,11 +1979,11 @@ fn check_json_complete_std_module_type_and_value_members() {
     assert!(val_out.status.success());
     let val_json = String::from_utf8_lossy(&val_out.stdout);
     assert!(
-        val_json.contains("\"label\":\"write\"")
-            && val_json.contains("\"label\":\"read\"")
+        val_json.contains("\"label\":\"read\"")
+            && !val_json.contains("\"label\":\"write\"")
             && val_json.contains("\"label\":\"close\"")
             && val_json.contains(" · std.io\""),
-        "unexpected Stream completions:\n{val_json}"
+        "unexpected io.Input completions:\n{val_json}"
     );
 }
 
@@ -2875,7 +2875,7 @@ enum Mode {
     Slow(ms: int >= 0)
 }
 
-fn take_own(own s: io.Stream, mut count: int) -> int {
+fn take_own(own s: io.Input, mut count: int) -> int {
     count += 1
     _ := s.close()
     return count
@@ -3079,7 +3079,7 @@ fn check_json_hover_covers_all_kinds_packages_docs_and_nulls() {
     assert_hover_contains(
         &hover(27, "s.close"),
         "own param with std.io alias",
-        &["\"code\": \"own s: io.Stream\""],
+        &["\"code\": \"own s: io.Input\""],
         &["\"package\":"],
     );
     assert_hover_contains(
@@ -3186,15 +3186,15 @@ fn main() {
         &hover(5, "write_all"),
         "std method with owner and qualified error type",
         &[
-            "\"code\": \"fn Stream.write_all(self, data: []u8) -> Result[void, io.Error]\"",
+            "\"code\": \"fn Output.write_all(self, data: []u8) -> Result[void, io.Error]\"",
             "\"package\": \"std.io\"",
         ],
         &[],
     );
     assert_hover_contains(
         &hover(4, "stream :="),
-        "local with std.io.Stream type",
-        &["\"code\": \"stream: io.Stream\""],
+        "local with a stream type of std.io",
+        &["\"code\": \"stream: io.Output\""],
         &["\"package\":"],
     );
     assert_hover_contains(
@@ -3207,7 +3207,7 @@ fn main() {
         &hover(6, "reader("),
         "std free function with qualified param and return types",
         &[
-            "\"code\": \"fn reader(own stream: io.Stream, cap: int) -> io.Reader\"",
+            "\"code\": \"fn reader(own stream: io.Input, cap: int) -> io.Reader\"",
             "\"package\": \"std.io\"",
         ],
         &[],

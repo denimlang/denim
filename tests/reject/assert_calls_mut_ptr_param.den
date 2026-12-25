@@ -1,0 +1,14 @@
+// error-line: 8
+// error-contains: `assert` cannot mutate values
+fn poke(p: MutPtr[int]) -> int {
+    *p = 7
+    return 1
+}
+fn f(p: MutPtr[int]) {
+    assert(poke(mut p) == 1)
+}
+fn main() {
+    mut x := 1
+    f(mut x)
+    print("{x}")
+}

@@ -1041,23 +1041,34 @@ fn prove_or_prune_live_ne(
     (proofs, dropped.then_some(mask))
 }
 
+/// A recipe for each of `ineqs`, or `None` when one has no proof.
+fn prove_all(
+    finder: &mut RecipeFinder<'_>,
+    ineqs: &[Ineq],
+) -> Option<Vec<denim_certify::linear::Recipe>> {
+    ineqs.iter().map(|ineq| finder.prove_ineq(ineq)).collect()
+}
+
 fn prove_check_cert(bank: &FactBank, fact: &CheckFact, mir: &MirModule) -> Option<CheckCert> {
     let mut finder = RecipeFinder::new(bank);
     let Some(goal) = check_goal(bank, fact, mir) else {
         return finder.prove_dead().map(|r| CheckCert::all(vec![r]));
     };
     match goal {
-        Goal::All(ineqs) => {
-            let mut recipes = Vec::with_capacity(ineqs.len());
-            for ineq in &ineqs {
-                if let Some(r) = finder.prove_ineq(ineq) {
-                    recipes.push(r);
-                } else {
-                    return finder.prove_dead().map(|r| CheckCert::all(vec![r]));
-                }
-            }
-            Some(CheckCert::all(recipes))
-        }
+        Goal::All(ineqs) => prove_all(&mut finder, &ineqs)
+            .or_else(|| finder.prove_dead().map(|r| vec![r]))
+            .map(CheckCert::all),
+        Goal::AnyAll(branches) => branches
+            .iter()
+            .enumerate()
+            .find_map(|(branch, ineqs)| {
+                prove_all(&mut finder, ineqs).map(|recipes| CheckCert {
+                    branch,
+                    recipes,
+                    ne_proof: None,
+                })
+            })
+            .or_else(|| finder.prove_dead().map(|r| CheckCert::choice(0, r))),
         Goal::Any(branches) => {
             for (idx, branch) in branches.iter().enumerate() {
                 if let Some(r) = finder.prove_ineq(branch) {

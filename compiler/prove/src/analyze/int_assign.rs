@@ -1265,25 +1265,34 @@ fn compute_int_bitwise_shift(
         BinaryOp::BitOr => {
             if let (Some(x), Some(y)) = (a.iv.as_exact(), b.iv.as_exact()) {
                 ComputedInt::from_iv(Interval::exact(x | y))
-            } else if a.iv.lo.is_some_and(|l| l >= 0) && b.iv.lo.is_some_and(|l| l >= 0) {
-                ComputedInt::from_iv(Interval::at_least(0))
             } else {
-                ComputedInt::top()
+                compute_nonneg_or(a.iv, b.iv)
             }
         }
         BinaryOp::BitXor => {
             if let (Some(x), Some(y)) = (a.iv.as_exact(), b.iv.as_exact()) {
                 ComputedInt::from_iv(Interval::exact(x ^ y))
-            } else if a.iv.lo.is_some_and(|l| l >= 0) && b.iv.lo.is_some_and(|l| l >= 0) {
-                ComputedInt::from_iv(Interval::at_least(0))
             } else {
-                ComputedInt::top()
+                compute_nonneg_or(a.iv, b.iv)
             }
         }
         BinaryOp::Shr => compute_int_shr(a, b, rhs_is_const),
         BinaryOp::Shl => compute_int_shl(dest_k, a, b, rhs_is_const, int_width),
         _ => ComputedInt::top(),
     }
+}
+
+/// `a | b` and `a ^ b` of two values that are not negative: no more than `a + b`, and no more bits
+/// than the longer one has.
+fn compute_nonneg_or(a: Interval, b: Interval) -> ComputedInt {
+    if !(a.lo.is_some_and(|l| l >= 0) && b.lo.is_some_and(|l| l >= 0)) {
+        return ComputedInt::top();
+    }
+    let hi = a.hi.zip(b.hi).map(|(x, y)| {
+        let all_bits = i128::MAX >> (x.max(y).leading_zeros() - 1);
+        x.checked_add(y).map_or(all_bits, |sum| sum.min(all_bits))
+    });
+    ComputedInt::from_iv(Interval { lo: Some(0), hi })
 }
 
 fn compute_int_bitand(a: &crate::check::OperandVal, b: &crate::check::OperandVal) -> ComputedInt {

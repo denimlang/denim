@@ -978,7 +978,7 @@ impl Parser<'_> {
 
 fn format_spec_shape_err(raw: &str, span: Span) -> Box<SyntaxError> {
     Box::new(SyntaxError::new(
-        format!("invalid format spec `:{raw}`; format spec is `[-|0][width][.prec][x|X|b]`"),
+        format!("invalid format spec `:{raw}`; format spec is `[-|0][width][.prec][x|X|o|b]`"),
         span,
     ))
 }
@@ -992,7 +992,7 @@ fn parse_format_spec(
     if raw.is_empty() {
         return Err(Box::new(
             SyntaxError::new(
-                "empty format spec; format spec is `[-|0][width][.prec][x|X|b]`",
+                "empty format spec; format spec is `[-|0][width][.prec][x|X|o|b]`",
                 spec_span,
             )
             .with_code_fix(spec_span, ""),
@@ -1031,6 +1031,7 @@ fn parse_format_spec(
         let rest: String = raw.chars().filter(|&c| c != '#').collect();
         let prefix = match rest.chars().last() {
             Some('b') => "0b",
+            Some('o') => "0o",
             Some('X') => "0X",
             _ => "0x",
         };
@@ -1110,9 +1111,22 @@ fn parse_format_spec_parts(raw: &str, spec_span: Span) -> Result<FormatSpec, Box
             i += 1;
             FormatRadix::HexUpper
         }
+        Some(b'o') => {
+            i += 1;
+            FormatRadix::Octal
+        }
         Some(b'b') => {
             i += 1;
             FormatRadix::Bin
+        }
+        Some(b'O') if i + 1 == bytes.len() => {
+            return Err(Box::new(
+                SyntaxError::new(
+                    "octal digits have no upper case, so the format is `o`",
+                    spec_span,
+                )
+                .with_code_fix(spec_span, format!(":{}o", &raw[..i])),
+            ));
         }
         None => FormatRadix::Dec,
         Some(_) => return Err(format_spec_shape_err(raw, spec_span)),

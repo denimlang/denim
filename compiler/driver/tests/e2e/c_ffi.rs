@@ -7,7 +7,7 @@ use std::process::{Command, Output};
 
 use crate::common::{TestDir, clang_available, denim_cmd, temp_dir};
 
-fn write_tree(name: &str, files: &[(&str, &str)]) -> TestDir {
+pub(crate) fn write_tree(name: &str, files: &[(&str, &str)]) -> TestDir {
     let dir = temp_dir(name);
     for (path, content) in files {
         let path = dir.path().join(path);
@@ -33,7 +33,7 @@ fn text(out: &Output) -> String {
     )
 }
 
-fn assert_ok(dir: &Path, args: &[&str]) -> String {
+pub(crate) fn assert_ok(dir: &Path, args: &[&str]) -> String {
     let out = denim(dir, args);
     assert!(
         out.status.success(),
@@ -58,7 +58,7 @@ fn assert_fails(dir: &Path, args: &[&str], expected: &[&str]) {
 }
 
 /// Builds the C the driver emits, shims and `c/` files with `AddressSanitizer`, and runs it.
-fn run_sanitized(dir: &Path, c_files: &[&str], libs: &[&str]) -> String {
+pub(crate) fn run_sanitized(dir: &Path, c_files: &[&str], libs: &[&str]) -> String {
     let run = sanitized_output(dir, c_files, libs);
     assert!(
         run.status.success(),

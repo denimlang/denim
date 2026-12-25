@@ -1078,6 +1078,7 @@ impl Emitter<'_> {
                     FormatRadix::Dec => (10u32, false),
                     FormatRadix::HexLower => (16u32, false),
                     FormatRadix::HexUpper => (16u32, true),
+                    FormatRadix::Octal => (8u32, false),
                     FormatRadix::Bin => (2u32, false),
                 };
                 out.push(CStmt::Expr(CExpr::Call {

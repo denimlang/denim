@@ -290,6 +290,11 @@ fn errno() -> c_int {
     }
 }
 
+// Why the last C call failed.
+fn last_failure() -> Error {
+    return .FailedToStart(os.Code(int(errno())))
+}
+
 // What C needs to start the command, made before `fork`: the new process only reads it.
 struct Prepared {
     argv: CList
@@ -391,7 +396,6 @@ fn start_error(failure: Failure, cmd: Cmd) -> Error {
         if dir := cmd.dir {
             return bad_dir(dir)
         }
-        return .FailedToStart
     }
     if failure.code == 2 || failure.code == 20 {
         return not_found(cmd.bin)
@@ -399,7 +403,7 @@ fn start_error(failure: Failure, cmd: Cmd) -> Error {
     if failure.code == 13 || failure.code == 1 {
         return .NotPermitted
     }
-    return .FailedToStart
+    return .FailedToStart(os.Code(int(failure.code)))
 }
 
 // Output as it arrives, in memory from C.
@@ -492,7 +496,7 @@ fn feed(mut end: End, input: []u8, mut done: int) {
 enum Pumped {
     Done
     NoMemory
-    Failed
+    Failed(code: os.Code)
 }
 
 fn pump_error(pumped: Pumped) -> Option[Error] {
@@ -501,8 +505,8 @@ fn pump_error(pumped: Pumped) -> Option[Error] {
             return None
         case .NoMemory:
             return Error.OutOfMemory
-        case .Failed:
-            return Error.FailedToStart
+        case .Failed(code):
+            return Error.FailedToStart(code)
     }
 }
 
@@ -520,10 +524,11 @@ fn pump(mut to: End, input: []u8, mut from: End, mut from_err: End, mut out: Col
         }
         ready := unsafe { dproc_poll(to.fd, from.fd, from_err.fd) }
         if ready < 0 {
-            if errno() == 4 {
+            code := errno()
+            if code == 4 {
                 continue
             }
-            return .Failed
+            return .Failed(os.Code(int(code)))
         }
         bits := u32(ready)
         if (bits & 2) != 0 {
@@ -538,7 +543,7 @@ fn pump(mut to: End, input: []u8, mut from: End, mut from_err: End, mut out: Col
             return .NoMemory
         }
     }
-    return .Failed
+    return .Failed(os.Code(0))
 }
 
 // The output as a string from the current `Alloc`, `None` when it has no room.
@@ -569,13 +574,13 @@ fn wait_for(pid: c_int) -> Exit {
 
 fn posix_run(cmd: Cmd) -> Result[Output, Error] {
     prepared := prepare(cmd) or { return Err(.OutOfMemory) }
-    mut input := new_pipe() or { return Err(.FailedToStart) }
-    mut out := new_pipe() or { return Err(.FailedToStart) }
-    mut err := new_pipe() or { return Err(.FailedToStart) }
-    mut report := new_pipe() or { return Err(.FailedToStart) }
+    mut input := new_pipe() or { return Err(last_failure()) }
+    mut out := new_pipe() or { return Err(last_failure()) }
+    mut err := new_pipe() or { return Err(last_failure()) }
+    mut report := new_pipe() or { return Err(last_failure()) }
     pid := unsafe { fork() }
     if pid < 0 {
-        return Err(.FailedToStart)
+        return Err(last_failure())
     }
     if pid == 0 {
         become_program(prepared, input.r.fd, out.w.fd, err.w.fd, report.w.fd)
@@ -633,12 +638,12 @@ fn posix_status(cmd: Cmd) -> Result[Exit, Error] {
     prepared := prepare(cmd) or { return Err(.OutOfMemory) }
     mut input := closed_pipe()
     if cmd.input.len > 0 {
-        input = new_pipe() or { return Err(.FailedToStart) }
+        input = new_pipe() or { return Err(last_failure()) }
     }
-    mut report := new_pipe() or { return Err(.FailedToStart) }
+    mut report := new_pipe() or { return Err(last_failure()) }
     pid := unsafe { fork() }
     if pid < 0 {
-        return Err(.FailedToStart)
+        return Err(last_failure())
     }
     if pid == 0 {
         become_program(prepared, input.r.fd, -1, -1, report.w.fd)

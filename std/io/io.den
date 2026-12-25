@@ -1,14 +1,17 @@
-// Byte streams: `stdin()`, `stdout()`, `stderr()`, and the streams `std.fs` opens.
+// Byte streams: `Input` from `stdin()` and `fs.open`, `Output` from `stdout()`, `stderr()`,
+// `fs.create` and `fs.open_append`. Each goes one way only.
 //
-// `Stream.read` and `Stream.write` may handle fewer bytes than asked; `write_all` writes everything.
-// `reader(stream, cap)` adds a buffer of `cap` bytes for `read_line` and `read_exact`.
+// `read` and `write` may handle fewer bytes than asked; `write_all` writes everything.
+// `reader(input, cap)` adds a buffer of `cap` bytes for `read_line` and `read_exact`.
 // `read_line` returns a view of that buffer without the line ending, `None` at the end of input, and
-// `Error.LineTooLong` when a line does not fit. Writing to a closed pipe is `Error.Closed`.
+// `Error.LineTooLong` when a line does not fit. Writing to a closed pipe is `Error.Closed`, and
+// `Error.Io` carries the system's number for what went wrong.
 
 use std.fmt
+use std.os
 
 pub enum Error: Key, fmt.Format {
-    Io
+    Io(code: os.Code)
     Closed
     Invalid
     UnexpectedEof
@@ -16,8 +19,11 @@ pub enum Error: Key, fmt.Format {
 
     pub fn format(self, mut w: fmt.Writer) {
         switch self {
-            case .Io:
+            case .Io(code):
                 w.write("i/o error")
+                if int(code) != 0 {
+                    w.write(" (os error {int(code)})")
+                }
             case .Closed:
                 w.write("stream closed")
             case .Invalid:
@@ -30,21 +36,22 @@ pub enum Error: Key, fmt.Format {
     }
 }
 
-pub struct Stream {
+// An open file or standard stream, whichever way it goes. `Input` and `Output` each allow one way.
+struct Stream {
     fd: int
     owned: bool
     sim: int
 
-    pub fn write(self, data: []u8) -> Result[int in 0..=data.len, Error] {
+    fn write(self, data: []u8) -> Result[int in 0..=data.len, Error] {
         // A stream of `std.sim` lives inside the program.
         n := if self.sim != 0 then __rt_stream_write(self.fd, self.sim, data)? else write_fd(self.fd, data)?
         if n < 0 || n > data.len {
-            return Err(.Io)
+            return Err(uncoded())
         }
         return n
     }
 
-    pub fn write_all(self, data: []u8) -> Result[void, Error] {
+    fn write_all(self, data: []u8) -> Result[void, Error] {
         mut written := 0
         for written < data.len {
             rem := data[written..data.len]
@@ -53,27 +60,27 @@ pub struct Stream {
                 return Err(.Closed)
             }
             if n > data.len - written {
-                return Err(.Io)
+                return Err(uncoded())
             }
             written += n
         }
         return
     }
 
-    pub fn read(self, mut buf: []u8) -> Result[int in 0..=buf.len, Error] {
+    fn read(self, mut buf: []u8) -> Result[int in 0..=buf.len, Error] {
         len := buf.len
         n := if self.sim != 0 then __rt_stream_read(self.fd, self.sim, mut buf)? else read_fd(self.fd, mut buf)?
         if n < 0 || n > len || n > buf.len {
-            return Err(.Io)
+            return Err(uncoded())
         }
         return n
     }
 
-    pub fn is_tty(self) -> bool {
+    fn is_tty(self) -> bool {
         return self.sim == 0 && fd_is_tty(self.fd)
     }
 
-    pub fn close(own self) -> Result[void, Error] {
+    fn close(own self) -> Result[void, Error] {
         mut stream := own self
         if stream.sim != 0 {
             return __rt_stream_close(own stream)
@@ -85,7 +92,7 @@ pub struct Stream {
             // Dropping `stream` must not close it a second time.
             stream.owned = false
             if !close_fd(stream.fd) {
-                return Err(.Io)
+                return Err(failure())
             }
         }
         return
@@ -95,8 +102,46 @@ pub struct Stream {
     }
 }
 
-pub struct Reader {
+// Where bytes come from: `stdin()` and `fs.open`.
+pub struct Input {
     stream: Stream
+
+    pub fn read(self, mut buf: []u8) -> Result[int in 0..=buf.len, Error] {
+        return self.stream.read(mut buf)
+    }
+
+    pub fn is_tty(self) -> bool {
+        return self.stream.is_tty()
+    }
+
+    pub fn close(own self) -> Result[void, Error] {
+        return self.stream.close()
+    }
+}
+
+// Where bytes go: `stdout()`, `stderr()`, `fs.create` and `fs.open_append`.
+pub struct Output {
+    stream: Stream
+
+    pub fn write(self, data: []u8) -> Result[int in 0..=data.len, Error] {
+        return self.stream.write(data)
+    }
+
+    pub fn write_all(self, data: []u8) -> Result[void, Error] {
+        return self.stream.write_all(data)
+    }
+
+    pub fn is_tty(self) -> bool {
+        return self.stream.is_tty()
+    }
+
+    pub fn close(own self) -> Result[void, Error] {
+        return self.stream.close()
+    }
+}
+
+pub struct Reader {
+    stream: Input
     buf: [..]u8
     filled: int in 0..=buf.len
     pos: int in 0..=filled
@@ -160,7 +205,7 @@ pub struct Reader {
             }
             cur := self.filled
             if n > buf_len - cur {
-                return Err(.Io)
+                return Err(uncoded())
             }
             next_filled := cur + n
             self.filled = next_filled
@@ -230,7 +275,7 @@ pub struct Reader {
                 return Err(.UnexpectedEof)
             }
             if n > buf.len - got {
-                return Err(.Io)
+                return Err(uncoded())
             }
             got += n
         }
@@ -246,7 +291,7 @@ pub struct Reader {
     }
 }
 
-pub fn reader(own stream: Stream, cap: int) -> Reader {
+pub fn reader(own stream: Input, cap: int) -> Reader {
     mut buf := [..]u8{}
     if cap > 0 {
         buf.reserve(cap)
@@ -265,7 +310,7 @@ pub fn reader(own stream: Stream, cap: int) -> Reader {
     }
 }
 
-pub fn try_reader(own stream: Stream, cap: int) -> Result[Reader, AllocError] {
+pub fn try_reader(own stream: Input, cap: int) -> Result[Reader, AllocError] {
     mut buf := [..]u8{}
     if cap > 0 {
         buf.try_reserve(cap)?
@@ -284,16 +329,16 @@ pub fn try_reader(own stream: Stream, cap: int) -> Result[Reader, AllocError] {
     }
 }
 
-pub fn stdout() -> Stream {
-    return Stream{fd: 1, owned: false, sim: 0}
+pub fn stdout() -> Output {
+    return Output{stream: Stream{fd: 1, owned: false, sim: 0}}
 }
 
-pub fn stderr() -> Stream {
-    return Stream{fd: 2, owned: false, sim: 0}
+pub fn stderr() -> Output {
+    return Output{stream: Stream{fd: 2, owned: false, sim: 0}}
 }
 
-pub fn stdin() -> Stream {
-    return Stream{fd: 0, owned: false, sim: 0}
+pub fn stdin() -> Input {
+    return Input{stream: Stream{fd: 0, owned: false, sim: 0}}
 }
 
 // File descriptors are C `int`s.
@@ -307,11 +352,8 @@ fn write_fd(fd: int, data: []u8) -> Result[int, Error] {
     if fd < 0 {
         return Err(.Closed)
     }
-    if fd == 0 {
-        return Err(.Invalid)
-    }
     if fd > MAX_FD {
-        return Err(.Io)
+        return Err(uncoded())
     }
     mut done := 0
     for done < data.len {
@@ -319,7 +361,7 @@ fn write_fd(fd: int, data: []u8) -> Result[int, Error] {
         ask := if rest < CHUNK then rest else CHUNK
         n := write_some(fd, data[done..done + ask])?
         if n > data.len - done {
-            return Err(.Io)
+            return Err(uncoded())
         }
         done += n
     }
@@ -329,7 +371,7 @@ fn write_fd(fd: int, data: []u8) -> Result[int, Error] {
 // Writes some of `data`, which is not empty, and says how much.
 fn write_some(fd: int in 0..=MAX_FD, data: []u8) -> Result[int in 0..=data.len, Error] {
     if data.len == 0 || data.len > CHUNK {
-        return Err(.Io)
+        return Err(uncoded())
     }
     switch target.os {
         case .MacOs, .Linux:
@@ -340,11 +382,11 @@ fn write_some(fd: int in 0..=MAX_FD, data: []u8) -> Result[int in 0..=data.len, 
                 n := unsafe { write(c_int(fd), start, size) }
                 if n > 0 {
                     if n > 1073741824 {
-                        return Err(.Io)
+                        return Err(uncoded())
                     }
                     wrote := int(n)
                     if wrote > data.len {
-                        return Err(.Io)
+                        return Err(uncoded())
                     }
                     return wrote
                 }
@@ -356,11 +398,11 @@ fn write_some(fd: int in 0..=MAX_FD, data: []u8) -> Result[int in 0..=data.len, 
                 if code == 32 {
                     return Err(.Closed)
                 }
-                return Err(.Io)
+                return Err(.Io(os.Code(int(code))))
             }
-            return Err(.Io)
+            return Err(uncoded())
         case .Windows:
-            handle := windows_handle(fd) or { return Err(.Io) }
+            handle := windows_handle(fd) or { return Err(uncoded()) }
             mut wrote := c_ulong(0)
             ok := unsafe { WriteFile(handle, RawPtr(data[0]).cast[void](), c_ulong(data.len), RawMutPtr(wrote), None) }
             if ok == 0 {
@@ -369,14 +411,14 @@ fn write_some(fd: int in 0..=MAX_FD, data: []u8) -> Result[int in 0..=data.len, 
                 if code == 109 || code == 232 {
                     return Err(.Closed)
                 }
-                return Err(.Io)
+                return Err(coded(code))
             }
             if wrote == 0 || wrote > 1073741824 {
-                return Err(.Io)
+                return Err(uncoded())
             }
             done := int(wrote)
             if done > data.len {
-                return Err(.Io)
+                return Err(uncoded())
             }
             return done
     }
@@ -387,11 +429,8 @@ fn read_fd(fd: int, mut buf: []u8) -> Result[int in 0..=buf.len, Error] {
     if fd < 0 {
         return Err(.Closed)
     }
-    if fd == 1 || fd == 2 {
-        return Err(.Invalid)
-    }
     if fd > MAX_FD {
-        return Err(.Io)
+        return Err(uncoded())
     }
     len := buf.len
     if len == 0 {
@@ -406,39 +445,59 @@ fn read_fd(fd: int, mut buf: []u8) -> Result[int in 0..=buf.len, Error] {
                 n := unsafe { read(c_int(fd), start, size) }
                 if n >= 0 {
                     if n > 1073741824 {
-                        return Err(.Io)
+                        return Err(uncoded())
                     }
                     got := int(n)
                     if got > buf.len {
-                        return Err(.Io)
+                        return Err(uncoded())
                     }
                     return got
                 }
-                if errno() != 4 {
-                    return Err(.Io)
+                code := errno()
+                if code != 4 {
+                    return Err(.Io(os.Code(int(code))))
                 }
             }
-            return Err(.Io)
+            return Err(uncoded())
         case .Windows:
-            handle := windows_handle(fd) or { return Err(.Io) }
+            handle := windows_handle(fd) or { return Err(uncoded()) }
             mut got := c_ulong(0)
             ok := unsafe { ReadFile(handle, RawMutPtr(buf[0]).cast[void](), c_ulong(ask), RawMutPtr(got), None) }
             if ok == 0 {
                 // A pipe whose writer has gone is at its end.
-                if unsafe { GetLastError() } == 109 {
+                code := unsafe { GetLastError() }
+                if code == 109 {
                     return 0
                 }
-                return Err(.Io)
+                return Err(coded(code))
             }
             if got > 1073741824 {
-                return Err(.Io)
+                return Err(uncoded())
             }
             n := int(got)
             if n > buf.len {
-                return Err(.Io)
+                return Err(uncoded())
             }
             return n
     }
+}
+
+// The system said no more than that it failed.
+fn uncoded() -> Error {
+    return .Io(os.Code(0))
+}
+
+// `code` is what `GetLastError` said. Its numbers fit in 31 bits.
+fn coded(code: c_ulong) -> Error {
+    if code > 2147483647 {
+        return uncoded()
+    }
+    return .Io(os.Code(int(code)))
+}
+
+// Why the last C call failed.
+fn failure() -> Error {
+    return .Io(os.Code(int(errno())))
 }
 
 fn errno() -> c_int {

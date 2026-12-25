@@ -1,0 +1,50 @@
+// expect: read: true
+// expect: start: true
+// expect: i/o error (os error 5), i/o error, failed to start (os error 7)
+// What the system said went wrong travels in the error. Opening a folder works on macOS and
+// Linux and reading it is `EISDIR`, 21; an argument of 4 MB is too long, `E2BIG`, 7.
+use std.fs
+use std.io
+use std.os
+use std.proc
+
+fn read_code() -> int {
+    dir := fs.open(".") or { return -1 }
+    mut buf := [4]u8{}
+    switch dir.read(mut buf) {
+        case Ok(_): return 0
+        case Err(.Io(code)): return int(code)
+        case Err(_): return -1
+    }
+}
+
+fn start_code() -> int {
+    mut long := [..]u8{}
+    for _ in 0..4000000 {
+        long.push('x')
+    }
+    arg := long[..].raw_str()
+    cmd := proc.Cmd{bin: "ls", args: [..]string{arg.clone()}}
+    switch proc.run(cmd) {
+        case Ok(_): return 0
+        case Err(.FailedToStart(code)): return int(code)
+        case Err(_): return -1
+    }
+}
+
+fn main() {
+    read := read_code()
+    start := start_code()
+    switch target.os {
+        case .MacOs, .Linux:
+            print("read: {read == 21}")
+            print("start: {start == 7}")
+        case .Windows:
+            print("read: {read != 0}")
+            print("start: {start != 0}")
+    }
+    a := io.Error.Io(os.Code(5))
+    b := io.Error.Io(os.Code(0))
+    c := proc.Error.FailedToStart(os.Code(7))
+    print("{a}, {b}, {c}")
+}

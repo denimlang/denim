@@ -303,14 +303,9 @@ fn soundness_wrapping_loops_negation_shifts_and_unsigned_sub() {
             .all(|e| e.proved),
         "shift-range checks in shl_boundaries should stay proved: {sb:#?}"
     );
-    // Gap 4 (variable `<<`, M5d): ShlNoOverflow with a non-constant shift stays at runtime
-    // until certify supports variable shift bounds.
-    assert_eq!(
-        sb.iter()
-            .filter(|e| e.kind == CheckKind::Overflow && !e.proved)
-            .count(),
-        2,
-        "variable-shift ShlNoOverflow checks must stay runtime until M5d: {sb:#?}"
+    assert!(
+        sb.iter().all(|e| e.proved),
+        "shifts that fit for the largest value and count should be proved: {sb:#?}"
     );
     let su = checks_in_fn(&summary, "shl_unsafe");
     assert_eq!(

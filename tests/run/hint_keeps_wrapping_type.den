@@ -1,0 +1,16 @@
+// expect: 18446744073709551615 0
+// `denim fix` once removed this `w64(...)`, after which nothing built.
+fn parse(s: []u8) -> w64 {
+    mut acc := w64(0)
+    for b in s {
+        if b < '0' || b > '9' {
+            break
+        }
+        acc = acc * 10 + w64(b - '0')
+    }
+    return acc
+}
+
+fn main() {
+    print("{parse("18446744073709551615")} {parse("18446744073709551616")}")
+}

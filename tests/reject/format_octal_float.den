@@ -1,0 +1,6 @@
+// error-line: 5
+// error-contains: `o` formatting needs an integer
+fn main() {
+    f := 1.5
+    print("{f:o}")
+}

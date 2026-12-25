@@ -992,7 +992,10 @@ fn collect_stmt_loops_and_calls(stmt: &HirStmt, has_loop: &mut bool, callees: &m
         }
         HirStmtKind::Assert { cond, .. } => collect_expr_calls(cond, callees),
         HirStmtKind::Return(Some(e)) => collect_expr_calls(e, callees),
-        HirStmtKind::Return(None) | HirStmtKind::Break | HirStmtKind::Continue => {}
+        HirStmtKind::Return(None)
+        | HirStmtKind::DeclareLater { .. }
+        | HirStmtKind::Break
+        | HirStmtKind::Continue => {}
     }
 }
 
@@ -1132,7 +1135,10 @@ fn collect_ghost_reads_block<'a>(
             HirStmtKind::Return(Some(e)) | HirStmtKind::Expr(e) => {
                 collect_local_reads(e, non_assert);
             }
-            HirStmtKind::Return(None) | HirStmtKind::Break | HirStmtKind::Continue => {}
+            HirStmtKind::Return(None)
+            | HirStmtKind::DeclareLater { .. }
+            | HirStmtKind::Break
+            | HirStmtKind::Continue => {}
         }
     }
 }

@@ -1,7 +1,7 @@
 // error-line: 5
-// error-contains: cannot construct `io.Stream` outside its package because field `fd` is private
+// error-contains: cannot construct `io.Output` outside its package because field `stream` is private
 use std.io
 fn main() {
-    s := io.Stream{fd: 1, owned: false}
+    s := io.Output{stream: 1}
     _ := s.write("nope\n")
 }

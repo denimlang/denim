@@ -1,0 +1,5 @@
+// error-line: 4
+// error-contains: `_` declares no name, so it cannot be set later
+fn main() {
+    _: int
+}

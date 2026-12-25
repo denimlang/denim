@@ -1,0 +1,8 @@
+// error-line: 6
+// error-contains: `n` is set once and may already be set
+fn main() {
+    n: int
+    n = 1
+    n = 2
+    print("{n}")
+}

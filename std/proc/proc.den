@@ -39,7 +39,8 @@ pub enum Error: Key, fmt.Format {
     NotFound(bin: string)
     BadDir(dir: string)
     NotPermitted
-    FailedToStart
+    // 0 when the system gave no number.
+    FailedToStart(code: os.Code)
     OutOfMemory
 
     pub fn format(self, mut w: fmt.Writer) {
@@ -52,8 +53,11 @@ pub enum Error: Key, fmt.Format {
                 w.write(dir)
             case .NotPermitted:
                 w.write("not permitted to run programs")
-            case .FailedToStart:
+            case .FailedToStart(code):
                 w.write("failed to start")
+                if int(code) != 0 {
+                    w.write(" (os error {int(code)})")
+                }
             case .OutOfMemory:
                 w.write("out of memory")
         }

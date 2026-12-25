@@ -3,7 +3,7 @@
 use std.io
 
 fn main() {
-    mut xs := [..]io.Stream{}
+    mut xs := [..]io.Output{}
     xs.push(io.stdout())
     f := own () => {
         _ := xs.len

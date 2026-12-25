@@ -155,6 +155,10 @@ impl<'a> Checker<'a> {
                 target: Box::new(td.base_ty.clone()),
             };
         }
+        if pkg == "io" && name == "Stream" && exports.structs.contains_key("Input") {
+            self.report_split_io_stream(qt.name.span);
+            return Type::Error;
+        }
         if exports.private_names.contains(name) {
             self.errors.push(
                 SemaError::new(format!("type `{pkg}.{name}` is private"), qt.name.span)
@@ -170,6 +174,57 @@ impl<'a> Checker<'a> {
             );
         }
         Type::Error
+    }
+
+    /// `io.Stream` is now two types. What the surrounding item does with the stream says which one.
+    fn report_split_io_stream(&mut self, name_span: Span) {
+        let err = SemaError::new("`io.Stream` is now `io.Input` or `io.Output`", name_span);
+        let rest = &self.source[name_span.end..];
+        let item_len = ["\n}\n", "\nfn ", "\npub "]
+            .iter()
+            .filter_map(|end| rest.find(end))
+            .min()
+            .unwrap_or(rest.len());
+        let item = &rest[..item_len];
+        let holder = self.source[..name_span.start]
+            .strip_suffix("io.")
+            .and_then(|before| before.strip_suffix(": "))
+            .map(|before| {
+                let start = before
+                    .rfind(|c: char| !c.is_alphanumeric() && c != '_')
+                    .map_or(0, |at| at + 1);
+                &before[start..]
+            });
+        let (reads, writes) = match holder {
+            Some(stream) => (
+                [
+                    format!("{stream}.read("),
+                    format!("reader(own {stream}"),
+                    format!("reader(own self.{stream}"),
+                ],
+                [
+                    format!("{stream}.write("),
+                    format!("{stream}.write_all("),
+                    String::from("\0"),
+                ],
+            ),
+            None => (
+                ["fs.open(", "io.stdin(", "\0"].map(String::from),
+                ["fs.create(", "fs.open_append(", "io.stdout("].map(String::from),
+            ),
+        };
+        let is_input = reads.iter().any(|text| item.contains(text.as_str()));
+        let is_output = writes.iter().any(|text| item.contains(text.as_str()));
+        let err = match (is_input, is_output) {
+            (true, false) => err.with_safe_fix(name_span, "Input", "renamed `io.Stream` to `io.Input`"),
+            (false, true) => {
+                err.with_safe_fix(name_span, "Output", "renamed `io.Stream` to `io.Output`")
+            }
+            _ => err.with_fix(
+                "write `io.Input` for a stream you read (`stdin()`, `fs.open`) and `io.Output` for one you write",
+            ),
+        };
+        self.errors.push(err);
     }
 
     fn resolve_named_type(&mut self, ident: &Ident, allow_void: bool, allow_never: bool) -> Type {

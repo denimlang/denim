@@ -1,0 +1,50 @@
+// expect: true false 3
+// A function that changes only its own locals is pure, through a helper or a `mut self` method.
+struct Counter {
+    n: int
+
+    fn add(mut self, k: int in 0..=9) -> int {
+        if self.n < 100 {
+            self.n += k
+        }
+        return self.n
+    }
+}
+
+fn digits(mut out: []u8, n: int) -> int {
+    mut rest := n
+    mut len := 0
+    for i in 0..out.len {
+        if rest <= 0 {
+            break
+        }
+        out[i] = '0' + u8(rest % 10)
+        rest = rest / 10
+        len = i + 1
+    }
+    return len
+}
+
+fn same_digits(a: int, b: int) -> bool {
+    mut one := [20]u8{}
+    mut two := [20]u8{}
+    n := digits(mut one, a)
+    m := digits(mut two[..], b)
+    if n != m || n < 0 || n > one.len {
+        return false
+    }
+    return one[0..n] == two[0..n]
+}
+
+fn count(k: int in 0..=9) -> int {
+    mut c := Counter{n: 0}
+    _ := c.add(k)
+    return c.n
+}
+
+fn main() {
+    assert(same_digits(120, 120))
+    test assert(!same_digits(1, 2))
+    assert(count(3) == 3)
+    print("{same_digits(77, 77)} {same_digits(7, 77)} {count(3)}")
+}

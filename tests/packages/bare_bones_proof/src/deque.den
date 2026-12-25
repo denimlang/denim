@@ -1,0 +1,148 @@
+use std.mem
+
+// Where item `i` of a ring starting at `head` sits in a buffer of `cap` slots.
+// The sum `head + i` is never formed when it would pass `cap`, so it cannot overflow.
+fn slot(cap: int >= 0, head: int >= 0, i: int >= 0) -> int {
+    left := cap - head
+    return if i < left then head + i else i - left
+}
+
+// A ring buffer: items are added and taken at both ends without moving the others.
+// It keeps the allocator that was current when it was made.
+pub struct Deque[T] {
+    a: Alloc
+    data: Option[RawMutPtr[u8]]
+    cap: int >= 0
+    head: int >= 0
+    count: int >= 0
+
+    pub fn new() -> Deque[T] {
+        return Deque[T]{a: mem.current(), data: None, cap: 0, head: 0, count: 0}
+    }
+
+    pub fn len(self) -> int {
+        return self.count
+    }
+
+    pub fn push_back(mut self, own v: T) {
+        if self.count >= self.cap {
+            self.grow()
+        }
+        at := slot(self.cap, self.head, self.count)
+        p := self.data or { mem.oom() }
+        unsafe {
+            p.cast[T]().add(at).write(own v)
+        }
+        self.count += 1
+    }
+
+    pub fn push_front(mut self, own v: T) {
+        if self.count >= self.cap {
+            self.grow()
+        }
+        at := if self.head == 0 then self.cap - 1 else self.head - 1
+        if at < 0 {
+            mem.oom()
+        }
+        p := self.data or { mem.oom() }
+        unsafe {
+            p.cast[T]().add(at).write(own v)
+        }
+        self.head = at
+        self.count += 1
+    }
+
+    pub fn pop_front(mut self) -> Option[T] {
+        if self.count <= 0 {
+            return None
+        }
+        at := self.head
+        next := slot(self.cap, self.head, 1)
+        p := self.data or { return None }
+        self.head = if next < 0 then 0 else next
+        self.count -= 1
+        unsafe {
+            return p.cast[T]().add(at).read()
+        }
+    }
+
+    pub fn pop_back(mut self) -> Option[T] {
+        if self.count <= 0 {
+            return None
+        }
+        at := slot(self.cap, self.head, self.count - 1)
+        p := self.data or { return None }
+        self.count -= 1
+        unsafe {
+            return p.cast[T]().add(at).read()
+        }
+    }
+
+    // A copy of item `i`, counted from the front.
+    pub fn get(self, i: int >= 0) -> Option[T] {
+        if i >= self.count {
+            return None
+        }
+        at := slot(self.cap, self.head, i)
+        p := self.data or { return None }
+        unsafe {
+            item := p.cast[T]().add(at).slice(1)
+            return item[0].clone()
+        }
+    }
+
+    pub fn clone(self) -> Deque[T] {
+        mut out := Deque[T].new()
+        for i in 0..self.count {
+            v := self.get(i) or { break }
+            out.push_back(own v)
+        }
+        return out
+    }
+
+    // Moves the items into a buffer twice as large, the front one to slot 0.
+    fn grow(mut self) {
+        if self.cap > 1000000000 {
+            mem.oom()
+        }
+        cap := if self.cap == 0 then 4 else self.cap * 2
+        size := size_of[T]() * cap
+        old_size := size_of[T]() * self.cap
+        al := align_of[T]()
+        if size <= 0 || al <= 0 {
+            mem.oom()
+        }
+        old_cap := self.cap
+        head := self.head
+        count := self.count
+        unsafe {
+            q := self.a.allocate(size, al) or { mem.oom() }
+            if p := self.data {
+                for i in 0..count {
+                    q.cast[T]().add(i).write(p.cast[T]().add(slot(old_cap, head, i)).read())
+                }
+                if old_size > 0 {
+                    self.a.free(p, old_size, al)
+                }
+            }
+            self.data = q
+        }
+        self.cap = cap
+        self.head = 0
+    }
+
+    pub fn drop(mut self) {
+        for self.count > 0 {
+            _ := self.pop_front()
+        }
+        size := size_of[T]() * self.cap
+        al := align_of[T]()
+        p := self.data or { return }
+        if size > 0 && al > 0 {
+            unsafe {
+                self.a.free(p, size, al)
+            }
+        }
+        self.data = None
+    }
+}

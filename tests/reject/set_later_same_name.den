@@ -1,0 +1,8 @@
+// error-line: 5
+// error-contains: `p` is already declared on line
+fn main() {
+    p := 1
+    p: int
+    p = 2
+    print("{p}")
+}

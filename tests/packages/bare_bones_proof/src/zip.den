@@ -1,0 +1,59 @@
+use zlib
+
+// The largest input taken, so that the bound in `compress` fits every `int`.
+const MAX_INPUT = 1000000000
+
+pub fn crc32(data: []u8) -> Option[u32] {
+    n := data.len
+    if n > MAX_INPUT {
+        return None
+    }
+    return unsafe { u32(zlib.crc32(0, data.as_ptr(), c_uint(n))) }
+}
+
+pub fn compress(data: []u8) -> Option[[..]u8] {
+    n := data.len
+    if n > MAX_INPUT {
+        return None
+    }
+    // A little more than zlib's compressBound, which adds about n / 3276 and 13.
+    bound := n + n / 1000 + 64
+    mut out := zeros(bound)
+    mut size := c_ulong(bound)
+    rc := unsafe {
+        zlib.compress2(out.as_mut_ptr(), RawMutPtr(size), data.as_ptr(), c_ulong(n), 9)
+    }
+    if rc != 0 {
+        return None
+    }
+    out.truncate(int(size))
+    return out
+}
+
+// `None` when `packed` is damaged or holds more than `max` bytes.
+pub fn decompress(packed: []u8, max: int in 0..=MAX_INPUT) -> Option[[..]u8] {
+    n := packed.len
+    if n > MAX_INPUT {
+        return None
+    }
+    // One spare byte, so the buffer is never empty.
+    mut out := zeros(max + 1)
+    mut size := c_ulong(max)
+    rc := unsafe {
+        zlib.uncompress(out.as_mut_ptr(), RawMutPtr(size), packed.as_ptr(), c_ulong(n))
+    }
+    if rc != 0 {
+        return None
+    }
+    out.truncate(int(size))
+    return out
+}
+
+fn zeros(n: int >= 0) -> [..]u8 {
+    mut out := [..]u8{}
+    out.reserve(n)
+    for _ in 0..n {
+        out.push(0)
+    }
+    return out
+}

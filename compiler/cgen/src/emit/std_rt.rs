@@ -1104,8 +1104,11 @@ impl Emitter<'_> {
         let rc_id = CExpr::Ident("rc".to_string());
         let path_id = CExpr::Ident("path".to_string());
         let ok_stream = field_access(
-            field_access(field_access(res_id.clone(), "data"), "ok"),
-            "f_0",
+            field_access(
+                field_access(field_access(res_id.clone(), "data"), "ok"),
+                "f_0",
+            ),
+            "f_stream",
         );
         let body = vec![
             CStmt::Assign {

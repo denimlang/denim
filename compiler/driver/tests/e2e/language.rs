@@ -4047,7 +4047,7 @@ fn custom_drop_and_clone_rejects_mem_none_and_oom_error() {
         ),
         (
             "clone_std_stream.den",
-            "use std.io\nfn f(s: io.Stream) {\n    _ := s.clone()\n}\nfn main() {}\n",
+            "use std.io\nfn f(s: io.Input) {\n    _ := s.clone()\n}\nfn main() {}\n",
             "cannot clone",
         ),
         (

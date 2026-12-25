@@ -1,0 +1,10 @@
+// error-line: 8
+// error-contains: `n` is not set on every path before this read
+fn f(b: bool) -> int {
+    n: int
+    if b {
+        n = 1
+    }
+    return n
+}
+fn main() { _ := f(true) }

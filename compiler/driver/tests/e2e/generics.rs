@@ -1266,30 +1266,39 @@ fn main() {
         "9\n(3,4)\n9 (3,4)\n(3,4) |(3,4)   |   (3,4)| *** [(3,4)] [42] [true] [hi] x = 7"
     );
 
-    // 2. Stream error retention: writing multi-write `format` to a read-only stream keeps the first error.
+    // 2. Stream error retention: writing a multi-write `format` to a writer that fails keeps the first error.
     let err_stream_src = r#"
 use std.fmt
-use std.fs
+
+enum Refused { Len(n: int) }
+
+struct Full {
+    fn write(self, s: string) -> Result[void, Refused] {
+        return Err(.Len(s.len))
+    }
+}
 
 struct Multi {
     fn format(self, mut w: fmt.Writer) {
         _ := self
-        w.write("first")
+        w.write("one")
         w.write("second")
         w.write("third")
     }
 }
 
 fn main() {
-    f := fs.open("/dev/null") or { return }
+    f := Full{}
     m := Multi{}
-    res := f.write("{m}")
-    _ := f.close()
-    print("{res.is_err()}")
+    switch f.write("{m}") {
+        case Ok: print("written")
+        case Err(.Len(n)): print("{n}")
+    }
 }
 "#;
     let (_, stream_out) = run_san(&dir, "format_stream_err", err_stream_src);
-    assert_eq!(stream_out.trim(), "true");
+    // The pieces reach the writer together: "one", "second" and "third".
+    assert_eq!(stream_out.trim(), "14");
 
     // 3. Allocating `format` rejected inside `with Alloc = mem.none`.
     assert_check_fails(

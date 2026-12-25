@@ -1,0 +1,12 @@
+// error-line: 8
+// error-contains: value cannot leave the arena block
+use std.mem
+fn main() {
+    mut a := mem.Arena.new(4096)
+    s: [..]int
+    with Alloc = a.alloc() {
+        s = [..]int{1, 2}
+    }
+    a.reset()
+    print("{s.len}")
+}

@@ -1032,7 +1032,7 @@ fn format_spec_errors_and_fix_lines() {
     ] {
         let err = check_err_in(&dir, file, src);
         assert!(
-            err.contains("[-|0][width][.prec][x|X|b]"),
+            err.contains("[-|0][width][.prec][x|X|o|b]"),
             "{file} expected spec shape in message:\n{err}"
         );
     }

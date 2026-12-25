@@ -3,7 +3,7 @@
 use std.io
 
 struct Holder {
-    s: io.Stream
+    s: io.Output
 }
 
 fn main() {

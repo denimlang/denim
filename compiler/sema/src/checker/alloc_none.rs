@@ -211,7 +211,10 @@ impl<'a> Checker<'a> {
             | HirStmtKind::WithContext { value, body, .. } => self
                 .find_alloc_in_expr(value, ghosts, fn_allocs)
                 .or_else(|| self.find_alloc_in_block(body, ghosts, fn_allocs)),
-            HirStmtKind::Assert { .. } | HirStmtKind::Break | HirStmtKind::Continue => None,
+            HirStmtKind::Assert { .. }
+            | HirStmtKind::DeclareLater { .. }
+            | HirStmtKind::Break
+            | HirStmtKind::Continue => None,
             HirStmtKind::Return(opt) => opt
                 .as_ref()
                 .and_then(|e| self.find_alloc_in_expr(e, ghosts, fn_allocs)),
@@ -519,7 +522,10 @@ impl<'a> Checker<'a> {
                 }
                 self.check_block_alloc_none(body, in_alloc_none || is_none, ghosts, fn_allocs);
             }
-            HirStmtKind::Assert { .. } | HirStmtKind::Break | HirStmtKind::Continue => {}
+            HirStmtKind::Assert { .. }
+            | HirStmtKind::DeclareLater { .. }
+            | HirStmtKind::Break
+            | HirStmtKind::Continue => {}
             HirStmtKind::Return(Some(e)) => {
                 if in_alloc_none {
                     self.check_expr_alloc_none(e, ghosts, fn_allocs);
@@ -818,7 +824,10 @@ fn collect_block_reads<'a>(
             HirStmtKind::Return(Some(e)) | HirStmtKind::Expr(e) => {
                 collect_expr_local_reads(e, pick_set(in_assert, assert_reads, real_reads));
             }
-            HirStmtKind::Return(None) | HirStmtKind::Break | HirStmtKind::Continue => {}
+            HirStmtKind::Return(None)
+            | HirStmtKind::DeclareLater { .. }
+            | HirStmtKind::Break
+            | HirStmtKind::Continue => {}
         }
     }
 }

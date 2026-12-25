@@ -162,7 +162,10 @@ impl<'a> Checker<'a> {
             HirStmtKind::Return(Some(e)) | HirStmtKind::Expr(e) => {
                 self.check_target_os_expr(e, allowed, locals);
             }
-            HirStmtKind::Return(None) | HirStmtKind::Break | HirStmtKind::Continue => {}
+            HirStmtKind::Return(None)
+            | HirStmtKind::DeclareLater { .. }
+            | HirStmtKind::Break
+            | HirStmtKind::Continue => {}
         }
     }
 

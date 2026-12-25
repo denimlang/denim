@@ -1,0 +1,13 @@
+// error-line: 12
+// error-contains: `assert` cannot call impure function `loud`
+fn fill(mut xs: []int) -> int {
+    print("filling")
+    return xs.len
+}
+fn loud() -> int {
+    mut xs := [1, 2]
+    return fill(mut xs)
+}
+fn main() {
+    assert(loud() == 2)
+}

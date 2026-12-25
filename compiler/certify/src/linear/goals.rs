@@ -11,6 +11,7 @@ use super::vars::{BaseVar, PlacePath, Var};
 pub enum Goal {
     All(Vec<Ineq>),
     Any(Vec<Ineq>),
+    AnyAll(Vec<Vec<Ineq>>),
     Dead,
 }
 
@@ -156,7 +157,9 @@ pub fn check_goal(bank: &FactBank, fact: &CheckFact, mir: &MirModule) -> Option<
             ]))
         }
         CheckFact::ShlNoOverflow { kind, lhs, rhs } => {
-            let k = operand_const_int(rhs, mir)?;
+            let Some(k) = operand_const_int(rhs, mir) else {
+                return variable_shl_goal(bank, *kind, lhs, rhs, mir);
+            };
             if !(0..126).contains(&k) {
                 return None;
             }
@@ -174,6 +177,28 @@ pub fn check_goal(bank: &FactBank, fact: &CheckFact, mir: &MirModule) -> Option<
         }
         CheckFact::Panic { .. } => Some(Goal::Dead),
     }
+}
+
+fn variable_shl_goal(
+    bank: &FactBank,
+    kind: IntKind,
+    lhs: &Operand,
+    rhs: &Operand,
+    mir: &MirModule,
+) -> Option<Goal> {
+    let a = operand_affine(bank, lhs, mir)?;
+    let b = operand_affine(bank, rhs, mir)?;
+    let mut branches = Vec::new();
+    for max_shift in 0..kind.bit_width_for(bank.int_width()) {
+        let largest = a.checked_scale(1i128.checked_shl(max_shift)?)?;
+        let mut ineqs = vec![
+            Affine::constant(0).le(&b)?,
+            b.le(&Affine::constant(i128::from(max_shift)))?,
+        ];
+        ineqs.extend(int_kind_bounds_ineqs(&largest, kind));
+        branches.push(ineqs);
+    }
+    Some(Goal::AnyAll(branches))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -274,18 +299,10 @@ pub fn verify_check_cert(
         return cert.recipes.len() == 1 && check_dead(bank, &cert.recipes[0]);
     };
     match goal {
-        Goal::All(ineqs) => {
-            if cert.recipes.len() == 1 && check_dead(bank, &cert.recipes[0]) {
-                return true;
-            }
-            if cert.recipes.len() != ineqs.len() {
-                return false;
-            }
-            ineqs
-                .iter()
-                .zip(cert.recipes.iter())
-                .all(|(ineq, recipe)| check_recipe(bank, recipe, ineq))
-        }
+        Goal::All(ineqs) => verify_all(bank, &ineqs, &cert.recipes),
+        Goal::AnyAll(branches) => branches
+            .get(cert.branch)
+            .is_some_and(|ineqs| verify_all(bank, ineqs, &cert.recipes)),
         Goal::Any(branches) => {
             if cert.recipes.len() != 1 {
                 return false;
@@ -300,4 +317,15 @@ pub fn verify_check_cert(
         }
         Goal::Dead => cert.recipes.len() == 1 && check_dead(bank, &cert.recipes[0]),
     }
+}
+
+fn verify_all(bank: &FactBank, ineqs: &[Ineq], recipes: &[Recipe]) -> bool {
+    if recipes.len() == 1 && check_dead(bank, &recipes[0]) {
+        return true;
+    }
+    recipes.len() == ineqs.len()
+        && ineqs
+            .iter()
+            .zip(recipes)
+            .all(|(ineq, recipe)| check_recipe(bank, recipe, ineq))
 }

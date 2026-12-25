@@ -1572,3 +1572,101 @@ fn denim_fix_ignores_fields_a_variant_gained() {
         .expect("denim run");
     assert_eq!(String::from_utf8_lossy(&run.stdout), "other\n");
 }
+
+#[test]
+fn denim_fix_splits_io_stream_and_adds_error_codes() {
+    if !clang_available() {
+        eprintln!("skipping `denim fix` e2e test: clang not found");
+        return;
+    }
+
+    let dir = temp_dir("driver-fix-io-stream");
+    let path = dir.join("streams.den");
+    fs::write(
+        &path,
+        r#"use std.fs
+use std.io
+use std.proc
+
+struct Log {
+    out: io.Stream
+
+    fn say(self, s: string) {
+        _ := self.out.write_all(s)
+    }
+}
+
+fn first(s: io.Stream) -> int {
+    mut buf := [1]u8{}
+    return s.read(mut buf) or 0
+}
+
+fn lines(own s: io.Stream) -> io.Reader {
+    return io.reader(own s, 64)
+}
+
+fn source(p: string) -> Result[io.Stream, fs.Error] {
+    return fs.open(p)
+}
+
+fn why(e: io.Error) -> string {
+    return switch e {
+        case .Io: "io"
+        default: "other"
+    }
+}
+
+fn start(e: proc.Error) -> string {
+    return switch e {
+        case .FailedToStart: "start"
+        default: "other"
+    }
+}
+
+fn main() {
+    log := Log{out: io.stdout()}
+    log.say("hello\n")
+    _ := first(io.stdin())
+    _ := lines(own io.stdin())
+    missing := source("missing").is_err()
+    print("{missing} {why(.Closed)} {start(.OutOfMemory)}")
+}
+"#,
+    )
+    .expect("write streams.den");
+
+    let fix_out = crate::common::denim_cmd()
+        .current_dir(&dir)
+        .args(["fix", "streams.den"])
+        .output()
+        .expect("denim fix");
+    assert!(
+        fix_out.status.success(),
+        "denim fix failed: {}",
+        String::from_utf8_lossy(&fix_out.stderr)
+    );
+    let fixed = fs::read_to_string(&path).expect("read fixed file");
+    for want in [
+        "    out: io.Output\n",
+        "fn first(s: io.Input)",
+        "fn lines(own s: io.Input)",
+        "Result[io.Input, fs.Error]",
+        "case .Io(_):",
+        "case .FailedToStart(_):",
+    ] {
+        assert!(fixed.contains(want), "missing `{want}` in:\n{fixed}");
+    }
+
+    let run = crate::common::denim_cmd()
+        .current_dir(&dir)
+        .args(["run", "streams.den"])
+        .stdin(std::process::Stdio::null())
+        .output()
+        .expect("denim run");
+    assert_eq!(
+        String::from_utf8_lossy(&run.stdout),
+        "hello\ntrue other other\n",
+        "{}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+}

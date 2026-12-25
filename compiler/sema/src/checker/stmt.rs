@@ -80,6 +80,9 @@ impl<'a> Checker<'a> {
                 name,
                 value,
             } => self.check_local_decl_stmt(*mutable, name, value, stmt.span, ctx),
+            StmtKind::DeclareLater { name, ty } => {
+                self.check_declare_later_stmt(name, ty, stmt.span, ctx)
+            }
             StmtKind::Assign {
                 target,
                 op,
@@ -221,6 +224,14 @@ impl<'a> Checker<'a> {
             self.check_local_decl_name(name, "a local", allow_unwrap, ctx)
         };
 
+        let value = if ctx.bare_decls.contains(&value.span)
+            && let ExprKind::Call { args, .. } = &super::first_use::strip_parens(value).kind
+            && let [literal] = args.as_slice()
+        {
+            &literal.value
+        } else {
+            value
+        };
         let predecided = if name.name != "_" {
             ctx.predecided_locals.get(&name.span).cloned()
         } else {
@@ -519,7 +530,11 @@ impl<'a> Checker<'a> {
             ctx.local_used[lid.0] = was_used;
             ctx.mark_written(lid);
         }
+        let sets_later_local = op == AssignOp::Assign
+            && matches!(hir_target.kind, HirExprKind::Local(lid)
+                if ctx.local_origins[lid.0] == LocalOrigin::SetLater && !ctx.is_captured_local(lid));
         if !hir_target.ty.is_error()
+            && !sets_later_local
             && let Err(err) = self.check_place_mutability(&hir_target, ctx)
         {
             if let HirExprKind::Local(lid) = hir_target.kind {
@@ -530,8 +545,7 @@ impl<'a> Checker<'a> {
         self.mark_capture_mutated(&hir_target, ctx);
 
         if let HirExprKind::Local(lid) = hir_target.kind
-            && (ctx.pending_locals.contains_key(&lid)
-                || ctx.redundant_decl_candidates.contains_key(&lid))
+            && ctx.pending_locals.contains_key(&lid)
             && let Some(hir_val) = self.try_decide_pending_assign_lhs(lid, op, value, ctx)
         {
             return HirStmtKind::Assign {
@@ -558,11 +572,6 @@ impl<'a> Checker<'a> {
         } else {
             None
         };
-        let prev_self_assign = if let HirExprKind::Local(lid) = hir_target.kind {
-            ctx.self_assign_target.replace(lid)
-        } else {
-            ctx.self_assign_target
-        };
         let hir_val = self.check_assign_rhs(
             op_span,
             &target_ty,
@@ -573,7 +582,6 @@ impl<'a> Checker<'a> {
             value,
             ctx,
         );
-        ctx.self_assign_target = prev_self_assign;
         HirStmtKind::Assign {
             target: hir_target,
             op,
@@ -591,7 +599,6 @@ impl<'a> Checker<'a> {
         if matches!(op, AssignOp::ShlAssign | AssignOp::ShrAssign) {
             return None;
         }
-        let is_pending = ctx.pending_locals.contains_key(&lid);
         let is_pending_none = ctx
             .pending_locals
             .get(&lid)
@@ -639,10 +646,6 @@ impl<'a> Checker<'a> {
             return Some(hir_error(value.span));
         }
         if !super::first_use::is_undecided_or_literal_expr(value, ctx) {
-            if !is_pending && super::first_use::expr_mentions_ident(value, &ctx.locals[lid.0].name)
-            {
-                return None;
-            }
             let err_len = self.errors.len();
             let hint_len = self.hints.len();
             let def_len = self.definitions.len();
@@ -657,11 +660,10 @@ impl<'a> Checker<'a> {
                     ctx,
                 );
             }
-            if is_pending
-                && ctx
-                    .pending_locals
-                    .get(&lid)
-                    .is_some_and(|p| p.decided.is_some())
+            if ctx
+                .pending_locals
+                .get(&lid)
+                .is_some_and(|p| p.decided.is_some())
             {
                 return Some(rhs);
             }

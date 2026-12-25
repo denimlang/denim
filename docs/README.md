@@ -82,6 +82,6 @@ cargo test --workspace -q
 - No `unsafe` Rust in the compiler (`#![forbid(unsafe_code)]` is enforced workspace-wide in [Cargo.toml](../Cargo.toml)).
 - Clippy warnings and functions over 200 lines (`clippy::too_many_lines`) are denied.
 - No new external Rust crate dependencies are added to [Cargo.toml](../Cargo.toml) without explicit approval.
-- Formatting is enforced for both Rust (`cargo fmt`) and Denim source under `std/`, `tests/run/`, and `tests/ports/` (`denim fmt`).
+- Formatting is enforced for both Rust (`cargo fmt`) and Denim source under `std/`, `tests/run/`, `tests/ports/`, and `tests/packages/` (`denim fmt`).
 - Generated C11 must compile cleanly under `-std=c11 -Wall -Wextra -Werror -pedantic -fno-strict-aliasing` and pass AddressSanitizer and UndefinedBehaviorSanitizer.
 - Keep the trusted core (`compiler/check/`, `compiler/certify/`, and `compiler/lower/src/delete_checks.rs`) minimal and easy to audit. See [compiler.md](compiler.md) for details.

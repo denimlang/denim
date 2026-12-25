@@ -21,6 +21,9 @@ impl FnBuilder<'_, '_> {
             HirStmtKind::LocalDecl { local, value, .. } => {
                 self.lower_local_decl(*local, value, hir_fn);
             }
+            HirStmtKind::DeclareLater { local, rule, .. } => {
+                self.lower_declare_later(*local, rule.clone(), hir_fn);
+            }
             HirStmtKind::Assign { target, op, value } => {
                 self.lower_assign_stmt(target, *op, value, stmt.span, hir_fn);
             }
@@ -69,6 +72,60 @@ impl FnBuilder<'_, '_> {
                 self.lower_expr_stmt(expr, hir_fn);
             }
         }
+    }
+
+    /// Every local starts zeroed, and dropping a zeroed value does nothing, so a path that leaves
+    /// before the assignment needs no extra code.
+    fn lower_declare_later(
+        &mut self,
+        local: LocalId,
+        rule: Option<denim_sema::hir::HirRule>,
+        hir_fn: &HirFn,
+    ) {
+        let info = &hir_fn.locals[local.0];
+        let ty = self.lower_ty(&info.ty);
+        let mir_rule = self.resolve_nested_mir_elem_rule(info.elem_rule.as_ref(), &info.ty, hir_fn);
+        let mir_id = self.alloc_local_full(
+            info.name.clone(),
+            ty.clone(),
+            false,
+            false,
+            false,
+            info.mode,
+            false,
+            None,
+            info.span,
+        );
+        self.locals[mir_id.0].elem_rule = mir_rule;
+        self.immutable_locals.insert(mir_id);
+        self.hir_local_map.insert(local, (mir_id, false));
+        self.set_later.insert(local, rule);
+        if ty.needs_drop(self.structs, self.enums) {
+            self.push_live_end(mir_id);
+        }
+    }
+
+    /// The assignment to a `name: T` local checks the rule of `T`, as a field store does.
+    fn check_set_later_rule(
+        &mut self,
+        target: &HirExpr,
+        place: &Place,
+        span: Span,
+        hir_fn: &HirFn,
+    ) {
+        let HirExprKind::Local(local) = target.kind else {
+            return;
+        };
+        let Some(Some(rule)) = self.set_later.get(&local).cloned() else {
+            return;
+        };
+        let value = Operand::Copy(place.clone());
+        let name = &hir_fn.locals[local.0].name;
+        let message = self.build_rule_message(name, value.clone(), &place.ty, &rule, hir_fn);
+        let origin = AssertOrigin::Body;
+        self.emit_rule_check(
+            value, &place.ty, &rule, message, origin, false, false, span, hir_fn,
+        );
     }
 
     pub(super) fn lower_local_decl(&mut self, local: LocalId, value: &HirExpr, hir_fn: &HirFn) {
@@ -255,6 +312,7 @@ impl FnBuilder<'_, '_> {
             // Struct rules: container/ref/global writes check immediately;
             // local/parameter field writes mark the enclosing struct dirty until a boundary.
             self.mark_place_write_for_structs_inner(&place, pre_field_rule.is_some(), span, hir_fn);
+            self.check_set_later_rule(target, &place, span, hir_fn);
             self.check_hover_probe(target.span);
         }
     }

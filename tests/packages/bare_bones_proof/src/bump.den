@@ -1,0 +1,64 @@
+use std.mem
+
+const SIZE = 4096
+
+// Hands out one buffer from front to back and never takes a block back. The buffer is
+// a field, so it stays in place: `mem.Root` keeps this state in its own heap block.
+struct BumpState: mem.Allocator {
+    buf: [SIZE]u8
+    used: int in 0..=SIZE
+
+    unsafe fn allocate(mut self, parent: Alloc, len: int > 0, align: int > 0) -> Option[RawMutPtr[u8]] {
+        if align > SIZE {
+            return None
+        }
+        // The address is what must be a multiple of `align`, not the offset into `buf`.
+        start := unsafe { RawMutPtr(self.buf[0]).add(self.used).addr() }
+        past := int(start % u64(align))
+        pad := if past == 0 then 0 else align - past
+        room := SIZE - self.used
+        if pad > room || len > room - pad {
+            return None
+        }
+        at := self.used + pad
+        self.used = at + len
+        unsafe {
+            return RawMutPtr(self.buf[0]).add(at)
+        }
+    }
+
+    unsafe fn resize(mut self, parent: Alloc, p: RawMutPtr[u8], old: int > 0, new: int > 0, align: int > 0) -> Option[RawMutPtr[u8]] {
+        if new <= old {
+            return p
+        }
+        q := self.allocate(parent, new, align) or { return None }
+        mem.copy(q, p.as_const(), old)
+        return q
+    }
+
+    unsafe fn free(mut self, parent: Alloc, p: RawMutPtr[u8], len: int > 0, align: int > 0) {
+    }
+
+    fn reset(mut self) {
+        self.used = 0
+    }
+}
+
+// An allocator over one buffer of 4096 bytes. `reset` makes all of it free again.
+pub struct Bump {
+    root: mem.Root[BumpState]
+
+    pub fn new() -> Bump {
+        return Bump{root: mem.Root.new(BumpState{})}
+    }
+
+    pub fn alloc(self) -> Alloc {
+        return self.root.alloc()
+    }
+
+    pub fn reset(mut self) {
+        if mut st := self.root.state_mut() {
+            st.reset()
+        }
+    }
+}

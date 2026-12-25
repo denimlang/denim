@@ -33,6 +33,19 @@ struct WinPipe {
     w: Win
 }
 
+// `code` is what `GetLastError` said. Its numbers fit in 31 bits.
+fn win_failure(code: c_ulong) -> Error {
+    if code > 2147483647 {
+        return .FailedToStart(os.Code(0))
+    }
+    return .FailedToStart(os.Code(int(code)))
+}
+
+// Why the last C call failed.
+fn last_win_failure() -> Error {
+    return win_failure(unsafe { GetLastError() })
+}
+
 fn win_pipe() -> Option[WinPipe] {
     mut r := u64(0)
     mut w := u64(0)
@@ -486,18 +499,18 @@ struct Program {
 fn batch_program(script: string, cmd: Cmd) -> Result[Program, Error] {
     for i in 0..cmd.args.len {
         if breaks_batch_line([]u8(cmd.args[i])) {
-            return Err(.FailedToStart)
+            return Err(.FailedToStart(os.Code(0)))
         }
     }
     text := batch_line(script, cmd.args[..]) or _ {
         return Err(.OutOfMemory)
     }
-    line := wide([]u8(text)) or { return Err(.FailedToStart) }
+    line := wide([]u8(text)) or { return Err(.FailedToStart(os.Code(0))) }
     // `cmd.exe` takes no longer line, and one cut short could mean something else.
     if unsafe { units(RawPtr[u16](line.at)) } > 8191 {
-        return Err(.FailedToStart)
+        return Err(.FailedToStart(os.Code(0)))
     }
-    app := command_prompt() or { return Err(.FailedToStart) }
+    app := command_prompt() or { return Err(.FailedToStart(os.Code(0))) }
     return Program{app: own app, line: own line}
 }
 
@@ -529,7 +542,7 @@ fn find_program(cmd: Cmd) -> Result[Program, Error] {
     text := command_line(cmd) or _ {
         return Err(.OutOfMemory)
     }
-    line := wide([]u8(text)) or { return Err(.FailedToStart) }
+    line := wide([]u8(text)) or { return Err(.FailedToStart(os.Code(0))) }
     return Program{app: own app, line: own line}
 }
 
@@ -562,7 +575,6 @@ fn spawn_error(code: c_ulong, cmd: Cmd) -> Error {
         if dir := cmd.dir {
             return bad_dir(dir)
         }
-        return .FailedToStart
     }
     if code == 5 || code == 740 || code == 1260 {
         return .NotPermitted
@@ -570,7 +582,7 @@ fn spawn_error(code: c_ulong, cmd: Cmd) -> Error {
     if code == 8 || code == 14 {
         return .OutOfMemory
     }
-    return .FailedToStart
+    return win_failure(code)
 }
 
 // Starts the program on these three handles and gives its process.
@@ -691,7 +703,7 @@ fn pump_pipes(mut to: Win, input: []u8, mut from: Win, mut from_err: Win, mut ou
             }
         }
     }
-    return .Failed
+    return .Failed(os.Code(0))
 }
 
 fn wait_process(process: Win) -> Exit {
@@ -714,15 +726,15 @@ fn wait_process(process: Win) -> Exit {
 }
 
 fn windows_run(cmd: Cmd) -> Result[Output, Error] {
-    mut input := win_pipe() or { return Err(.FailedToStart) }
-    mut out := win_pipe() or { return Err(.FailedToStart) }
-    mut err := win_pipe() or { return Err(.FailedToStart) }
+    mut input := win_pipe() or { return Err(last_win_failure()) }
+    mut out := win_pipe() or { return Err(last_win_failure()) }
+    mut err := win_pipe() or { return Err(last_win_failure()) }
     process := spawn(cmd, input.r.at, out.w.at, err.w.at)?
     close_win(mut input.r)
     close_win(mut out.w)
     close_win(mut err.w)
     if unsafe { dproc_nowait(RawMutPtr[void](input.w.at)) } == 0 {
-        return Err(.FailedToStart)
+        return Err(last_win_failure())
     }
     mut out_text := no_output()
     mut err_text := no_output()
@@ -749,7 +761,7 @@ fn windows_status(cmd: Cmd) -> Result[Exit, Error] {
     mut input := WinPipe{r: Win{at: 0}, w: Win{at: 0}}
     mut given := std_handle(4294967286)
     if cmd.input.len > 0 {
-        input = win_pipe() or { return Err(.FailedToStart) }
+        input = win_pipe() or { return Err(last_win_failure()) }
         given = input.r.at
     }
     process := spawn(cmd, given, std_handle(4294967285), std_handle(4294967284))?

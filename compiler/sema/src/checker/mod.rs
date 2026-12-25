@@ -41,6 +41,7 @@ mod prelude_ops;
 mod ptr;
 mod purity;
 mod raw_ptr;
+mod set_later;
 mod std_fs;
 mod std_pkgs;
 mod stmt;
@@ -199,6 +200,8 @@ struct Checker<'a> {
     hints: Vec<SemaError>,
     /// Set while checking arguments whose types decide a type parameter, so none is called redundant.
     suppress_lit_conv_hint: bool,
+    /// How many `name: T` declarations were checked, so bodies without one skip the set-once check.
+    set_later_decls: usize,
     /// The value of the top-level `const` or `mut` global being checked, and whether it is a
     /// `const`, so a hint there can show how to hold the value in a global.
     global_value: Option<(Span, bool)>,
@@ -329,6 +332,7 @@ impl<'a> Checker<'a> {
             interp_part_spans: HashSet::new(),
             definitions: Vec::new(),
             suppress_lit_conv_hint: false,
+            set_later_decls: 0,
             c_externs: Vec::new(),
             shown_pkgs: HashMap::new(),
             c_wrappers: HashSet::new(),

@@ -741,7 +741,7 @@ impl<'a> Checker<'a> {
                 "mut ",
                 format!("added `mut` to `{}`", local.name),
             ),
-            LocalOrigin::ForMut | LocalOrigin::Other => {
+            LocalOrigin::ForMut | LocalOrigin::SetLater | LocalOrigin::Other => {
                 err.with_fix(format!("declare it with `mut {} := ...`", local.name))
             }
         };

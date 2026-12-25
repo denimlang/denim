@@ -104,12 +104,16 @@ cargo test -p denim-driver --test ports_e2e
 
 To benchmark the ports against C, see `scripts/bench_ports.py` in [tools.md](tools.md).
 
-### 5. Workspace hygiene (`compiler/driver/tests/tidy.rs`)
+### 5. Packages (`tests/packages/`)
+
+`tests/packages/bare_bones_proof/` shows that a package outside `std/` needs nothing from the compiler: it holds a ring buffer, a bump allocator and a binding to zlib. A test in `compiler/driver/tests/e2e/packages.rs` builds a program that uses it, in debug, release and under ASan/UBSan.
+
+### 6. Workspace hygiene (`compiler/driver/tests/tidy.rs`)
 
 `tidy.rs` enforces repo-wide health checks automatically as part of `cargo test`:
 
 - `tidy_cargo_fmt_check` - checks `cargo fmt --all -- --check`
-- `tidy_denim_fmt_check` - checks `denim fmt --check` on `std/`, `tests/run/`, and `tests/ports/`
+- `tidy_denim_fmt_check` - checks `denim fmt --check` on `std/`, `tests/run/`, `tests/ports/`, and `tests/packages/`
 - `tidy_no_pending_snapshots` - fails if leftover `insta` `.pending-snap` or `.snap.new` files exist
 - `tidy_no_compiled_binaries` - fails if stray ELF/Mach-O/PE binaries were left in the repo outside `target/`
 - `tidy_trusted_core_report` - checks and reports line counts for the trusted core and assumption sources

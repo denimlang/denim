@@ -1,0 +1,8 @@
+// error-line: 4
+// error-contains: `p` cannot be declared without a value: `MutPtr[int]` is a writable pointer
+fn main() {
+    p: MutPtr[int]
+    mut x := 1
+    p = mut x
+    print("{p}")
+}

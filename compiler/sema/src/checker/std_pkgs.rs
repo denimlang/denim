@@ -357,7 +357,16 @@ impl<'a> Checker<'a> {
                 hir_args.get(1).map(|a| &a.value.kind),
                 Some(HirExprKind::IntLit(lit)) if lit.as_val() == Some(4)
             );
-        let ret_ty = if is_oom { Type::Never } else { ret_ty };
+        let ret_ty = if is_oom {
+            Type::Never
+        } else if kind == StdIntrinsic::FsOpen {
+            let reads = hir_args
+                .get(1)
+                .is_some_and(|how| self.eval_hir_const_int(&how.value) == Some(0));
+            self.fs_open_result(if reads { "Input" } else { "Output" })
+        } else {
+            ret_ty
+        };
         HirExpr {
             kind: HirExprKind::StdIntrinsic {
                 kind,
@@ -438,6 +447,25 @@ impl<'a> Checker<'a> {
             ),
             StdIntrinsic::SimDiskFs => (vec![r("handle", int_ty)], Type::Cap(CapKind::Fs)),
             _ => self.std_core_and_mem_intrinsic_sig(kind, span),
+        }
+    }
+
+    /// What `__rt_fs_open` gives: a stream that goes the way the file was opened.
+    fn fs_open_result(&self, stream: &str) -> Type {
+        let ok = self
+            .pkg_exports
+            .get("io")
+            .and_then(|e| e.structs.get(stream))
+            .copied()
+            .map_or(Type::Error, Type::Struct);
+        let err = self
+            .enum_map
+            .get("Error")
+            .copied()
+            .map_or(Type::Error, Type::Enum);
+        Type::Result {
+            ok: Box::new(ok),
+            err: Box::new(err),
         }
     }
 
@@ -533,12 +561,6 @@ impl<'a> Checker<'a> {
                 .copied()
                 .map_or(Type::Error, Type::Struct)
         };
-        let io_stream = self
-            .pkg_exports
-            .get("io")
-            .and_then(|e| e.structs.get("Stream"))
-            .copied()
-            .map_or(Type::Error, Type::Struct);
         let res = |ok: Type| Type::Result {
             ok: Box::new(ok),
             err: Box::new(local_err.clone()),
@@ -553,7 +575,7 @@ impl<'a> Checker<'a> {
                 vec![r("path", Type::String), r("data", Type::String)],
                 res(Type::Void),
             ),
-            // `how` says to read, write or append; `fd` is the file already open, which the
+            // `how` says to read (0), write or append, which decides the type of the stream; `fd` is the file already open, which the
             // real filesystem only makes into a stream.
             StdIntrinsic::FsOpen => (
                 vec![
@@ -561,7 +583,7 @@ impl<'a> Checker<'a> {
                     r("how", int_ty.clone()),
                     r("fd", int_ty.clone()),
                 ],
-                res(io_stream),
+                self.fs_open_result("Input"),
             ),
             StdIntrinsic::FsDir => (vec![r("path", Type::String)], res(local_struct("SimDir"))),
             StdIntrinsic::FsDirNext => (

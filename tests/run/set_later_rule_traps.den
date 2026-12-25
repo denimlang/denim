@@ -1,0 +1,18 @@
+// trap: set_later_rule_traps.den:10
+// trap-contains: in 1..=64 (q = 70)
+type Quota = int in 1..=64
+
+fn quota(n: int) -> int {
+    q: Quota
+    if n > 100 {
+        q = 10
+    } else {
+        q = n
+    }
+    return q
+}
+
+fn main() {
+    print("{quota(200)}")
+    print("{quota(70)}")
+}

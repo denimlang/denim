@@ -1,0 +1,14 @@
+// expect: 0 7777 -10 1777777777777777777777
+// expect: 0o0644 |   644|644   |-00010|
+// expect: -1000000000000000000000 377 -200
+// expect: 0o17
+fn main() {
+    zero := 0
+    all := 0o7777
+    neg := -8
+    print("{zero:o} {all:o} {neg:o} {u64.MAX:o}")
+    mode := 0o644
+    print("0o{mode:04o} |{mode:6o}|{mode:-6o}|{neg:06o}|")
+    print("{i64.MIN:o} {u8.MAX:o} {i8.MIN:o}")
+    print("0o{w8(15):o}")
+}

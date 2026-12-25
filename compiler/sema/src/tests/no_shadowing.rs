@@ -20,7 +20,14 @@ fn reserved_builtin_names_rejected_in_all_declaration_positions_with_fix() {
         let distinct_src = format!("type {name} = distinct int\nfn main() {{}}\n");
         let concept_src = format!("concept {name} {{\n    fn m(self) -> int\n}}\nfn main() {{}}\n");
 
+        let const_src = format!("const {name} = 3\nfn main() {{}}\n");
+        let global_src = format!("mut {name} := Atomic.new(1)\nfn main() {{}}\n");
+        let type_param_src = format!("struct P[{name}] {{\n    x: {name}\n}}\nfn main() {{}}\n");
+
         let cases = [
+            ("const", &const_src, "a constant"),
+            ("global", &global_src, "a global"),
+            ("type param", &type_param_src, "a type parameter"),
             ("local", &local_src, "a local"),
             ("param", &param_src, "a parameter"),
             ("fn", &fn_src, "a function"),

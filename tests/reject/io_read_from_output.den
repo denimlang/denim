@@ -1,0 +1,8 @@
+// error-line: 7
+// error-contains: `io.Output` has no method `read`
+use std.io
+
+fn main() {
+    mut buf := [4]u8{}
+    _ := io.stdout().read(mut buf)
+}

@@ -184,7 +184,10 @@ impl<'a> Checker<'a> {
                 self.expr_may_stop_on_oom(value, ghosts, stopping)
                     || self.block_may_stop_on_oom(body, ghosts, stopping)
             }
-            HirStmtKind::Assert { .. } | HirStmtKind::Break | HirStmtKind::Continue => false,
+            HirStmtKind::Assert { .. }
+            | HirStmtKind::DeclareLater { .. }
+            | HirStmtKind::Break
+            | HirStmtKind::Continue => false,
             HirStmtKind::Return(opt) => opt
                 .as_ref()
                 .is_some_and(|e| self.expr_may_stop_on_oom(e, ghosts, stopping)),
@@ -516,7 +519,10 @@ impl<'a> Checker<'a> {
                 self.check_expr_oom(value, root_pkg, ghosts, stopping, instantiated, pkg_display);
                 self.check_block_oom(body, root_pkg, ghosts, stopping, instantiated, pkg_display);
             }
-            HirStmtKind::Assert { .. } | HirStmtKind::Break | HirStmtKind::Continue => {}
+            HirStmtKind::Assert { .. }
+            | HirStmtKind::DeclareLater { .. }
+            | HirStmtKind::Break
+            | HirStmtKind::Continue => {}
             HirStmtKind::Return(Some(e)) => {
                 self.check_expr_oom(e, root_pkg, ghosts, stopping, instantiated, pkg_display);
             }

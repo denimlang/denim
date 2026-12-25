@@ -1,0 +1,11 @@
+// error-line: 8
+// error-contains: `n` is set once and may already be set
+fn f(b: bool) -> int {
+    n: int
+    if b {
+        n = 1
+    }
+    n = 2
+    return n
+}
+fn main() { _ := f(true) }

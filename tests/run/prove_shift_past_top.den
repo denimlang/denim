@@ -1,0 +1,10 @@
+// trap: prove_shift_past_top.den:4
+// trap-contains: overflow
+fn pow(p: u32 in 0..=32) -> i32 {
+    return i32(1) << p
+}
+
+fn main() {
+    print("{pow(3)}")
+    print("{pow(31)}")
+}

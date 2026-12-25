@@ -723,6 +723,12 @@ impl<'a> Checker<'a> {
                 );
                 // Fields that a variant gained later are ignored, as before it had them.
                 self.errors.push(match ps.last() {
+                    // `.Io` where the variant had no fields before it gained some.
+                    None if args.is_none() => err.with_safe_fix(
+                        Span::new(span.end, span.end),
+                        format!("({wilds})"),
+                        format!("added `({wilds})` for the fields the pattern leaves out"),
+                    ),
                     Some(last) if ps.len() < fields.len() => err.with_safe_fix(
                         Span::new(last.span.end, last.span.end),
                         ", _".repeat(fields.len() - ps.len()),

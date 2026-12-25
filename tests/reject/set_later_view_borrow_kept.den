@@ -1,0 +1,13 @@
+// error-line: 11
+// error-contains: cannot mutate `xs` while it is borrowed by `v`
+fn main() {
+    mut xs := [..]int{1}
+    v: []int
+    if xs.len > 0 {
+        v = xs[..]
+    } else {
+        v = xs[..]
+    }
+    xs.push(2)
+    print("{v.len}")
+}

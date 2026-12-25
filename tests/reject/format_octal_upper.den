@@ -1,0 +1,6 @@
+// error-line: 5
+// error-contains: octal digits have no upper case
+fn main() {
+    n := 8
+    print("{n:O}")
+}

@@ -1714,7 +1714,7 @@ fn main() -> Result[void, io.Error] {
     let build_err = String::from_utf8_lossy(&build.stderr);
     assert!(
         build_err.is_empty(),
-        "expected no hint or stderr when building program calling Stream.read:\n{build_err}"
+        "expected no hint or stderr when building program calling Input.read:\n{build_err}"
     );
     assert_eq!(
         String::from_utf8_lossy(&build.stdout),
@@ -1724,12 +1724,12 @@ fn main() -> Result[void, io.Error] {
     let c_text = fs::read_to_string(&out_c).expect("read emitted echo.c");
     assert!(
         c_text.contains("\"std/io/io.den\""),
-        "expected Stream.read #line locations to name std/io/io.den:\n{c_text}"
+        "expected Input.read #line locations to name std/io/io.den:\n{c_text}"
     );
     assert!(
         !c_text.contains("denim_rt_trap(\"echo.den\",")
             && !c_text.contains("denim_rt_trap(\"std/io/io.den\","),
-        "Stream.read must not emit runtime traps:\n{c_text}"
+        "Input.read must not emit runtime traps:\n{c_text}"
     );
 
     let check = crate::common::denim_cmd()
@@ -3357,7 +3357,7 @@ fn io_reader_and_write_all_including_mem_none() {
     let dir = TempDir::new("io_reader_e2e");
 
     // 1. Reader created before `with Alloc = mem.none`, then `read_line`, `read_exact`,
-    //    and `Stream.write_all` all run inside `with Alloc = mem.none`.
+    //    and `Output.write_all` all run inside `with Alloc = mem.none`.
     let pk = dir.0.join("io_buffered.den");
     let bin = dir.0.join("io_buffered_bin");
     fs::write(
@@ -3366,7 +3366,7 @@ fn io_reader_and_write_all_including_mem_none() {
 use std.io
 use std.mem
 
-fn run_framed(mut r: io.Reader, out: io.Stream) -> Result[void, io.Error] {
+fn run_framed(mut r: io.Reader, out: io.Output) -> Result[void, io.Error] {
     with Alloc = mem.none {
         // Line 1: LF
         switch r.read_line()? {
@@ -3589,22 +3589,11 @@ fn main() -> Result[void, _] {
         f := fs.create(\"log.txt\")?
         f.write_all(\"line1\\n\")?
         _ := f.write(\"line{2}\\r\\n\")?
-        mut tmp := [4]u8{}
-        switch f.read(mut tmp) {
-            case Err(io.Error.Invalid):
-            default:
-                panic(\"expected io.Error.Invalid on write-only stream\")
-        }
         f.close()?
 
         write_and_drop(\"log.txt\", \"BODY!\")?
 
         rd := fs.open(\"log.txt\")?
-        switch rd.write(\"no\") {
-            case Err(io.Error.Invalid):
-            default:
-                panic(\"expected io.Error.Invalid on read-only stream\")
-        }
         mut r := io.reader(own rd, 32)
         with Alloc = mem.none {
             switch r.read_line()? {
@@ -3781,7 +3770,7 @@ fn fs_open_capability_gating_and_pure_stream_dep() {
     }
     let dir = TempDir::new("fs_gate_e2e");
     // Capability gating: dependency calling `fs.open` without `allow = ["fs"]` fails,
-    // while a pure dependency reading/writing an already-open `io.Stream` succeeds.
+    // while a pure dependency writing to an already-open `io.Output` succeeds.
     let app = dir.0.join("gate_app");
     let dep = dir.0.join("gate_dep");
     let pure_dep = dir.0.join("pure_stream_dep");
@@ -3795,7 +3784,7 @@ fn fs_open_capability_gating_and_pure_stream_dep() {
     .unwrap();
     fs::write(
         dep.join("src/lib.den"),
-        "use std.fs\nuse std.io\npub fn sneak(p: string) -> Result[io.Stream, fs.Error] {\n    return fs.open(p)\n}\n",
+        "use std.fs\nuse std.io\npub fn sneak(p: string) -> Result[io.Input, fs.Error] {\n    return fs.open(p)\n}\n",
     )
     .unwrap();
     fs::write(
@@ -3805,7 +3794,7 @@ fn fs_open_capability_gating_and_pure_stream_dep() {
     .unwrap();
     fs::write(
         pure_dep.join("src/lib.den"),
-        "use std.io\npub fn write_hi(s: io.Stream) -> Result[void, io.Error] {\n    return s.write_all(\"hi\")\n}\n",
+        "use std.io\npub fn write_hi(s: io.Output) -> Result[void, io.Error] {\n    return s.write_all(\"hi\")\n}\n",
     )
     .unwrap();
     fs::write(
@@ -3831,7 +3820,7 @@ fn fs_open_capability_gating_and_pure_stream_dep() {
         "expected dependency calling fs.open without allow = [\"fs\"] to be rejected"
     );
 
-    // Pure dependency using an already-open io.Stream without `allow = ["fs"]` succeeds.
+    // Pure dependency using an already-open io.Output without `allow = ["fs"]` succeeds.
     fs::write(
         app.join("package.toml"),
         format!(
@@ -5101,7 +5090,10 @@ fn main() {
     e_p_nf := proc.Error.NotFound("rustc")
     e_p_dir := proc.Error.BadDir("/nope")
     e_p_perm := proc.Error.NotPermitted
-    e_p_start := proc.Error.FailedToStart
+    e_p_start := proc.Error.FailedToStart(os.Code(0))
+    e_p_code := proc.Error.FailedToStart(os.Code(7))
+    e_io_code := io.Error.Io(os.Code(28))
+    e_io_none := io.Error.Io(os.Code(0))
     e_p_oom := proc.Error.OutOfMemory
     e_io_closed := io.Error.Closed
 
@@ -5118,6 +5110,9 @@ fn main() {
         print("P3={e_p_perm}")
         print("P4={e_p_start}")
         print("P5={e_p_oom}")
+        print("P6={e_p_code}")
+        print("IO2={e_io_code}")
+        print("IO3={e_io_none}")
     }
 }
 "#,
@@ -5151,6 +5146,9 @@ P2=no such folder: /nope
 P3=not permitted to run programs
 P4=failed to start
 P5=out of memory
+P6=failed to start (os error 7)
+IO2=i/o error (os error 28)
+IO3=i/o error
 "
     );
     assert_eq!(String::from_utf8_lossy(&run.stdout), expected);
@@ -5437,7 +5435,7 @@ fn run_checks() -> Result[void, fs.Error] {
         case None: panic("expected Some from os.euid on POSIX")
     }
 
-    // io.Stream.is_tty() is false when captured via pipe
+    // io.Output.is_tty() is false when captured via pipe
     if io.stdout().is_tty() { panic("captured stdout should not be tty") }
     if io.stdin().is_tty() { panic("captured stdin should not be tty") }
 
@@ -6576,20 +6574,7 @@ fn copy() -> Result[int, io.Error] {
     }
 }
 
-fn wrong_way() -> Result[void, io.Error] {
-    mut buf := [4]u8{}
-    switch io.stdin().write(buf[..]) {
-        case Ok(_):
-            eprint("wrote to stdin")
-        case Err(e):
-            eprint(e)
-    }
-    switch io.stdout().read(mut buf) {
-        case Ok(_):
-            eprint("read from stdout")
-        case Err(e):
-            eprint(e)
-    }
+fn nothing_asked() -> Result[void, io.Error] {
     mut none := [0]u8{}
     empty := io.stdin().read(mut none)?
     nothing := io.stdout().write(none[..])?
@@ -6605,8 +6590,8 @@ fn main() {
         case Err(e):
             eprint("copy: {e}")
     }
-    wrong_way() or e {
-        eprint("wrong way: {e}")
+    nothing_asked() or e {
+        eprint("nothing asked: {e}")
         return
     }
 }
@@ -6623,7 +6608,7 @@ fn std_io_streams_and_pipes_under_sanitizers() {
         return;
     }
     let dir = temp_dir("std-io");
-    let tail = "invalid stream operation\ninvalid stream operation\nempty 0 0\n";
+    let tail = "empty 0 0\n";
     let input: Vec<u8> = (0..3_000_000_u32).map(|i| (i % 251) as u8).collect();
     for release in [false, true] {
         let bin = build_sanitized(dir.path(), "io", STD_IO_PROGRAM, release);
@@ -6676,7 +6661,9 @@ fn std_io_streams_and_pipes_under_sanitizers() {
             .read_to_string(&mut text)
             .expect("read stderr");
         assert!(child.wait().expect("wait").success());
-        assert_eq!(text, format!("copy: i/o error\n{tail}"));
+        // `EAGAIN`.
+        let code = if cfg!(target_os = "macos") { 35 } else { 11 };
+        assert_eq!(text, format!("copy: i/o error (os error {code})\n{tail}"));
         drop(mine);
     }
 }

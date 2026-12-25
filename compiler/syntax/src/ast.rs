@@ -394,6 +394,8 @@ pub enum StmtKind {
         name: Ident,
         value: Expr,
     },
+    /// A local that is assigned once, later: `name: T`.
+    DeclareLater { name: Ident, ty: TypeExpr },
     /// Assignment or compound assignment: `target = value`, `target += value`, etc.
     Assign {
         target: Expr,
@@ -813,6 +815,7 @@ pub enum FormatRadix {
     Dec,
     HexLower,
     HexUpper,
+    Octal,
     Bin,
 }
 
@@ -824,12 +827,13 @@ impl FormatRadix {
             Self::Dec => None,
             Self::HexLower => Some('x'),
             Self::HexUpper => Some('X'),
+            Self::Octal => Some('o'),
             Self::Bin => Some('b'),
         }
     }
 }
 
-/// Parsed `{expr:spec}` formatting spec (`[-|0][width][.prec][x|X|b]`).
+/// Parsed `{expr:spec}` formatting spec (`[-|0][width][.prec][x|X|o|b]`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct FormatSpec {
     pub align: FormatAlign,

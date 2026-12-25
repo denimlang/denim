@@ -121,7 +121,8 @@ fn windows_open(path: string, access: c_ulong, disposition: c_ulong, flags: c_ul
     return Handle{at: at}
 }
 
-fn windows_stream(path: string, how: int in 0..=2) -> Result[io.Stream, Error] {
+// The C runtime's descriptor of an open file, which the caller closes.
+fn windows_file(path: string, how: int in 0..=2) -> Result[int, Error] {
     // `GENERIC_READ`, `GENERIC_WRITE` and `FILE_APPEND_DATA`; `OPEN_EXISTING`, `CREATE_ALWAYS`
     // and `OPEN_ALWAYS`. 128 is `FILE_ATTRIBUTE_NORMAL`.
     mut access := u32(2147483648)
@@ -143,7 +144,7 @@ fn windows_stream(path: string, how: int in 0..=2) -> Result[io.Stream, Error] {
     }
     // The descriptor owns the handle from here on.
     file.at = 0
-    return __rt_fs_open(path, how, int(fd))
+    return int(fd)
 }
 
 struct WindowsMeta {

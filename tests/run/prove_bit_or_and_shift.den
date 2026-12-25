@@ -1,0 +1,31 @@
+// expect: 223 255 1073741824 0
+type Cp = u32 in 0..=0x7FF
+type Pow = u32 in 0..=30
+
+fn lead(cp: Cp) -> u8 {
+    return u8(0xC0 | (cp >> 6))
+}
+
+fn both(a: u8, b: u8) -> u8 {
+    return u8(int(a) | int(b))
+}
+
+fn pow(p: Pow) -> u32 {
+    return u32(1) << p
+}
+
+fn block(data: []u8, at: int) -> int {
+    assert(at >= 0)
+    mut s := 0
+    if at <= data.len - 64 {
+        for i in 0..16 {
+            idx := at + i * 4
+            s = s ^ int(data[idx + 3])
+        }
+    }
+    return s
+}
+
+fn main() {
+    print("{lead(0x7FF)} {both(0xF0, 0x0F)} {pow(30)} {block([100]u8{}, 3)}")
+}

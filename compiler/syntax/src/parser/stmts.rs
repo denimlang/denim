@@ -171,8 +171,7 @@ impl Parser<'_> {
                 })
             }
             TokenKind::Ident(_) if matches!(self.peek_kind_at(1), TokenKind::Colon) => {
-                self.report_typed_local_decl(None, false);
-                None
+                self.parse_declare_later_stmt()
             }
             kind if is_reserved_keyword(kind)
                 && !matches!(kind, TokenKind::Own if self.looks_like_own_closure()) =>
@@ -373,6 +372,33 @@ impl Parser<'_> {
         })
     }
 
+    /// `name: T` alone on its line is a local that is set later. With a value after the type it is
+    /// a mistake, reported by `report_typed_local_decl`.
+    #[inline(never)]
+    fn parse_declare_later_stmt(&mut self) -> Option<Stmt> {
+        let start = self.pos;
+        let errors = self.errors.len();
+        let name = self.expect_ident("a variable name")?;
+        self.expect(&TokenKind::Colon, "`:`")?;
+        if let Some(ty) = self.parse_type()
+            && self.errors.len() == errors
+            && matches!(
+                self.peek_kind(),
+                TokenKind::Newline | TokenKind::RBrace | TokenKind::Eof
+            )
+        {
+            let span = Span::new(name.span.start, ty.span.end);
+            return Some(Stmt {
+                kind: StmtKind::DeclareLater { name, ty },
+                span,
+            });
+        }
+        self.pos = start;
+        self.errors.truncate(errors);
+        self.report_typed_local_decl(None, false);
+        None
+    }
+
     #[cold]
     #[inline(never)]
     fn report_typed_local_decl(&mut self, mut_span: Option<Span>, is_mut: bool) {
@@ -443,6 +469,20 @@ impl Parser<'_> {
             && (!has_val || val_text == "()" || val_is_call)
         {
             self.push_unit_var_decl_error(unit_span, Span::new(start, full_end), has_val, val_text);
+            return;
+        }
+
+        if is_mut && !has_val {
+            let ty_text = self.slice(Span::new(name_span.start, ty_end)).to_string();
+            self.push_error(
+                SyntaxError::new(
+                    "a local declared without a value is set once, so it is never `mut`",
+                    Span::new(start, full_end),
+                )
+                .with_fix(format!(
+                    "write `{ty_text}` to set it once later, or `mut {name_text} := value` to change it"
+                )),
+            );
             return;
         }
 

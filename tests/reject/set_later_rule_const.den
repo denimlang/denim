@@ -1,0 +1,8 @@
+// error-line: 6
+// error-contains: `0` does not satisfy `Q`
+type Q = int in 1..=64
+fn main() {
+    q: Q
+    q = 0
+    print("{q}")
+}

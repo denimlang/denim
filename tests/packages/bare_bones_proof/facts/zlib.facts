@@ -1,0 +1,9 @@
+extern fn crc32(crc: c_ulong, buf: RawPtr[u8], len: c_uint) -> c_ulong {
+    caps []
+}
+extern fn compress2(dest: RawMutPtr[u8], size: RawMutPtr[c_ulong], src: RawPtr[u8], n: c_ulong, level: c_int) -> c_int {
+    caps []
+}
+extern fn uncompress(dest: RawMutPtr[u8], size: RawMutPtr[c_ulong], src: RawPtr[u8], n: c_ulong) -> c_int {
+    caps []
+}

@@ -1,13 +1,13 @@
 //! Types from first use for locals set from bare literals or `None`,
 //! plus redundant-type hints for literal conversions (`spec/statements.md`).
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use denim_syntax::Span;
 use denim_syntax::ast::{Expr, ExprKind};
 
 use crate::diagnostic::SemaError;
-use crate::types::{FloatKind, IntKind, LocalId, Type};
+use crate::types::{EnumId, FloatKind, IntKind, LocalId, Type};
 
 use super::Checker;
 use super::context::FnContext;
@@ -42,12 +42,9 @@ pub(super) enum RedundantDeclKind {
 #[derive(Debug, Clone)]
 pub(super) struct RedundantDeclCandidate {
     pub(super) kind: RedundantDeclKind,
-    pub(super) explicit_ty: Type,
     pub(super) init_span: Span,
     pub(super) replacement: String,
     pub(super) label: String,
-    /// `None` = no deciding use yet; `Some(true)` = first deciding use matched; `Some(false)` = disagreed.
-    pub(super) matched: Option<bool>,
 }
 
 pub(super) fn strip_parens(mut expr: &Expr) -> &Expr {
@@ -88,16 +85,6 @@ pub(super) fn is_undecided_or_literal_expr(expr: &Expr, ctx: &FnContext) -> bool
         }
         _ => false,
     }
-}
-
-pub(super) fn expr_mentions_ident(expr: &Expr, name: &str) -> bool {
-    let mut found = false;
-    crate::hir_walk::walk_ast_expr_idents(expr, &mut |id, _| {
-        if id == name {
-            found = true;
-        }
-    });
-    found
 }
 
 pub(super) fn unruled_base(ty: &Type) -> Type {
@@ -275,34 +262,6 @@ impl<'a> Checker<'a> {
             p.decided = Some((ty, use_span));
             p.decider_span = decider_span;
         }
-
-        if !self.suppress_lit_conv_hint
-            && let Some(cand) = ctx.redundant_decl_candidates.get(&lid)
-            && cand.matched.is_none()
-        {
-            if self.suppress_lit_conv_hint {
-                // This use takes its type from the local, so only a default type can be left out.
-                let is_default = matches!(
-                    cand.kind,
-                    RedundantDeclKind::IntLitConv(IntKind::Int)
-                        | RedundantDeclKind::FloatLitConv(FloatKind::F64)
-                );
-                if !is_default && let Some(c) = ctx.redundant_decl_candidates.get_mut(&lid) {
-                    c.matched = Some(false);
-                }
-                return;
-            }
-            let pkind = match cand.kind {
-                RedundantDeclKind::IntLitConv(_) => PendingKind::IntLit,
-                RedundantDeclKind::FloatLitConv(_) => PendingKind::FloatLit,
-            };
-            if let Some(decided_ty) = self.decided_type_for_pending(pkind, expected, allow_lift) {
-                let matches = decided_ty == cand.explicit_ty;
-                if let Some(c) = ctx.redundant_decl_candidates.get_mut(&lid) {
-                    c.matched = Some(matches);
-                }
-            }
-        }
     }
 
     pub(super) fn note_local_binary_use(
@@ -377,11 +336,9 @@ impl<'a> Checker<'a> {
                 {
                     return Some(RedundantDeclCandidate {
                         kind: RedundantDeclKind::IntLitConv(k),
-                        explicit_ty: Type::Int(k),
                         init_span: value.span,
                         replacement: raw.to_string(),
                         label: format!("removed redundant `{}(...)`", k.name()),
-                        matched: None,
                     });
                 }
                 if let Some(fk) = FloatKind::from_name(&id.name)
@@ -390,11 +347,9 @@ impl<'a> Checker<'a> {
                 {
                     return Some(RedundantDeclCandidate {
                         kind: RedundantDeclKind::FloatLitConv(fk),
-                        explicit_ty: Type::Float(fk),
                         init_span: value.span,
                         replacement: raw.to_string(),
                         label: format!("removed redundant `{}(...)`", fk.name()),
-                        matched: None,
                     });
                 }
                 None
@@ -432,60 +387,147 @@ impl<'a> Checker<'a> {
         }
     }
 
-    pub(super) fn emit_redundant_decl_hints(&mut self, ctx: &FnContext) {
-        if self.checking_std_pkg.is_some() {
-            return;
+    /// Checks a function or `test` body until each local set from a bare literal has a type.
+    /// `check` runs once per pass, with a new context from `new_ctx`. `errors` is the error set
+    /// that the body itself fills, for a function returning `Result[T, _]`.
+    pub(super) fn check_body_in_passes<R>(
+        &mut self,
+        errors: Option<EnumId>,
+        new_ctx: &dyn Fn() -> FnContext,
+        check: &mut dyn FnMut(&mut Self, &mut FnContext) -> R,
+    ) -> (FnContext, R) {
+        let err_start = self.errors.len();
+        let (ctx, checked) = self.check_body_passes(errors, new_ctx, &HashSet::new(), check);
+        self.finish_pending_locals(&ctx);
+        self.annotate_decided_local_errors(err_start, &ctx);
+        if self.errors.len() == err_start && self.checking_std_pkg.is_none() {
+            let hints = self.redundant_decl_hints(errors, new_ctx, &ctx, check);
+            self.hints.extend(hints);
         }
-        let mut cands: Vec<&RedundantDeclCandidate> =
-            ctx.redundant_decl_candidates.values().collect();
-        cands.sort_by_key(|c| c.init_span.start);
-        for cand in cands {
-            let should_emit = matches!(
-                (cand.kind, cand.matched),
-                (_, Some(true))
-                    | (RedundantDeclKind::IntLitConv(IntKind::Int), None)
-                    | (RedundantDeclKind::FloatLitConv(FloatKind::F64), None)
-            );
-            if !should_emit {
-                continue;
+        (ctx, checked)
+    }
+
+    fn check_body_passes<R>(
+        &mut self,
+        errors: Option<EnumId>,
+        new_ctx: &dyn Fn() -> FnContext,
+        bare_decls: &HashSet<Span>,
+        check: &mut dyn FnMut(&mut Self, &mut FnContext) -> R,
+    ) -> (FnContext, R) {
+        const MAX_PASSES: usize = 8;
+        let mut predecided: HashMap<Span, (Type, Span)> = HashMap::new();
+        let mut decider_spans: Vec<Span> = Vec::new();
+        let mut pass = 1;
+        loop {
+            let err_len = self.errors.len();
+            let hint_len = self.hints.len();
+            let def_len = self.definitions.len();
+            if let Some(eid) = errors {
+                self.enum_defs[eid.0].variants.clear();
             }
-            let msg = match cand.kind {
-                RedundantDeclKind::IntLitConv(k) => {
-                    if cand.matched == Some(true) {
-                        format!(
-                            "`{}(...)` is not needed here; first use decides `{}`",
-                            k.name(),
-                            k.name()
-                        )
+            let mut ctx = new_ctx();
+            ctx.predecided_locals.clone_from(&predecided);
+            ctx.decider_spans.clone_from(&decider_spans);
+            ctx.bare_decls.clone_from(bare_decls);
+            let checked = check(self, &mut ctx);
+            let changed = record_decided_locals(&ctx, &mut predecided, &mut decider_spans);
+            if !changed || pass == MAX_PASSES {
+                return (ctx, checked);
+            }
+            self.errors.truncate(err_len);
+            self.hints.truncate(hint_len);
+            self.definitions.truncate(def_len);
+            pass += 1;
+        }
+    }
+
+    /// Hints for each `x := T(1)` that means the same as `x := 1`. The body is checked again with
+    /// the conversion left out, so a hint is given only when every local keeps its type.
+    fn redundant_decl_hints<R>(
+        &mut self,
+        errors: Option<EnumId>,
+        new_ctx: &dyn Fn() -> FnContext,
+        ctx: &FnContext,
+        check: &mut dyn FnMut(&mut Self, &mut FnContext) -> R,
+    ) -> Vec<SemaError> {
+        // Trying one conversion at a time checks the body once for each.
+        const MAX_SINGLE_TRIALS: usize = 16;
+        let mut cands: Vec<(LocalId, &RedundantDeclCandidate)> = ctx
+            .redundant_decl_candidates
+            .iter()
+            .map(|(&local, cand)| (local, cand))
+            .collect();
+        if cands.is_empty() {
+            return Vec::new();
+        }
+        cands.sort_by_key(|(_, c)| c.init_span.start);
+        let error_set = errors.map(|eid| self.enum_defs[eid.0].variants.clone());
+        let mut means_the_same = |checker: &mut Self, bare: &HashSet<Span>| {
+            let (err_len, hint_len, def_len) = (
+                checker.errors.len(),
+                checker.hints.len(),
+                checker.definitions.len(),
+            );
+            let (trial, _) = checker.check_body_passes(errors, new_ctx, bare, check);
+            checker.finish_pending_locals(&trial);
+            let same = checker.errors.len() == err_len
+                && trial.locals.len() == ctx.locals.len()
+                && trial
+                    .locals
+                    .iter()
+                    .zip(&ctx.locals)
+                    .all(|(a, b)| a.ty == b.ty);
+            checker.errors.truncate(err_len);
+            checker.hints.truncate(hint_len);
+            checker.definitions.truncate(def_len);
+            same.then_some(trial)
+        };
+        // Two hints may each be right alone and wrong together, so the trials add up.
+        let mut bare: HashSet<Span> = cands.iter().map(|(_, c)| c.init_span).collect();
+        let mut accepted = means_the_same(self, &bare);
+        if accepted.is_none() {
+            bare.clear();
+            if cands.len() > 1 && cands.len() <= MAX_SINGLE_TRIALS {
+                for (_, cand) in &cands {
+                    bare.insert(cand.init_span);
+                    if let Some(trial) = means_the_same(self, &bare) {
+                        accepted = Some(trial);
                     } else {
-                        format!(
-                            "`{}(...)` is not needed here; integer literals default to `int`",
-                            k.name()
-                        )
+                        bare.remove(&cand.init_span);
                     }
                 }
-                RedundantDeclKind::FloatLitConv(fk) => {
-                    if cand.matched == Some(true) {
-                        format!(
-                            "`{}(...)` is not needed here; first use decides `{}`",
-                            fk.name(),
-                            fk.name()
-                        )
-                    } else {
-                        format!(
-                            "`{}(...)` is not needed here; float literals default to `f64`",
-                            fk.name()
-                        )
-                    }
-                }
-            };
-            self.hints
-                .push(SemaError::hint(msg, cand.init_span).with_safe_fix(
+            }
+        }
+        if let (Some(eid), Some(variants)) = (errors, error_set) {
+            self.enum_defs[eid.0].variants = variants;
+        }
+        let Some(trial) = accepted else {
+            return Vec::new();
+        };
+        cands
+            .into_iter()
+            .filter(|(_, c)| bare.contains(&c.init_span))
+            .map(|(local, cand)| {
+                let (name, literals) = match cand.kind {
+                    RedundantDeclKind::IntLitConv(k) => (k.name(), "integer"),
+                    RedundantDeclKind::FloatLitConv(k) => (k.name(), "float"),
+                };
+                let why = if trial.decided_from_use.contains_key(&local) {
+                    format!("first use decides `{name}`")
+                } else {
+                    format!("{literals} literals default to `{name}`")
+                };
+                SemaError::hint(
+                    format!("`{name}(...)` is not needed here; {why}"),
+                    cand.init_span,
+                )
+                .with_safe_fix(
                     cand.init_span,
                     cand.replacement.clone(),
                     cand.label.clone(),
-                ));
-        }
+                )
+            })
+            .collect()
     }
 
     pub(super) fn annotate_decided_local_errors(&mut self, err_start: usize, ctx: &FnContext) {

@@ -1,0 +1,182 @@
+// expect: 10 5
+// expect: a1 2
+// expect: b 0
+// expect: 2
+// expect: made 0
+// expect: drop 0
+// expect: zero0
+// expect: skipped 1
+// expect: more
+// expect: made 2
+// expect: drop 2
+// expect: more
+// expect: 3 3
+// expect: 7 5 0
+// expect: 8 -1
+// expect: 2 9
+// expect: 1 4
+// expect: 9 8
+// expect: 1 3
+// A local declared without a value, set once on every path: owned values, views, rules, closures
+// and a type with its own `drop`, with paths that leave before it is set.
+type Quota = int in 1..=64
+type Cell = int >= 0
+
+struct Node { name: string, xs: [..]int }
+
+struct Loud {
+    id: int
+
+    fn drop(mut self) { print("drop {self.id}") }
+}
+
+struct Span {
+    lo: int
+    hi: int
+    assert(lo <= hi)
+}
+
+enum E { Bad }
+
+fn quota(n: int) -> int {
+    assert(n >= 1)
+    q: Quota
+    if n > 10 {
+        q = 10
+    } else {
+        q = n
+    }
+    return q
+}
+
+fn node(b: bool) -> Option[int] {
+    n: Node
+    if b {
+        n = Node{name: "a{1}", xs: [..]int{1, 2}}
+    } else if quota(2) == 3 {
+        return None
+    } else {
+        n = Node{name: "b", xs: [..]int{}}
+    }
+    print("{n.name} {n.xs.len}")
+    return n.xs.len
+}
+
+fn view(a: []int, b: []int, c: bool) -> []int {
+    v: []int
+    switch c {
+        case true: v = a[1..]
+        case false: v = b
+    }
+    return v
+}
+
+fn loud(i: int) {
+    l: Loud
+    if i == 1 {
+        print("skipped {i}")
+        return
+    }
+    l = Loud{id: i}
+    print("made {l.id}")
+}
+
+fn cells(k: int) -> int {
+    xs: [..]Cell
+    ys: [2]Cell
+    if k > 0 {
+        xs = [..]Cell{k}
+        ys = [k, 1]
+    } else {
+        xs = [..]Cell{0}
+        ys = [0, 0]
+    }
+    zs := [5, 6]
+    if xs[0] < zs.len {
+        return zs[xs[0]] + ys[1]
+    }
+    return 0
+}
+
+fn at(xs: []int, k: int) -> int {
+    i: int
+    if k >= 0 && k < xs.len {
+        i = k
+    } else {
+        return -1
+    }
+    return xs[i]
+}
+
+fn small(n: int) -> Result[int, E] {
+    if n > 2 { return Err(.Bad) }
+    return n
+}
+
+fn text(n: int) -> Result[int, E] {
+    s: string
+    v := small(n)?
+    s = "v{v}"
+    return s.len
+}
+
+fn halves(mut xs: []int, k: int) {
+    m: int
+    if k > 1 { m = 2 } else { m = 1 }
+    if m <= xs.len {
+        two(mut xs[0..m], mut xs[m..])
+    }
+}
+
+fn two(mut a: []int, mut b: []int) {
+    if a.len > 0 { a[0] = 9 }
+    if b.len > 0 { b[0] = 8 }
+}
+
+fn ordered(a: int, b: int) -> int {
+    r: Span
+    if a <= b {
+        r = Span{lo: a, hi: b}
+    } else {
+        r = Span{lo: b, hi: a}
+    }
+    assert(r.lo <= r.hi)
+    return r.lo
+}
+
+fn main() {
+    print("{quota(20)} {quota(5)}")
+    _ := node(true)
+    _ := node(false)
+    print("{view([1, 2, 3], [4], true).len}")
+    for i in 0..3 {
+        loud(i)
+        s: string
+        if i == 0 {
+            s = "zero{i}"
+        } else {
+            s = "more"
+        }
+        print(s)
+    }
+    f: fn(int) -> int
+    f = (x) => x + 1
+    a: [3]int
+    a = [1, 2, 3]
+    print("{f(2)} {a[2]}")
+    print("{cells(1)} {cells(0)} {cells(9)}")
+    print("{at([7, 8], 1)} {at([7], 5)}")
+    print("{text(1) or 0} {text(3) or 9}")
+    n: int
+    n = 4
+    g := (x: int) -> int => {
+        k: int
+        if x > 1 { k = n } else { k = 1 }
+        return k
+    }
+    print("{g(1)} {g(2)}")
+    mut ys := [1, 2, 3]
+    halves(mut ys[..], 2)
+    print("{ys[0]} {ys[2]}")
+    print("{ordered(1, 2)} {ordered(4, 3)}")
+}

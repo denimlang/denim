@@ -1,5 +1,5 @@
 // error-line: 6
-// error-contains: cannot clone `io.Stream`
+// error-contains: cannot clone `io.Input`
 use std.io
 
 fn main() {

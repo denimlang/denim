@@ -11,8 +11,8 @@ use denim_syntax::ast::{
 };
 
 use crate::hir::{
-    HirBlock, HirCallArg, HirExpr, HirExprKind, HirForKind, HirOrFallback, HirStmt, HirStmtKind,
-    HirStringPart, HirSwitch,
+    HirBlock, HirExpr, HirExprKind, HirForKind, HirOrFallback, HirStmt, HirStmtKind, HirStringPart,
+    HirSwitch,
 };
 
 /// A node visited by [`walk_block_nodes`] and [`walk_expr_nodes`].
@@ -50,21 +50,40 @@ pub fn walk_block_nodes(block: &HirBlock, visit: &mut impl FnMut(HirNode<'_>)) {
 pub fn walk_expr_nodes(expr: &HirExpr, visit: &mut impl FnMut(HirNode<'_>)) {
     visit(HirNode::Expr(expr));
     match &expr.kind {
+        HirExprKind::Closure(c) => walk_block_nodes(&c.body, visit),
+        HirExprKind::Unsafe { body, value } => {
+            walk_block_nodes(body, visit);
+            if let Some(v) = value {
+                walk_expr_nodes(v, visit);
+            }
+        }
+        HirExprKind::If(ife) => walk_if_expr(ife, visit),
+        HirExprKind::Switch(sw) => walk_switch_exprs(sw, visit),
+        HirExprKind::Or { expr: e, fallback } | HirExprKind::BindElse { expr: e, fallback } => {
+            walk_or_expr(e, fallback, visit);
+        }
+        _ => for_each_operand(expr, &mut |e| walk_expr_nodes(e, visit)),
+    }
+}
+
+/// Visits the direct sub-expressions of `expr` in evaluation order. An expression that holds
+/// blocks or picks a branch has none here: its walker decides how to follow it.
+pub fn for_each_operand(expr: &HirExpr, visit: &mut dyn FnMut(&HirExpr)) {
+    match &expr.kind {
         HirExprKind::StdIntrinsic { args, .. }
         | HirExprKind::Call { args, .. }
         | HirExprKind::GenericCall { args, .. } => {
-            walk_call_args(args, visit);
+            args.iter().for_each(|a| visit(&a.value));
         }
         HirExprKind::MethodCall { receiver, args, .. }
         | HirExprKind::ConceptMethodCall { receiver, args, .. } => {
-            walk_expr_nodes(receiver, visit);
-            walk_call_args(args, visit);
+            visit(receiver);
+            args.iter().for_each(|a| visit(&a.value));
         }
         HirExprKind::CallIndirect { callee, args } => {
-            walk_expr_nodes(callee, visit);
-            walk_call_args(args, visit);
+            visit(callee);
+            args.iter().for_each(|a| visit(&a.value));
         }
-        HirExprKind::Closure(c) => walk_block_nodes(&c.body, visit),
         HirExprKind::Unary { expr: e, .. }
         | HirExprKind::Widen { expr: e, .. }
         | HirExprKind::Convert { expr: e, .. }
@@ -87,7 +106,7 @@ pub fn walk_expr_nodes(expr: &HirExpr, visit: &mut impl FnMut(HirNode<'_>)) {
         | HirExprKind::Try { expr: e, .. }
         | HirExprKind::ResultOk(Some(e))
         | HirExprKind::RawRead(e)
-        | HirExprKind::PtrCast { expr: e, .. } => walk_expr_nodes(e, visit),
+        | HirExprKind::PtrCast { expr: e, .. } => visit(e),
         HirExprKind::Binary { lhs, rhs, .. }
         | HirExprKind::RefSame { lhs, rhs }
         | HirExprKind::PtrSame { lhs, rhs }
@@ -102,43 +121,46 @@ pub fn walk_expr_nodes(expr: &HirExpr, visit: &mut impl FnMut(HirNode<'_>)) {
         | HirExprKind::RawSlice {
             ptr: lhs, len: rhs, ..
         } => {
-            walk_expr_nodes(lhs, visit);
-            walk_expr_nodes(rhs, visit);
-        }
-        HirExprKind::Unsafe { body, value } => {
-            walk_block_nodes(body, visit);
-            if let Some(v) = value {
-                walk_expr_nodes(v, visit);
-            }
+            visit(lhs);
+            visit(rhs);
         }
         HirExprKind::Slice {
             object, start, end, ..
         } => {
-            walk_expr_nodes(object, visit);
+            visit(object);
             if let Some(s) = start {
-                walk_expr_nodes(s, visit);
+                visit(s);
             }
             if let Some(e) = end {
-                walk_expr_nodes(e, visit);
+                visit(e);
             }
         }
         HirExprKind::ArrayLit(es)
         | HirExprKind::ListLit { elems: es, .. }
         | HirExprKind::EnumVariant { args: es, .. } => {
-            es.iter().for_each(|e| walk_expr_nodes(e, visit));
+            es.iter().for_each(&mut *visit);
         }
         HirExprKind::StructLit { fields, .. } => {
-            fields.iter().for_each(|(_, e)| walk_expr_nodes(e, visit));
+            fields.iter().for_each(|(_, e)| visit(e));
         }
         HirExprKind::StringInterp(parts)
         | HirExprKind::Print { parts, .. }
-        | HirExprKind::Panic { parts } => walk_parts_exprs(parts, visit),
-        HirExprKind::If(ife) => walk_if_expr(ife, visit),
-        HirExprKind::Switch(sw) => walk_switch_exprs(sw, visit),
-        HirExprKind::Or { expr: e, fallback } | HirExprKind::BindElse { expr: e, fallback } => {
-            walk_or_expr(e, fallback, visit)
+        | HirExprKind::Panic { parts } => {
+            for p in parts {
+                if let HirStringPart::Expr { expr: e, .. }
+                | HirStringPart::DebugExpr { expr: e, .. } = p
+                {
+                    visit(e);
+                }
+            }
         }
-        HirExprKind::IntLit(_)
+        HirExprKind::Closure(_)
+        | HirExprKind::Unsafe { .. }
+        | HirExprKind::If(_)
+        | HirExprKind::Switch(_)
+        | HirExprKind::Or { .. }
+        | HirExprKind::BindElse { .. }
+        | HirExprKind::IntLit(_)
         | HirExprKind::FloatLit { .. }
         | HirExprKind::BoolLit(_)
         | HirExprKind::StringLit(_)
@@ -224,7 +246,7 @@ fn walk_stmt_nodes(stmt: &HirStmt, visit: &mut impl FnMut(HirNode<'_>)) {
                 walk_expr_nodes(e, visit);
             }
         }
-        HirStmtKind::Break | HirStmtKind::Continue => {}
+        HirStmtKind::DeclareLater { .. } | HirStmtKind::Break | HirStmtKind::Continue => {}
     }
 }
 
@@ -235,20 +257,6 @@ fn walk_switch_exprs(sw: &HirSwitch, visit: &mut impl FnMut(HirNode<'_>)) {
         if let Some(v) = &c.value {
             walk_expr_nodes(v, visit);
         }
-    }
-}
-
-fn walk_parts_exprs(parts: &[HirStringPart], visit: &mut impl FnMut(HirNode<'_>)) {
-    for p in parts {
-        if let HirStringPart::Expr { expr: e, .. } | HirStringPart::DebugExpr { expr: e, .. } = p {
-            walk_expr_nodes(e, visit);
-        }
-    }
-}
-
-fn walk_call_args(args: &[HirCallArg], visit: &mut impl FnMut(HirNode<'_>)) {
-    for a in args {
-        walk_expr_nodes(&a.value, visit);
     }
 }
 
@@ -473,6 +481,7 @@ fn walk_ast_stmt(stmt: &Stmt, visit: &mut impl FnMut(AstNode<'_>)) {
     match &stmt.kind {
         StmtKind::LocalDecl { value, .. } | StmtKind::Expr(value) => walk_ast_expr(value, visit),
         StmtKind::Assert { cond, .. } => walk_ast_expr(cond, visit),
+        StmtKind::DeclareLater { ty, .. } => walk_ast_type(ty, visit),
         StmtKind::Assign { target, value, .. } => {
             walk_ast_expr(target, visit);
             walk_ast_expr(value, visit);

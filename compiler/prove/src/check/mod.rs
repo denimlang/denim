@@ -620,17 +620,6 @@ fn check_add_const_no_overflow(
     false
 }
 
-fn is_const_int_operand(op: &Operand, module: &denim_mir::MirModule) -> bool {
-    match op {
-        Operand::ConstInt(..) => true,
-        Operand::ConstRef(cid) => matches!(
-            module.consts.get(cid.0).map(|c| &c.init),
-            Some(denim_mir::MirConstInit::Int(..))
-        ),
-        _ => false,
-    }
-}
-
 fn check_arith_no_overflow(
     core: &CoreState,
     op: BinaryOp,
@@ -715,10 +704,12 @@ fn check_add_no_overflow(
         let b_valid = operand_is_target_valid(b, kind, env);
         let lo_ok = (a_valid && b.iv.lo.is_some_and(|l| l >= 0))
             || (b_valid && a.iv.lo.is_some_and(|l| l >= 0))
-            || add_bounded_below(core, sa, sb, kind, guar_min, env);
+            || add_bounded_below(core, sa, sb, kind, guar_min, env)
+            || bounded_after_offset(core, a, b, kind, env, false);
         let hi_ok = (a_valid && b.iv.hi.is_some_and(|h| h <= 0))
             || (b_valid && a.iv.hi.is_some_and(|h| h <= 0))
-            || add_bounded_above(core, sa, sb, kind, guar_max, env);
+            || add_bounded_above(core, sa, sb, kind, guar_max, env)
+            || bounded_after_offset(core, a, b, kind, env, true);
         if lo_ok && hi_ok {
             return true;
         }
@@ -732,6 +723,31 @@ fn check_add_no_overflow(
         return true;
     }
     false
+}
+
+/// `a + b` stays at or below (`above`), or at or above, some value of `kind`: one operand is that
+/// far from it, and the interval of the other ends there. `off <= data.len - 64` and `d <= 60`
+/// give `off + d <= data.len`.
+fn bounded_after_offset(
+    core: &CoreState,
+    a: &OperandVal,
+    b: &OperandVal,
+    kind: IntKind,
+    env: &FnEnv<'_>,
+    above: bool,
+) -> bool {
+    [(a, b), (b, a)].into_iter().any(|(base, offset)| {
+        let Some(sym) = base.sym.as_ref() else {
+            return false;
+        };
+        if above {
+            let slack = offset.iv.hi.and_then(i128::checked_neg);
+            slack.is_some_and(|d| has_target_valid_upper_bound(core, sym, d, kind, env))
+        } else {
+            let slack = offset.iv.lo;
+            slack.is_some_and(|d| has_target_valid_lower_bound(core, sym, d, kind, env))
+        }
+    })
 }
 
 fn weighted_add_bounded_by_valid(
@@ -1194,10 +1210,6 @@ fn check_shl_no_overflow(
 ) -> bool {
     if kind.is_wrapping() {
         return true;
-    }
-    // Gap 4 (M5d): linear certify only checks `a << k` for compile-time constant `k`.
-    if !is_const_int_operand(rhs, env.module) {
-        return false;
     }
     let a = eval_operand(core, lhs, env);
     let b = eval_operand(core, rhs, env);

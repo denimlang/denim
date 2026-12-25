@@ -45,7 +45,7 @@ struct Reader {
 }
 
 struct StreamReader {
-    s: io.Stream
+    s: io.Input
 
     fn pull(mut self) -> Result[int, io.Error] {
         mut tmp := [4]u8{}
@@ -54,7 +54,7 @@ struct StreamReader {
 }
 
 struct Writer {
-    out: io.Stream
+    out: io.Output
 
     fn emit(mut self, msg: string) -> Result[int, io.Error] {
         return self.out.write(msg)
@@ -73,7 +73,7 @@ fn count(xs: [..]int) -> int {
     return xs.len
 }
 
-fn say(s: io.Stream, msg: string) -> Result[int, io.Error] {
+fn say(s: io.Output, msg: string) -> Result[int, io.Error] {
     return s.write(msg)
 }
 

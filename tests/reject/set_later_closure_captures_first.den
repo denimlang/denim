@@ -1,0 +1,8 @@
+// error-line: 5
+// error-contains: `n` is read before it is set
+fn main() {
+    n: int
+    f := () => print("{n}")
+    n = 1
+    f()
+}

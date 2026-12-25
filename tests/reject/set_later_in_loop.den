@@ -1,0 +1,9 @@
+// error-line: 6
+// error-contains: `n` is set once, so it cannot be set inside a loop
+fn main() {
+    n: int
+    for i in 0..3 {
+        n = i
+    }
+    print("{n}")
+}

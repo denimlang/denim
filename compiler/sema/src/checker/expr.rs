@@ -966,14 +966,7 @@ impl<'a> Checker<'a> {
             ctx.mark_used(lid);
             self.record_def(ident.span, ctx.name_span(lid));
             if let Some(exp) = expected {
-                if ctx.self_assign_target == Some(lid) {
-                    let prev = self.suppress_lit_conv_hint;
-                    self.suppress_lit_conv_hint = true;
-                    self.note_local_use_expected(lid, exp, ident.span, true, ctx);
-                    self.suppress_lit_conv_hint = prev;
-                } else {
-                    self.note_local_use_expected(lid, exp, ident.span, true, ctx);
-                }
+                self.note_local_use_expected(lid, exp, ident.span, true, ctx);
             }
             if let Some((decided_ty, decide_span)) = ctx.decided_from_use.get(&lid).cloned()
                 && ident.span != decide_span

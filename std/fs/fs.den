@@ -3,7 +3,8 @@
 // The calls into the system are in `posix.den` and `win32.den`. A disk of `std.sim` lives inside
 // the program, so under `with Fs = disk.fs()` each call goes there instead.
 //
-// `read` and `write` handle whole files; `open`, `create` and `open_append` return an `io.Stream`.
+// `read` and `write` handle whole files; `open` gives an `io.Input`;
+// `create` and `open_append` give an `io.Output`.
 // `list` returns a folder's entries sorted by name; `dir` iterates them one at a time.
 // `exists`, `stat`, `remove_all` and `copy_all` never follow a symbolic link; `is_dir`, `set_mode`
 // and `set_len` do. Every `Error` names the path it is about.
@@ -268,39 +269,39 @@ pub fn list(path: string) -> Result[[..]DirEntry, Error] {
     return items
 }
 
-pub fn open(path: string) -> Result[io.Stream, Error] {
+pub fn open(path: string) -> Result[io.Input, Error] {
     if simulated() {
         return __rt_fs_open(path, OPEN_READ, -1)
     }
     switch target.os {
         case .MacOs, .Linux:
-            return posix_stream(path, OPEN_READ)
+            return __rt_fs_open(path, OPEN_READ, posix_file(path, OPEN_READ)?)
         case .Windows:
-            return windows_stream(path, OPEN_READ)
+            return __rt_fs_open(path, OPEN_READ, windows_file(path, OPEN_READ)?)
     }
 }
 
-pub fn create(path: string) -> Result[io.Stream, Error] {
+pub fn create(path: string) -> Result[io.Output, Error] {
     if simulated() {
         return __rt_fs_open(path, OPEN_WRITE, -1)
     }
     switch target.os {
         case .MacOs, .Linux:
-            return posix_stream(path, OPEN_WRITE)
+            return __rt_fs_open(path, OPEN_WRITE, posix_file(path, OPEN_WRITE)?)
         case .Windows:
-            return windows_stream(path, OPEN_WRITE)
+            return __rt_fs_open(path, OPEN_WRITE, windows_file(path, OPEN_WRITE)?)
     }
 }
 
-pub fn open_append(path: string) -> Result[io.Stream, Error] {
+pub fn open_append(path: string) -> Result[io.Output, Error] {
     if simulated() {
         return __rt_fs_open(path, OPEN_APPEND, -1)
     }
     switch target.os {
         case .MacOs, .Linux:
-            return posix_stream(path, OPEN_APPEND)
+            return __rt_fs_open(path, OPEN_APPEND, posix_file(path, OPEN_APPEND)?)
         case .Windows:
-            return windows_stream(path, OPEN_APPEND)
+            return __rt_fs_open(path, OPEN_APPEND, windows_file(path, OPEN_APPEND)?)
     }
 }
 
@@ -477,7 +478,7 @@ pub fn rename(from: string, to: string) -> Result[void, Error] {
     }
 }
 
-fn next_copy_chunk(src: io.Stream, mut buf: []u8, mut read_err: bool) -> Option[int] {
+fn next_copy_chunk(src: io.Input, mut buf: []u8, mut read_err: bool) -> Option[int] {
     n := src.read(mut buf) or _ {
         read_err = true
         return None

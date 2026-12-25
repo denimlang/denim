@@ -249,70 +249,22 @@ impl<'a> Checker<'a> {
             self.push_type_params(&sig.type_params);
         }
 
-        let mut predecided: HashMap<Span, (Type, Span)> = HashMap::new();
-        let mut decider_spans: Vec<Span> = Vec::new();
-        let mut final_out = None;
-        for pass in 0..8 {
-            let err_len = self.errors.len();
-            let hint_len = self.hints.len();
-            let def_len = self.definitions.len();
-            if let Some(info) = self.inferred_err_fns.get(&fid) {
-                self.enum_defs[info.enum_id.0].variants.clear();
-            }
-
+        let err_len = self.errors.len();
+        let set_later_decls = self.set_later_decls;
+        let error_set = self.inferred_err_fns.get(&fid).map(|info| info.enum_id);
+        let new_ctx = || {
             let mut ctx = FnContext::new(sig.owner, sig.receiver, sig.return_type.clone());
             ctx.in_unsafe = sig.is_unsafe;
-            ctx.predecided_locals = predecided.clone();
-            ctx.decider_spans = decider_spans.clone();
-
-            let mut hir_params = Vec::with_capacity(sig.params.len());
-            for p in &sig.params {
-                let local_id = ctx.declare_with_mode(
-                    p.name.clone(),
-                    p.mutable,
-                    p.mode,
-                    p.ty.clone(),
-                    p.span,
-                    LocalOrigin::Param,
-                );
-                ctx.set_name_span(local_id, p.name_span);
-                self.record_def(p.name_span, p.name_span);
-                let elem_rule = p
-                    .elem_rule
-                    .clone()
-                    .or_else(|| self.collection_type_elem_rule(&p.ty));
-                ctx.locals[local_id.0].elem_rule = elem_rule.clone();
-                ctx.local_rules[local_id.0] = p.rule.clone();
-                hir_params.push(HirParam {
-                    local_id,
-                    mutable: p.mutable,
-                    mode: p.mode,
-                    name: p.name.clone(),
-                    ty: p.ty.clone(),
-                    rule: p.rule.clone(),
-                    elem_rule,
-                    enters_type_param: p.mode == denim_syntax::ast::ParamMode::Own
-                        && p.ty.contains_type_param(),
-                    span: p.span,
-                });
-            }
-
-            let body = self.check_fn_body_block(&decl.body, &mut ctx);
-            let changed =
-                super::first_use::record_decided_locals(&ctx, &mut predecided, &mut decider_spans);
-            if changed && pass + 1 < 8 {
-                self.errors.truncate(err_len);
-                self.hints.truncate(hint_len);
-                self.definitions.truncate(def_len);
-                continue;
-            }
-            self.finish_pending_locals(&ctx);
-            self.annotate_decided_local_errors(err_len, &ctx);
-            self.emit_redundant_decl_hints(&ctx);
-            final_out = Some((ctx, hir_params, body));
-            break;
+            ctx
+        };
+        let (ctx, (hir_params, mut body)) =
+            self.check_body_in_passes(error_set, &new_ctx, &mut |checker, ctx| {
+                let params = checker.declare_params(&sig.params, ctx);
+                (params, checker.check_fn_body_block(&decl.body, ctx))
+            });
+        if self.set_later_decls > set_later_decls {
+            self.check_set_once(&body, err_len);
         }
-        let (ctx, hir_params, mut body) = final_out.expect("at least one pass");
         for &sp in &ctx.local_name_spans {
             self.record_def(sp, sp);
         }
@@ -361,6 +313,41 @@ impl<'a> Checker<'a> {
             int_width: self.active_int_width,
             span: decl.span,
         }
+    }
+
+    fn declare_params(&mut self, params: &[ParamSig], ctx: &mut FnContext) -> Vec<HirParam> {
+        let mut hir_params = Vec::with_capacity(params.len());
+        for p in params {
+            let local_id = ctx.declare_with_mode(
+                p.name.clone(),
+                p.mutable,
+                p.mode,
+                p.ty.clone(),
+                p.span,
+                LocalOrigin::Param,
+            );
+            ctx.set_name_span(local_id, p.name_span);
+            self.record_def(p.name_span, p.name_span);
+            let elem_rule = p
+                .elem_rule
+                .clone()
+                .or_else(|| self.collection_type_elem_rule(&p.ty));
+            ctx.locals[local_id.0].elem_rule = elem_rule.clone();
+            ctx.local_rules[local_id.0] = p.rule.clone();
+            hir_params.push(HirParam {
+                local_id,
+                mutable: p.mutable,
+                mode: p.mode,
+                name: p.name.clone(),
+                ty: p.ty.clone(),
+                rule: p.rule.clone(),
+                elem_rule,
+                enters_type_param: p.mode == denim_syntax::ast::ParamMode::Own
+                    && p.ty.contains_type_param(),
+                span: p.span,
+            });
+        }
+        hir_params
     }
 
     fn check_return_field_vs_defer(&mut self, body: &crate::hir::HirBlock, ctx: &FnContext) {
@@ -492,6 +479,8 @@ impl<'a> Checker<'a> {
                     err = err.with_hint(
                         "its `drop` runs when the case ends; naming it `_` would run it later",
                     );
+                } else if ctx.local_origins[idx] == LocalOrigin::SetLater {
+                    err = err.with_hint("remove it, since nothing reads it");
                 } else if !ctx.local_written[idx] && ctx.local_origins[idx] != LocalOrigin::ForMut {
                     err = err.with_safe_fix(
                         ctx.local_decl_spans[idx],

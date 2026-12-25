@@ -102,6 +102,8 @@ pub(super) struct FnBuilder<'a, 'b> {
 
     pub(super) locals: Vec<MirLocal>,
     pub(super) immutable_locals: HashSet<MirLocalId>,
+    /// Locals declared as `name: T`, with the rule of `T` that their one assignment checks.
+    pub(super) set_later: HashMap<LocalId, Option<denim_sema::hir::HirRule>>,
     pub(super) params: Vec<MirLocalId>,
     pub(super) param_modes: Vec<ParamMode>,
     pub(super) param_enters_type_param: Vec<bool>,
@@ -192,6 +194,7 @@ impl<'a, 'b> FnBuilder<'a, 'b> {
             next_loan_id,
             locals: Vec::new(),
             immutable_locals: HashSet::new(),
+            set_later: HashMap::new(),
             params: Vec::new(),
             param_modes: Vec::new(),
             param_enters_type_param: Vec::new(),

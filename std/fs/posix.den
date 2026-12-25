@@ -159,12 +159,12 @@ fn posix_open_fd(path: string, how: c_int) -> Result[Fd, c_int] {
     return Err(c_int(4))
 }
 
-fn posix_stream(path: string, how: int in 0..=2) -> Result[io.Stream, Error] {
+// The descriptor of an open file, which the caller closes.
+fn posix_file(path: string, how: int in 0..=2) -> Result[int, Error] {
     mut file := posix_open(path, c_int(how))?
     fd := int(file.fd)
-    // The stream closes it from here on.
     file.fd = -1
-    return __rt_fs_open(path, how, fd)
+    return fd
 }
 
 struct Meta {

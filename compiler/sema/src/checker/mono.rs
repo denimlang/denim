@@ -454,7 +454,10 @@ impl<'a> Checker<'a> {
                 self.mono_expr(cond, subst, depth, root, mctx);
             }
             HirStmtKind::Return(Some(e)) => self.mono_expr(e, subst, depth, root, mctx),
-            HirStmtKind::Return(None) | HirStmtKind::Break | HirStmtKind::Continue => {}
+            HirStmtKind::Return(None)
+            | HirStmtKind::DeclareLater { .. }
+            | HirStmtKind::Break
+            | HirStmtKind::Continue => {}
         }
     }
 

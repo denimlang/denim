@@ -79,7 +79,12 @@ fn main() -> Result[void, io.Error] {
         .module
         .functions
         .iter()
-        .find(|f| f.pkg.as_deref() == Some("std_io") && f.owner.is_some() && f.name == "read")
+        .find(|f| {
+            f.pkg.as_deref() == Some("std_io")
+                && f.name == "read"
+                && matches!(f.owner, Some(crate::types::TypeOwner::Struct(id))
+                    if res.module.structs[id.0].name == "Stream")
+        })
         .expect("Stream.read lowered in HIR");
     let if_stmt = read_fn
         .body
@@ -1200,6 +1205,32 @@ fn main() {
         hint_conv.contains("first use decides `u8`") && hint_conv.contains("fix │ x := 5"),
         "got:\n{hint_conv}"
     );
+
+    // No hint where leaving the conversion out changes a type or fails to build.
+    for body in [
+        "mut acc := w64(0)\n    acc = acc * 10 + w64(u8(7))\n    _ := acc",
+        "a := w64(0)\n    b := a + a\n    _ := b",
+        "x := i64(1)\n    y := x * 2\n    take_i64(y)",
+    ] {
+        let src = format!("fn take_i64(v: i64) {{ _ := v }}\nfn main() {{\n    {body}\n}}\n");
+        let res = crate::check(&src);
+        assert!(
+            res.errors.is_empty()
+                && !res
+                    .hints
+                    .iter()
+                    .any(|h| h.message.contains("is not needed here; first use")),
+            "{body}: {:?} {:?}",
+            res.errors,
+            res.hints
+        );
+    }
+
+    // Each of these is fine alone, but without both `T(...)` nothing decides `u8`.
+    let pair = crate::check(
+        "fn main() {\n    a := u8(1)\n    b := u8(2)\n    c := a + b\n    _ := c\n}\n",
+    );
+    assert_eq!(pair.hints.len(), 1, "{:?}", pair.hints);
 }
 
 #[test]

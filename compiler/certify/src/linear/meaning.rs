@@ -276,7 +276,7 @@ pub fn assume_check_fact(bank: &mut FactBank, fact: &CheckFact, mir: &MirModule)
         super::goals::Goal::Dead => {
             bank.add_contradiction();
         }
-        super::goals::Goal::Any(_) => {}
+        super::goals::Goal::Any(_) | super::goals::Goal::AnyAll(_) => {}
     }
 }
 
@@ -923,15 +923,7 @@ fn step_binary(
         BinaryOp::BitAnd => step_bitand(bank, &p, &a, &b),
         BinaryOp::Shr => step_shr(bank, &p, &a, &b, rhs_const),
         BinaryOp::Shl => step_shl(bank, &p, &a, &b, rhs_const, operand_ty.as_int()),
-        BinaryOp::BitOr | BinaryOp::BitXor => {
-            if let (Some(ga), Some(gb), Some(p_ge0)) = (
-                Affine::constant(0).le(&a),
-                Affine::constant(0).le(&b),
-                Affine::constant(0).le(&p),
-            ) {
-                bank.add_guarded(vec![ga, gb], p_ge0, false);
-            }
-        }
+        BinaryOp::BitOr | BinaryOp::BitXor => step_bitor(bank, &p, &a, &b, operand_ty.as_int()),
         BinaryOp::Lt
         | BinaryOp::LtEq
         | BinaryOp::Gt
@@ -1073,6 +1065,37 @@ fn step_bitand(bank: &mut FactBank, p: &Affine, a: &Affine, b: &Affine) {
         }
         if let Some(p_le_a) = p.le(a) {
             bank.add_guarded(vec![a_ge0], p_le_a, false);
+        }
+    }
+}
+
+fn step_bitor(bank: &mut FactBank, p: &Affine, a: &Affine, b: &Affine, kind: Option<IntKind>) {
+    let (Some(a_ge0), Some(b_ge0), Some(p_ge0)) = (
+        Affine::constant(0).le(a),
+        Affine::constant(0).le(b),
+        Affine::constant(0).le(p),
+    ) else {
+        return;
+    };
+    let nonneg = vec![a_ge0, b_ge0];
+    bank.add_guarded(nonneg.clone(), p_ge0, false);
+    if let Some(p_le_sum) = a.checked_add(b).and_then(|sum| p.le(&sum)) {
+        bank.add_guarded(nonneg.clone(), p_le_sum, false);
+    }
+    let Some(kind) = kind else {
+        return;
+    };
+    for bits in 1..kind.bit_width_for(bank.int_width()) {
+        let Some(max) = 1i128
+            .checked_shl(bits)
+            .map(|limit| Affine::constant(limit - 1))
+        else {
+            break;
+        };
+        if let (Some(a_fits), Some(b_fits), Some(p_fits)) = (a.le(&max), b.le(&max), p.le(&max)) {
+            let mut guards = nonneg.clone();
+            guards.extend([a_fits, b_fits]);
+            bank.add_guarded(guards, p_fits, false);
         }
     }
 }

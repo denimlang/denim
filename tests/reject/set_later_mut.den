@@ -1,0 +1,7 @@
+// error-line: 4
+// error-contains: a local declared without a value is set once, so it is never `mut`
+fn main() {
+    mut n: int
+    n = 1
+    print("{n}")
+}

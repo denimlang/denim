@@ -251,22 +251,29 @@ impl<'a> Checker<'a> {
 
     /// Computes transitive function impurity, rejects calling impure
     /// functions inside any `assert` / `test assert` condition, and returns the impure set.
+    ///
+    /// A function that writes through a parameter is impure to call, but does not make its caller
+    /// impure: what it writes is a local of the caller, or a parameter the caller writes through too.
     pub(super) fn check_impure_asserts(&mut self, functions: &[HirFn]) -> HashSet<FnId> {
         let mut impure: HashSet<FnId> = HashSet::new();
+        let mut writes_params: HashSet<FnId> = HashSet::new();
         let mut callees: HashMap<FnId, Vec<FnId>> = HashMap::new();
 
         for f in functions {
             let is_drop = self.is_drop_fn_sig(&self.fn_sigs[f.id.0]);
+            if (!is_drop && f.receiver.is_some_and(|r| r.mutable))
+                || f.params.iter().any(|p| p.mutable)
+            {
+                writes_params.insert(f.id);
+            }
             let mut is_dir_impure = f.is_unsafe
-                || (!is_drop && f.receiver.is_some_and(|r| r.mutable))
                 || f.params.iter().any(|p| {
-                    p.mutable
-                        || contains_capability(
-                            &p.ty,
-                            &self.struct_defs,
-                            &self.enum_defs,
-                            &self.distinct_defs,
-                        )
+                    contains_capability(
+                        &p.ty,
+                        &self.struct_defs,
+                        &self.enum_defs,
+                        &self.distinct_defs,
+                    )
                 });
             let mut called = Vec::new();
             if let Some(owner) = f.owner
@@ -299,6 +306,8 @@ impl<'a> Checker<'a> {
                 break;
             }
         }
+
+        impure.extend(writes_params);
 
         // Check every `assert` / `test assert` across all functions (and nested closures).
         for f in functions {
@@ -432,7 +441,10 @@ impl<'a> Checker<'a> {
                 self.scan_expr_impurity(value, is_impure, called);
             }
             HirStmtKind::Return(Some(e)) => self.scan_expr_impurity(e, is_impure, called),
-            HirStmtKind::Return(None) | HirStmtKind::Break | HirStmtKind::Continue => {}
+            HirStmtKind::Return(None)
+            | HirStmtKind::DeclareLater { .. }
+            | HirStmtKind::Break
+            | HirStmtKind::Continue => {}
             HirStmtKind::If {
                 branches,
                 else_block,

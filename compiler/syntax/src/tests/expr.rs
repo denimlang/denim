@@ -406,19 +406,31 @@ fn format_spec_syntax_errors_and_fixes() {
     let hash_err = parse_single_error_rendered("fn main() {\n    print(\"{n:#x}\")\n}\n");
     assert!(hash_err.contains("fix │ print(\"0x{n:x}\")"), "{hash_err}");
 
+    let hash_octal = parse_single_error_rendered("fn main() {\n    print(\"{n:#o}\")\n}\n");
+    assert!(
+        hash_octal.contains("fix │ print(\"0o{n:o}\")"),
+        "{hash_octal}"
+    );
+
+    let upper_octal = parse_single_error_rendered("fn main() {\n    print(\"{n:06O}\")\n}\n");
+    assert!(
+        upper_octal.contains("fix │ print(\"{n:06o}\")"),
+        "{upper_octal}"
+    );
+
     let caret_err = parse_single_error_rendered("fn main() {\n    print(\"{n:^7}\")\n}\n");
     assert!(caret_err.contains("centring"), "{caret_err}");
     assert!(!caret_err.contains("fix │"), "{caret_err}");
 
     let both_err = parse_single_error_rendered("fn main() {\n    print(\"{n:-07}\")\n}\n");
     assert!(
-        both_err.contains("[-|0][width][.prec][x|X|b]"),
+        both_err.contains("[-|0][width][.prec][x|X|o|b]"),
         "{both_err}"
     );
 
     let bad_letter = parse_single_error_rendered("fn main() {\n    print(\"{n:z}\")\n}\n");
     assert!(
-        bad_letter.contains("[-|0][width][.prec][x|X|b]"),
+        bad_letter.contains("[-|0][width][.prec][x|X|o|b]"),
         "{bad_letter}"
     );
 }

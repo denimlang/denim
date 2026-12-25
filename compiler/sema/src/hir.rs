@@ -448,6 +448,12 @@ pub enum HirStmtKind {
         mutable: bool,
         value: HirExpr,
     },
+    /// `name: T`: a local assigned once, later, by `Assign`. `rule` is the rule of `T`.
+    DeclareLater {
+        local: LocalId,
+        name_span: Span,
+        rule: Option<HirRule>,
+    },
     Assign {
         target: HirExpr,
         op: AssignOp,

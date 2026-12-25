@@ -1,0 +1,7 @@
+// error-line: 6
+// error-contains: expected `io.Input`, got `io.Output`
+use std.io
+
+fn main() {
+    _ := io.reader(own io.stdout(), 16)
+}

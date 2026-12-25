@@ -59,7 +59,14 @@ fn tidy_cargo_fmt_check() {
 #[test]
 fn tidy_denim_fmt_check() {
     let root = workspace_root();
-    let mut args = vec!["fmt", "--check", "std", "tests/run", "tests/ports"];
+    let mut args = vec![
+        "fmt",
+        "--check",
+        "std",
+        "tests/run",
+        "tests/ports",
+        "tests/packages",
+    ];
     if root.join("../editor/lsp").is_dir() {
         args.push("../editor/lsp");
     }

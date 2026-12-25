@@ -96,7 +96,7 @@ fn stmt_always_leaves(stmt: &HirStmt) -> bool {
     }
 }
 
-fn block_has_break(block: &HirBlock) -> bool {
+pub(super) fn block_has_break(block: &HirBlock) -> bool {
     for stmt in &block.stmts {
         match &stmt.kind {
             HirStmtKind::Break => return true,
@@ -401,7 +401,7 @@ fn analyze_stmt_self_rec(stmt: &HirStmt, target: SelfTarget<'_>) -> PathOutcome 
             }
             out
         }
-        HirStmtKind::Defer(_) => PathOutcome::clean(),
+        HirStmtKind::DeclareLater { .. } | HirStmtKind::Defer(_) => PathOutcome::clean(),
     }
 }
 

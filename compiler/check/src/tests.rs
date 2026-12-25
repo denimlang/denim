@@ -1859,7 +1859,7 @@ fn move_field_out_of_stream_holding_drop_action_struct_rejected() {
 use std.io
 
 struct DropHolder {
-    s: io.Stream
+    s: io.Output
     tag: string
 }
 
@@ -1867,12 +1867,12 @@ struct Outer {
     h: DropHolder
 }
 
-fn direct() -> io.Stream {
+fn direct() -> io.Output {
     h := DropHolder{s: io.stdout(), tag: \"a\"}
     return h.s
 }
 
-fn nested() -> io.Stream {
+fn nested() -> io.Output {
     o := Outer{h: DropHolder{s: io.stdout(), tag: \"b\"}}
     return o.h.s
 }

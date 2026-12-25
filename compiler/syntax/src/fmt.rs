@@ -257,7 +257,10 @@ fn collect_stmt_edits(source: &str, stmt: &Stmt, edits: &mut Vec<Edit>) {
         }
         StmtKind::Assert { cond, .. } => collect_expr_edits(source, cond, edits),
         StmtKind::Return(Some(e)) | StmtKind::Expr(e) => collect_expr_edits(source, e, edits),
-        StmtKind::Return(None) | StmtKind::Break | StmtKind::Continue => {}
+        StmtKind::Return(None)
+        | StmtKind::DeclareLater { .. }
+        | StmtKind::Break
+        | StmtKind::Continue => {}
     }
 }
 
