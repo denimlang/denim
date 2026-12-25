@@ -5,6 +5,7 @@ mod fmt;
 mod specialize;
 mod stmt;
 mod types;
+mod unused_std;
 mod walk;
 
 pub use call_graph::{CallGraphEdges, CallScc, build_call_graph, compute_call_sccs, compute_sccs};

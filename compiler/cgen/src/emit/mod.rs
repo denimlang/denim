@@ -291,6 +291,11 @@ impl<'a> Emitter<'a> {
             {
                 continue;
             }
+            assert!(
+                !f.blocks.is_empty(),
+                "internal error: `{}` is used but its body was cleared as unused",
+                f.name
+            );
             functions.push(self.emit_fn(f));
             self.record_fn_start(f, &line_ends);
         }

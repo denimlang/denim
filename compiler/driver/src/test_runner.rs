@@ -290,6 +290,7 @@ fn compile_tests_to_c(
     });
     stages.record_lowered_mir(mir.functions.len(), mir_dur);
     denim_lower::insert_drops(&mut mir);
+    mir.clear_unused_std_bodies();
     let (check_errors, lend_dur) = verbose::measure(|| denim_check::check_module(source, &mut mir));
     stages.record_verified(mir.functions.len(), lend_dur);
     if !check_errors.is_empty() {

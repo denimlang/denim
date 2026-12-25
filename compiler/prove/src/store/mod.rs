@@ -248,19 +248,8 @@ fn default_platform_store_dir() -> Option<PathBuf> {
     Some(PathBuf::from(home).join(".cache/denim/proofs"))
 }
 
+/// Names the prover by a hash of its source, which `build.rs` computes. A changed prover starts
+/// with no cached proofs, and a rebuild that leaves the prover alone keeps them.
 fn default_prover_version() -> String {
-    let exe_stamp = env::current_exe()
-        .ok()
-        .and_then(|p| fs::metadata(p).ok())
-        .map(|meta| {
-            let len = meta.len();
-            let mtime = meta
-                .modified()
-                .ok()
-                .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
-                .map_or(0, |d| d.as_nanos());
-            format!("{len}:{mtime}")
-        })
-        .unwrap_or_default();
-    format!("{PROVER_VERSION}:{}:{exe_stamp}", env!("CARGO_PKG_VERSION"))
+    format!("{PROVER_VERSION}:{}", env!("DENIM_PROVER_SOURCE_HASH"))
 }

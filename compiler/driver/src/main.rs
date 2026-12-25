@@ -258,6 +258,7 @@ pub(crate) fn run_check_pipeline(
     });
     stages.record_lowered_mir(mir.functions.len(), mir_dur);
     denim_lower::insert_drops(&mut mir);
+    mir.clear_unused_std_bodies();
     let (check_errors, lend_dur) = verbose::measure(|| denim_check::check_module(source, &mut mir));
     stages.record_verified(mir.functions.len(), lend_dur);
     if !check_errors.is_empty() {
@@ -2279,6 +2280,7 @@ fn collect_safe_fixes_for_checked(
             mir.source_files = files;
         }
         denim_lower::insert_drops(&mut mir);
+        mir.clear_unused_std_bodies();
         let check_errors = denim_check::check_module(source, &mut mir);
         if !check_errors.is_empty() {
             for err in report::check_errors_to_syntax_errors(source, &mir, &check_errors) {

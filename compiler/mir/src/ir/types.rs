@@ -483,74 +483,23 @@ impl MirModule {
                                 push_op(a, &mut stack, &reachable);
                             }
                         }
-                        super::MirStmt::Assign { rvalue, .. } => match rvalue.as_ref() {
-                            super::Rvalue::MakeClosure { fn_id, .. } => {
-                                if !reachable.contains(fn_id) {
-                                    stack.push(*fn_id);
-                                }
-                                self.push_closure_clone_fns(*fn_id, &mut stack, &reachable);
-                            }
-                            super::Rvalue::Use(op)
-                            | super::Rvalue::OptionSome(op)
-                            | super::Rvalue::ResultErr(op)
-                            | super::Rvalue::RefNew { value: op, .. }
-                            | super::Rvalue::RefTryNew { value: op, .. }
-                            | super::Rvalue::LockNew { value: op, .. }
-                            | super::Rvalue::LockReplace { value: op, .. }
-                            | super::Rvalue::Replace { value: op, .. }
-                            | super::Rvalue::ListTryPush { value: op, .. }
-                            | super::Rvalue::ListTryInsert { value: op, .. } => {
-                                push_op(op, &mut stack, &reachable);
-                            }
-                            super::Rvalue::ResultOk(Some(op)) => {
-                                push_op(op, &mut stack, &reachable);
-                            }
-                            super::Rvalue::StructLit { fields, .. } => {
-                                for (_, op) in fields {
-                                    push_op(op, &mut stack, &reachable);
-                                }
-                            }
-                            super::Rvalue::EnumLit { args, .. }
-                            | super::Rvalue::ArrayLit { elems: args, .. } => {
-                                for op in args {
-                                    push_op(op, &mut stack, &reachable);
-                                }
-                            }
-                            super::Rvalue::Binary {
-                                op: denim_sema::BinaryOp::Eq | denim_sema::BinaryOp::NotEq,
-                                lhs,
-                                rhs,
-                                operand_ty,
-                                ..
-                            } => {
-                                push_op(lhs, &mut stack, &reachable);
-                                push_op(rhs, &mut stack, &reachable);
-                                self.push_eq_fns_in_type(operand_ty, &mut stack, &reachable);
-                            }
-                            super::Rvalue::ValueClone { ty, .. }
-                            | super::Rvalue::ValueTryClone { ty, .. }
-                            | super::Rvalue::CloneIn { ty, .. }
-                            | super::Rvalue::TryCloneIn { ty, .. } => {
-                                self.push_clone_fns_in_type(ty, &mut stack, &reachable);
-                            }
-                            super::Rvalue::ListClone { elem_ty, .. }
-                            | super::Rvalue::ListTryClone { elem_ty, .. } => {
-                                self.push_clone_fns_in_type(elem_ty, &mut stack, &reachable);
-                            }
-                            super::Rvalue::RefMakeMut { inner_ty, .. }
-                            | super::Rvalue::RefTryMakeMut { inner_ty, .. } => {
-                                self.push_clone_fns_in_type(inner_ty, &mut stack, &reachable);
-                            }
-                            super::Rvalue::Format { parts, .. } => {
+                        super::MirStmt::Assign { rvalue, .. } => {
+                            rvalue.visit_operands(|op| push_op(op, &mut stack, &reachable));
+                            self.push_implicit_fns_in_rvalue(rvalue, &mut stack, &reachable);
+                        }
+                        super::MirStmt::Check { fact, .. } => {
+                            if let super::CheckFact::Panic { parts }
+                            | super::CheckFact::Assert { message: parts, .. } = fact.as_ref()
+                            {
                                 push_format_part_fns(parts, &mut stack, &reachable);
                             }
-                            _ => {}
-                        },
+                        }
                         super::MirStmt::Print { parts, .. } => {
                             push_format_part_fns(parts, &mut stack, &reachable);
                         }
                         super::MirStmt::ListPush { value, .. }
                         | super::MirStmt::ListInsert { value, .. }
+                        | super::MirStmt::AtomicStore { value, .. }
                         | super::MirStmt::LockSet { value, .. }
                         | super::MirStmt::RawWrite { value, .. } => {
                             push_op(value, &mut stack, &reachable);
@@ -564,6 +513,48 @@ impl MirModule {
             }
         }
         reachable
+    }
+
+    /// Pushes the functions that `rvalue` calls without naming them in an operand: a closure's
+    /// body, and the `eq`, `clone`, formatting and writer functions of the types it works on.
+    fn push_implicit_fns_in_rvalue(
+        &self,
+        rvalue: &super::Rvalue,
+        stack: &mut Vec<FnId>,
+        reachable: &HashSet<FnId>,
+    ) {
+        match rvalue {
+            super::Rvalue::MakeClosure { fn_id, .. } => {
+                if !reachable.contains(fn_id) {
+                    stack.push(*fn_id);
+                }
+                self.push_closure_clone_fns(*fn_id, stack, reachable);
+            }
+            super::Rvalue::Binary {
+                op: denim_sema::BinaryOp::Eq | denim_sema::BinaryOp::NotEq,
+                operand_ty,
+                ..
+            } => self.push_eq_fns_in_type(operand_ty, stack, reachable),
+            super::Rvalue::ValueClone { ty, .. }
+            | super::Rvalue::ValueTryClone { ty, .. }
+            | super::Rvalue::CloneIn { ty, .. }
+            | super::Rvalue::TryCloneIn { ty, .. }
+            | super::Rvalue::ListClone { elem_ty: ty, .. }
+            | super::Rvalue::ListTryClone { elem_ty: ty, .. }
+            | super::Rvalue::RefMakeMut { inner_ty: ty, .. }
+            | super::Rvalue::RefTryMakeMut { inner_ty: ty, .. } => {
+                self.push_clone_fns_in_type(ty, stack, reachable);
+            }
+            super::Rvalue::Format { kind, parts } => {
+                if let super::FormatKind::Writer { write_fn, .. } = kind
+                    && !reachable.contains(write_fn)
+                {
+                    stack.push(*write_fn);
+                }
+                push_format_part_fns(parts, stack, reachable);
+            }
+            _ => {}
+        }
     }
 
     /// Pushes all custom `eq` functions reachable from structural equality on `ty`.

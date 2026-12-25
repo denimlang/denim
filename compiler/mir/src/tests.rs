@@ -349,3 +349,42 @@ fn assumption_sources_narrow_forall_shape_and_dirty_elem_guard() {
         "dirty struct field read must not emit elem-rule EntryAssume"
     );
 }
+
+#[test]
+fn clears_only_the_std_bodies_that_nothing_outside_std_reaches() {
+    let src = "\
+fn std_used() -> int {
+    return std_helper()
+}
+fn std_helper() -> int {
+    return 1
+}
+fn std_unused() -> int {
+    double := (n: int) => n * 2
+    return double(2)
+}
+fn user_unused() -> int {
+    return std_used()
+}
+fn main() {
+}
+";
+    let sema = check(src);
+    assert!(sema.errors.is_empty(), "sema errors: {:?}", sema.errors);
+    let mut mir = lower("unused.den", src, &sema.module);
+    for func in &mut mir.functions {
+        if func.name.starts_with("std_") {
+            func.pkg = Some("std_demo".to_string());
+            func.is_std = true;
+        }
+    }
+
+    mir.clear_unused_std_bodies();
+
+    for func in &mir.functions {
+        // The closure is made by `std_unused`, so it goes with it.
+        let cleared = func.name == "std_unused" || func.is_closure;
+        assert_eq!(func.blocks.is_empty(), cleared, "{}", func.name);
+    }
+    assert!(mir.functions.iter().any(|f| f.is_closure));
+}
