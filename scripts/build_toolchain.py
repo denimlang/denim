@@ -309,11 +309,11 @@ def shrink_macho(path, arch):
 
 
 def is_program(relative, system):
-    top = relative.parts[0]
     if relative.suffix == ".cfg":
         return False
     if system == "windows":
         return relative.suffix in (".exe", ".dll")
+    top = relative.parts[0]
     return top == "libexec" or (top == "lib" and len(relative.parts) == 2)
 
 
@@ -343,12 +343,21 @@ def assemble(host, cache, out):
         notes.append("\ndsymutil is missing: LLVM 23.x has no build of it for this host.")
     write(out / "toolchain.txt", ("\n".join(notes) + "\n").encode())
 
-    for path in sorted(out.rglob("*")):
-        relative = path.relative_to(out)
-        if not path.is_symlink():
-            executable = path.is_dir() or is_program(relative, system)
-            path.chmod(0o755 if executable else 0o644)
-        os.utime(path, (FILE_TIME, FILE_TIME), follow_symlinks=False)
+    set_modes_and_times(out, system)
+
+
+def set_modes_and_times(out, system):
+    """Gives every entry the same mode and time on each run. The top folder too:
+    the temporary folder it was built as was private."""
+    for path in [out, *sorted(out.rglob("*"))]:
+        if path.is_symlink():
+            # Windows cannot set the time of a link itself.
+            if os.utime in os.supports_follow_symlinks:
+                os.utime(path, (FILE_TIME, FILE_TIME), follow_symlinks=False)
+            continue
+        executable = path.is_dir() or is_program(path.relative_to(out), system)
+        path.chmod(0o755 if executable else 0o644)
+        os.utime(path, (FILE_TIME, FILE_TIME))
 
 
 def size_of(folder):
