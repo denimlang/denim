@@ -575,7 +575,13 @@ fn windows_dir(path: string) -> Result[Dir, Error] {
         }
         // A file where a folder was asked for is not a missing path.
         if windows_exists(path) && !windows_is_dir(path) {
-            return Err(windows_io_error(code, path))
+            // A link to nothing is there itself, but what it names is missing.
+            switch windows_meta(path, true) {
+                case Ok(_):
+                    return Err(windows_io_error(code, path))
+                case Err(why):
+                    return Err(windows_error(why, path))
+            }
         }
         return Err(windows_error(code, path))
     }

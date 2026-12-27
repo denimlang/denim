@@ -216,7 +216,12 @@ fn symbolize_with_system(bin_path: &Path, base: u64, addrs: &[u64]) -> Option<Ve
 #[cfg(not(target_os = "macos"))]
 fn symbolize_with_system(bin_path: &Path, base: u64, addrs: &[u64]) -> Option<Vec<RawFrame>> {
     let tool = Path::new("llvm-symbolizer");
-    symbolize_with_llvm_symbolizer(tool, &["--demangle=false"], bin_path, base, addrs)
+    let flags: &[&str] = if cfg!(windows) {
+        &["--demangle=false", WINDOWS_FLAG]
+    } else {
+        &["--demangle=false"]
+    };
+    symbolize_with_llvm_symbolizer(tool, flags, bin_path, base, addrs)
         .or_else(|| symbolize_with_addr2line(bin_path, base, addrs))
 }
 
@@ -342,13 +347,7 @@ fn parse_pair_symbolizer_output(stdout: &str) -> Vec<RawFrame> {
         if c_symbol == "??" {
             continue;
         }
-        let loc_clean = loc_line.split_whitespace().next().unwrap_or(loc_line);
-        let parts: Vec<&str> = loc_clean.split(':').collect();
-        let (file, line) = if parts.len() >= 2 && parts[0] != "??" {
-            (Some(parts[0].to_string()), parts[1].parse::<u32>().ok())
-        } else {
-            (None, None)
-        };
+        let (file, line) = parse_location(loc_line);
         frames.push(RawFrame {
             c_symbol,
             file,
@@ -356,6 +355,32 @@ fn parse_pair_symbolizer_output(stdout: &str) -> Vec<RawFrame> {
         });
     }
     frames
+}
+
+/// `file:line` or `file:line:column`, read from the end: a Windows path has a `:` of its
+/// own, and any path may hold a space.
+fn parse_location(text: &str) -> (Option<String>, Option<u32>) {
+    let text = text
+        .split_once(" (discriminator")
+        .map_or(text, |(before, _)| before)
+        .trim();
+    let Some((head, last)) = text.rsplit_once(':') else {
+        return (None, None);
+    };
+    let Ok(last) = last.parse::<u32>() else {
+        return (None, None);
+    };
+    let (file, line) = match head.rsplit_once(':') {
+        Some((file, line)) => line
+            .parse::<u32>()
+            .map_or((head, last), |line| (file, line)),
+        None => (head, last),
+    };
+    if file == "??" {
+        (None, None)
+    } else {
+        (Some(file.to_string()), Some(line))
+    }
 }
 
 fn build_fn_index(target: &LoadedTarget, mir: Option<&MirModule>) -> HashMap<String, FnMeta> {
@@ -650,5 +675,27 @@ fn trap_msg_kind(msg: &str) -> Option<CheckKind> {
         Some(CheckKind::Assert)
     } else {
         None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::parse_location;
+
+    #[test]
+    fn a_location_is_read_from_its_end() {
+        let found = |file: &str, line| (Some(file.to_string()), Some(line));
+        assert_eq!(parse_location("a.den:6:5"), found("a.den", 6));
+        assert_eq!(
+            parse_location(r"C:\Users\Jo Smith\a.den:6:5"),
+            found(r"C:\Users\Jo Smith\a.den", 6)
+        );
+        assert_eq!(parse_location(r"C:\a.den:6"), found(r"C:\a.den", 6));
+        assert_eq!(
+            parse_location("/tmp/a.den:6 (discriminator 3)"),
+            found("/tmp/a.den", 6)
+        );
+        assert_eq!(parse_location("??:0:0"), (None, None));
+        assert_eq!(parse_location("??:?"), (None, None));
     }
 }

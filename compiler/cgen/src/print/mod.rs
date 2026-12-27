@@ -134,6 +134,8 @@ fn print_includes(out: &mut String, file: &CFile) {
     }
     if file.needs_trap {
         out.push_str("#include <stdarg.h>\n");
+    } else if file.needs_eprintf {
+        out.push_str("#if defined(_WIN32)\n#include <stdarg.h>\n#endif\n");
     }
     out.push_str("#include <stdbool.h>\n");
     let needs_alloc = runtime_mem::needs_alloc_runtime(file);
@@ -166,20 +168,26 @@ fn print_posix_and_trap_includes(out: &mut String, file: &CFile) {
     if needs_write_all(file) || file.std_helpers.contains(&StdRuntimeHelper::StreamWrite) {
         out.push_str("#include <signal.h>\n");
     }
-    if needs_unistd_hdr(file) {
-        // A dropped stream of a file is closed by the runtime, and Windows has `close` elsewhere.
+    let closes = file.std_helpers.contains(&StdRuntimeHelper::StreamClose)
+        || file.std_helpers.contains(&StdRuntimeHelper::StreamDrop);
+    if closes {
+        // A stream of a file is closed by the runtime, and Windows names `close` differently.
         out.push_str(
             "#if defined(_WIN32)\n\
-             #define _CRT_NONSTDC_NO_WARNINGS\n\
              #include <io.h>\n\
+             #define denim_rt_close _close\n\
              #else\n\
              #include <unistd.h>\n\
+             #define denim_rt_close close\n\
              #endif\n",
         );
+    } else if needs_unistd_hdr(file) {
+        out.push_str("#if !defined(_WIN32)\n#include <unistd.h>\n#endif\n");
     }
     if file.needs_trap {
+        // Windows takes its call stack from `windows.h`, which the console code includes.
         out.push_str(
-            "#if defined(__has_include)\n\
+            "#if !defined(_WIN32) && defined(__has_include)\n\
              #if __has_include(<execinfo.h>)\n\
              #include <execinfo.h>\n\
              #if defined(__APPLE__)\n\
@@ -241,8 +249,14 @@ fn print_trap_runtime(out: &mut String) {
          static _Noreturn void denim_rt_trap(const char *file, int32_t line, int32_t check_id, const char *fmt, ...) {\n\
          \x20\x20\x20\x20va_list ap, ap2;\n\
          \x20\x20\x20\x20(void)fflush(stdout);\n\
+         #if defined(_WIN32)\n\
+         \x20\x20\x20\x20/* The wide forms, for a temporary folder whose name is not in the code page. */\n\
+         \x20\x20\x20\x20const wchar_t *tf_path = _wgetenv(L\"DENIM_TRAP_FILE\");\n\
+         \x20\x20\x20\x20FILE *tf = (tf_path != NULL && tf_path[0] != L'\\0') ? _wfopen(tf_path, L\"w\") : NULL;\n\
+         #else\n\
          \x20\x20\x20\x20const char *tf_path = getenv(\"DENIM_TRAP_FILE\");\n\
          \x20\x20\x20\x20FILE *tf = (tf_path != NULL && tf_path[0] != '\\0') ? fopen(tf_path, \"w\") : NULL;\n\
+         #endif\n\
          \x20\x20\x20\x20denim_rt_trap_at(stderr, file, line);\n\
          \x20\x20\x20\x20if (tf != NULL) { denim_rt_trap_at(tf, file, line); }\n\
          \x20\x20\x20\x20char sbuf[512];\n\
@@ -273,7 +287,16 @@ fn print_trap_runtime(out: &mut String) {
          \x20\x20\x20\x20\x20\x20\x20\x20if (check_id > 0) {\n\
          \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20fprintf(meta, \"denim-trap-check: %d\\n\", (int)check_id);\n\
          \x20\x20\x20\x20\x20\x20\x20\x20}\n\
-         #if defined(__has_include)\n\
+         #if defined(_WIN32)\n\
+         \x20\x20\x20\x20\x20\x20\x20\x20void *frames[62];\n\
+         \x20\x20\x20\x20\x20\x20\x20\x20int n = (int)RtlCaptureStackBackTrace(0, 62, frames, NULL);\n\
+         \x20\x20\x20\x20\x20\x20\x20\x20uintptr_t base = (uintptr_t)GetModuleHandleW(NULL);\n\
+         \x20\x20\x20\x20\x20\x20\x20\x20fprintf(meta, \"denim-trap-frames: 0x%\" PRIxPTR, base);\n\
+         \x20\x20\x20\x20\x20\x20\x20\x20for (int i = 0; i < n; i++) {\n\
+         \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20fprintf(meta, \" 0x%\" PRIxPTR, (uintptr_t)frames[i]);\n\
+         \x20\x20\x20\x20\x20\x20\x20\x20}\n\
+         \x20\x20\x20\x20\x20\x20\x20\x20fputc('\\n', meta);\n\
+         #elif defined(__has_include)\n\
          #if __has_include(<execinfo.h>)\n\
          \x20\x20\x20\x20\x20\x20\x20\x20void *frames[64];\n\
          \x20\x20\x20\x20\x20\x20\x20\x20int n = backtrace(frames, 64);\n\
@@ -301,9 +324,41 @@ fn print_trap_runtime(out: &mut String) {
     let _ = writeln!(out, "    exit({});\n}}", crate::TRAP_EXIT_CODE);
 }
 
+/// How `main` reports the `Err` it returns. On Windows it goes the way `eprint` does, since
+/// `fprintf` would write `\r\n` and show text beyond ASCII wrongly in a console.
+fn print_eprintf(out: &mut String) {
+    out.push_str(
+        "\n#if defined(_WIN32)\n\
+         __attribute__((unused)) static void denim_rt_eprintf(const char *fmt, ...) {\n\
+         \x20\x20\x20\x20va_list ap, ap2;\n\
+         \x20\x20\x20\x20char small[512];\n\
+         \x20\x20\x20\x20va_start(ap, fmt);\n\
+         \x20\x20\x20\x20va_copy(ap2, ap);\n\
+         \x20\x20\x20\x20int need = vsnprintf(small, sizeof(small), fmt, ap);\n\
+         \x20\x20\x20\x20va_end(ap);\n\
+         \x20\x20\x20\x20char *text = small;\n\
+         \x20\x20\x20\x20if (need >= (int)sizeof(small)) {\n\
+         \x20\x20\x20\x20\x20\x20\x20\x20text = (char *)malloc((size_t)need + 1);\n\
+         \x20\x20\x20\x20\x20\x20\x20\x20if (text != NULL) { (void)vsnprintf(text, (size_t)need + 1, fmt, ap2); }\n\
+         \x20\x20\x20\x20\x20\x20\x20\x20else { text = small; need = (int)sizeof(small) - 1; }\n\
+         \x20\x20\x20\x20}\n\
+         \x20\x20\x20\x20va_end(ap2);\n\
+         \x20\x20\x20\x20DWORD wrote = 0;\n\
+         \x20\x20\x20\x20if (need > 0) { (void)dwin_write(GetStdHandle(STD_ERROR_HANDLE), text, (DWORD)need, &wrote); }\n\
+         \x20\x20\x20\x20if (text != small) { free(text); }\n\
+         }\n\
+         #else\n\
+         #define denim_rt_eprintf(...) fprintf(stderr, __VA_ARGS__)\n\
+         #endif\n",
+    );
+}
+
 fn print_runtime_preamble(out: &mut String, file: &CFile) {
-    if file.needs_trap || needs_write_all(file) {
+    if file.needs_trap || file.needs_eprintf || needs_write_all(file) {
         let _ = write!(out, "\n#if defined(_WIN32)\n{WIN_CONSOLE}#endif\n");
+    }
+    if file.needs_eprintf {
+        print_eprintf(out);
     }
 
     // Runtime trap & checked helpers (emitted only when used)

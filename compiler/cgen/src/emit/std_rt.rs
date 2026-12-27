@@ -1544,6 +1544,8 @@ impl Emitter<'_> {
 
     fn emit_main_err_val_print(&mut self, err_ty: &MirType, err_val: CExpr, out: &mut Vec<CStmt>) {
         self.needs_stdio_h = true;
+        self.needs_stdlib_h = true;
+        self.needs_eprintf = true;
         match err_ty {
             MirType::Enum(eid) => {
                 let edef = self.mir.enums[eid.0].clone();

@@ -282,13 +282,10 @@ fn snapshot_emitted_c_for_m1_sum_program() {
     #include <stdlib.h>
     #include <string.h>
     #include <signal.h>
-    #if defined(_WIN32)
-    #define _CRT_NONSTDC_NO_WARNINGS
-    #include <io.h>
-    #else
+    #if !defined(_WIN32)
     #include <unistd.h>
     #endif
-    #if defined(__has_include)
+    #if !defined(_WIN32) && defined(__has_include)
     #if __has_include(<execinfo.h>)
     #include <execinfo.h>
     #if defined(__APPLE__)
@@ -340,8 +337,14 @@ fn snapshot_emitted_c_for_m1_sum_program() {
     static _Noreturn void denim_rt_trap(const char *file, int32_t line, int32_t check_id, const char *fmt, ...) {
         va_list ap, ap2;
         (void)fflush(stdout);
+    #if defined(_WIN32)
+        /* The wide forms, for a temporary folder whose name is not in the code page. */
+        const wchar_t *tf_path = _wgetenv(L"DENIM_TRAP_FILE");
+        FILE *tf = (tf_path != NULL && tf_path[0] != L'\0') ? _wfopen(tf_path, L"w") : NULL;
+    #else
         const char *tf_path = getenv("DENIM_TRAP_FILE");
         FILE *tf = (tf_path != NULL && tf_path[0] != '\0') ? fopen(tf_path, "w") : NULL;
+    #endif
         denim_rt_trap_at(stderr, file, line);
         if (tf != NULL) { denim_rt_trap_at(tf, file, line); }
         char sbuf[512];
@@ -372,7 +375,16 @@ fn snapshot_emitted_c_for_m1_sum_program() {
             if (check_id > 0) {
                 fprintf(meta, "denim-trap-check: %d\n", (int)check_id);
             }
-    #if defined(__has_include)
+    #if defined(_WIN32)
+            void *frames[62];
+            int n = (int)RtlCaptureStackBackTrace(0, 62, frames, NULL);
+            uintptr_t base = (uintptr_t)GetModuleHandleW(NULL);
+            fprintf(meta, "denim-trap-frames: 0x%" PRIxPTR, base);
+            for (int i = 0; i < n; i++) {
+                fprintf(meta, " 0x%" PRIxPTR, (uintptr_t)frames[i]);
+            }
+            fputc('\n', meta);
+    #elif defined(__has_include)
     #if __has_include(<execinfo.h>)
             void *frames[64];
             int n = backtrace(frames, 64);
@@ -596,6 +608,6 @@ fn snapshot_emitted_c_for_m1_sum_program() {
         return 0;
     }
 
-    const char denim_rt_c_hash[] = "d38fd74917c97a7971c9caa943bf2b7a";
+    const char denim_rt_c_hash[] = "5c917e98bf8ca1629f26e290f6d2c355";
     "#);
 }

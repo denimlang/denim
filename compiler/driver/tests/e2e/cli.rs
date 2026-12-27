@@ -5478,3 +5478,89 @@ fn a_toolchain_beside_denim_wins_over_clang_on_path() {
     assert!(bundled.contains("hello"), "{bundled}");
     assert!(!path_log.exists(), "`clang` on PATH was used");
 }
+
+/// Every header the C for Windows may include: C11's and the C library's that Microsoft
+/// ships too, and the Windows SDK's. A POSIX header is not among them.
+#[cfg(unix)]
+const WINDOWS_HEADERS: &[&str] = &[
+    "bcrypt.h",
+    "errno.h",
+    "inttypes.h",
+    "io.h",
+    "limits.h",
+    "shellapi.h",
+    "signal.h",
+    "stdarg.h",
+    "stdbool.h",
+    "stddef.h",
+    "stdint.h",
+    "stdio.h",
+    "stdlib.h",
+    "string.h",
+    "windows.h",
+    "winioctl.h",
+];
+
+/// Programs in `tests/run` that between them reach every C file `std` has for Windows, a
+/// stream that is closed, and an `Err` from `main`.
+#[cfg(unix)]
+const WINDOWS_PROGRAMS: &[&str] = &[
+    "m4a_context_main_streams",
+    "m8_set_basic",
+    "proc_child_streams",
+    "std_rand_fill",
+];
+
+/// The C of a Windows build, the runtime's and every shim, is preprocessed for Windows with
+/// only empty stand-ins for the headers it may include, so any other include stops it. No
+/// compiler for Windows is needed: `true` stands in for the one that would build the files.
+#[cfg(unix)]
+#[test]
+fn c_for_windows_includes_no_posix_header() {
+    if !clang_available() {
+        eprintln!("skipping the Windows header test: clang not found");
+        return;
+    }
+    let dir = temp_dir("windows-headers");
+    let stubs = dir.join("stubs");
+    fs::create_dir_all(&stubs).expect("stub folder");
+    for header in WINDOWS_HEADERS {
+        fs::write(stubs.join(header), "").expect("stub header");
+    }
+    for name in WINDOWS_PROGRAMS {
+        let src = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../tests/run")
+            .join(format!("{name}.den"));
+        let c_out = dir.join(format!("{name}.c"));
+        let build = crate::common::denim_cmd()
+            .env("DENIM_CC", "true")
+            .env("DENIM_CACHE_DIR", dir.join("cache"))
+            .args(["build", "--target", "windows-x86_64", "--emit-c"])
+            .arg(&c_out)
+            .arg("-o")
+            .arg(dir.join(format!("{name}.exe")))
+            .arg(&src)
+            .output()
+            .expect("denim build for Windows");
+        let shims = crate::common::emitted_shims(&c_out);
+        assert!(
+            c_out.exists() && !shims.is_empty(),
+            "{name}: expected the C and its shims:\n{}",
+            String::from_utf8_lossy(&build.stderr)
+        );
+        for file in shims.iter().chain([&c_out]) {
+            let out = Command::new("clang")
+                .args(["--target=x86_64-w64-mingw32", "-E", "-nostdinc", "-isystem"])
+                .arg(&stubs)
+                .arg(file)
+                .output()
+                .expect("preprocess");
+            assert!(
+                out.status.success(),
+                "{name}, {}:\n{}",
+                file.display(),
+                String::from_utf8_lossy(&out.stderr)
+            );
+        }
+    }
+}

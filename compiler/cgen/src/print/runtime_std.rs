@@ -204,7 +204,7 @@ fn print_std_io_helpers(out: &mut String, file: &CFile) {
             "static inline int denim_rt_stream_close_raw(intptr_t fd, bool owned, intptr_t sim) {{\n\
              {sim_dispatch}\
              \x20\x20\x20\x20if (fd < 0) {{ return 2; }}\n\
-             \x20\x20\x20\x20if (owned) {{ return close((int)fd) == 0 ? 0 : 1; }}\n\
+             \x20\x20\x20\x20if (owned) {{ return denim_rt_close((int)fd) == 0 ? 0 : 1; }}\n\
              \x20\x20\x20\x20return 0;\n\
              }}\n"
         ));

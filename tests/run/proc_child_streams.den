@@ -1,17 +1,23 @@
 // run: `std.proc` hands a child its arguments, folder, environment and input, takes both outputs
-// expect: [a b][][q"uo'te]
-// expect: / 1
+// expect: [a b][][q"uo'te][é]
+// expect: script: [a b][][x&y|z][100%PATH%]
+// expect: folder and env: ok
 // expect: code 3 out err
-// expect: signal 15
+// expect: ended abnormally: ok
 // expect: big 300000 200000 300000
 // expect: closed early k 1
+// expect: stdin: a then b
 // expect: status code 7
 // expect: nope: program not found
-// expect: no such folder: /nope-not-here
+// expect: no such folder: ok
 // expect: not permitted to run programs
+
+// The children are `sh` and the system's tools on macOS and Linux, and `cmd.exe`, PowerShell and
+// `sort` on Windows.
 
 use std.proc
 use std.os
+use std.fs
 
 fn exit_text(e: proc.Exit) -> string {
     switch e {
@@ -22,26 +28,67 @@ fn exit_text(e: proc.Exit) -> string {
     }
 }
 
-fn command(script: string, own input: string) -> proc.Cmd {
-    return proc.Cmd{bin: "/bin/sh", args: [..]string{"-c", script.clone()}, dir: None, env: None, input: own input}
+fn first_line(s: string) -> string {
+    b := []u8(s)
+    for i in 0..b.len {
+        if b[i] == '\r' || b[i] == '\n' {
+            return "{s[0..i]}"
+        }
+    }
+    return "{s}"
 }
 
-fn run(script: string, own input: string) -> Result[void, proc.Error] {
-    r := proc.run(command(script, own input))?
-    how := exit_text(r.exit)
+fn cmd(bin: string, own args: [..]string, own input: string) -> proc.Cmd {
+    return proc.Cmd{bin: bin.clone(), args: own args, dir: None, env: None, input: own input}
+}
+
+fn sh(script: string, own input: string) -> proc.Cmd {
+    return cmd("/bin/sh", [..]string{"-c", script.clone()}, own input)
+}
+
+// Windows PowerShell, which is not on `PATH` by itself.
+fn powershell(script: string, extra: []string, own input: string) -> proc.Cmd {
+    root := os.var("SystemRoot") or "C:\\Windows"
+    bin := "{root}\\System32\\WindowsPowerShell\\v1.0\\powershell.exe"
+    mut args := [..]string{"-NoProfile", "-ExecutionPolicy", "Bypass", "-File", script.clone()}
+    for i in 0..extra.len {
+        args.push(extra[i].clone())
+    }
+    return cmd(bin, own args, own input)
+}
+
+fn show_run(how: string, r: proc.Output) {
     if r.stdout.len > 1000 {
         print("big {r.stdout.len} {r.stderr.len} {r.stdout.len}")
     } else if how == "code 3" {
-        print("{how} {r.stdout} {r.stderr}")
-    } else if how == "code 0" {
+        out := first_line(r.stdout)
+        err := first_line(r.stderr)
+        print("{how} {out} {err}")
+    } else {
         print("closed early {r.stdout} {r.stderr.len}")
+    }
+}
+
+fn run(own c: proc.Cmd) -> Result[void, proc.Error] {
+    r := proc.run(c)?
+    how := exit_text(r.exit)
+    if how == "code 0" || how == "code 3" {
+        show_run(how, r)
     } else {
         print(how)
     }
     return
 }
 
-fn failed(c: proc.Cmd) {
+fn check(what: string, got: string, want: string) {
+    if got == want {
+        print("{what}: ok")
+    } else {
+        print("{what}: {got}")
+    }
+}
+
+fn failed(own c: proc.Cmd) {
     switch proc.run(c) {
         case Ok(_):
             print("started")
@@ -50,32 +97,123 @@ fn failed(c: proc.Cmd) {
     }
 }
 
-fn all() -> Result[void, proc.Error] {
-    args := proc.run(proc.Cmd{bin: "printf", args: [..]string{"[%s]", "a b", "", "q\"uo'te"}, dir: None, env: None, input: ""})?
-    print(args.stdout)
-    there := proc.run(proc.Cmd{bin: "/bin/sh", args: [..]string{"-c", "printf '%s %s' \"$PWD\" $DENIM_PROBE"}, dir: "/", env: [..]os.Var{os.Var{name: "DENIM_PROBE", value: "1"}}, input: ""})?
-    print(there.stdout)
-    run("printf out; printf err >&2; exit 3", "")?
-    run("kill -TERM $$", "")?
-    run("head -c 300000 /dev/zero; head -c 200000 /dev/zero >&2", "")?
+fn long_input() -> string {
     mut long := [..]u8{}
     for _ in 0..400000 {
         long.push('k')
     }
-    run("head -c 1; printf e >&2", long[..].raw_str().clone())?
-    code := proc.status(command("exit 7", long[..].raw_str().clone()))?
-    how := exit_text(code)
-    print("status {how}")
-    failed(proc.Cmd{bin: "nope", args: [..]string{}, dir: None, env: None, input: ""})
-    failed(proc.Cmd{bin: "/bin/sh", args: [..]string{}, dir: "/nope-not-here", env: None, input: ""})
-    failed(proc.Cmd{bin: "/", args: [..]string{}, dir: None, env: None, input: ""})
+    return long[..].raw_str().clone()
+}
+
+fn abnormal(own c: proc.Cmd, want: string) -> Result[void, proc.Error] {
+    r := proc.run(c)?
+    how := exit_text(r.exit)
+    check("ended abnormally", how, want)
     return
 }
 
+fn posix(root: string) -> Result[void, proc.Error] {
+    args := proc.run(cmd("printf", [..]string{"[%s]", "a b", "", "q\"uo'te", "é"}, ""))?
+    print(args.stdout)
+    script := "{root}/args.sh"
+    fs.write(script, "printf 'script: [%s][%s][%s][%s]' \"$1\" \"$2\" \"$3\" \"$4\"\n") or _ { return }
+    scripted := proc.run(cmd("/bin/sh", [..]string{script.clone(), "a b", "", "x&y|z", "100%PATH%"}, ""))?
+    print(scripted.stdout)
+    there := proc.run(proc.Cmd{bin: "/bin/sh", args: [..]string{"-c", "printf '%s %s' \"$PWD\" $DENIM_PROBE"}, dir: "/", env: [..]os.Var{os.Var{name: "DENIM_PROBE", value: "1"}}, input: ""})?
+    check("folder and env", there.stdout, "/ 1")
+    run(sh("printf out; printf err >&2; exit 3", ""))?
+    abnormal(sh("kill -TERM $$", ""), "signal 15")?
+    run(sh("head -c 300000 /dev/zero; head -c 200000 /dev/zero >&2", ""))?
+    run(sh("head -c 1; printf e >&2", long_input()))?
+    sorted := proc.run(cmd("sort", [..]string{}, "b\na\n"))?
+    check_sorted(sorted.stdout, "a\nb\n")
+    code := proc.status(sh("exit 7", long_input()))?
+    how := exit_text(code)
+    print("status {how}")
+    failed(cmd("nope", [..]string{}, ""))
+    missing := proc.Cmd{bin: "/bin/sh", args: [..]string{}, dir: "/nope-not-here", env: None, input: ""}
+    check_folder(own missing, "no such folder: /nope-not-here")
+    failed(cmd("/", [..]string{}, ""))
+    return
+}
+
+fn check_sorted(got: string, want: string) {
+    if got == want {
+        print("stdin: a then b")
+    } else {
+        print("stdin: {got}")
+    }
+}
+
+fn check_folder(own c: proc.Cmd, want: string) {
+    switch proc.run(c) {
+        case Ok(_):
+            print("started")
+        case Err(e):
+            said := "{e}"
+            check("no such folder", said, want)
+    }
+}
+
+// Writes the scripts the Windows children run. `false` when one could not be written.
+fn write_scripts(root: string) -> bool {
+    fs.write("{root}\\args.ps1", "$t = '[' + ($args -join '][') + ']'\r\n$b = [Text.Encoding]::UTF8.GetBytes($t)\r\n$o = [Console]::OpenStandardOutput()\r\n$o.Write($b, 0, $b.Length)\r\n$o.Flush()\r\n") or _ { return false }
+    fs.write("{root}\\big.ps1", "$o = [Console]::OpenStandardOutput()\r\n$o.Write((New-Object byte[] 300000), 0, 300000)\r\n$o.Flush()\r\n$e = [Console]::OpenStandardError()\r\n$e.Write((New-Object byte[] 200000), 0, 200000)\r\n$e.Flush()\r\n") or _ { return false }
+    fs.write("{root}\\early.ps1", "$c = [Console]::OpenStandardInput().ReadByte()\r\n$o = [Console]::OpenStandardOutput()\r\n$o.WriteByte($c)\r\n$o.Flush()\r\n$e = [Console]::OpenStandardError()\r\n$e.WriteByte(101)\r\n$e.Flush()\r\n") or _ { return false }
+    fs.write("{root}\\args.bat", "@echo off\r\nset \"one=%~1\"\r\nset \"two=%~2\"\r\nset \"three=%~3\"\r\nset \"four=%~4\"\r\nsetlocal EnableDelayedExpansion\r\necho script: [!one!][!two!][!three!][!four!]\r\n") or _ { return false }
+    fs.write("{root}\\there.bat", "@echo off\r\ntype marker.txt\r\necho %DENIM_PROBE%\r\n") or _ { return false }
+    fs.write("{root}\\marker.txt", "here ") or _ { return false }
+    fs.write("{root}\\three.bat", "@echo off\r\necho out\r\n>&2 echo err\r\nexit 3\r\n") or _ { return false }
+    return true
+}
+
+fn windows(root: string) -> Result[void, proc.Error] {
+    if !write_scripts(root) {
+        print("could not write the scripts")
+        return
+    }
+    words := [..]string{"a b", "", "q\"uo'te", "é"}
+    args := proc.run(powershell("{root}\\args.ps1", words[..], ""))?
+    print(args.stdout)
+    scripted := proc.run(cmd("{root}\\args.bat", [..]string{"a b", "", "x&y|z", "100%PATH%"}, ""))?
+    line := first_line(scripted.stdout)
+    print(line)
+    there := proc.run(proc.Cmd{bin: "{root}\\there.bat", args: [..]string{}, dir: root.clone(), env: [..]os.Var{os.Var{name: "DENIM_PROBE", value: "1"}}, input: ""})?
+    check("folder and env", there.stdout, "here 1\r\n")
+    run(cmd("{root}\\three.bat", [..]string{}, ""))?
+    // What a program that crashed leaves, an access violation here.
+    abnormal(cmd("cmd.exe", [..]string{"/d", "/c", "exit", "-1073741819"}, ""), "code -1073741819")?
+    none := [..]string{}
+    run(powershell("{root}\\big.ps1", none[..], ""))?
+    run(powershell("{root}\\early.ps1", none[..], long_input()))?
+    sorted := proc.run(cmd("sort", [..]string{}, "b\r\na\r\n"))?
+    check_sorted(sorted.stdout, "a\r\nb\r\n")
+    code := proc.status(cmd("cmd.exe", [..]string{"/d", "/c", "exit", "7"}, long_input()))?
+    how := exit_text(code)
+    print("status {how}")
+    failed(cmd("nope", [..]string{}, ""))
+    missing := proc.Cmd{bin: "cmd.exe", args: [..]string{}, dir: "C:\\nope-not-here", env: None, input: ""}
+    check_folder(own missing, "no such folder: C:\\nope-not-here")
+    system := os.var("SystemRoot") or "C:\\Windows"
+    failed(cmd(system, [..]string{}, ""))
+    return
+}
+
+fn all(root: string) -> Result[void, proc.Error] {
+    switch target.os {
+        case .MacOs, .Linux:
+            return posix(root)
+        case .Windows:
+            return windows(root)
+    }
+}
+
 fn main() {
-    switch all() {
+    root := fs.make_temp_dir("denim-proc-") or _ { return }
+    switch all(root) {
         case Ok:
         case Err(e):
             print("{e}")
     }
+    _ := fs.remove_all(root)
 }

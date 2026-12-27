@@ -144,6 +144,12 @@ fn default_platform_cache_dir() -> Option<PathBuf> {
     {
         return Some(PathBuf::from(xdg).join("denim/run"));
     }
+    // Windows has no `HOME`, and its temporary folder, the fallback, is cleared.
+    if cfg!(windows)
+        && let Some(local) = env::var_os("LOCALAPPDATA").filter(|dir| !dir.is_empty())
+    {
+        return Some(PathBuf::from(local).join("denim").join("run"));
+    }
     let home = env::var_os("HOME")?;
     Some(PathBuf::from(home).join(".cache/denim/run"))
 }

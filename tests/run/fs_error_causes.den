@@ -1,10 +1,10 @@
 // run: what `std.fs` says of a failure, on the disk of the machine.
 // expect: taken: exists
 // expect: path through a file: not found
-// expect: list a file: i/o error 20
+// expect: list a file: as the system says it
 // expect: list a link to nothing: not found
-// expect: write a folder: i/o error 21
-// expect: read_link of a file: i/o error 22
+// expect: write a folder: as the system says it
+// expect: read_link of a file: as the system says it
 // expect: remove_all through a file: ok
 // expect: mkdir_all through a file: i/o error 0
 
@@ -33,6 +33,24 @@ fn show(what: string, own r: Result[void, fs.Error]) {
     print("{what}: ok")
 }
 
+// For a cause that each system names its own way: `macos` is also what Linux says.
+fn show_own(what: string, own r: Result[void, fs.Error], macos: string, windows: string) {
+    r or e {
+        said := cause(e)
+        usual := switch target.os {
+            case .MacOs, .Linux: macos
+            case .Windows: windows
+        }
+        if said == usual {
+            print("{what}: as the system says it")
+        } else {
+            print("{what}: {said}")
+        }
+        return
+    }
+    print("{what}: ok")
+}
+
 fn listed(path: string) -> Result[void, fs.Error] {
     _ := fs.list(path)?
     return
@@ -49,11 +67,11 @@ fn run(root: string) -> Result[void, fs.Error] {
     show("taken", fs.mkdir(root))
     show("path through a file", fs.write("{file}/b", "x"))
     // The file is there, so it is not said to be missing.
-    show("list a file", listed(file))
+    show_own("list a file", listed(file), "i/o error 20", "i/o error 267")
     fs.link("no", "{root}/dangling")?
     show("list a link to nothing", listed("{root}/dangling"))
-    show("write a folder", fs.write(root, "x"))
-    show("read_link of a file", link_read(file))
+    show_own("write a folder", fs.write(root, "x"), "i/o error 21", "denied")
+    show_own("read_link of a file", link_read(file), "i/o error 22", "i/o error 4390")
     show("remove_all through a file", fs.remove_all("{file}/x"))
     show("mkdir_all through a file", fs.mkdir_all("{file}/x/y"))
     return

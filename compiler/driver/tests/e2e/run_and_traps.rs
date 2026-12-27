@@ -3,7 +3,9 @@
 use crate::common::{TempDir, build_emit_and_run_san, clang_available, temp_dir};
 use std::fs;
 use std::path::Path;
-use std::process::{Command, Output};
+use std::process::Command;
+#[cfg(unix)]
+use std::process::Output;
 
 #[test]
 fn denim_run_builds_and_runs_m1_sum_program() {
@@ -992,6 +994,7 @@ missing:NotFound
 
 /// Runs `bin` in `dir` allowed only `files` open descriptors, so that one left open in a loop
 /// makes a later open fail.
+#[cfg(unix)]
 fn run_with_few_descriptors(bin: &Path, dir: &Path, files: u32) -> Output {
     Command::new("/bin/sh")
         .args(["-c", "ulimit -n \"$1\" && exec \"$0\""])

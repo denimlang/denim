@@ -88,7 +88,7 @@ pub(super) fn print_stmt(out: &mut String, stmt: &CStmt, indent: usize) {
         CStmt::FprintfStderr { fmt_parts, args } => {
             push_indent(out, indent);
             out.push_str("(void)fflush(stdout);\n");
-            print_fmt_call(out, "fprintf(stderr, ", fmt_parts, args, indent);
+            print_fmt_call(out, "denim_rt_eprintf(", fmt_parts, args, indent);
         }
         CStmt::Trap {
             file,

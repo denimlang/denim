@@ -73,6 +73,7 @@ pub(super) struct Emitter<'a> {
     pub(super) needs_stddef_h: bool,
     pub(super) needs_stdio_h: bool,
     pub(super) needs_unistd_h: bool,
+    pub(super) needs_eprintf: bool,
     pub(super) needs_inttypes_h: bool,
     pub(super) needs_string_h: bool,
     pub(super) needs_cap_context: bool,
@@ -193,6 +194,7 @@ impl<'a> Emitter<'a> {
             needs_stddef_h: false,
             needs_stdio_h: false,
             needs_unistd_h: false,
+            needs_eprintf: false,
             needs_inttypes_h: false,
             needs_string_h: false,
             needs_cap_context: false,
@@ -337,6 +339,7 @@ impl<'a> Emitter<'a> {
             needs_stdio_h: self.needs_stdio_h,
             needs_stdlib_h: self.needs_stdlib_h,
             needs_unistd_h: self.needs_unistd_h,
+            needs_eprintf: self.needs_eprintf,
             needs_trap: self.needs_trap,
             needs_alloc_fn: self.needs_alloc_fn,
             needs_realloc_fn: self.needs_realloc_fn,
@@ -641,6 +644,8 @@ impl<'a> Emitter<'a> {
             MirType::Result { err, .. } => (**err).clone(),
             _ => MirType::Void,
         };
+        self.needs_eprintf = true;
+        self.needs_stdlib_h = true;
         let mut err_body = vec![
             CStmt::Expr(CExpr::Call {
                 callee: "fflush".to_string(),

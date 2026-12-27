@@ -1948,6 +1948,11 @@ fn run_argv0(raw_path: &str) -> PathBuf {
 }
 
 fn exit_outcome_from_status(status: std::process::ExitStatus) -> (ExitCode, String) {
+    #[cfg(windows)]
+    if let Some(name) = status.code().and_then(windows_crash_name) {
+        eprintln!("program crashed: {name}");
+        return (ExitCode::from(1), name);
+    }
     if let Some(code) = status.code() {
         return (
             ExitCode::from(u8::try_from(code).unwrap_or(1)),
@@ -1967,6 +1972,25 @@ fn exit_outcome_from_status(status: std::process::ExitStatus) -> (ExitCode, Stri
         }
     }
     (ExitCode::from(1), "exit 1".to_string())
+}
+
+/// What a Windows exit code says when the system ended the program: such codes are
+/// errors of the system, `0xC0000000` to `0xCFFFFFFF`. `exit(-1)` in C is above them.
+#[cfg(any(windows, test))]
+fn windows_crash_name(code: i32) -> Option<String> {
+    let status = code.cast_unsigned();
+    let name = match status {
+        0xC000_0005 => "access violation",
+        0xC000_001D => "illegal instruction",
+        0xC000_0094 => "integer division by zero",
+        0xC000_00FD => "stack overflow",
+        0xC000_0374 => "heap corruption",
+        0xC000_0409 => "aborted",
+        0xC000_013A => "interrupted",
+        0xC000_0000..=0xCFFF_FFFF => "stopped by the system",
+        _ => return None,
+    };
+    Some(format!("{name} (0x{status:08X})"))
 }
 
 #[cfg(unix)]
@@ -2894,5 +2918,26 @@ mod clang_failure_tests {
             !err.contains("r2.den"),
             "must not leak .den location: {err}"
         );
+    }
+}
+
+#[cfg(test)]
+mod windows_exit_tests {
+    use super::windows_crash_name;
+
+    #[test]
+    fn only_the_systems_error_codes_are_crashes() {
+        let crash = |status: u32| windows_crash_name(status.cast_signed());
+        assert_eq!(
+            crash(0xC000_0005).as_deref(),
+            Some("access violation (0xC0000005)")
+        );
+        assert_eq!(
+            crash(0xC000_00FD).as_deref(),
+            Some("stack overflow (0xC00000FD)")
+        );
+        for exit in [0, 1, 70, 255, u32::MAX] {
+            assert_eq!(crash(exit), None);
+        }
     }
 }

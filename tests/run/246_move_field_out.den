@@ -36,14 +36,18 @@ fn take_stdout(own o: Output) -> string {
     return o.stdout
 }
 
-fn run_echo() -> Result[string, proc.Error] {
-    cmd := proc.Cmd{
-        bin: "/bin/echo",
-        args: [..]string{"hello", "denim"},
-        dir: None,
-        input: "",
+// A program that writes its arguments, which Windows has only inside `cmd.exe`.
+fn echo_cmd() -> proc.Cmd {
+    switch target.os {
+        case .MacOs, .Linux:
+            return proc.Cmd{bin: "/bin/echo", args: [..]string{"hello", "denim"}, dir: None, input: ""}
+        case .Windows:
+            return proc.Cmd{bin: "cmd.exe", args: [..]string{"/d", "/c", "echo", "hello", "denim"}, dir: None, input: ""}
     }
-    return proc.run(cmd)?.stdout
+}
+
+fn run_echo() -> Result[string, proc.Error] {
+    return proc.run(echo_cmd())?.stdout
 }
 
 fn branch_move(cond: bool) -> string {

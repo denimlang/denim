@@ -18,6 +18,8 @@ pub struct CFile {
     pub needs_stdio_h: bool,
     pub needs_stdlib_h: bool,
     pub needs_unistd_h: bool,
+    /// Whether `main` reports an `Err` with `denim_rt_eprintf`.
+    pub needs_eprintf: bool,
     pub needs_trap: bool,
     pub needs_alloc_fn: bool,
     pub needs_realloc_fn: bool,
