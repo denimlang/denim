@@ -3,7 +3,8 @@
 //! In order: `DENIM_CC`, then the toolchain that ships beside `denim`
 //! (`libexec/denim-cc`), then `clang` on `PATH`. With the bundled toolchain no linker,
 //! `dsymutil` or symbolizer is taken from `PATH`, so a build does not depend on what
-//! is installed.
+//! is installed. For Linux it uses neither the machine's headers nor its libraries,
+//! but the musl runtime it compiles itself (`rt_cache.rs`).
 
 use std::cell::OnceCell;
 use std::env;
@@ -15,6 +16,7 @@ use std::process::Command;
 use denim_lower::TargetOs;
 
 use crate::platform::Platform;
+use crate::rt_cache::{self, LinuxRuntime};
 
 /// The environment variable that names the C compiler to use.
 const CC_ENV: &str = "DENIM_CC";
@@ -82,18 +84,38 @@ impl Toolchain {
         }
     }
 
+    /// A command that starts the C compiler.
+    pub(crate) fn cc_command(&self) -> Command {
+        match &self.source {
+            Source::Bundled(_) => rt_cache::hermetic_command(&self.cc()),
+            Source::Path | Source::Chosen(_) => Command::new(self.cc()),
+        }
+    }
+
     /// The compiler as `-v` and error messages name it.
     pub(crate) fn cc_name(&self) -> String {
         self.cc().to_string_lossy().into_owned()
     }
 
     /// The flags to put before a command's own. Only the bundled toolchain has any:
-    /// it has to be told where the macOS SDK is and which linker to use.
+    /// it has to be told where the headers are and which linker to use.
     pub(crate) fn clang_args(&self, platform: Platform, step: Step) -> Result<Vec<String>, String> {
         let Source::Bundled(libexec) = &self.source else {
-            return Ok(Vec::new());
+            // Only the bundle has the headers and libraries of another system's Linux.
+            return match platform {
+                Platform::LinuxX86_64 | Platform::LinuxArm64 => Err(
+                    "`--target linux-x86_64` and `linux-arm64` need the toolchain that ships \
+                     with denim"
+                        .to_string(),
+                ),
+                _ => Ok(Vec::new()),
+            };
         };
         let mut args = Vec::new();
+        let linux = self.linux_runtime(platform)?;
+        if let Some(runtime) = &linux {
+            args.extend(runtime.compile_args());
+        }
         if platform == Platform::Host && cfg!(windows) {
             // Only the mingw headers ship, so do not rely on clang's default.
             args.push(format!("--target={}-w64-mingw32", env::consts::ARCH));
@@ -113,8 +135,32 @@ impl Toolchain {
             args.push("-fuse-ld=lld".to_string());
             // A path, so that clang never looks for a linker on `PATH`.
             args.push(format!("--ld-path={}", linker.display()));
+            if let Some(runtime) = &linux {
+                args.extend(runtime.link_start());
+            }
         }
         Ok(args)
+    }
+
+    /// The flags to put after a linking command's own and after its libraries.
+    pub(crate) fn link_end_args(&self, platform: Platform) -> Result<Vec<String>, String> {
+        let runtime = self.linux_runtime(platform)?;
+        Ok(runtime.map_or_else(Vec::new, |runtime| runtime.link_end()))
+    }
+
+    /// The bundle's runtime for `platform`, built if this is the first use; none for
+    /// other systems or without the bundle.
+    fn linux_runtime(&self, platform: Platform) -> Result<Option<LinuxRuntime>, String> {
+        let Source::Bundled(libexec) = &self.source else {
+            return Ok(None);
+        };
+        if platform.os() != TargetOs::Linux {
+            return Ok(None);
+        }
+        let root = libexec.parent().unwrap_or(libexec);
+        let cc = PathBuf::from(self.cc());
+        let ar = tool_in(libexec, "llvm-ar");
+        LinuxRuntime::ensure(root, &cc, &ar, platform.arch()).map(Some)
     }
 
     /// What collects the debug info of a macOS program; none if the bundle has none.
@@ -338,6 +384,21 @@ mod tests {
             assert!(matches!(tools.symbolizer(), Symbolizer::System));
         }
         assert_eq!(Toolchain::locate(None, None).cache_stamp(), "");
+    }
+
+    #[test]
+    fn linux_as_a_target_needs_a_bundle_with_its_runtime() {
+        let plain = Toolchain::locate(None, None);
+        let error = plain
+            .clang_args(Platform::LinuxArm64, Step::Compile)
+            .unwrap_err();
+        assert!(error.contains("ships with denim"), "{error}");
+        let bundle = Folder::new("no-runtime", &["denim-cc", "ld.lld"]);
+        let tools = Toolchain::locate(None, Some(&bundle.denim()));
+        let error = tools
+            .clang_args(Platform::LinuxX86_64, Step::Compile)
+            .unwrap_err();
+        assert!(error.contains("sources-x86_64.txt"), "{error}");
     }
 
     #[test]

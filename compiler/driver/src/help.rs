@@ -163,7 +163,7 @@ fn command_help_page(cmd: &str) -> Option<HelpPage> {
                 ("-o <path>", "write the binary to <path> instead of out/"),
                 (
                     "--target <name>",
-                    "build for windows-x86_64 or windows-arm64",
+                    "build for linux or windows, x86_64 or arm64",
                 ),
                 ("--emit-c <path>", "also write the emitted C file to <path>"),
                 ("--short", "print compact one-line diagnostics"),

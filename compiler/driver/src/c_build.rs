@@ -3,7 +3,7 @@
 
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::{Command, ExitCode};
+use std::process::ExitCode;
 use std::time::Duration;
 
 use denim_cgen::{
@@ -122,13 +122,16 @@ fn probe_lld(tools: &Toolchain, c_path: &Path, platform: Platform) -> Option<boo
     let source = c_path.with_extension("lto_probe.c");
     let binary = c_path.with_extension(platform.program_name("lto_probe"));
     fs::write(&source, "int main(void) { return 0; }\n").ok()?;
-    let linked = Command::new(tools.cc())
+    let end_args = tools.link_end_args(platform).ok()?;
+    let linked = tools
+        .cc_command()
         .args(tool_args)
         .args(platform.clang_flags())
         .args(Lto::Lld.link_flags())
         .arg(&source)
         .arg("-o")
         .arg(&binary)
+        .args(end_args)
         .output()
         .map(|out| out.status.success());
     let _ = fs::remove_file(&source);
@@ -307,7 +310,7 @@ fn run_clang(
     args: &[String],
 ) -> Result<(String, std::process::Output, Duration), ExitCode> {
     let cmd = verbose::format_shell_cmd(&tools.cc_name(), args);
-    let (out, dur) = verbose::measure(|| Command::new(tools.cc()).args(args).output());
+    let (out, dur) = verbose::measure(|| tools.cc_command().args(args).output());
     match out {
         Ok(out) => Ok((cmd, out, dur)),
         Err(e) => {

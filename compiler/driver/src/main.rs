@@ -16,6 +16,7 @@ mod pkg_cmds;
 mod platform;
 mod profile;
 mod report;
+mod rt_cache;
 mod run_cache;
 mod target;
 mod test_runner;
@@ -2736,9 +2737,10 @@ pub(crate) fn compile_c_with_clang(
     args.push("-o".to_string());
     args.push(bin_arg);
     args.extend(link.libs.iter().cloned());
+    args.extend(link_end_args(tools, cmd_name, platform)?);
     let cmd_str = verbose::format_shell_cmd(&tools.cc_name(), &args);
 
-    let (compile_out, dur) = verbose::measure(|| Command::new(tools.cc()).args(&args).output());
+    let (compile_out, dur) = verbose::measure(|| tools.cc_command().args(&args).output());
     check_clang_output(tools, cmd_name, files.c, compile_out)?;
     let mut commands = link.commands.clone();
     commands.push((cmd_str, dur));
@@ -2753,6 +2755,19 @@ pub(crate) fn toolchain_args(
     step: Step,
 ) -> Result<Vec<String>, ExitCode> {
     tools.clang_args(platform, step).map_err(|reason| {
+        panel::stop();
+        eprintln!("{cmd_name}: {reason}");
+        ExitCode::from(1)
+    })
+}
+
+/// The same for what goes after a link's libraries.
+fn link_end_args(
+    tools: &Toolchain,
+    cmd_name: &str,
+    platform: Platform,
+) -> Result<Vec<String>, ExitCode> {
+    tools.link_end_args(platform).map_err(|reason| {
         panel::stop();
         eprintln!("{cmd_name}: {reason}");
         ExitCode::from(1)
@@ -2804,7 +2819,7 @@ fn compile_c_with_clang_macos_repro(
     cc_args.extend(link.lto.compile_flags().iter().map(|f| (*f).to_string()));
     cc_args.extend(["-c".to_string(), c_arg, "-o".to_string(), obj_arg.clone()]);
 
-    let (cc_out, cc_dur) = verbose::measure(|| Command::new(tools.cc()).args(&cc_args).output());
+    let (cc_out, cc_dur) = verbose::measure(|| tools.cc_command().args(&cc_args).output());
     check_clang_output(tools, cmd_name, c_path, cc_out)?;
 
     let mut link_args = toolchain_args(tools, cmd_name, Platform::Host, Step::Link)?;
@@ -2827,7 +2842,7 @@ fn compile_c_with_clang_macos_repro(
         ));
     }
     let (link_out, link_dur) = verbose::measure(|| {
-        let output = Command::new(tools.cc()).args(&link_args).output();
+        let output = tools.cc_command().args(&link_args).output();
         if output.as_ref().is_ok_and(|o| o.status.success()) {
             let mut dsym_os = bin_path.as_os_str().to_os_string();
             dsym_os.push(".dSYM");
@@ -2862,12 +2877,24 @@ fn format_clang_output_error(
 ) -> Result<(), String> {
     match output {
         Ok(out) if out.status.success() => Ok(()),
+        Ok(out) if let Some(library) = missing_library(&out.stderr) => Err(format!(
+            "{cmd_name}: cannot link: there is no library for `{library}`, which `libs` in a `[c.*]` section asks for"
+        )),
         Ok(_) => Err(format!(
             "{cmd_name}: the generated C did not compile (this is a compiler bug): {}",
             target::normalize_display_path(c_path)
         )),
         Err(e) => Err(format!("{cmd_name}: failed to invoke `{cc_name}`: {e}")),
     }
+}
+
+/// The `-l` flag `lld` could not satisfy. The bundled toolchain has few libraries of
+/// its own and reads none of the machine's, so this is not the compiler's fault.
+fn missing_library(stderr: &[u8]) -> Option<String> {
+    String::from_utf8_lossy(stderr)
+        .lines()
+        .find_map(|line| line.split_once("unable to find library "))
+        .map(|(_, library)| library.trim().to_string())
 }
 
 fn check_clang_output(

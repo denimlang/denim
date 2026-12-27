@@ -6,24 +6,34 @@ use denim_lower::TargetOs;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Platform {
     Host,
+    LinuxX86_64,
+    LinuxArm64,
     WindowsX86_64,
     WindowsArm64,
 }
 
 /// What `--target` takes.
-pub(crate) const TARGET_NAMES: &str = "`windows-x86_64` and `windows-arm64`";
+pub(crate) const TARGET_NAMES: &str =
+    "`linux-x86_64`, `linux-arm64`, `windows-x86_64` and `windows-arm64`";
 
 impl Platform {
     pub(crate) fn from_target_name(name: &str) -> Option<Self> {
-        [Self::WindowsX86_64, Self::WindowsArm64]
-            .into_iter()
-            .find(|p| p.target_name() == Some(name))
+        [
+            Self::LinuxX86_64,
+            Self::LinuxArm64,
+            Self::WindowsX86_64,
+            Self::WindowsArm64,
+        ]
+        .into_iter()
+        .find(|p| p.target_name() == Some(name))
     }
 
     /// The name `--target` takes; none for the host.
     pub(crate) fn target_name(self) -> Option<&'static str> {
         match self {
             Self::Host => None,
+            Self::LinuxX86_64 => Some("linux-x86_64"),
+            Self::LinuxArm64 => Some("linux-arm64"),
             Self::WindowsX86_64 => Some("windows-x86_64"),
             Self::WindowsArm64 => Some("windows-arm64"),
         }
@@ -32,7 +42,17 @@ impl Platform {
     pub(crate) fn os(self) -> TargetOs {
         match self {
             Self::Host => TargetOs::host(),
+            Self::LinuxX86_64 | Self::LinuxArm64 => TargetOs::Linux,
             Self::WindowsX86_64 | Self::WindowsArm64 => TargetOs::Windows,
+        }
+    }
+
+    /// The CPU as a clang triple spells it.
+    pub(crate) fn arch(self) -> &'static str {
+        match self {
+            Self::Host => std::env::consts::ARCH,
+            Self::LinuxX86_64 | Self::WindowsX86_64 => "x86_64",
+            Self::LinuxArm64 | Self::WindowsArm64 => "aarch64",
         }
     }
 
@@ -40,6 +60,8 @@ impl Platform {
     pub(crate) fn clang_flags(self) -> &'static [&'static str] {
         match self {
             Self::Host => &[],
+            Self::LinuxX86_64 => &["--target=x86_64-unknown-linux-musl"],
+            Self::LinuxArm64 => &["--target=aarch64-unknown-linux-musl"],
             Self::WindowsX86_64 => &["--target=x86_64-w64-mingw32"],
             Self::WindowsArm64 => &["--target=aarch64-w64-mingw32"],
         }

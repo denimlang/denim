@@ -11,6 +11,8 @@ the files named below, and writes `target/toolchain/<host>/`:
     lib/                 the LLVM shared libraries (Windows keeps its DLLs in libexec/)
     lib/clang/           clang's own headers and the builtins for Windows targets
     lib/targets/windows/ mingw-w64 headers and the libraries a program links with
+    lib/targets/linux/   musl and compiler-rt as source, which `denim` compiles
+                         into the user's cache; see linux_runtime.py
     licenses/
 
 Nothing is compiled here. Apple's SDK is not copied: on macOS clang still needs
@@ -34,13 +36,23 @@ import urllib.request
 import zipfile
 from pathlib import Path
 
+# Importing the other script must not leave a cache folder in `scripts/`.
+sys.dont_write_bytecode = True
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import linux_runtime  # noqa: E402
+
 ROOT = Path(__file__).resolve().parent.parent
 
 LLVM_MINGW = "https://github.com/mstorsjo/llvm-mingw/releases/download/20261215/"
 LLVM = "https://github.com/llvm/llvm-project/releases/download/llvmorg-23.1.5/"
 
+MUSL = "https://musl.libc.org/releases/"
+LLVM_SOURCE = "https://github.com/llvm/llvm-project/releases/download/llvmorg-23.1.8/"
+
 # Name: (base URL, file, size, SHA-256). The sizes and checksums are the asset
-# digests GitHub publishes for each release. 23.1.8, the version llvm-mingw
+# digests GitHub publishes for each release; musl publishes a PGP signature, which
+# was checked against its key (836489290BB6B70F99FFDA0556BCDB593020450F) when the pin
+# was made. 23.1.8, the version llvm-mingw
 # carries, has no macOS archive; 23.1.5 is the newest 23.x release with one.
 PINS = {
     "mingw-macos": (
@@ -72,6 +84,19 @@ PINS = {
         "llvm-mingw-20261215-ucrt-aarch64.zip",
         185840583,
         "229e7ee3a76c1a8a1814691508bbd1671976262f7b63b9c260aeac3bad047bc6",
+    ),
+    "musl": (
+        MUSL,
+        "musl-1.2.6.tar.gz",
+        1082499,
+        "d585fd3b613c66151fc3249e8ed44f77020cb5e6c1e635a616d3f9f82460512a",
+    ),
+    # For compiler-rt's builtins, the same version as the clang of llvm-mingw.
+    "llvm-source": (
+        LLVM_SOURCE,
+        "llvm-project-23.1.8.src.tar.xz",
+        179149036,
+        "3c29e3e3f31b01df916fabbbf3590bb1901e6e88f96daa1891f9722a33916433",
     ),
     "llvm-macos-arm64": (
         LLVM,
@@ -309,6 +334,38 @@ def take_dsymutil(name, cache, out):
     write(out / "libexec/dsymutil", kept.read_bytes())
 
 
+def take_linux(cache, out):
+    """Writes `lib/targets/linux/` and returns the digest of what it wrote."""
+    musl = linux_runtime.read_tree(
+        fetch("musl", cache), lambda name: name if linux_runtime.musl_member(name) else None
+    )
+    archive = fetch("llvm-source", cache)
+    kept = cache / f"builtins-{PINS['llvm-source'][3][:16]}.tar"
+    if not kept.exists():
+        print(f"unpacking compiler-rt from {archive.name}", flush=True)
+
+        def keep(name):
+            if name == "compiler-rt/LICENSE.TXT":
+                return "LICENSE.TXT"
+            path = linux_runtime.builtins_member(name)
+            return path and f"builtins/{path}"
+
+        linux_runtime.pack(linux_runtime.read_tree(archive, keep), kept)
+    unpacked = linux_runtime.read_tree(kept, lambda name: name)
+    builtins = {
+        name.removeprefix("builtins/"): data
+        for name, data in unpacked.items()
+        if name.startswith("builtins/")
+    }
+    own = {p.name: p.read_bytes() for p in sorted((ROOT / "lib/targets/linux").iterdir())}
+    files = linux_runtime.files_for_toolchain(musl, builtins, own)
+    for name, data in files.items():
+        write(out / "lib/targets/linux" / name, data)
+    write(out / "licenses/musl.txt", musl["COPYRIGHT"])
+    write(out / "licenses/compiler-rt.txt", unpacked["LICENSE.TXT"])
+    return linux_runtime.digest(files)
+
+
 def run(*command):
     result = subprocess.run(command, capture_output=True, text=True)
     if result.returncode:
@@ -363,9 +420,12 @@ def assemble(host, cache, out):
         for vendor in ("w64", "pc"):
             write(out / f"libexec/{target}-{vendor}-windows-gnu.cfg", WINDOWS_CONFIG.encode())
 
-    sources = [PINS[name] for name in (mingw, dsymutil) if name]
+    linux = take_linux(cache, out)
+
+    sources = [PINS[name] for name in (mingw, "musl", "llvm-source", dsymutil) if name]
     notes = [f"Denim C toolchain for {host}", ""]
     notes += [f"{base}{file}\nsha256 {digest}" for base, file, _, digest in sources]
+    notes.append(f"linux runtime sources\nsha256 {linux}")
     if system == "macos" and not dsymutil:
         notes.append("\ndsymutil is missing: LLVM 23.x has no build of it for this host.")
     write(out / "toolchain.txt", ("\n".join(notes) + "\n").encode())

@@ -5342,7 +5342,7 @@ fn main() {
 
 #[test]
 fn denim_build_target_refuses_other_names() {
-    for args in [&["--target", "linux-x86_64"][..], &["--target"][..]] {
+    for args in [&["--target", "linux-riscv64"][..], &["--target"][..]] {
         let out = crate::common::denim_cmd()
             .arg("build")
             .args(args)
@@ -5428,7 +5428,9 @@ fn denim_cc_names_the_compiler_and_changing_it_rebuilds() {
     assert!(uses() > built, "a changed compiler rebuilds");
 }
 
-#[cfg(unix)]
+// On Linux a bundle compiles its C runtime, which a fake one cannot; there
+// `scripts/smoke_test.py` checks a real bundle.
+#[cfg(target_os = "macos")]
 #[test]
 fn a_toolchain_beside_denim_wins_over_clang_on_path() {
     if !clang_available() {

@@ -44,7 +44,7 @@ python3 scripts/bench_ports.py --denim ./target/release/denim
 
 ### `scripts/build_toolchain.py`
 
-Assembles the C toolchain that ships with Denim, for one host, from pinned official archives (llvm-mingw, and an LLVM release for `dsymutil`). It writes `target/toolchain/<host>/` and keeps the downloads in `target/toolchain/downloads/`. macOS hosts can only be assembled on macOS.
+Assembles the C toolchain that ships with Denim, for one host, from pinned official archives (llvm-mingw, an LLVM release for `dsymutil`, and the musl and compiler-rt sources that Linux programs are built with). It writes `target/toolchain/<host>/` and keeps the downloads in `target/toolchain/downloads/`. macOS hosts can only be assembled on macOS.
 
 ```sh
 python3 scripts/build_toolchain.py --host macos-arm64
@@ -59,12 +59,26 @@ cargo build --release -p denim-driver
 python3 scripts/package_release.py --host macos-arm64 --denim target/release/denim
 ```
 
+The `denim` of another host is cross-built with `cargo build --release -p denim-driver --target <triple>`, after `rustup target add <triple>`:
+
+- Linux: `x86_64-unknown-linux-musl` and `aarch64-unknown-linux-musl`, with `CARGO_TARGET_<TRIPLE>_LINKER=rust-lld`. No C toolchain is needed, and the program runs on any Linux.
+- Windows: `x86_64-pc-windows-gnullvm` and `aarch64-pc-windows-gnullvm`, with `<arch>-w64-mingw32-clang` of the whole llvm-mingw release as the linker (the trimmed toolchain lacks two libraries Rust asks for) and `RUSTFLAGS="-C target-feature=+crt-static"`.
+- macOS: `aarch64-apple-darwin` and `x86_64-apple-darwin`, on a Mac.
+
+### `scripts/smoke_test.py`
+
+Run on the archive's own host: unpacks it into a temporary folder and checks, with an empty `PATH`, `build`, `run`, `test`, a trap with its call stack, a program that calls C, and `--target` cross-builds (built, not run).
+
+```sh
+python3 scripts/smoke_test.py target/release-archives/denim-<version>-<host>.tar.xz
+```
+
 ## Which C compiler `denim` runs
 
 In this order:
 
 1. `DENIM_CC`, if set: a `clang` or `gcc` of your choice, as a name or a path. The other tools still come from `PATH`.
-2. `libexec/denim-cc` beside the real `denim` program (a link to `denim` is followed), as in a release archive. Its linker, `dsymutil` and symbolizer are used too, never ones from `PATH`. On macOS it needs Apple's SDK: `SDKROOT`, else what `xcrun` reports, else the Command Line Tools.
+2. `libexec/denim-cc` beside the real `denim` program (a link to `denim` is followed), as in a release archive. Its linker, `dsymutil` and symbolizer are used too, never ones from `PATH`. On macOS it needs Apple's SDK: `SDKROOT`, else what `xcrun` reports, else the Command Line Tools. For Linux it uses no headers or libraries of the machine: programs are linked statically against musl, which `denim` compiles from `lib/targets/linux/` into its cache (`<cache>/denim/rt/`) at the first Linux build.
 3. `clang` on `PATH`, which is what `cargo test` uses.
 
 `-v` shows the commands that ran.
@@ -76,6 +90,7 @@ When debugging compiler behavior, `denim` includes several built-in inspection o
 - `-v` / `--verbose` - prints each compiler stage and its timing to stderr
 - `--profile` - prints an aggregated per-stage timing breakdown
 - `denim build --emit-c <file.den>` - writes out the generated C11 so you can inspect `cgen` output directly
+- `denim build --target linux-x86_64 <file.den>` (or `linux-arm64`) - builds a static Linux program; needs the bundled toolchain
 - `denim build --target windows-x86_64 <file.den>` (or `windows-arm64`) - builds a Windows `.exe`; without the bundled toolchain, put a `clang` with mingw-w64, such as llvm-mingw's, first on `PATH`. With `--emit-c` it shows the Windows C
 - `denim report <path>` - prints checks that could not be proved statically, with source excerpts and fix hints
 - `denim fmt <path>` - formats `.den` source files

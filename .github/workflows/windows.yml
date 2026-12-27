@@ -44,8 +44,8 @@ jobs:
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           Expand-Archive (Get-Item target/release-archives/*.zip) "$env:RUNNER_TEMP/unpacked"
 
-      - name: One program first
-        run: python scripts/run_corpus.py --denim "$env:RUNNER_TEMP/unpacked/denim/denim.exe" --only 01_hello --json hello.json
+      - name: Smoke test
+        run: python scripts/smoke_test.py (Get-Item target/release-archives/*.zip)
 
       - name: Debug builds
         if: ${{ !cancelled() }}

@@ -132,6 +132,19 @@ pub(crate) fn resolve_cache_dir(mode: crate::BuildMode) -> std::io::Result<PathB
     Ok(fallback)
 }
 
+/// Where the runtimes compiled for a target are kept, beside the `run` cache.
+pub(crate) fn runtime_cache_dir() -> std::io::Result<PathBuf> {
+    let base = match env::var_os("DENIM_CACHE_DIR").filter(|dir| !dir.is_empty()) {
+        Some(dir) => PathBuf::from(dir),
+        None => default_platform_cache_dir()
+            .and_then(|run| run.parent().map(Path::to_path_buf))
+            .unwrap_or_else(|| env::temp_dir().join("denim-cache")),
+    };
+    let dir = base.join("rt");
+    fs::create_dir_all(&dir)?;
+    Ok(dir)
+}
+
 fn default_platform_cache_dir() -> Option<PathBuf> {
     if cfg!(target_os = "macos") {
         let home = env::var_os("HOME")?;

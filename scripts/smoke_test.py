@@ -1,0 +1,205 @@
+#!/usr/bin/env python3
+"""Unpacks a release archive and checks that its `denim` works with nothing else.
+
+    python3 smoke_test.py denim-<version>-<host>.tar.xz
+
+It runs on the archive's own host, unpacks into a temporary folder, and runs `denim`
+with an empty `PATH`, a new home and a new cache: `build`, `run`, `test`, a trap
+with its call stack, a program that calls C, and `--target` cross-builds, whose
+programs are checked by their file format only. Python is needed for this script,
+not by `denim`. On macOS the C headers still come from Apple's SDK.
+"""
+
+import argparse
+import os
+import platform
+import struct
+import subprocess
+import sys
+import tarfile
+import tempfile
+import zipfile
+from pathlib import Path
+
+HELLO = """fn main() {
+    xs := [1, 2, 3]
+    print("hello {xs=}")
+    print(1.5 / 3.0)
+}
+"""
+
+HELLO_OUTPUT = "hello xs = [1, 2, 3]\n0.5\n"
+
+TESTS = """fn four() -> int {
+    return 4
+}
+
+test "four is four" {
+    assert(four() == 4)
+}
+
+fn main() {
+    print(four())
+}
+"""
+
+TRAP = """fn inner(n: int) {
+    panic("boom {n}")
+}
+
+fn main() {
+    inner(3)
+}
+"""
+
+C_PACKAGE = {
+    "package.toml": '[package]\nname = "app"\nversion = "0.1.0"\n\n'
+    '[c.lib]\nheaders = ["lib.h"]\n',
+    "c/lib.h": "int roots(int x);\n",
+    "c/lib.c": """#include <math.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include "lib.h"
+
+int roots(int x) {
+    char *text = malloc(32);
+    if (text == NULL) { return -1; }
+    snprintf(text, 32, "%d", (int)sqrt((double)x));
+    int length = (int)strlen(text);
+    printf("from C: %s\\n", text);
+    fflush(stdout);
+    free(text);
+    return length;
+}
+""",
+    "facts/lib.facts": "extern fn roots(x: c_int) -> c_int {\n    caps []\n}\n",
+    "src/main.den": """use lib
+
+fn main() {
+    n := unsafe { lib.roots(144) }
+    print("digits={n}")
+}
+""",
+}
+
+C_OUTPUT = "from C: 12\ndigits=2\n"
+
+# Target: (the first bytes of a program, the CPU the header names).
+TARGETS = {
+    "linux-x86_64": (b"\x7fELF", 62),
+    "linux-arm64": (b"\x7fELF", 183),
+    "windows-x86_64": (b"MZ", 0x8664),
+    "windows-arm64": (b"MZ", 0xAA64),
+}
+
+failures = []
+
+
+def check(what, ok, detail=""):
+    print(f"{'ok  ' if ok else 'FAIL'} {what}")
+    if not ok:
+        failures.append(what)
+        print("     " + detail.strip().replace("\n", "\n     ")[-3000:])
+
+
+def unpack(archive, to):
+    if archive.suffix == ".zip":
+        with zipfile.ZipFile(archive) as zip_file:
+            zip_file.extractall(to)
+    else:
+        with tarfile.open(archive) as tar:
+            # The archive is the one under test; its links stay inside it.
+            tar.extractall(to, filter="tar")
+    return to / "denim" / ("denim.exe" if os.name == "nt" else "denim")
+
+
+def clean_environment(folder):
+    env = {"PATH": "", "HOME": str(folder), "DENIM_CACHE_DIR": str(folder / "cache")}
+    # What Windows itself needs to start programs.
+    for name in ("SYSTEMROOT", "SYSTEMDRIVE", "WINDIR", "COMSPEC"):
+        if name in os.environ:
+            env[name] = os.environ[name]
+    env["TEMP"] = env["TMP"] = env["TMPDIR"] = str(folder / "temp")
+    (folder / "temp").mkdir()
+    return env
+
+
+def machine_of(program):
+    data = program.read_bytes()[:4096]
+    if data.startswith(b"\x7fELF"):
+        return data[:4], struct.unpack_from("<H", data, 18)[0]
+    header = struct.unpack_from("<I", data, 0x3C)[0]
+    return data[:2], struct.unpack_from("<H", data, header + 4)[0]
+
+
+def write_files(folder, files):
+    for name, text in files.items():
+        path = folder / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text, newline="\n")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
+    parser.add_argument("archive", type=Path)
+    args = parser.parse_args()
+    exe = ".exe" if os.name == "nt" else ""
+
+    with tempfile.TemporaryDirectory(prefix="denim-smoke-") as scratch:
+        root = Path(scratch).resolve()
+        denim = unpack(args.archive.resolve(), root / "unpacked")
+        env = clean_environment(root)
+        work = root / "work"
+        write_files(work, {"hello.den": HELLO, "tests.den": TESTS, "trap.den": TRAP})
+        write_files(work / "app", C_PACKAGE)
+
+        def denim_runs(*command, cwd=work):
+            done = subprocess.run(
+                [str(denim), *command], cwd=cwd, env=env, capture_output=True, text=True, timeout=900
+            )
+            return done.returncode, done.stdout, done.stderr
+
+        def program_runs(path):
+            done = subprocess.run([str(path)], env=env, capture_output=True, text=True, timeout=60)
+            return done.returncode, done.stdout, done.stderr
+
+        code, out, err = denim_runs("--version")
+        check(f"denim --version: {out.strip()}", code == 0, err)
+        for mode in ("debug", "release"):
+            code, out, err = denim_runs("build", f"--{mode}", "hello.den")
+            check(f"build --{mode}", code == 0, out + err)
+            programs = [p for p in work.glob(f"out/**/{mode}/hello{exe}") if p.is_file()]
+            if code == 0 and programs:
+                code, out, err = program_runs(programs[0])
+                check(f"the {mode} program runs", (code, out) == (0, HELLO_OUTPUT), out + err)
+        for attempt in ("run", "run again, from the cache"):
+            code, out, err = denim_runs("run", "hello.den")
+            check(attempt, code == 0 and out == HELLO_OUTPUT, out + err)
+        code, out, err = denim_runs("test", "tests.den")
+        check("test", code == 0, out + err)
+        for mode in ("debug", "release"):
+            code, out, err = denim_runs("run", f"--{mode}", "trap.den")
+            text = out + err
+            check(f"a trap names file and line ({mode})", code == 70 and "trap.den:2: trap: boom 3" in text, text)
+            # The call of `inner` can only come from the call stack.
+            check(f"a trap has a call stack ({mode})", "trap.den:6" in text, text)
+        for mode in ("debug", "release"):
+            code, out, err = denim_runs("run", f"--{mode}", cwd=work / "app")
+            check(f"a program that calls C ({mode})", code == 0 and out == C_OUTPUT, out + err)
+
+        system = {"Darwin": "macos", "Linux": "linux", "Windows": "windows"}[platform.system()]
+        for target, expected in TARGETS.items():
+            for name, folder, stem in (("hello", work, "hello"), ("C", work / "app", "app")):
+                source = ["hello.den"] if name == "hello" else []
+                code, out, err = denim_runs("build", "--release", "--target", target, *source, cwd=folder)
+                built = folder / "out" / target / "release" / (stem + (".exe" if target.startswith("windows") else ""))
+                ok = code == 0 and built.is_file() and machine_of(built) == expected
+                check(f"--target {target}: {name} program built (not run here, on {system})", ok, out + err)
+
+    print(f"{len(failures)} failed" if failures else "all passed")
+    sys.exit(1 if failures else 0)
+
+
+if __name__ == "__main__":
+    main()
