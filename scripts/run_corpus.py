@@ -21,6 +21,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 WINDOWS = os.name == "nt"
+TRAP_EXIT_CODE = 70
 KEPT = ("SystemRoot", "SystemDrive", "ComSpec", "PATHEXT", "TEMP", "TMP", "TMPDIR",
         "USERPROFILE", "LOCALAPPDATA", "APPDATA", "HOME", "NUMBER_OF_PROCESSORS",
         "PROCESSOR_ARCHITECTURE")
@@ -70,8 +71,9 @@ def problem(expected, trap, contains, out, err, code):
         if code != 0:
             return f"exit code {code}, expected 0"
         return None if out == expected else "wrong output"
-    if code == 0:
-        return "exit code 0, expected a trap"
+    # A compile error may name the same line, so the exit code tells the two apart.
+    if code != TRAP_EXIT_CODE:
+        return f"exit code {code}, expected a trap ({TRAP_EXIT_CODE})"
     missing = [part for part in (trap, *contains) if part not in err]
     return f"the trap report lacks {missing}" if missing else None
 
