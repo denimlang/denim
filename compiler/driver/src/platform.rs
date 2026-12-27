@@ -57,13 +57,19 @@ impl Platform {
     }
 
     /// What every `clang` command needs, compiling and linking alike.
+    ///
+    /// On arm64 Windows finds the callers in a crash report by following frame pointers,
+    /// which `clang` leaves out there. On x86_64 it reads the unwind tables instead.
     pub(crate) fn clang_flags(self) -> &'static [&'static str] {
         match self {
+            Self::Host if cfg!(all(windows, target_arch = "aarch64")) => {
+                &["-fno-omit-frame-pointer"]
+            }
             Self::Host => &[],
             Self::LinuxX86_64 => &["--target=x86_64-unknown-linux-musl"],
             Self::LinuxArm64 => &["--target=aarch64-unknown-linux-musl"],
             Self::WindowsX86_64 => &["--target=x86_64-w64-mingw32"],
-            Self::WindowsArm64 => &["--target=aarch64-w64-mingw32"],
+            Self::WindowsArm64 => &["--target=aarch64-w64-mingw32", "-fno-omit-frame-pointer"],
         }
     }
 
