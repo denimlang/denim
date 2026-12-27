@@ -5,9 +5,18 @@ name: Linux
 
 on:
   workflow_dispatch:
+    inputs:
+      smoke_only:
+        description: Run the smoke test and leave out tests/run
+        type: boolean
+        default: false
+      release:
+        description: Tag of a draft release that gets the tested archive
+        default: ""
 
+# Writing is for the last step alone, which adds the archive to a release.
 permissions:
-  contents: read
+  contents: write
 
 jobs:
   corpus:
@@ -33,6 +42,8 @@ jobs:
           python3 scripts/package_release.py --host ${{ matrix.host }} --denim target/${{ matrix.triple }}/release/denim
 
       - name: Test in a clean container
+        env:
+          SMOKE_ONLY: ${{ inputs.smoke_only }}
         run: |
           cat > "$RUNNER_TEMP/inside.sh" <<'END'
           set -u
@@ -44,13 +55,14 @@ jobs:
           bad=0
           cd /lang
           python3 scripts/smoke_test.py target/release-archives/*.tar.xz || bad=1
+          if [ "$SMOKE_ONLY" = true ]; then exit $bad; fi
           mkdir /unpacked && tar -xf target/release-archives/*.tar.xz -C /unpacked
           python3 scripts/run_corpus.py --denim /unpacked/denim/denim --json /results/debug.json || bad=1
           python3 scripts/run_corpus.py --denim /unpacked/denim/denim --release --json /results/release.json || bad=1
           exit $bad
           END
           mkdir -p results
-          docker run --rm -v "$PWD:/lang:ro" -v "$PWD/results:/results" -v "$RUNNER_TEMP/inside.sh:/inside.sh:ro" ubuntu:24.04 bash /inside.sh
+          docker run --rm -e SMOKE_ONLY -v "$PWD:/lang:ro" -v "$PWD/results:/results" -v "$RUNNER_TEMP/inside.sh:/inside.sh:ro" ubuntu:24.04 bash /inside.sh
 
       - uses: actions/upload-artifact@v4
         if: ${{ !cancelled() }}
@@ -58,3 +70,10 @@ jobs:
           name: results-${{ matrix.host }}
           path: results/*.json
           if-no-files-found: ignore
+
+      - name: Add the archive to the release
+        if: ${{ inputs.release != '' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.release }}
+        run: gh release upload "$TAG" target/release-archives/*.tar.xz
