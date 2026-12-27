@@ -1,6 +1,7 @@
 # Builds Denim on real Windows, packs it with its toolchain, and runs `tests/run`
 # from the unpacked archive with no compiler on `PATH`. Started by hand only:
 #     gh workflow run windows.yml
+#     gh workflow run windows.yml -f smoke_only=true
 name: Windows
 
 on:
@@ -9,6 +10,10 @@ on:
       only:
         description: Run only programs whose file name contains this
         default: ""
+      smoke_only:
+        description: Run the smoke test and leave out tests/run
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -48,13 +53,13 @@ jobs:
         run: python scripts/smoke_test.py (Get-Item target/release-archives/*.zip)
 
       - name: Debug builds
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && !inputs.smoke_only }}
         env:
           ONLY: ${{ inputs.only }}
         run: python scripts/run_corpus.py --denim "$env:RUNNER_TEMP/unpacked/denim/denim.exe" --only "$env:ONLY" --json debug.json
 
       - name: Release builds
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && !inputs.smoke_only }}
         env:
           ONLY: ${{ inputs.only }}
         run: python scripts/run_corpus.py --denim "$env:RUNNER_TEMP/unpacked/denim/denim.exe" --release --only "$env:ONLY" --json release.json

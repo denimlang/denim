@@ -164,6 +164,27 @@ def main():
             done = subprocess.run([str(path)], env=env, capture_output=True, text=True, timeout=60)
             return done.returncode, done.stdout, done.stderr
 
+        def call_stack_details(mode):
+            """The addresses the program itself gives, and what the symbolizer makes of them."""
+            code, out, err = denim_runs("build", f"--{mode}", "trap.den")
+            programs = [p for p in work.glob(f"out/**/{mode}/trap{exe}") if p.is_file()]
+            if code != 0 or not programs:
+                return f"\nno program to look into:\n{out}{err}"
+            done = subprocess.run([str(programs[0])], env={**env, "DENIM_TRAP_FRAMES": "1"},
+                                  capture_output=True, text=True, timeout=60)
+            text = f"\nthe program alone, exit code {done.returncode}:\n{done.stderr}"
+            line = next((l for l in done.stderr.splitlines() if l.startswith("denim-trap-frames: ")), None)
+            if line is None:
+                return text
+            base, *frames = [int(word, 16) for word in line.split()[1:]]
+            tool = denim.parent / "libexec" / f"llvm-symbolizer{exe}"
+            flags = ["--relative-address"] if os.name == "nt" else []
+            asked = subprocess.run(
+                [str(tool), *flags, "--no-demangle", "--inlining=true", "--output-style=LLVM", "-e",
+                 str(programs[0]), *[hex(f - base - 1) for f in frames if f > base]],
+                env=env, capture_output=True, text=True, timeout=120)
+            return text + f"\n{tool.name}, exit code {asked.returncode}:\n{asked.stdout}{asked.stderr}"
+
         code, out, err = denim_runs("--version")
         check(f"denim --version: {out.strip()}", code == 0, err)
         for mode in ("debug", "release"):
@@ -183,7 +204,9 @@ def main():
             text = out + err
             check(f"a trap names file and line ({mode})", code == 70 and "trap.den:2: trap: boom 3" in text, text)
             # The call of `inner` can only come from the call stack.
-            check(f"a trap has a call stack ({mode})", "trap.den:6" in text, text)
+            found = "trap.den:6" in text
+            detail = "" if found else text + call_stack_details(mode)
+            check(f"a trap has a call stack ({mode})", found, detail)
         for mode in ("debug", "release"):
             code, out, err = denim_runs("run", f"--{mode}", cwd=work / "app")
             check(f"a program that calls C ({mode})", code == 0 and out == C_OUTPUT, out + err)
