@@ -1,0 +1,67 @@
+# Builds Denim on real Windows, packs it with its toolchain, and runs `tests/run`
+# from the unpacked archive with no compiler on `PATH`. Started by hand only:
+#     gh workflow run windows.yml
+name: Windows
+
+on:
+  workflow_dispatch:
+    inputs:
+      only:
+        description: Run only programs whose file name contains this
+        default: ""
+
+permissions:
+  contents: read
+
+jobs:
+  corpus:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { runner: windows-latest, host: windows-x86_64 }
+          - { runner: windows-11-arm, host: windows-arm64 }
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      # The tests compare bytes, so `\n` must stay as it is.
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@v4
+
+      - name: Build denim
+        run: |
+          rustc -vV
+          cargo build --release -p denim-driver
+
+      - name: Pack and unpack the release archive
+        run: |
+          python scripts/build_toolchain.py --host ${{ matrix.host }}
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python scripts/package_release.py --host ${{ matrix.host }} --denim target/release/denim.exe
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          Expand-Archive (Get-Item target/release-archives/*.zip) "$env:RUNNER_TEMP/unpacked"
+
+      - name: One program first
+        run: python scripts/run_corpus.py --denim "$env:RUNNER_TEMP/unpacked/denim/denim.exe" --only 01_hello --json hello.json
+
+      - name: Debug builds
+        if: ${{ !cancelled() }}
+        env:
+          ONLY: ${{ inputs.only }}
+        run: python scripts/run_corpus.py --denim "$env:RUNNER_TEMP/unpacked/denim/denim.exe" --only "$env:ONLY" --json debug.json
+
+      - name: Release builds
+        if: ${{ !cancelled() }}
+        env:
+          ONLY: ${{ inputs.only }}
+        run: python scripts/run_corpus.py --denim "$env:RUNNER_TEMP/unpacked/denim/denim.exe" --release --only "$env:ONLY" --json release.json
+
+      - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() }}
+        with:
+          name: results-${{ matrix.host }}
+          path: "*.json"
+          if-no-files-found: ignore
