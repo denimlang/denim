@@ -1,6 +1,6 @@
 # Denim
 
-**Denim is a systems language that proves its safety checks and compiles to plain C.**
+**Denim is a systems language that is simple, enjoyable and proven safe.**
 
 What it can't prove, it still checks. What a dependency can touch, you decide.
 
