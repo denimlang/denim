@@ -4,7 +4,7 @@
 
 What it can't prove, it still checks. What a dependency can touch, you decide.
 
-> **Status:** early and in development. You can build it from source; there are no ready-made downloads yet, and it is not ready for real use. [What works and what doesn't](#what-works-today) is listed below.
+> **Status:** early and in development. There are [ready-made downloads](#install), but it is not ready for real use. [What works and what doesn't](#what-works-today) is listed below.
 
 ## Why it exists
 
@@ -140,7 +140,8 @@ Working:
 
 Not working yet:
 
-- **Install:** there is nothing to download yet, and a build from source needs a system `clang`. The plan is one archive with everything inside.
+- **Intel Macs:** there is no ready-made archive for them yet.
+- **Signing:** the programs are not signed, so Windows and macOS may warn when they are first opened.
 - **Exporting to C:** a Denim library can't be called from C yet.
 - **Threads, networking and async:** designed, not built.
 
@@ -168,6 +169,12 @@ Longer term, the aim is a language for the code everything else depends on: pars
 
 Denim is not meant for web apps, scripting or machine learning. It has no garbage collector and no exceptions.
 
+## Install
+
+Download the archive for your system from the [latest release](https://github.com/denimlang/denim/releases/latest), unpack it and put the `denim` folder on `PATH`. There are archives for macOS on Apple Silicon, and for Linux and Windows on x86_64 and arm64.
+
+They bring their own C compiler and linker. macOS also needs Apple's Command Line Tools (`xcode-select --install`), and Linux needs a few system libraries, listed with the release.
+
 ## Build it
 
 You need a recent Rust toolchain and `clang`.
@@ -184,7 +191,7 @@ echo 'fn main() { print("hello") }' > hello.den
 
 ## Following along
 
-Star or watch this repository to hear about the first release. If you find something that is wrong or unclear, please open an issue. To send a change, read [CONTRIBUTING.md](CONTRIBUTING.md).
+Star or watch this repository to hear about new releases. If you find something that is wrong or unclear, please open an issue. To send a change, read [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## License
 
