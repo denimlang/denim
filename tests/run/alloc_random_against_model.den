@@ -53,7 +53,7 @@ fn must(c: bool, what: string) {
 }
 
 // Forgets where a pointer came from, by going through a number. Only the harness does this: the
-// checker refuses `p := ps[i]; ps[i] = q` when `q` came from `p` (see notes/issues.md).
+// checker refuses `p := ps[i]; ps[i] = q` when `q` came from `p`.
 fn launder(q: RawMutPtr[u8]) -> RawMutPtr[u8] {
     return unsafe { RawMutPtr[u8](q.addr()) }
 }

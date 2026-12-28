@@ -1,129 +1,193 @@
 # Denim
 
-A systems language that is simple, enjoyable and proven safe.
+**Denim is a systems language that proves its safety checks and compiles to plain C.**
 
-What the compiler can prove costs nothing at runtime. What it can't, it checks.
+What it can't prove, it still checks. What a dependency can touch, you decide.
 
-*Assumes basic programming experience.*
+> **Status:** early and in development. You can build it from source; there are no ready-made downloads yet, and it is not ready for real use. [What works and what doesn't](#what-works-today) is listed below.
 
-## The problem it solves
+## Why it exists
 
-Software underneath everything—image decoders, archive unpackers, network stacks, boot code—is mostly C. C is fast and runs everywhere, but trusts the programmer completely: one bounds or lifetime mistake can hand over a machine. Two newer shifts make this worse:
+Most of the software underneath everything is written in C: image decoders, archive tools, network stacks, firmware. C is fast and runs everywhere, but one wrong length can hand over the machine.
 
-- **More code is written by AI.** Someone still has to check it, and C is hard to check.
-- **Programs pull in hundreds of libraries.** Any dependency can quietly read files or hit the network unseen.
+Dependencies make this harder every year. Programs pull in more of them, and any one can read files or open a connection without anyone noticing. Someone still has to decide whether to trust all that code.
 
-## What the language is
-
-This is **a systems language with contracts**: the compiler **proves** your code is safe so you can trust it whoever or whatever wrote it, while doing everything C does at C's speed.
-
-- **Easy to read.** Plain, short code with braces around every block.
-- **Runs like C.** Compiles to portable C, so it runs fast wherever C runs.
-- **Stops classic memory bugs.** No out-of-bounds reads, use-after-free, or data races. Low-level tricks stay available behind `unsafe`, so reviewers know where to look.
-- **Libraries can't reach further than you allow.** Your own program may use files, the network, processes and environment variables freely; each library gets only what your manifest allows (`allow = ["net"]`), and the build fails if it reaches beyond that.
-- **Built-in proofs.** The compiler proves code stays in bounds, does not overflow or crash, and obeys the rules in your types. A package can require everything to be proved; humans review only public promises, authority, and `unsafe`.
+Denim's answer is to have the compiler do more of that work. It should prove that code stays in bounds, does not overflow and keeps the rules written in its types. A person should only need to review what a function promises, what a package may access, and the few places marked `unsafe`.
 
 ## What it looks like
 
-*Illustrative examples; syntax lives in [spec/](https://github.com/Lauel09/denim-notes/blob/main/spec/README.md).*
+A parser for a small message: one byte of channel, one byte of length, then the body.
 
-```rust
-struct Counter {
-    value: int
-
-    fn increment(mut self) { self.value += 1 }
-    fn current(self) -> int { return self.value }
-}
-
-mut counter := Counter{}
-counter.increment()
-print("count: {counter.current()}")     // count: 1
 ```
+use std.mem
 
-A type's fields come first, then its methods. `mut` marks anything that can change (`mut self`, `mut counter`); names without `mut` are fixed.
+type Channel = int in 1..=16
 
-```rust
-fn heal(mut p: Player, amount: int) {
-    p.hp = math.min(p.hp + amount, p.max_hp)
+pub struct Message {
+    pub channel: Channel
+    pub body: []u8 // borrows from the input, no copy
 }
 
-for mut p in game.players {
-    heal(mut p, 10)
-}
-```
-
-Mutation appears in both the signature and the call site, so every change is visible where it happens.
-
-```rust
-use std.fs
-
-pub fn load_settings(path: string) -> Result[Settings, IoError] {
-    text := fs.read(path)?        // return error on failure
-    return parse_settings(text)
-}
-
-port := parse_int(text) or 8080   // default on failure
-```
-
-No hidden exceptions: fallible functions return `Result`, `?` propagates errors, and `or` gives a default or leaves the block. Inside your own program `fs.read` just works; in a library it compiles only if the manifest grants `fs`.
-
-```rust
-fn clamp(x: int, lo: int, hi: int >= lo) -> int in lo..=hi {
-    return if x < lo then lo else if x > hi then hi else x
+pub fn parse(input: []u8) -> Option[Message] {
+    with Alloc = mem.none { // allocating in here is a compile error
+        if input.len < 2 {
+            return None
+        }
+        channel := Channel(int(input[0])) else {
+            return None
+        }
+        n := int(input[1])
+        if n > input.len - 2 {
+            return None
+        }
+        return Message{channel: channel, body: input[2..2 + n]}
+    }
 }
 
-type Percent = int in 0..=100
-
-struct SortedList {
-    items: [..]int
-    assert(is_sorted(items))
+fn main() {
+    packet := [u8(3), 5, 'h', 'e', 'l', 'l', 'o']
+    if m := parse(packet) {
+        print("channel {m.channel}: {m.body.raw_str()}")
+    }
 }
 ```
 
-Rules live in types (`..=` inclusive, `..` exclusive) and struct `assert`s. The compiler proves every rule when it can and checks it at runtime otherwise; routine bounds and overflow checks need no annotations.
+```text
+$ denim check
+checked message: 6 checks, 6 proved, 0 run at runtime
+```
 
-## How it compares
+Every bounds, overflow and range check in this program is proved, so none of them is in the generated C.
 
-| | C | Rust | Python | This language |
-|---|---|---|---|---|
-| Speed | fastest | fastest | slow | as fast as C (emits C) |
-| Memory-safe | no | yes | yes | yes |
-| Easy to read and learn | medium | hard | easy | easy |
-| Limits what libraries can touch | no | no | no | yes |
-| Proves stated rules | add-on tools | add-on tools | no | yes, built in |
-| Direct C libraries | yes | with effort | with effort | yes |
-| Runs everywhere C runs | yes | most places | needs Python | yes |
+Remove the `if n > input.len - 2` test, and a package that requires proofs no longer builds:
 
-## What it is for
+```text
+src/main.den:19:48  in parse: slice bounds could be out of range (`[checks] unproved = "error"`)
+   19 │ return Message{channel: channel, body: input[2..2 + n]}
+      │                                        ───────────────
 
-- Untrusted-input code: file formats, network protocols, parsers, codecs.
-- Foundational software: system libraries, OS components, firmware, build tools.
-- Drop-in incremental replacements for C libraries without changing callers.
+      known    2 + n in 2..=257 (line 19), input.len >= 2 (line 12)
+      missing  2 + n <= input.len
 
-## What it is not for
+  hint: guard with `if 2 + n <= input.len { ... }`
+```
 
-- Web apps and backends (Go, TypeScript).
-- ML research (Python, Mojo).
-- Visual desktop GUI builders.
+## When something can't be proved
 
-## Next
+The check stays in the program, in every build. There is no release mode that drops it. `denim report` lists each one and says what was missing:
 
-- Read [docs/README.md](docs/README.md) (or jump straight to [docs/compiler.md](docs/compiler.md)) to see how the compiler, standard library, tests, and tools in this repository are structured and how to contribute.
-- Read [principles.md](https://github.com/Lauel09/denim-notes/blob/main/principles.md) for the identity, constitution, and prover philosophy, or [spec/README.md](https://github.com/Lauel09/denim-notes/blob/main/spec/README.md) for the language specification.
+```
+fn average(xs: []int) -> int {
+    mut total := 0
+    for x in xs {
+        total += x
+    }
+    return total / xs.len
+}
+```
 
-## Build and run
+```text
+sum:4:9  in average: could overflow int
+    4 │ total += x
+
+      missing  total + x fits in int
+
+sum:6:12  in average: divisor could be 0
+    6 │ return total / xs.len
+      │        ──────────────
+
+      known    xs.len >= 0
+      missing  xs.len != 0
+
+  hint: guard with `if xs.len != 0 { ... }`
+
+sum: 5 checks, 3 proved, 2 run at runtime
+```
+
+If a check fails while the program runs, the program stops and names the line. A package can set `unproved = "error"` to refuse anything that isn't proved.
+
+## Dependencies get only what you allow
+
+Your own package can use files, the network, processes and environment variables freely. A dependency starts with none of them:
+
+```toml
+[deps]
+left_pad = { path = "../left_pad" }
+```
+
+If `left_pad` reads an environment variable, the build fails and shows where:
+
+```text
+left_pad/src/left_pad.den:4:12: package `left_pad` uses `vars` (reads environment variables), which is not allowed by `package.toml`
+                 4 │ key := os.var("AWS_SECRET_ACCESS_KEY") or ""
+                   │        ───────────────────────────────
+fix package.toml:6 │ left_pad = { path = "../left_pad", allow = ["vars"] }
+```
+
+C code is the exception: the compiler can't see what a C function does. It counts as using everything unless its declaration says otherwise, and that declaration is trusted.
+
+## What works today
+
+Working:
+
+- The core language: structs, enums, generics, closures, ownership, and views that borrow without copying
+- The prover, and a separate checker that must accept each proof before a check is removed
+- Dependency permissions
+- Calls into C, inside `unsafe`
+- A standard library for files, processes, text, maps and sets
+- `denim build`, `run`, `test`, `check`, `report`, `fix` and `fmt`
+- macOS, and Linux and Windows on x86_64 and arm64. Development happens on macOS.
+
+Not working yet:
+
+- **Install:** there is nothing to download yet, and a build from source needs a system `clang`. The plan is one archive with everything inside.
+- **Exporting to C:** a Denim library can't be called from C yet.
+- **Threads, networking and async:** designed, not built.
+
+## Known limits
+
+- **Expect soundness bugs.** Code without `unsafe` should never read freed memory or lose a check it needs. Bugs that broke this have been found and fixed during development, and there are probably more.
+- **Proofs are only as good as the compiler.** A mistake in the checker, the C generator or the C compiler can still produce a wrong program. The compiler has had no outside review.
+- **Some failures are not covered.** Very deep recursion crashes, and running out of memory stops the program unless the code uses the forms that return an error.
+- **Proving takes some learning.** Code that is correct sometimes has to be written another way before the compiler can prove it.
+
+## Speed
+
+Denim compiles to C11, so it gets the C compiler's optimizer. Two C libraries were ported to compare against the originals, on one Mac at `-O2`:
+
+| Port | Time compared with C |
+|---|---|
+| `puff` (decompression) | 1.01x |
+| `jsmn` (JSON tokens) | 1.20x |
+
+## Where it is going
+
+The first real goal is to replace a small, widely used C library: same header, same behavior, passing the original's own tests. A C project could then use it without installing Denim, and read a report of what was proved, what is still checked and what is `unsafe`.
+
+Longer term, the aim is a language for the code everything else depends on: parsers, codecs, compression, protocols, firmware and system tools. It should stay small enough for one person to learn completely.
+
+Denim is not meant for web apps, scripting or machine learning. It has no garbage collector and no exceptions.
+
+## Build it
+
+You need a recent Rust toolchain and `clang`.
 
 ```sh
+git clone https://github.com/denimlang/denim.git
+cd denim
 cargo build --release
+echo 'fn main() { print("hello") }' > hello.den
 ./target/release/denim run hello.den
 ```
 
-Status: early. Milestones M1–M3 are done (syntax, types, enums, the memory model, the first prover); see [plan.md](https://github.com/Lauel09/denim-notes/blob/main/plan.md).
+`denim help` lists the commands. [docs/README.md](docs/README.md) explains how the compiler, standard library and tests are laid out.
+
+## Following along
+
+Star or watch this repository to hear about the first release. If you find something that is wrong or unclear, please open an issue. To send a change, read [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## License
 
 Licensed under either of [MIT](LICENSE-MIT) or [Apache License 2.0](LICENSE-APACHE), at your option.
-
-Unless you say otherwise, any contribution you submit for inclusion is licensed under both, with no extra terms.
 
 Code from other projects keeps its own license, named in the file: Ryu and Wuffs in `compiler/cgen/src/print/`, and the C originals and their ports under `tests/ports/`.

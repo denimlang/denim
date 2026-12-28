@@ -20,7 +20,7 @@ several runs, so process start and reading the input are not counted.
 Usage:
     python3 scripts/bench_ports.py                      # all ports, -O0 and -O2
     python3 scripts/bench_ports.py --port puff --opt -O2 -O3 --runs 7
-    python3 scripts/bench_ports.py --denim ~/denim/lang/target/debug/denim
+    python3 scripts/bench_ports.py --denim ./target/debug/denim
 """
 
 from __future__ import annotations

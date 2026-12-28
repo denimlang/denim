@@ -1,4 +1,4 @@
-# Denim: stage-0 compiler. See ../notes/plan.md.
+# Denim: stage-0 compiler.
 [workspace]
 resolver = "3"
 members = ["compiler/*", "tools/*"]
@@ -24,7 +24,7 @@ denim-pkg = { path = "compiler/pkg" }
 toml = "0.8"
 insta = "1"
 
-# plan.md section 2: no unsafe code in the compiler, Clippy warnings are errors.
+# No unsafe code in the compiler, Clippy warnings are errors.
 # No external dependency is added without a maintainer's approval.
 [workspace.lints.rust]
 unsafe_code = "forbid"

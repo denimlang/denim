@@ -26,11 +26,11 @@ The four modes:
 Notes on `codemap`:
 
 - Passing a single file to `codemap <file>` is usually more useful than passing a whole crate directory.
-- Under `codemap --check`, files inside the trusted core (`compiler/check/`, `compiler/certify/`, `compiler/lower/src/delete_checks.rs`) carry one `//!` line each.
+- Under `codemap --check`, files inside the trusted core (`compiler/check/`, `compiler/certify/`, `compiler/lower/src/delete_checks.rs`) carry one `//!` line each, and other comments there are the maintainer's; see [CONTRIBUTING.md](../CONTRIBUTING.md).
 
 ## `scripts/`
 
-### `scripts/bench_ports.py` [TO REMOVE]
+### `scripts/bench_ports.py`
 
 Benchmarks the Denim ports in `tests/ports/` (`jsmn` and `puff`) directly against their original C implementations (`jsmn.h`, `puff.c`). It generates deterministic ~1 MiB inputs, compiles both C and Denim (`denim build --emit-c`) with `clang` at each requested optimization level, checks that both print identical checksums, and reports median time per iteration.
 

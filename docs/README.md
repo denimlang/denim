@@ -1,8 +1,8 @@
 # Denim Repository Guide
 
-This folder (`docs/`) explains how the `denim-lang` repository is laid out and how to work in it. It is written for humans who want to read the codebase, fix a bug, add a test, or contribute a feature.
+This folder (`docs/`) explains how this repository is laid out and how to work in it. It is written for humans who want to read the codebase, fix a bug, add a test, or contribute a feature.
 
-If you are looking for the language overview, see [README.md](../README.md). If you are looking for the language specification, design principles, or roadmap, those live in the sibling `denim-notes` repository (usually cloned beside this repo at `../notes`).
+If you are looking for the language overview, see [README.md](../README.md). The language specification, design principles and roadmap are not public yet.
 
 ## Guides in this folder
 
@@ -14,27 +14,17 @@ If you are looking for the language overview, see [README.md](../README.md). If 
 ## Top-level layout
 
 ```text
-lang/
+denim/
   compiler/   The Denim compiler, split into 10 Rust crates in pipeline order
   docs/       Contributor and architecture guides (you are here)
-  scripts/    Python and shell helpers (port benchmarks)
+  scripts/    Python and shell helpers (release packaging, corpus runs, port benchmarks)
   std/        Built-in standard library packages written in Denim (.den)
   tests/      File-based language tests (run/, reject/), C ports, and test data
   tools/      Developer tools built in this workspace (codemap)
   Cargo.toml  Rust workspace manifest and lint rules
   README.md   High-level introduction to Denim
+  CONTRIBUTING.md  Rules for changes and pull requests
 ```
-
-Denim is developed across three sibling repositories placed side by side:
-
-```text
-denim/
-  lang/       This repo: compiler, standard library, tests, and tools
-  notes/      Design principles, language spec, milestone plans, and changelog
-  editor/     Editor integrations and LSP support
-```
-
-You only need `lang/` to build the compiler and run the test suite.
 
 ## Prerequisites and first build
 
@@ -42,7 +32,7 @@ You need:
 
 - A recent Rust toolchain (see `rust-version` in [Cargo.toml](../Cargo.toml); edition 2024)
 - `clang` (used by `denim build` / `denim run` and the sanitizer test suites to compile generated C11)
-- Python 3 (only needed for `scripts/bench_ports.py`)
+- Python 3 (only needed for the helpers in `scripts/`)
 
 Build the compiler and run a program:
 
@@ -62,26 +52,17 @@ Run `denim help` to see all compiler subcommands (`new`, `run`, `build`, `test`,
 
 ## How to contribute
 
-1. Start in [compiler.md](compiler.md) to find which crate or folder owns the behavior you want to change.
-2. Use `codemap --find <name>` or `codemap <file>` to locate functions and types before diving into long files. See [tools.md](tools.md).
-3. Make small, plain changes. Denim values code that a newcomer can read on the first pass: flat control flow, clear names, one file per job, and functions kept under 200 lines.
-4. Add tests for both accepted and rejected behavior. See [tests.md](tests.md) for where each kind of test goes and how to run just the tests you touched while iterating.
-5. If you changed user-facing syntax, keywords, built-ins, CLI flags, or `std/` APIs:
-   - If you renamed or removed something users write, ship a `denim fix` rewrite alongside a test in `compiler/driver/tests/e2e/fix.rs`.
-6. Run the full check list before finishing:
+Read [CONTRIBUTING.md](../CONTRIBUTING.md) for the rules and the checks to run. To find your way in:
 
-```sh
-cargo fmt --all -- --check
-./target/release/codemap --check
-cargo clippy --workspace --all-targets -- -D warnings
-cargo test --workspace -q
-```
+1. Start in [compiler.md](compiler.md) to find which crate or folder owns the behavior you want to change.
+2. Use `codemap --find <name>` or `codemap <file>` to locate functions and types. See [tools.md](tools.md).
+3. See [tests.md](tests.md) for where each kind of test goes.
 
 ## House rules to know early
 
 - No `unsafe` Rust in the compiler (`#![forbid(unsafe_code)]` is enforced workspace-wide in [Cargo.toml](../Cargo.toml)).
 - Clippy warnings and functions over 200 lines (`clippy::too_many_lines`) are denied.
-- No new external Rust crate dependencies are added to [Cargo.toml](../Cargo.toml) without explicit approval.
+- No new external Rust crate dependencies are added to [Cargo.toml](../Cargo.toml) without a maintainer's approval.
 - Formatting is enforced for both Rust (`cargo fmt`) and Denim source under `std/`, `tests/run/`, `tests/ports/`, and `tests/packages/` (`denim fmt`).
 - Generated C11 must compile cleanly under `-std=c11 -Wall -Wextra -Werror -pedantic -fno-strict-aliasing` and pass AddressSanitizer and UndefinedBehaviorSanitizer.
 - Keep the trusted core (`compiler/check/`, `compiler/certify/`, and `compiler/lower/src/delete_checks.rs`) minimal and easy to audit. See [compiler.md](compiler.md) for details.
