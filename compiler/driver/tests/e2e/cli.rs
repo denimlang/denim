@@ -5450,6 +5450,33 @@ fn a_toolchain_beside_denim_wins_over_clang_on_path() {
     for linker in ["ld.lld", "ld64.lld"] {
         fs::write(bundle.join("libexec").join(linker), "").expect("write fake linker");
     }
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let fake_ar = bundle.join("libexec/llvm-ar");
+        fs::write(&fake_ar, "#!/bin/sh\nshift\nexec /usr/bin/ar rcs \"$@\"\n")
+            .expect("write fake llvm-ar");
+        fs::set_permissions(&fake_ar, fs::Permissions::from_mode(0o755))
+            .expect("chmod fake llvm-ar");
+    }
+    let tbd_dst = bundle.join("lib/targets/macos/libSystem.tbd");
+    fs::create_dir_all(tbd_dst.parent().unwrap()).expect("create macos target dir");
+    fs::copy(
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../lib/targets/macos/libSystem.tbd"),
+        &tbd_dst,
+    )
+    .expect("copy libSystem.tbd");
+    let rt_dir = bundle.join("lib/compiler_rt");
+    fs::create_dir_all(&rt_dir).expect("create compiler_rt dir");
+    fs::write(
+        rt_dir.join("stub.c"),
+        "int denim_fake_builtin(void) { return 0; }\n",
+    )
+    .expect("write stub.c");
+    fs::write(
+        rt_dir.join(format!("sources-{}.txt", std::env::consts::ARCH)),
+        "stub.c\n",
+    )
+    .expect("write sources list");
 
     let other = dir.join("on-path");
     fs::create_dir_all(&other).expect("create a PATH folder");
@@ -5468,6 +5495,7 @@ fn a_toolchain_beside_denim_wins_over_clang_on_path() {
         .arg(&program)
         .arg(&src)
         .env("PATH", path)
+        .env("DENIM_CACHE_DIR", dir.join("cache"))
         .env_remove("DENIM_CC")
         .output()
         .expect("invoke the copied denim");
