@@ -89,6 +89,8 @@ C_OUTPUT = "from C: 12\ndigits=2\n"
 TARGETS = {
     "linux-x86_64": (b"\x7fELF", 62),
     "linux-arm64": (b"\x7fELF", 183),
+    "macos-x86_64": (b"\xcf\xfa\xed\xfe", 0x01000007),
+    "macos-arm64": (b"\xcf\xfa\xed\xfe", 0x0100000C),
     "windows-x86_64": (b"MZ", 0x8664),
     "windows-arm64": (b"MZ", 0xAA64),
 }
@@ -110,12 +112,20 @@ def unpack(archive, to):
     else:
         with tarfile.open(archive) as tar:
             # The archive is the one under test; its links stay inside it.
-            tar.extractall(to, filter="tar")
+            if sys.version_info >= (3, 12):
+                tar.extractall(to, filter="tar")
+            else:
+                tar.extractall(to)
     return to / "denim" / ("denim.exe" if os.name == "nt" else "denim")
 
 
 def clean_environment(folder):
-    env = {"PATH": "", "HOME": str(folder), "DENIM_CACHE_DIR": str(folder / "cache")}
+    env = {
+        "PATH": "",
+        "HOME": str(folder),
+        "DENIM_CACHE_DIR": str(folder / "cache"),
+        "DEVELOPER_DIR": "/nonexistent",
+    }
     # What Windows itself needs to start programs.
     for name in ("SYSTEMROOT", "SYSTEMDRIVE", "WINDIR", "COMSPEC"):
         if name in os.environ:
@@ -129,6 +139,8 @@ def machine_of(program):
     data = program.read_bytes()[:4096]
     if data.startswith(b"\x7fELF"):
         return data[:4], struct.unpack_from("<H", data, 18)[0]
+    if data.startswith(b"\xcf\xfa\xed\xfe"):
+        return data[:4], struct.unpack_from("<I", data, 4)[0]
     header = struct.unpack_from("<I", data, 0x3C)[0]
     return data[:2], struct.unpack_from("<H", data, header + 4)[0]
 

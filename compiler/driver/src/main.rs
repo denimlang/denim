@@ -2717,12 +2717,15 @@ pub(crate) fn compile_c_with_clang(
     files: &CFiles<'_>,
     link: &c_build::NativeLink,
 ) -> Result<Vec<(String, std::time::Duration)>, ExitCode> {
+    let link_kind = link_kind_for(link);
     if platform.os() == denim_lower::TargetOs::MacOs {
-        return compile_c_with_clang_macos_repro(tools, cmd_name, mode, files, link);
+        return compile_c_with_clang_macos_repro(
+            tools, cmd_name, mode, platform, files, link, link_kind,
+        );
     }
     let c_arg = target::normalize_display_path(files.c);
     let bin_arg = target::normalize_display_path(files.bin);
-    let mut args = toolchain_args(tools, cmd_name, platform, Step::Link)?;
+    let mut args = toolchain_args(tools, cmd_name, mode, platform, Step::Link(link_kind))?;
     args.extend(
         platform
             .clang_flags()
@@ -2736,7 +2739,7 @@ pub(crate) fn compile_c_with_clang(
     args.push("-o".to_string());
     args.push(bin_arg);
     args.extend(link.libs.iter().cloned());
-    args.extend(link_end_args(tools, cmd_name, platform)?);
+    args.extend(link_end_args(tools, cmd_name, mode, platform, link_kind)?);
     let cmd_str = verbose::format_shell_cmd(&tools.cc_name(), &args);
 
     let (compile_out, dur) = verbose::measure(|| tools.cc_command().args(&args).output());
@@ -2746,14 +2749,29 @@ pub(crate) fn compile_c_with_clang(
     Ok(commands)
 }
 
+fn link_kind_for(link: &c_build::NativeLink) -> toolchain::LinkKind {
+    if link
+        .libs
+        .iter()
+        .any(|l| l == "-framework" || l.starts_with("-framework "))
+    {
+        toolchain::LinkKind::WithFrameworks
+    } else if !link.objects.is_empty() || !link.libs.is_empty() {
+        toolchain::LinkKind::WithC
+    } else {
+        toolchain::LinkKind::PureDenim
+    }
+}
+
 /// The toolchain's own flags, or the reason it cannot build, printed.
 pub(crate) fn toolchain_args(
     tools: &Toolchain,
     cmd_name: &str,
+    mode: BuildMode,
     platform: Platform,
     step: Step,
 ) -> Result<Vec<String>, ExitCode> {
-    tools.clang_args(platform, step).map_err(|reason| {
+    tools.clang_args(mode, platform, step).map_err(|reason| {
         panel::stop();
         eprintln!("{cmd_name}: {reason}");
         ExitCode::from(1)
@@ -2764,9 +2782,11 @@ pub(crate) fn toolchain_args(
 fn link_end_args(
     tools: &Toolchain,
     cmd_name: &str,
+    mode: BuildMode,
     platform: Platform,
+    kind: toolchain::LinkKind,
 ) -> Result<Vec<String>, ExitCode> {
-    tools.link_end_args(platform).map_err(|reason| {
+    tools.link_end_args(mode, platform, kind).map_err(|reason| {
         panel::stop();
         eprintln!("{cmd_name}: {reason}");
         ExitCode::from(1)
@@ -2784,8 +2804,10 @@ fn compile_c_with_clang_macos_repro(
     tools: &Toolchain,
     cmd_name: &str,
     mode: BuildMode,
+    platform: Platform,
     files: &CFiles<'_>,
     link: &c_build::NativeLink,
+    link_kind: toolchain::LinkKind,
 ) -> Result<Vec<(String, std::time::Duration)>, ExitCode> {
     let &CFiles {
         c: c_path,
@@ -2806,8 +2828,14 @@ fn compile_c_with_clang_macos_repro(
         .unwrap_or_else(|| Path::new("."));
     let canon_c_dir = fs::canonicalize(c_dir).unwrap_or_else(|_| c_dir.to_path_buf());
 
-    let mut cc_args = toolchain_args(tools, cmd_name, Platform::Host, Step::CompileDenim)?;
-    cc_args.extend(mode.clang_c_flags().iter().map(|s| (*s).to_string()));
+    let mut cc_args = toolchain_args(tools, cmd_name, mode, platform, Step::CompileDenim)?;
+    cc_args.extend(
+        platform
+            .clang_flags()
+            .iter()
+            .chain(mode.clang_c_flags())
+            .map(|s| (*s).to_string()),
+    );
     if let Ok(cwd) = std::env::current_dir() {
         let canon_cwd = fs::canonicalize(&cwd).unwrap_or_else(|_| cwd.clone());
         push_unique_prefix_map(&mut cc_args, &cwd);
@@ -2821,7 +2849,8 @@ fn compile_c_with_clang_macos_repro(
     let (cc_out, cc_dur) = verbose::measure(|| tools.cc_command().args(&cc_args).output());
     check_clang_output(tools, cmd_name, c_path, cc_out)?;
 
-    let mut link_args = toolchain_args(tools, cmd_name, Platform::Host, Step::Link)?;
+    let mut link_args = toolchain_args(tools, cmd_name, mode, platform, Step::Link(link_kind))?;
+    link_args.extend(platform.clang_flags().iter().map(|s| (*s).to_string()));
     link_args.extend([
         mode.opt_flag().to_string(),
         "-g".to_string(),
@@ -2832,6 +2861,7 @@ fn compile_c_with_clang_macos_repro(
     link_args.extend(link.objects.iter().map(|o| o.display().to_string()));
     link_args.extend(["-o".to_string(), bin_arg]);
     link_args.extend(link.libs.iter().cloned());
+    link_args.extend(link_end_args(tools, cmd_name, mode, platform, link_kind)?);
     if link.lto != c_build::Lto::Off {
         // Keeps the object LTO makes, which `dsymutil` reads the debug info from.
         link_args.push("-flto".to_string());

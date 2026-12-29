@@ -15,8 +15,9 @@ use std::process::Command;
 
 use denim_lower::TargetOs;
 
+use crate::BuildMode;
 use crate::platform::Platform;
-use crate::rt_cache::{self, LinuxRuntime};
+use crate::rt_cache::{self, LinuxRuntime, MacOsRuntime};
 
 /// The environment variable that names the C compiler to use.
 const CC_ENV: &str = "DENIM_CC";
@@ -34,15 +35,26 @@ enum Source {
     Bundled(PathBuf),
 }
 
+/// What kind of program is being linked, which chooses the minimal runtime/stub layer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum LinkKind {
+    /// Pure Denim program with no C sources or shims.
+    PureDenim,
+    /// Program with C shims or user C sources, using bundled C headers/stubs.
+    WithC,
+    /// macOS program linking Apple frameworks (uses `SDKROOT` / `xcrun`).
+    WithFrameworks,
+}
+
 /// What a `clang` command does, which decides the flags the toolchain adds to it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Step {
     /// Compiles Denim's own freestanding C11 output (never reads host or libc headers).
     CompileDenim,
     /// Compiles user C sources or C shims (uses bundled/target C headers, never host).
-    CompileC,
+    CompileC { frameworks: bool },
     /// Links, and may compile Denim's own C on the way.
-    Link,
+    Link(LinkKind),
 }
 
 /// Where call stacks are read from.
@@ -102,13 +114,20 @@ impl Toolchain {
 
     /// The flags to put before a command's own. Only the bundled toolchain has any:
     /// it has to be told where the headers are and which linker to use.
-    pub(crate) fn clang_args(&self, platform: Platform, step: Step) -> Result<Vec<String>, String> {
+    pub(crate) fn clang_args(
+        &self,
+        mode: BuildMode,
+        platform: Platform,
+        step: Step,
+    ) -> Result<Vec<String>, String> {
         let Source::Bundled(libexec) = &self.source else {
-            // Only the bundle has the headers and libraries of another system's Linux.
+            // Only the bundle has the headers and libraries of cross-built Linux or macOS.
             return match platform {
-                Platform::LinuxX86_64 | Platform::LinuxArm64 => Err(
-                    "`--target linux-x86_64` and `linux-arm64` need the toolchain that ships \
-                     with denim"
+                Platform::LinuxX86_64
+                | Platform::LinuxArm64
+                | Platform::MacOsX86_64
+                | Platform::MacOsArm64 => Err(
+                    "cross-building for this target needs the toolchain that ships with denim"
                         .to_string(),
                 ),
                 _ => Ok(Vec::new()),
@@ -116,31 +135,47 @@ impl Toolchain {
         };
         let mut args = Vec::new();
         let root = libexec.parent().unwrap_or(libexec);
-        if let Some(resource_dir) = find_clang_resource_dir(root) {
+        let resource_dir = find_clang_resource_dir(root);
+        if let Some(ref dir) = resource_dir {
             args.push("-resource-dir".to_string());
-            args.push(resource_dir.display().to_string());
+            args.push(dir.display().to_string());
         }
-        let linux = self.linux_runtime(platform)?;
+        let linux = self.linux_runtime(platform, mode)?;
         if let Some(runtime) = &linux {
             match step {
-                Step::CompileDenim | Step::Link => args.extend(runtime.compile_denim_args()),
-                Step::CompileC => args.extend(runtime.compile_c_args()),
+                Step::CompileDenim | Step::Link(_) => args.extend(runtime.compile_denim_args()),
+                Step::CompileC { .. } => args.extend(runtime.compile_c_args()),
+            }
+        }
+        let macos = self.macos_runtime(platform, mode, resource_dir.clone())?;
+        if let Some(runtime) = &macos {
+            match step {
+                Step::CompileDenim => args.extend(runtime.compile_denim_args()),
+                Step::CompileC { frameworks: false } => args.extend(runtime.compile_c_args()?),
+                Step::CompileC { frameworks: true } => {
+                    args.push("-isysroot".to_string());
+                    args.push(self.sdk.get_or_init(find_sdk).clone()?);
+                }
+                Step::Link(LinkKind::WithFrameworks) => {
+                    args.push("-isysroot".to_string());
+                    args.push(self.sdk.get_or_init(find_sdk).clone()?);
+                }
+                Step::Link(kind) => {
+                    args.extend(runtime.link_start(kind == LinkKind::WithC));
+                }
             }
         }
         if platform == Platform::Host && cfg!(windows) {
             // Only the mingw headers ship, so do not rely on clang's default.
             args.push(format!("--target={}-w64-mingw32", env::consts::ARCH));
         }
-        if platform.os() != TargetOs::Linux && matches!(step, Step::CompileDenim | Step::Link) {
+        if platform.os() == TargetOs::Windows && matches!(step, Step::CompileDenim | Step::Link(_))
+        {
             // Pure Denim C uses only clang's freestanding headers; never consult host/libc headers.
             // Avoid `-ffreestanding`, which implies `-fno-builtin` and loses memcpy/malloc builtins.
             args.push("-nostdlibinc".to_string());
         }
-        if platform.os() == TargetOs::MacOs && step != Step::CompileDenim {
-            args.push("-isysroot".to_string());
-            args.push(self.sdk.get_or_init(find_sdk).clone()?);
-        }
-        if step == Step::Link {
+        if let Step::Link(_) = step {
             let linker = tool_in(libexec, linker_name(platform));
             if !linker.is_file() {
                 return Err(format!(
@@ -159,14 +194,37 @@ impl Toolchain {
     }
 
     /// The flags to put after a linking command's own and after its libraries.
-    pub(crate) fn link_end_args(&self, platform: Platform) -> Result<Vec<String>, String> {
-        let runtime = self.linux_runtime(platform)?;
-        Ok(runtime.map_or_else(Vec::new, |runtime| runtime.link_end()))
+    pub(crate) fn link_end_args(
+        &self,
+        mode: BuildMode,
+        platform: Platform,
+        kind: LinkKind,
+    ) -> Result<Vec<String>, String> {
+        if let Some(runtime) = self.linux_runtime(platform, mode)? {
+            return Ok(runtime.link_end());
+        }
+        if kind != LinkKind::WithFrameworks
+            && let Some(runtime) = self.macos_runtime(platform, mode, self.resource_dir())?
+        {
+            return runtime.link_end(kind == LinkKind::WithC);
+        }
+        Ok(Vec::new())
+    }
+
+    fn resource_dir(&self) -> Option<PathBuf> {
+        let Source::Bundled(libexec) = &self.source else {
+            return None;
+        };
+        find_clang_resource_dir(libexec.parent().unwrap_or(libexec))
     }
 
     /// The bundle's runtime for `platform`, built if this is the first use; none for
     /// other systems or without the bundle.
-    fn linux_runtime(&self, platform: Platform) -> Result<Option<LinuxRuntime>, String> {
+    fn linux_runtime(
+        &self,
+        platform: Platform,
+        mode: BuildMode,
+    ) -> Result<Option<LinuxRuntime>, String> {
         let Source::Bundled(libexec) = &self.source else {
             return Ok(None);
         };
@@ -176,7 +234,25 @@ impl Toolchain {
         let root = libexec.parent().unwrap_or(libexec);
         let cc = PathBuf::from(self.cc());
         let ar = tool_in(libexec, "llvm-ar");
-        LinuxRuntime::ensure(root, &cc, &ar, platform.arch()).map(Some)
+        LinuxRuntime::ensure(root, &cc, &ar, platform.arch(), mode).map(Some)
+    }
+
+    fn macos_runtime(
+        &self,
+        platform: Platform,
+        mode: BuildMode,
+        resource_dir: Option<PathBuf>,
+    ) -> Result<Option<MacOsRuntime>, String> {
+        let Source::Bundled(libexec) = &self.source else {
+            return Ok(None);
+        };
+        if platform.os() != TargetOs::MacOs {
+            return Ok(None);
+        }
+        let root = libexec.parent().unwrap_or(libexec);
+        let cc = PathBuf::from(self.cc());
+        let ar = tool_in(libexec, "llvm-ar");
+        MacOsRuntime::ensure(root, &cc, &ar, resource_dir, platform.arch(), mode).map(Some)
     }
 
     /// What collects the debug info of a macOS program; none if the bundle has none.
@@ -407,7 +483,13 @@ mod tests {
     fn without_a_bundle_nothing_is_added_to_a_command() {
         for chosen in [None, Some("gcc".into())] {
             let tools = Toolchain::locate(chosen, None);
-            let args = tools.clang_args(Platform::Host, Step::Link).unwrap();
+            let args = tools
+                .clang_args(
+                    BuildMode::Debug,
+                    Platform::Host,
+                    Step::Link(LinkKind::PureDenim),
+                )
+                .unwrap();
             assert!(args.is_empty(), "{args:?}");
             assert_eq!(tools.dsymutil(), Some("dsymutil".into()));
             assert!(matches!(tools.symbolizer(), Symbolizer::System));
@@ -419,13 +501,13 @@ mod tests {
     fn linux_as_a_target_needs_a_bundle_with_its_runtime() {
         let plain = Toolchain::locate(None, None);
         let error = plain
-            .clang_args(Platform::LinuxArm64, Step::CompileDenim)
+            .clang_args(BuildMode::Debug, Platform::LinuxArm64, Step::CompileDenim)
             .unwrap_err();
         assert!(error.contains("ships with denim"), "{error}");
         let bundle = Folder::new("no-runtime", &["denim-cc", "ld.lld"]);
         let tools = Toolchain::locate(None, Some(&bundle.denim()));
         let error = tools
-            .clang_args(Platform::LinuxX86_64, Step::CompileDenim)
+            .clang_args(BuildMode::Debug, Platform::LinuxX86_64, Step::CompileDenim)
             .unwrap_err();
         assert!(error.contains("sources-x86_64.txt"), "{error}");
     }
@@ -437,15 +519,23 @@ mod tests {
         assert_eq!(tools.dsymutil(), None);
         assert!(matches!(tools.symbolizer(), Symbolizer::Bundled(None)));
         let windows = Platform::WindowsX86_64;
-        let error = tools.clang_args(windows, Step::Link).unwrap_err();
+        let error = tools
+            .clang_args(BuildMode::Debug, windows, Step::Link(LinkKind::PureDenim))
+            .unwrap_err();
         assert!(error.contains("ld.lld"), "{error}");
         assert_eq!(
-            tools.clang_args(windows, Step::CompileDenim).unwrap(),
+            tools
+                .clang_args(BuildMode::Debug, windows, Step::CompileDenim)
+                .unwrap(),
             ["-nostdlibinc".to_string()]
         );
         assert!(
             tools
-                .clang_args(windows, Step::CompileC)
+                .clang_args(
+                    BuildMode::Debug,
+                    windows,
+                    Step::CompileC { frameworks: false }
+                )
                 .unwrap()
                 .is_empty()
         );
@@ -459,7 +549,11 @@ mod tests {
         let tools = Toolchain::locate(None, Some(&bundle.denim()));
         let libexec = bundle.0.join("libexec");
         let args = tools
-            .clang_args(Platform::WindowsArm64, Step::Link)
+            .clang_args(
+                BuildMode::Debug,
+                Platform::WindowsArm64,
+                Step::Link(LinkKind::PureDenim),
+            )
             .unwrap();
         let linker = format!("--ld-path={}", tool_in(&libexec, "ld.lld").display());
         assert_eq!(
@@ -474,7 +568,11 @@ mod tests {
         );
         // User C compilation gets `-resource-dir`, never `-nostdlibinc`.
         let c_args = tools
-            .clang_args(Platform::WindowsArm64, Step::CompileC)
+            .clang_args(
+                BuildMode::Debug,
+                Platform::WindowsArm64,
+                Step::CompileC { frameworks: false },
+            )
             .unwrap();
         assert_eq!(
             c_args,

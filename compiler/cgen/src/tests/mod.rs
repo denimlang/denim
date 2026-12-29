@@ -270,10 +270,10 @@ fn snapshot_emitted_c_for_m1_sum_program() {
 
     _Static_assert(sizeof(intptr_t) == 4 || sizeof(intptr_t) == 8, "denim requires 32-bit or 64-bit int");
 
-    extern void *memcpy(void *, const void *, size_t);
-    extern void *memmove(void *, const void *, size_t);
-    extern void *memset(void *, int, size_t);
-    extern int memcmp(const void *, const void *, size_t);
+    extern void *(memcpy)(void *, const void *, size_t);
+    extern void *(memmove)(void *, const void *, size_t);
+    extern void *(memset)(void *, int, size_t);
+    extern int (memcmp)(const void *, const void *, size_t);
 
     #if defined(DENIM_LINUX_SYSCALLS)
     extern intptr_t denim_sys_write(int, const void *, size_t);
@@ -794,8 +794,131 @@ fn snapshot_emitted_c_for_m1_sum_program() {
         return 0;
     }
 
-    const char denim_rt_c_hash[] = "f68fb00760ea9d67fc727aa1983f0987";
+    const char denim_rt_c_hash[] = "78b9ed69c31ca67f1322a5a7d2324021";
     "#);
+}
+
+#[test]
+fn macos_libsystem_stub_covers_runtime_externs() {
+    let tbd_path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../lib/targets/macos/libSystem.tbd");
+    let tbd = std::fs::read_to_string(&tbd_path)
+        .unwrap_or_else(|e| panic!("cannot read {}: {e}", tbd_path.display()));
+    let mut stub_symbols = std::collections::HashSet::new();
+    if let Some(after) = tbd.split_once("symbols:").map(|(_, s)| s) {
+        let trimmed = after.trim().trim_start_matches('[');
+        let list = trimmed.split(']').next().unwrap_or("");
+        for sym in list.split(',') {
+            let sym = sym.trim();
+            if !sym.is_empty() {
+                stub_symbols.insert(sym.to_string());
+            }
+        }
+    }
+    assert!(
+        !stub_symbols.is_empty(),
+        "parsed zero symbols from {}",
+        tbd_path.display()
+    );
+
+    let program = r#"
+fn main() {
+    mut xs := [..]int{1, 2, 3}
+    xs.push(4)
+    print("xs={xs=} f={1.5 / 3.0}")
+    eprint("err")
+    if xs.len > 10 {
+        panic("boom")
+    }
+}
+"#;
+    let c = compile_to_c("macos_stub.den", program);
+    // Track preprocessor conditionals for macOS (`__APPLE__` true; `_WIN32`, `__linux__`,
+    // `DENIM_LINUX_SYSCALLS` false).
+    let mut stack: Vec<bool> = Vec::new();
+    let mut missing = Vec::new();
+    for line in c.lines() {
+        let t = line.trim();
+        if let Some(cond) = t.strip_prefix("#if") {
+            let active = if cond.contains("__APPLE__") {
+                !cond.contains("!defined(__APPLE__)")
+            } else if cond.contains("_WIN32")
+                || cond.contains("DENIM_LINUX_SYSCALLS")
+                || cond.contains("__linux__")
+            {
+                false
+            } else {
+                true
+            };
+            stack.push(active);
+            continue;
+        }
+        if let Some(cond) = t.strip_prefix("#elif") {
+            if let Some(top) = stack.last_mut() {
+                *top = if *top {
+                    false
+                } else if cond.contains("__APPLE__") {
+                    !cond.contains("!defined(__APPLE__)")
+                } else {
+                    !(cond.contains("_WIN32")
+                        || cond.contains("DENIM_LINUX_SYSCALLS")
+                        || cond.contains("__linux__"))
+                };
+            }
+            continue;
+        }
+        if t.starts_with("#else") {
+            if let Some(top) = stack.last_mut() {
+                *top = !*top;
+            }
+            continue;
+        }
+        if t.starts_with("#endif") {
+            stack.pop();
+            continue;
+        }
+        if stack.iter().any(|&a| !a) || !t.starts_with("extern ") {
+            continue;
+        }
+        if let Some(name) = extract_c_extern_name(t) {
+            let macho = format!("_{name}");
+            if !stub_symbols.contains(&macho) {
+                missing.push(macho);
+            }
+        }
+    }
+    assert!(
+        missing.is_empty(),
+        "lib/targets/macos/libSystem.tbd is missing runtime symbols: {missing:?}"
+    );
+}
+
+fn extract_c_extern_name(decl: &str) -> Option<&str> {
+    // Handle `extern void (*signal(int, ...))(int);`
+    if let Some(rest) = decl.split_once("(*").map(|(_, r)| r) {
+        return rest
+            .split('(')
+            .next()
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+    }
+    // Handle `extern void *(memcpy)(...);` and `extern int (memcmp)(...);`
+    if let Some((before, after)) = decl.split_once('(')
+        && let Some((inside, rest)) = after.split_once(')')
+        && rest.trim_start().starts_with('(')
+    {
+        let _ = before;
+        let name = inside.trim();
+        if !name.is_empty() && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
+            return Some(name);
+        }
+    }
+    // Handle `extern void *malloc(...);`
+    let before_paren = decl.split('(').next()?.trim_end();
+    before_paren
+        .rsplit(|c: char| !c.is_ascii_alphanumeric() && c != '_')
+        .next()
+        .filter(|s| !s.is_empty())
 }
 
 #[test]

@@ -8,19 +8,22 @@ pub(crate) enum Platform {
     Host,
     LinuxX86_64,
     LinuxArm64,
+    MacOsX86_64,
+    MacOsArm64,
     WindowsX86_64,
     WindowsArm64,
 }
 
 /// What `--target` takes.
-pub(crate) const TARGET_NAMES: &str =
-    "`linux-x86_64`, `linux-arm64`, `windows-x86_64` and `windows-arm64`";
+pub(crate) const TARGET_NAMES: &str = "`linux-x86_64`, `linux-arm64`, `macos-x86_64`, `macos-arm64`, `windows-x86_64` and `windows-arm64`";
 
 impl Platform {
     pub(crate) fn from_target_name(name: &str) -> Option<Self> {
         [
             Self::LinuxX86_64,
             Self::LinuxArm64,
+            Self::MacOsX86_64,
+            Self::MacOsArm64,
             Self::WindowsX86_64,
             Self::WindowsArm64,
         ]
@@ -34,6 +37,8 @@ impl Platform {
             Self::Host => None,
             Self::LinuxX86_64 => Some("linux-x86_64"),
             Self::LinuxArm64 => Some("linux-arm64"),
+            Self::MacOsX86_64 => Some("macos-x86_64"),
+            Self::MacOsArm64 => Some("macos-arm64"),
             Self::WindowsX86_64 => Some("windows-x86_64"),
             Self::WindowsArm64 => Some("windows-arm64"),
         }
@@ -43,6 +48,7 @@ impl Platform {
         match self {
             Self::Host => TargetOs::host(),
             Self::LinuxX86_64 | Self::LinuxArm64 => TargetOs::Linux,
+            Self::MacOsX86_64 | Self::MacOsArm64 => TargetOs::MacOs,
             Self::WindowsX86_64 | Self::WindowsArm64 => TargetOs::Windows,
         }
     }
@@ -51,8 +57,8 @@ impl Platform {
     pub(crate) fn arch(self) -> &'static str {
         match self {
             Self::Host => std::env::consts::ARCH,
-            Self::LinuxX86_64 | Self::WindowsX86_64 => "x86_64",
-            Self::LinuxArm64 | Self::WindowsArm64 => "aarch64",
+            Self::LinuxX86_64 | Self::MacOsX86_64 | Self::WindowsX86_64 => "x86_64",
+            Self::LinuxArm64 | Self::MacOsArm64 | Self::WindowsArm64 => "aarch64",
         }
     }
 
@@ -68,6 +74,8 @@ impl Platform {
             Self::Host => &[],
             Self::LinuxX86_64 => &["--target=x86_64-unknown-linux-musl"],
             Self::LinuxArm64 => &["--target=aarch64-unknown-linux-musl"],
+            Self::MacOsX86_64 => &["--target=x86_64-apple-macos11"],
+            Self::MacOsArm64 => &["--target=arm64-apple-macos11"],
             Self::WindowsX86_64 => &["--target=x86_64-w64-mingw32"],
             Self::WindowsArm64 => &["--target=aarch64-w64-mingw32", "-fno-omit-frame-pointer"],
         }

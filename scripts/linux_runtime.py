@@ -165,11 +165,19 @@ def builtins_sources(builtins, arch):
     return [f"builtins builtins/{name}" for name in sorted(names + own)]
 
 
+def builtins_files_for_toolchain(builtins):
+    """Returns {path under `lib/compiler_rt/`: bytes} shared across Linux, macOS and Windows."""
+    files = dict(builtins)
+    for arch in ARCHES:
+        names = [line.removeprefix("builtins builtins/") for line in builtins_sources(builtins, arch)]
+        files[f"sources-{arch}.txt"] = ("\n".join(names) + "\n").encode()
+    return files
+
+
 def files_for_toolchain(musl, builtins, own_files):
     """Returns {path under `lib/targets/linux/`: bytes}. `own_files` are Denim's."""
     version = musl["VERSION"].decode().strip()
     files = {f"musl/{name}": data for name, data in musl.items() if name != "COPYRIGHT"}
-    files.update({f"builtins/{name}": data for name, data in builtins.items()})
     files.update({f"denim/{name}": data for name, data in own_files.items()})
     files["generated/version.h"] = f'#define VERSION "{version}"\n'.encode()
     for arch in ARCHES:

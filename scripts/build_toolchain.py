@@ -48,6 +48,7 @@ LLVM = "https://github.com/llvm/llvm-project/releases/download/llvmorg-23.1.5/"
 
 MUSL = "https://musl.libc.org/releases/"
 LLVM_SOURCE = "https://github.com/llvm/llvm-project/releases/download/llvmorg-23.1.8/"
+ZIG = "https://ziglang.org/download/0.17.1/"
 
 # Name: (base URL, file, size, SHA-256). The sizes and checksums are the asset
 # digests GitHub publishes for each release; musl publishes a PGP signature, which
@@ -103,6 +104,13 @@ PINS = {
         "LLVM-23.1.5-macOS-ARM64.tar.xz",
         1569733272,
         "aba592b4a15e8f90c634c5367b51ec8418b8bcd2829865db331a17dc9418dcff",
+    ),
+    # For macOS C headers (`any-darwin-any/`), `libSystem.tbd`, and mingw-w64 CRT/def sources.
+    "zig-source": (
+        ZIG,
+        "zig-0.17.1.tar.xz",
+        23183076,
+        "1e89bf06610b769a8c77676c6c8d54b093a0db60f4891f2f91014829012f0e24",
     ),
 }
 
@@ -334,11 +342,8 @@ def take_dsymutil(name, cache, out):
     write(out / "libexec/dsymutil", kept.read_bytes())
 
 
-def take_linux(cache, out):
-    """Writes `lib/targets/linux/` and returns the digest of what it wrote."""
-    musl = linux_runtime.read_tree(
-        fetch("musl", cache), lambda name: name if linux_runtime.musl_member(name) else None
-    )
+def take_compiler_rt(cache, out):
+    """Writes shared `lib/compiler_rt/` builtins sources and returns (builtins_dict, digest)."""
     archive = fetch("llvm-source", cache)
     kept = cache / f"builtins-{PINS['llvm-source'][3][:16]}.tar"
     if not kept.exists():
@@ -357,6 +362,18 @@ def take_linux(cache, out):
         for name, data in unpacked.items()
         if name.startswith("builtins/")
     }
+    files = linux_runtime.builtins_files_for_toolchain(builtins)
+    for name, data in files.items():
+        write(out / "lib/compiler_rt" / name, data)
+    write(out / "licenses/compiler-rt.txt", unpacked["LICENSE.TXT"])
+    return builtins, linux_runtime.digest(files)
+
+
+def take_linux(cache, builtins, out):
+    """Writes `lib/targets/linux/` and returns the digest of what it wrote."""
+    musl = linux_runtime.read_tree(
+        fetch("musl", cache), lambda name: name if linux_runtime.musl_member(name) else None
+    )
     own = {p.name: p.read_bytes() for p in sorted((ROOT / "lib/targets/linux").iterdir())}
     rt_dir = ROOT / "lib/compiler_rt"
     if rt_dir.is_dir():
@@ -366,7 +383,37 @@ def take_linux(cache, out):
     for name, data in files.items():
         write(out / "lib/targets/linux" / name, data)
     write(out / "licenses/musl.txt", musl["COPYRIGHT"])
-    write(out / "licenses/compiler-rt.txt", unpacked["LICENSE.TXT"])
+    return linux_runtime.digest(files)
+
+
+def take_macos(cache, out):
+    """Writes `lib/targets/macos/` (our pure-Denim stub + Zig's C headers and `.tbd`)."""
+    archive = fetch("zig-source", cache)
+    kept = cache / f"zig-darwin-{PINS['zig-source'][3][:16]}.tar"
+    if not kept.exists():
+        print(f"unpacking macOS headers and stub from {archive.name}", flush=True)
+
+        def keep(name):
+            if name == "LICENSE":
+                return "LICENSE"
+            if name == "lib/libc/darwin/libSystem.tbd":
+                return "c/libSystem.tbd"
+            rel = name.removeprefix("lib/libc/include/any-darwin-any/")
+            if rel != name:
+                return f"include/{rel}"
+            return None
+
+        linux_runtime.pack(linux_runtime.read_tree(archive, keep), kept)
+    unpacked = linux_runtime.read_tree(kept, lambda name: name)
+    files = {
+        name: data for name, data in unpacked.items() if name != "LICENSE"
+    }
+    files["libSystem.tbd"] = (ROOT / "lib/targets/macos/libSystem.tbd").read_bytes()
+    for name, data in files.items():
+        write(out / "lib/targets/macos" / name, data)
+    write(out / "licenses/APSL-2.0.txt", (ROOT / "lib/licenses/APSL-2.0.txt").read_bytes())
+    if "LICENSE" in unpacked:
+        write(out / "licenses/zig.txt", unpacked["LICENSE"])
     return linux_runtime.digest(files)
 
 
@@ -424,12 +471,16 @@ def assemble(host, cache, out):
         for vendor in ("w64", "pc"):
             write(out / f"libexec/{target}-{vendor}-windows-gnu.cfg", WINDOWS_CONFIG.encode())
 
-    linux = take_linux(cache, out)
+    builtins, compiler_rt = take_compiler_rt(cache, out)
+    linux = take_linux(cache, builtins, out)
+    macos = take_macos(cache, out)
 
-    sources = [PINS[name] for name in (mingw, "musl", "llvm-source", dsymutil) if name]
+    sources = [PINS[name] for name in (mingw, "musl", "llvm-source", "zig-source", dsymutil) if name]
     notes = [f"Denim C toolchain for {host}", ""]
     notes += [f"{base}{file}\nsha256 {digest}" for base, file, _, digest in sources]
+    notes.append(f"compiler-rt sources\nsha256 {compiler_rt}")
     notes.append(f"linux runtime sources\nsha256 {linux}")
+    notes.append(f"macos runtime sources\nsha256 {macos}")
     if system == "macos" and not dsymutil:
         notes.append("\ndsymutil is missing: LLVM 23.x has no build of it for this host.")
     write(out / "toolchain.txt", ("\n".join(notes) + "\n").encode())

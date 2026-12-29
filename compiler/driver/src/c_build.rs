@@ -17,7 +17,7 @@ use denim_syntax::SyntaxError;
 use crate::BuildMode;
 use crate::platform::Platform;
 use crate::target::{self, LoadedTarget};
-use crate::toolchain::{Step, Toolchain};
+use crate::toolchain::{LinkKind, Step, Toolchain};
 use crate::{help, panel, run_cache, verbose};
 
 /// The C parts of one build, made while the module is at hand.
@@ -118,11 +118,19 @@ fn remembered(file: &Path, probe: impl FnOnce() -> Option<bool>) -> bool {
 
 /// `None` when the probe could not be run at all.
 fn probe_lld(tools: &Toolchain, c_path: &Path, platform: Platform) -> Option<bool> {
-    let tool_args = tools.clang_args(platform, Step::Link).ok()?;
+    let tool_args = tools
+        .clang_args(
+            BuildMode::Release,
+            platform,
+            Step::Link(LinkKind::PureDenim),
+        )
+        .ok()?;
     let source = c_path.with_extension("lto_probe.c");
     let binary = c_path.with_extension(platform.program_name("lto_probe"));
     fs::write(&source, "int main(void) { return 0; }\n").ok()?;
-    let end_args = tools.link_end_args(platform).ok()?;
+    let end_args = tools
+        .link_end_args(BuildMode::Release, platform, LinkKind::PureDenim)
+        .ok()?;
     let linked = tools
         .cc_command()
         .args(tool_args)
@@ -193,10 +201,23 @@ pub(crate) fn compile(
         ..NativeLink::default()
     };
     // Asked for only when there is C to compile, so a program without any needs no SDK here.
+    let uses_frameworks = target.c.packages.iter().any(|p| {
+        p.libs
+            .iter()
+            .any(|l| l == "-framework" || l.starts_with("-framework "))
+    });
     let tool_args = if native.shims.is_empty() && target.c.sources.is_empty() {
         Vec::new()
     } else {
-        crate::toolchain_args(tools, cmd_name, platform, Step::CompileC)?
+        crate::toolchain_args(
+            tools,
+            cmd_name,
+            mode,
+            platform,
+            Step::CompileC {
+                frameworks: uses_frameworks,
+            },
+        )?
     };
     // Every mode flag, the warnings included, applies to the shims.
     let mut shim_flags: Vec<String> = platform
