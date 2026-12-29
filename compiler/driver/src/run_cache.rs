@@ -43,18 +43,8 @@ impl RunCacheEntry {
         let bin_path = dir.join(bin_name);
         let stamp_path = dir.join(format!("{path_key}.hash"));
         let exe_stamp = compiler_exe_stamp();
-        let mut chunks: Vec<&[u8]> = vec![
-            env!("CARGO_PKG_VERSION").as_bytes(),
-            b"\0",
-            exe_stamp.as_bytes(),
-            b"\0",
-        ];
-        for flag in mode.clang_c_flags() {
-            chunks.push(flag.as_bytes());
-            chunks.push(b"\0");
-        }
-        chunks.extend_from_slice(&[file_name.as_bytes(), b"\0", source.as_bytes()]);
-        let content_hash = fnv1a_128_hex(&chunks);
+        let toolchain_stamp = crate::toolchain::Toolchain::find().cache_stamp();
+        let content_hash = content_hash_for(&exe_stamp, &toolchain_stamp, mode, file_name, source);
         Ok(Self {
             bin_path,
             stamp_path,
@@ -197,4 +187,60 @@ pub(crate) fn fnv1a_128_hex(chunks: &[&[u8]]) -> String {
         }
     }
     format!("{hash:032x}")
+}
+
+fn content_hash_for(
+    exe_stamp: &str,
+    toolchain_stamp: &str,
+    mode: crate::BuildMode,
+    file_name: &str,
+    source: &str,
+) -> String {
+    let mut chunks: Vec<&[u8]> = vec![
+        env!("CARGO_PKG_VERSION").as_bytes(),
+        b"\0",
+        exe_stamp.as_bytes(),
+        b"\0",
+        toolchain_stamp.as_bytes(),
+        b"\0",
+    ];
+    for flag in mode.clang_c_flags() {
+        chunks.push(flag.as_bytes());
+        chunks.push(b"\0");
+    }
+    chunks.extend_from_slice(&[file_name.as_bytes(), b"\0", source.as_bytes()]);
+    fnv1a_128_hex(&chunks)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn toolchain_change_invalidates_run_cache_hash() {
+        let a = content_hash_for(
+            "100:1",
+            "\nbundle /x/denim-cc:10:1",
+            crate::BuildMode::Debug,
+            "main.den",
+            "fn main() {}",
+        );
+        let b = content_hash_for(
+            "100:1",
+            "\nbundle /x/denim-cc:10:2",
+            crate::BuildMode::Debug,
+            "main.den",
+            "fn main() {}",
+        );
+        let c = content_hash_for(
+            "100:1",
+            "\ncc gcc ",
+            crate::BuildMode::Debug,
+            "main.den",
+            "fn main() {}",
+        );
+        assert_ne!(a, b);
+        assert_ne!(a, c);
+        assert_ne!(b, c);
+    }
 }

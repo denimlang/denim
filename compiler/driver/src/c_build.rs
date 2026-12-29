@@ -196,7 +196,7 @@ pub(crate) fn compile(
     let tool_args = if native.shims.is_empty() && target.c.sources.is_empty() {
         Vec::new()
     } else {
-        crate::toolchain_args(tools, cmd_name, platform, Step::Compile)?
+        crate::toolchain_args(tools, cmd_name, platform, Step::CompileC)?
     };
     // Every mode flag, the warnings included, applies to the shims.
     let mut shim_flags: Vec<String> = platform

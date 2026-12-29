@@ -1729,7 +1729,6 @@ fn cmd_run(args: &[std::ffi::OsString]) -> ExitCode {
     if safety_net_enabled() {
         cache_fp.push_str("-safety-net");
     }
-    cache_fp.push_str(&tools.cache_stamp());
     let cache = match run_cache::RunCacheEntry::for_source(
         &path,
         &target.display_name,
@@ -2807,7 +2806,7 @@ fn compile_c_with_clang_macos_repro(
         .unwrap_or_else(|| Path::new("."));
     let canon_c_dir = fs::canonicalize(c_dir).unwrap_or_else(|_| c_dir.to_path_buf());
 
-    let mut cc_args = toolchain_args(tools, cmd_name, Platform::Host, Step::Compile)?;
+    let mut cc_args = toolchain_args(tools, cmd_name, Platform::Host, Step::CompileDenim)?;
     cc_args.extend(mode.clang_c_flags().iter().map(|s| (*s).to_string()));
     if let Ok(cwd) = std::env::current_dir() {
         let canon_cwd = fs::canonicalize(&cwd).unwrap_or_else(|_| cwd.clone());

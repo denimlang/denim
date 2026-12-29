@@ -235,10 +235,10 @@ impl LinuxRuntime {
         flags
     }
 
-    /// What every command that compiles a program's C needs.
-    pub(crate) fn compile_args(&self) -> Vec<String> {
+    /// What compiling Denim's own freestanding C needs: no musl or host headers.
+    pub(crate) fn compile_denim_args(&self) -> Vec<String> {
         let mut args = self.target_flags();
-        args.extend(self.include_flags());
+        args.push("-nostdlibinc".to_string());
         // A crash report follows frame pointers, and programs are linked at a fixed
         // address. A command that only links has no use for the headers.
         args.extend(
@@ -249,6 +249,16 @@ impl LinuxRuntime {
                 "-Qunused-arguments",
             ]
             .map(String::from),
+        );
+        args
+    }
+
+    /// What compiling user C packages and std shims needs: bundled musl headers, never host.
+    pub(crate) fn compile_c_args(&self) -> Vec<String> {
+        let mut args = self.target_flags();
+        args.extend(self.include_flags());
+        args.extend(
+            ["-fno-omit-frame-pointer", "-fno-pie", "-Qunused-arguments"].map(String::from),
         );
         args
     }

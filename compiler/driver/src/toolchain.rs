@@ -37,8 +37,11 @@ enum Source {
 /// What a `clang` command does, which decides the flags the toolchain adds to it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Step {
-    Compile,
-    /// Links, and may compile on the way.
+    /// Compiles Denim's own freestanding C11 output (never reads host or libc headers).
+    CompileDenim,
+    /// Compiles user C sources or C shims (uses bundled/target C headers, never host).
+    CompileC,
+    /// Links, and may compile Denim's own C on the way.
     Link,
 }
 
@@ -112,15 +115,28 @@ impl Toolchain {
             };
         };
         let mut args = Vec::new();
+        let root = libexec.parent().unwrap_or(libexec);
+        if let Some(resource_dir) = find_clang_resource_dir(root) {
+            args.push("-resource-dir".to_string());
+            args.push(resource_dir.display().to_string());
+        }
         let linux = self.linux_runtime(platform)?;
         if let Some(runtime) = &linux {
-            args.extend(runtime.compile_args());
+            match step {
+                Step::CompileDenim | Step::Link => args.extend(runtime.compile_denim_args()),
+                Step::CompileC => args.extend(runtime.compile_c_args()),
+            }
         }
         if platform == Platform::Host && cfg!(windows) {
             // Only the mingw headers ship, so do not rely on clang's default.
             args.push(format!("--target={}-w64-mingw32", env::consts::ARCH));
         }
-        if platform.os() == TargetOs::MacOs {
+        if platform.os() != TargetOs::Linux && matches!(step, Step::CompileDenim | Step::Link) {
+            // Pure Denim C uses only clang's freestanding headers; never consult host/libc headers.
+            // Avoid `-ffreestanding`, which implies `-fno-builtin` and loses memcpy/malloc builtins.
+            args.push("-nostdlibinc".to_string());
+        }
+        if platform.os() == TargetOs::MacOs && step != Step::CompileDenim {
             args.push("-isysroot".to_string());
             args.push(self.sdk.get_or_init(find_sdk).clone()?);
         }
@@ -187,7 +203,7 @@ impl Toolchain {
     pub(crate) fn cache_stamp(&self) -> String {
         match &self.source {
             Source::Path => String::new(),
-            Source::Chosen(cc) => format!("\ncc {}", file_stamp(cc)),
+            Source::Chosen(cc) => format!("\ncc {} {}", cc.to_string_lossy(), file_stamp(cc)),
             Source::Bundled(libexec) => format!(
                 "\nbundle {}\n{}\n{:?}",
                 file_stamp(&self.cc()),
@@ -239,6 +255,19 @@ fn without_verbatim_prefix(path: &Path) -> PathBuf {
 
 fn tool_in(libexec: &Path, name: &str) -> PathBuf {
     libexec.join(format!("{name}{}", env::consts::EXE_SUFFIX))
+}
+
+/// Finds `<root>/lib/clang/<version>` at run time so the driver does not hardcode a clang version.
+fn find_clang_resource_dir(root: &Path) -> Option<PathBuf> {
+    let clang_dir = root.join("lib/clang");
+    let mut entries: Vec<PathBuf> = fs::read_dir(&clang_dir)
+        .ok()?
+        .filter_map(Result::ok)
+        .map(|entry| entry.path())
+        .filter(|path| path.join("include").is_dir())
+        .collect();
+    entries.sort();
+    entries.into_iter().next()
 }
 
 /// `lld` picks what it links for from the name it is started by.
@@ -390,13 +419,13 @@ mod tests {
     fn linux_as_a_target_needs_a_bundle_with_its_runtime() {
         let plain = Toolchain::locate(None, None);
         let error = plain
-            .clang_args(Platform::LinuxArm64, Step::Compile)
+            .clang_args(Platform::LinuxArm64, Step::CompileDenim)
             .unwrap_err();
         assert!(error.contains("ships with denim"), "{error}");
         let bundle = Folder::new("no-runtime", &["denim-cc", "ld.lld"]);
         let tools = Toolchain::locate(None, Some(&bundle.denim()));
         let error = tools
-            .clang_args(Platform::LinuxX86_64, Step::Compile)
+            .clang_args(Platform::LinuxX86_64, Step::CompileDenim)
             .unwrap_err();
         assert!(error.contains("sources-x86_64.txt"), "{error}");
     }
@@ -410,19 +439,55 @@ mod tests {
         let windows = Platform::WindowsX86_64;
         let error = tools.clang_args(windows, Step::Link).unwrap_err();
         assert!(error.contains("ld.lld"), "{error}");
-        assert!(tools.clang_args(windows, Step::Compile).unwrap().is_empty());
+        assert_eq!(
+            tools.clang_args(windows, Step::CompileDenim).unwrap(),
+            ["-nostdlibinc".to_string()]
+        );
+        assert!(
+            tools
+                .clang_args(windows, Step::CompileC)
+                .unwrap()
+                .is_empty()
+        );
     }
 
     #[test]
-    fn a_bundle_links_with_its_own_lld() {
+    fn a_bundle_links_with_its_own_lld_and_finds_resource_dir() {
         let bundle = Folder::new("lld", &["denim-cc", "ld.lld", "dsymutil"]);
+        let resource = bundle.0.join("lib/clang/99");
+        fs::create_dir_all(resource.join("include")).unwrap();
         let tools = Toolchain::locate(None, Some(&bundle.denim()));
         let libexec = bundle.0.join("libexec");
         let args = tools
             .clang_args(Platform::WindowsArm64, Step::Link)
             .unwrap();
         let linker = format!("--ld-path={}", tool_in(&libexec, "ld.lld").display());
-        assert_eq!(args, ["-fuse-ld=lld".to_string(), linker]);
+        assert_eq!(
+            args,
+            [
+                "-resource-dir".to_string(),
+                resource.display().to_string(),
+                "-nostdlibinc".to_string(),
+                "-fuse-ld=lld".to_string(),
+                linker,
+            ]
+        );
+        // User C compilation gets `-resource-dir`, never `-nostdlibinc`.
+        let c_args = tools
+            .clang_args(Platform::WindowsArm64, Step::CompileC)
+            .unwrap();
+        assert_eq!(
+            c_args,
+            ["-resource-dir".to_string(), resource.display().to_string()]
+        );
         assert_eq!(tools.dsymutil(), Some(tool_in(&libexec, "dsymutil")));
+    }
+
+    #[test]
+    fn chosen_denim_cc_changes_cache_stamp() {
+        let a = Toolchain::locate(Some("my-cc-a".into()), None);
+        let b = Toolchain::locate(Some("my-cc-b".into()), None);
+        assert_ne!(a.cache_stamp(), b.cache_stamp());
+        assert!(a.cache_stamp().contains("my-cc-a"));
     }
 }
