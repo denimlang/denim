@@ -158,10 +158,10 @@ fn print_freestanding_externs(out: &mut String, file: &CFile) {
     }
     if needs_mem {
         out.push_str(
-            "extern void *memcpy(void *, const void *, size_t);\n\
-             extern void *memmove(void *, const void *, size_t);\n\
-             extern void *memset(void *, int, size_t);\n\
-             extern int memcmp(const void *, const void *, size_t);\n",
+            "extern void *(memcpy)(void *, const void *, size_t);\n\
+             extern void *(memmove)(void *, const void *, size_t);\n\
+             extern void *(memset)(void *, int, size_t);\n\
+             extern int (memcmp)(const void *, const void *, size_t);\n",
         );
     }
     if needs_heap {
