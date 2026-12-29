@@ -98,12 +98,37 @@ fn print_cap_vtable_defs(out: &mut String) {
 
 fn print_dir_entry_cmp_helper(out: &mut String) {
     out.push_str(
-        "static int denim_rt_dir_entry_cmp(const void *a, const void *b) {\n\
-         \x20\x20\x20\x20const denim_rt_dir_entry *ea = (const denim_rt_dir_entry *)a;\n\
-         \x20\x20\x20\x20const denim_rt_dir_entry *eb = (const denim_rt_dir_entry *)b;\n\
-         \x20\x20\x20\x20const char *sa = ea->name.data != NULL ? ea->name.data : \"\";\n\
-         \x20\x20\x20\x20const char *sb = eb->name.data != NULL ? eb->name.data : \"\";\n\
-         \x20\x20\x20\x20return strcmp(sa, sb);\n\
+        "static int denim_rt_dir_entry_cmp(const denim_rt_dir_entry *ea, const denim_rt_dir_entry *eb) {\n\
+         \x20\x20\x20\x20const unsigned char *sa = (const unsigned char *)(ea->name.data != NULL ? ea->name.data : \"\");\n\
+         \x20\x20\x20\x20const unsigned char *sb = (const unsigned char *)(eb->name.data != NULL ? eb->name.data : \"\");\n\
+         \x20\x20\x20\x20while (*sa != 0 && *sa == *sb) { sa++; sb++; }\n\
+         \x20\x20\x20\x20return (int)*sa - (int)*sb;\n\
+         }\n\
+         static void denim_rt_dir_sift_down(denim_rt_dir_entry *a, size_t start, size_t end) {\n\
+         \x20\x20\x20\x20size_t root = start;\n\
+         \x20\x20\x20\x20while (root * 2 + 1 < end) {\n\
+         \x20\x20\x20\x20\x20\x20\x20\x20size_t child = root * 2 + 1;\n\
+         \x20\x20\x20\x20\x20\x20\x20\x20if (child + 1 < end && denim_rt_dir_entry_cmp(&a[child], &a[child + 1]) < 0) {\n\
+         \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20child += 1;\n\
+         \x20\x20\x20\x20\x20\x20\x20\x20}\n\
+         \x20\x20\x20\x20\x20\x20\x20\x20if (denim_rt_dir_entry_cmp(&a[root], &a[child]) >= 0) { break; }\n\
+         \x20\x20\x20\x20\x20\x20\x20\x20denim_rt_dir_entry tmp = a[root];\n\
+         \x20\x20\x20\x20\x20\x20\x20\x20a[root] = a[child];\n\
+         \x20\x20\x20\x20\x20\x20\x20\x20a[child] = tmp;\n\
+         \x20\x20\x20\x20\x20\x20\x20\x20root = child;\n\
+         \x20\x20\x20\x20}\n\
+         }\n\
+         static void denim_rt_sort_dir_entries(denim_rt_dir_entry *a, size_t n) {\n\
+         \x20\x20\x20\x20if (n < 2) { return; }\n\
+         \x20\x20\x20\x20for (size_t i = n / 2; i > 0; i--) {\n\
+         \x20\x20\x20\x20\x20\x20\x20\x20denim_rt_dir_sift_down(a, i - 1, n);\n\
+         \x20\x20\x20\x20}\n\
+         \x20\x20\x20\x20for (size_t end = n - 1; end > 0; end--) {\n\
+         \x20\x20\x20\x20\x20\x20\x20\x20denim_rt_dir_entry tmp = a[0];\n\
+         \x20\x20\x20\x20\x20\x20\x20\x20a[0] = a[end];\n\
+         \x20\x20\x20\x20\x20\x20\x20\x20a[end] = tmp;\n\
+         \x20\x20\x20\x20\x20\x20\x20\x20denim_rt_dir_sift_down(a, 0, end);\n\
+         \x20\x20\x20\x20}\n\
          }\n",
     );
 }
@@ -137,8 +162,11 @@ fn print_std_io_helpers(out: &mut String, file: &CFile) {
     if prints || file.std_helpers.contains(&StdRuntimeHelper::StreamWrite) {
         out.push_str(
             "\nstatic inline void denim_rt_ignore_sigpipe(void) {\n\
-             #ifdef SIGPIPE\n\
-             \x20\x20\x20\x20(void)signal(SIGPIPE, SIG_IGN);\n\
+             #if defined(DENIM_LINUX_SYSCALLS)\n\
+             \x20\x20\x20\x20denim_sys_sigpipe_ignore();\n\
+             #elif !defined(_WIN32)\n\
+             \x20\x20\x20\x20extern void (*signal(int, void (*)(int)))(int);\n\
+             \x20\x20\x20\x20(void)signal(13, (void (*)(int))1);\n\
              #endif\n\
              }\n",
         );
@@ -146,22 +174,49 @@ fn print_std_io_helpers(out: &mut String, file: &CFile) {
     if prints {
         print_win_write_all(out);
         out.push_str(
-            "#else\n\
+            "#elif defined(DENIM_LINUX_SYSCALLS)\n\
              static inline int denim_rt_write_all(int fd, const void *buf, size_t n, intptr_t *out_n) {\n\
              \x20\x20\x20\x20const uint8_t *p = (const uint8_t *)buf;\n\
              \x20\x20\x20\x20size_t total = 0;\n\
              \x20\x20\x20\x20while (total < n) {\n\
-             \x20\x20\x20\x20\x20\x20\x20\x20ssize_t w = write(fd, p + total, n - total);\n\
+             \x20\x20\x20\x20\x20\x20\x20\x20intptr_t w = denim_sys_write(fd, p + total, n - total);\n\
              \x20\x20\x20\x20\x20\x20\x20\x20if (w > 0) {\n\
              \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20total += (size_t)w;\n\
-             \x20\x20\x20\x20\x20\x20\x20\x20} else if (w < 0 && errno == EINTR) {\n\
+             \x20\x20\x20\x20\x20\x20\x20\x20} else if (w == -4) {\n\
              \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20continue;\n\
              \x20\x20\x20\x20\x20\x20\x20\x20} else {\n\
-             \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20int err = errno;\n\
              \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20if (out_n != NULL) { *out_n = (intptr_t)total; }\n\
-             \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20return err == EPIPE ? 2 : 1;\n\
+             \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20return w == -32 ? 2 : 1;\n\
              \x20\x20\x20\x20\x20\x20\x20\x20}\n\
              \x20\x20\x20\x20}\n\
+             \x20\x20\x20\x20if (out_n != NULL) { *out_n = (intptr_t)total; }\n\
+             \x20\x20\x20\x20return 0;\n\
+             }\n\
+             #else\n\
+             static inline int denim_rt_write_all(int fd, const void *buf, size_t n, intptr_t *out_n) {\n\
+             \x20\x20\x20\x20extern intptr_t write(int, const void *, size_t);\n\
+             #if defined(__APPLE__)\n\
+             \x20\x20\x20\x20extern int *__error(void);\n\
+             #define DENIM_RT_ERRNO (*__error())\n\
+             #else\n\
+             \x20\x20\x20\x20extern int *__errno_location(void);\n\
+             #define DENIM_RT_ERRNO (*__errno_location())\n\
+             #endif\n\
+             \x20\x20\x20\x20const uint8_t *p = (const uint8_t *)buf;\n\
+             \x20\x20\x20\x20size_t total = 0;\n\
+             \x20\x20\x20\x20while (total < n) {\n\
+             \x20\x20\x20\x20\x20\x20\x20\x20intptr_t w = write(fd, p + total, n - total);\n\
+             \x20\x20\x20\x20\x20\x20\x20\x20if (w > 0) {\n\
+             \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20total += (size_t)w;\n\
+             \x20\x20\x20\x20\x20\x20\x20\x20} else if (w < 0 && DENIM_RT_ERRNO == 4) {\n\
+             \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20continue;\n\
+             \x20\x20\x20\x20\x20\x20\x20\x20} else {\n\
+             \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20int err = DENIM_RT_ERRNO;\n\
+             \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20if (out_n != NULL) { *out_n = (intptr_t)total; }\n\
+             \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20return err == 32 ? 2 : 1;\n\
+             \x20\x20\x20\x20\x20\x20\x20\x20}\n\
+             \x20\x20\x20\x20}\n\
+             #undef DENIM_RT_ERRNO\n\
              \x20\x20\x20\x20if (out_n != NULL) { *out_n = (intptr_t)total; }\n\
              \x20\x20\x20\x20return 0;\n\
              }\n\
@@ -204,7 +259,17 @@ fn print_std_io_helpers(out: &mut String, file: &CFile) {
             "static inline int denim_rt_stream_close_raw(intptr_t fd, bool owned, intptr_t sim) {{\n\
              {sim_dispatch}\
              \x20\x20\x20\x20if (fd < 0) {{ return 2; }}\n\
-             \x20\x20\x20\x20if (owned) {{ return denim_rt_close((int)fd) == 0 ? 0 : 1; }}\n\
+             \x20\x20\x20\x20if (owned) {{\n\
+             #if defined(_WIN32)\n\
+             \x20\x20\x20\x20\x20\x20\x20\x20extern int _close(int);\n\
+             \x20\x20\x20\x20\x20\x20\x20\x20return _close((int)fd) == 0 ? 0 : 1;\n\
+             #elif defined(DENIM_LINUX_SYSCALLS)\n\
+             \x20\x20\x20\x20\x20\x20\x20\x20return denim_sys_close((int)fd) == 0 ? 0 : 1;\n\
+             #else\n\
+             \x20\x20\x20\x20\x20\x20\x20\x20extern int close(int);\n\
+             \x20\x20\x20\x20\x20\x20\x20\x20return close((int)fd) == 0 ? 0 : 1;\n\
+             #endif\n\
+             \x20\x20\x20\x20}}\n\
              \x20\x20\x20\x20return 0;\n\
              }}\n"
         ));
@@ -257,11 +322,11 @@ fn print_std_os_helpers(out: &mut String, file: &CFile) {
              \x20\x20\x20\x20denim_rt_argv_len = (intptr_t)argc;\n\
              \x20\x20\x20\x20for (int i = 0; i < argc; i++) {\n\
              \x20\x20\x20\x20\x20\x20\x20\x20const char *s = argv[i] != NULL ? argv[i] : \"\";\n\
-             \x20\x20\x20\x20\x20\x20\x20\x20denim_rt_argv_buf[i] = (denim_rt_str){ s, (intptr_t)strlen(s), NULL };\n\
+             \x20\x20\x20\x20\x20\x20\x20\x20denim_rt_argv_buf[i] = (denim_rt_str){ s, (intptr_t)denim_rt_strlen(s), NULL };\n\
              \x20\x20\x20\x20}\n\
              \x20\x20\x20\x20/* `denim run` starts the program from its cache; this is the name it would have after `denim build`. */\n\
-             \x20\x20\x20\x20const char *run_argv0 = getenv(\"DENIM_RUN_ARGV0\");\n\
-             \x20\x20\x20\x20if (run_argv0 != NULL) { denim_rt_argv_buf[0] = (denim_rt_str){ run_argv0, (intptr_t)strlen(run_argv0), NULL }; }\n\
+             \x20\x20\x20\x20const char *run_argv0 = denim_rt_getenv(\"DENIM_RUN_ARGV0\");\n\
+             \x20\x20\x20\x20if (run_argv0 != NULL) { denim_rt_argv_buf[0] = (denim_rt_str){ run_argv0, (intptr_t)denim_rt_strlen(run_argv0), NULL }; }\n\
              }\n\
              static inline void denim_rt_argv_cleanup(void) {\n\
              \x20\x20\x20\x20free(denim_rt_argv_buf);\n\
@@ -273,7 +338,12 @@ fn print_std_os_helpers(out: &mut String, file: &CFile) {
     if file.std_helpers.contains(&StdRuntimeHelper::OsExit) {
         out.push_str(
             "\nstatic _Noreturn void denim_rt_os_exit(intptr_t code) {\n\
+             #if defined(DENIM_LINUX_SYSCALLS)\n\
+             \x20\x20\x20\x20denim_sys_exit((int)code);\n\
+             #else\n\
+             \x20\x20\x20\x20extern _Noreturn void exit(int);\n\
              \x20\x20\x20\x20exit((int)code);\n\
+             #endif\n\
              }\n",
         );
     }
@@ -770,7 +840,7 @@ fn print_sim_disk_collect_dir_helper(out: &mut String) {
          \x20\x20\x20\x20\x20\x20\x20\x20count += 1;\n\
          \x20\x20\x20\x20}\n\
          \x20\x20\x20\x20if (count == 0) { free(items); return 1; }\n\
-         \x20\x20\x20\x20if (count > 1) { qsort(items, count, sizeof(denim_rt_dir_entry), denim_rt_dir_entry_cmp); }\n\
+         \x20\x20\x20\x20if (count > 1) { denim_rt_sort_dir_entries(items, count); }\n\
          \x20\x20\x20\x20*out_items = items;\n\
          \x20\x20\x20\x20*out_count = count;\n\
          \x20\x20\x20\x20return 0;\n\

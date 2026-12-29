@@ -3041,6 +3041,7 @@ fn pool_generation_retirement_and_option_ptr_layout() {
     harness_c.push_str(&format!(
         r#"
 #include <assert.h>
+#include <stdio.h>
 
 int main(void) {{
     denim_rt_ignore_sigpipe();

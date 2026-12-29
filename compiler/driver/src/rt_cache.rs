@@ -242,7 +242,13 @@ impl LinuxRuntime {
         // A crash report follows frame pointers, and programs are linked at a fixed
         // address. A command that only links has no use for the headers.
         args.extend(
-            ["-fno-omit-frame-pointer", "-fno-pie", "-Qunused-arguments"].map(String::from),
+            [
+                "-DDENIM_LINUX_SYSCALLS=1",
+                "-fno-omit-frame-pointer",
+                "-fno-pie",
+                "-Qunused-arguments",
+            ]
+            .map(String::from),
         );
         args
     }

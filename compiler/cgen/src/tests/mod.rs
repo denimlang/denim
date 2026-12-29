@@ -263,152 +263,300 @@ pub(super) fn build_and_run_c_mode(tag: &str, c_source: &str, check_leaks: bool)
 fn snapshot_emitted_c_for_m1_sum_program() {
     let c = without_windows_console(&compile_to_c("sum.den", M1_SUM_PROGRAM));
     insta::assert_snapshot!(c, @r#"
-    #if defined(_WIN32) && !defined(_CRT_SECURE_NO_WARNINGS)
-    #define _CRT_SECURE_NO_WARNINGS
-    #endif
-    #if defined(__linux__) && !defined(_GNU_SOURCE)
-    #define _GNU_SOURCE
-    #endif
-    #if !defined(_POSIX_C_SOURCE) && !defined(__APPLE__)
-    #define _POSIX_C_SOURCE 200809L
-    #endif
-    #include <errno.h>
-    #include <inttypes.h>
     #include <stdarg.h>
     #include <stdbool.h>
     #include <stddef.h>
     #include <stdint.h>
-    #include <stdio.h>
-    #include <stdlib.h>
-    #include <string.h>
-    #include <signal.h>
-    #if !defined(_WIN32)
-    #include <unistd.h>
-    #endif
-    #if !defined(_WIN32) && defined(__has_include)
-    #if __has_include(<execinfo.h>)
-    #include <execinfo.h>
-    #if defined(__APPLE__)
-    #include <mach-o/dyld.h>
-    #elif __has_include(<dlfcn.h>)
-    #include <dlfcn.h>
-    #endif
-    #endif
-    #endif
 
     _Static_assert(sizeof(intptr_t) == 4 || sizeof(intptr_t) == 8, "denim requires 32-bit or 64-bit int");
 
+    extern void *memcpy(void *, const void *, size_t);
+    extern void *memmove(void *, const void *, size_t);
+    extern void *memset(void *, int, size_t);
+    extern int memcmp(const void *, const void *, size_t);
 
-    static void denim_rt_trap_out(FILE *f, const char *s, size_t n) {
+    #if defined(DENIM_LINUX_SYSCALLS)
+    extern intptr_t denim_sys_write(int, const void *, size_t);
+    extern int denim_sys_open_trunc(const char *);
+    extern int denim_sys_close(int);
+    extern _Noreturn void denim_sys_exit(int);
+    extern void denim_sys_sigpipe_ignore(void);
+    extern _Noreturn void denim_sys_sigpipe_raise(void);
+    extern int denim_sys_backtrace(void **, int);
+    #endif
+
+
+    static inline size_t denim_rt_strlen(const char *s) {
+        size_t n = 0;
+        while (s[n] != '\0') { n++; }
+        return n;
+    }
+
+    __attribute__((unused)) static const char *denim_rt_getenv(const char *name) {
+    #if defined(DENIM_LINUX_SYSCALLS)
+        extern char **environ;
+        if (environ == NULL || name == NULL) { return NULL; }
+        size_t nlen = denim_rt_strlen(name);
+        for (char **ep = environ; *ep != NULL; ep++) {
+            const char *e = *ep;
+            size_t i = 0;
+            while (i < nlen && e[i] == name[i]) { i++; }
+            if (i == nlen && e[nlen] == '=') { return e + nlen + 1; }
+        }
+        return NULL;
+    #else
+        extern char *getenv(const char *);
+        return getenv(name);
+    #endif
+    }
+
+    __attribute__((unused)) static size_t denim_rt_fmt_u64_buf(char *out, uint64_t v) {
+        char rev[24];
+        size_t len = 0;
+        do { rev[len++] = (char)('0' + (v % 10u)); v /= 10u; } while (v != 0u);
+        for (size_t i = 0; i < len; i++) { out[i] = rev[len - 1u - i]; }
+        return len;
+    }
+    __attribute__((unused)) static size_t denim_rt_fmt_i64_buf(char *out, int64_t v) {
+        if (v < 0) {
+            out[0] = '-';
+            return 1u + denim_rt_fmt_u64_buf(out + 1, (uint64_t)0 - (uint64_t)v);
+        }
+        return denim_rt_fmt_u64_buf(out, (uint64_t)v);
+    }
+    static size_t denim_rt_fmt_hex_buf(char *out, uintptr_t v) {
+        static const char hex[] = "0123456789abcdef";
+        char rev[24];
+        size_t len = 0;
+        do { rev[len++] = hex[v & 0xfu]; v >>= 4; } while (v != 0u);
+        for (size_t i = 0; i < len; i++) { out[i] = rev[len - 1u - i]; }
+        return len;
+    }
+
+    __attribute__((unused)) static void denim_rt_stderr_write(const char *s, size_t n) {
+        if (n == 0) { return; }
     #if defined(_WIN32)
-        if (f == stderr) {
-            DWORD wrote = 0;
-            (void)dwin_write(GetStdHandle(STD_ERROR_HANDLE), s, (DWORD)n, &wrote);
-            return;
+        DWORD wrote = 0;
+        (void)dwin_write(GetStdHandle(STD_ERROR_HANDLE), s, (DWORD)n, &wrote);
+    #elif defined(DENIM_LINUX_SYSCALLS)
+        size_t done = 0;
+        while (done < n) {
+            intptr_t w = denim_sys_write(2, s + done, n - done);
+            if (w > 0) { done += (size_t)w; } else if (w != -4) { break; }
+        }
+    #else
+        extern intptr_t write(int, const void *, size_t);
+        size_t done = 0;
+        while (done < n) {
+            intptr_t w = write(2, s + done, n - done);
+            if (w > 0) { done += (size_t)w; } else { break; }
         }
     #endif
-        (void)fwrite(s, 1, n, f);
     }
-    static void denim_rt_trap_at(FILE *f, const char *file, int32_t line) {
-        char at[32];
-        size_t len = 0;
-        while (file[len] != '\0') { len++; }
-        int n = snprintf(at, sizeof(at), ":%d: trap: ", (int)line);
-        denim_rt_trap_out(f, file, len);
-        denim_rt_trap_out(f, at, (size_t)n);
+    static void denim_rt_vfmt(void (*emit)(void *, const char *, size_t), void *ctx, const char *fmt, va_list ap) {
+        char num[32];
+        const char *p = fmt;
+        while (*p != '\0') {
+            const char *start = p;
+            while (*p != '\0' && *p != '%') { p++; }
+            if (p > start) { emit(ctx, start, (size_t)(p - start)); }
+            if (*p == '\0') { break; }
+            p++;
+            if (*p == '%') {
+                emit(ctx, "%", 1);
+                p++;
+            } else if (*p == 's') {
+                const char *s = va_arg(ap, const char *);
+                if (s == NULL) { s = "(null)"; }
+                emit(ctx, s, denim_rt_strlen(s));
+                p++;
+            } else if (p[0] == '.' && p[1] == '*' && p[2] == 's') {
+                int n = va_arg(ap, int);
+                const char *s = va_arg(ap, const char *);
+                if (n > 0 && s != NULL) { emit(ctx, s, (size_t)n); }
+                p += 3;
+            } else if (*p == 'd') {
+                size_t n = denim_rt_fmt_i64_buf(num, (int64_t)va_arg(ap, int));
+                emit(ctx, num, n);
+                p++;
+            } else if (*p == 'u') {
+                size_t n = denim_rt_fmt_u64_buf(num, (uint64_t)va_arg(ap, unsigned int));
+                emit(ctx, num, n);
+                p++;
+            } else if (p[0] == 'l' && p[1] == 'l' && p[2] == 'd') {
+                size_t n = denim_rt_fmt_i64_buf(num, va_arg(ap, int64_t));
+                emit(ctx, num, n);
+                p += 3;
+            } else if (p[0] == 'l' && p[1] == 'l' && p[2] == 'u') {
+                size_t n = denim_rt_fmt_u64_buf(num, va_arg(ap, uint64_t));
+                emit(ctx, num, n);
+                p += 3;
+            } else if (p[0] == 't' && p[1] == 'd') {
+                size_t n = denim_rt_fmt_i64_buf(num, (int64_t)va_arg(ap, intptr_t));
+                emit(ctx, num, n);
+                p += 2;
+            } else {
+                emit(ctx, "%", 1);
+            }
+        }
     }
-    static void denim_rt_fputs_escaped(FILE *f, const char *s, size_t n) {
+
+    typedef struct {
+    #if defined(_WIN32)
+        HANDLE tf;
+    #else
+        int tf;
+    #endif
+    } denim_rt_trap_sink;
+    static void denim_rt_trap_file_write(const denim_rt_trap_sink *sink, const char *s, size_t n) {
+        if (n == 0) { return; }
+    #if defined(_WIN32)
+        if (sink->tf == (HANDLE)(uintptr_t)-1) { return; }
+        DWORD wrote = 0;
+        (void)WriteFile(sink->tf, s, (DWORD)n, &wrote, NULL);
+    #elif defined(DENIM_LINUX_SYSCALLS)
+        if (sink->tf < 0) { return; }
+        size_t done = 0;
+        while (done < n) {
+            intptr_t w = denim_sys_write(sink->tf, s + done, n - done);
+            if (w > 0) { done += (size_t)w; } else if (w != -4) { break; }
+        }
+    #else
+        if (sink->tf < 0) { return; }
+        extern intptr_t write(int, const void *, size_t);
+        size_t done = 0;
+        while (done < n) {
+            intptr_t w = write(sink->tf, s + done, n - done);
+            if (w > 0) { done += (size_t)w; } else { break; }
+        }
+    #endif
+    }
+    static void denim_rt_trap_both(const denim_rt_trap_sink *sink, const char *s, size_t n) {
+        denim_rt_stderr_write(s, n);
+        denim_rt_trap_file_write(sink, s, n);
+    }
+    static void denim_rt_trap_meta(const denim_rt_trap_sink *sink, bool to_stderr, const char *s, size_t n) {
+        if (to_stderr) { denim_rt_stderr_write(s, n); }
+        else { denim_rt_trap_file_write(sink, s, n); }
+    }
+    static void denim_rt_trap_emit_escaped(void *ctx, const char *s, size_t n) {
+        const denim_rt_trap_sink *sink = (const denim_rt_trap_sink *)ctx;
         static const char hex[] = "0123456789abcdef";
         for (size_t i = 0; i < n; i++) {
             unsigned char c = (unsigned char)s[i];
-            if (c == '\n') { denim_rt_trap_out(f, "\\n", 2); }
-            else if (c == '\r') { denim_rt_trap_out(f, "\\r", 2); }
-            else if (c == '\t') { denim_rt_trap_out(f, "\\t", 2); }
-            else if (c == '\0') { denim_rt_trap_out(f, "\\0", 2); }
+            if (c == '\n') { denim_rt_trap_both(sink, "\\n", 2); }
+            else if (c == '\r') { denim_rt_trap_both(sink, "\\r", 2); }
+            else if (c == '\t') { denim_rt_trap_both(sink, "\\t", 2); }
+            else if (c == '\0') { denim_rt_trap_both(sink, "\\0", 2); }
             else if (c < 0x20 || c == 0x7f) {
                 char esc[4];
                 esc[0] = '\\'; esc[1] = 'x'; esc[2] = hex[c >> 4]; esc[3] = hex[c & 0xf];
-                denim_rt_trap_out(f, esc, 4);
+                denim_rt_trap_both(sink, esc, 4);
             } else {
-                denim_rt_trap_out(f, s + i, 1);
+                denim_rt_trap_both(sink, s + i, 1);
             }
         }
     }
     static _Noreturn void denim_rt_trap(const char *file, int32_t line, int32_t check_id, const char *fmt, ...) {
-        va_list ap, ap2;
-        (void)fflush(stdout);
+        denim_rt_trap_sink sink;
+        bool has_tf = false;
+        bool want_frames = false;
     #if defined(_WIN32)
-        /* The wide forms, for a temporary folder whose name is not in the code page. */
-        const wchar_t *tf_path = _wgetenv(L"DENIM_TRAP_FILE");
-        FILE *tf = (tf_path != NULL && tf_path[0] != L'\0') ? _wfopen(tf_path, L"w") : NULL;
+        extern DWORD GetEnvironmentVariableW(const WCHAR *, WCHAR *, DWORD);
+        extern HANDLE CreateFileW(const WCHAR *, DWORD, DWORD, void *, DWORD, DWORD, HANDLE);
+        extern BOOL CloseHandle(HANDLE);
+        extern unsigned short RtlCaptureStackBackTrace(DWORD, DWORD, void **, DWORD *);
+        extern HANDLE GetModuleHandleW(const WCHAR *);
+        sink.tf = (HANDLE)(uintptr_t)-1;
+        WCHAR tf_path[1024];
+        DWORD tf_len = GetEnvironmentVariableW(L"DENIM_TRAP_FILE", tf_path, 1024);
+        if (tf_len > 0 && tf_len < 1024) {
+            sink.tf = CreateFileW(tf_path, 0x40000000UL, 3UL, NULL, 2UL, 0x80UL, NULL);
+            has_tf = sink.tf != (HANDLE)(uintptr_t)-1;
+        }
+        WCHAR tf_flag[2];
+        want_frames = has_tf || GetEnvironmentVariableW(L"DENIM_TRAP_FRAMES", tf_flag, 2) > 0;
     #else
-        const char *tf_path = getenv("DENIM_TRAP_FILE");
-        FILE *tf = (tf_path != NULL && tf_path[0] != '\0') ? fopen(tf_path, "w") : NULL;
+        sink.tf = -1;
+        const char *tf_path = denim_rt_getenv("DENIM_TRAP_FILE");
+        if (tf_path != NULL && tf_path[0] != '\0') {
+    #if defined(DENIM_LINUX_SYSCALLS)
+            sink.tf = denim_sys_open_trunc(tf_path);
+    #elif defined(__APPLE__)
+            extern int open(const char *, int, ...);
+            sink.tf = open(tf_path, 0x0601, 0666);
+    #else
+            extern int open(const char *, int, ...);
+            sink.tf = open(tf_path, 0x0241, 0666);
     #endif
-        denim_rt_trap_at(stderr, file, line);
-        if (tf != NULL) { denim_rt_trap_at(tf, file, line); }
-        char sbuf[512];
+            has_tf = sink.tf >= 0;
+        }
+        want_frames = has_tf || denim_rt_getenv("DENIM_TRAP_FRAMES") != NULL;
+    #endif
+        char lbuf[24];
+        size_t llen = denim_rt_fmt_i64_buf(lbuf, (int64_t)line);
+        denim_rt_trap_both(&sink, file, denim_rt_strlen(file));
+        denim_rt_trap_both(&sink, ":", 1);
+        denim_rt_trap_both(&sink, lbuf, llen);
+        denim_rt_trap_both(&sink, ": trap: ", 8);
+        va_list ap;
         va_start(ap, fmt);
-        va_copy(ap2, ap);
-        int need = vsnprintf(sbuf, sizeof(sbuf), fmt, ap);
+        denim_rt_vfmt(denim_rt_trap_emit_escaped, &sink, fmt, ap);
         va_end(ap);
-        if (need >= 0 && (size_t)need < sizeof(sbuf)) {
-            denim_rt_fputs_escaped(stderr, sbuf, (size_t)need);
-            if (tf != NULL) { denim_rt_fputs_escaped(tf, sbuf, (size_t)need); }
-        } else if (need > 0) {
-            char *hbuf = (char *)malloc((size_t)need + 1);
-            if (hbuf != NULL) {
-                (void)vsnprintf(hbuf, (size_t)need + 1, fmt, ap2);
-                denim_rt_fputs_escaped(stderr, hbuf, (size_t)need);
-                if (tf != NULL) { denim_rt_fputs_escaped(tf, hbuf, (size_t)need); }
-                free(hbuf);
-            } else {
-                denim_rt_fputs_escaped(stderr, sbuf, sizeof(sbuf) - 1);
-                if (tf != NULL) { denim_rt_fputs_escaped(tf, sbuf, sizeof(sbuf) - 1); }
-            }
-        }
-        va_end(ap2);
-        denim_rt_trap_out(stderr, "\n", 1);
-        if (tf != NULL) { denim_rt_trap_out(tf, "\n", 1); }
-        FILE *meta = (tf != NULL) ? tf : (getenv("DENIM_TRAP_FRAMES") != NULL ? stderr : NULL);
-        if (meta != NULL) {
+        denim_rt_trap_both(&sink, "\n", 1);
+        if (want_frames) {
+            bool to_stderr = !has_tf;
             if (check_id > 0) {
-                fprintf(meta, "denim-trap-check: %d\n", (int)check_id);
+                char cbuf[24];
+                size_t clen = denim_rt_fmt_i64_buf(cbuf, (int64_t)check_id);
+                denim_rt_trap_meta(&sink, to_stderr, "denim-trap-check: ", 18);
+                denim_rt_trap_meta(&sink, to_stderr, cbuf, clen);
+                denim_rt_trap_meta(&sink, to_stderr, "\n", 1);
             }
-    #if defined(_WIN32)
-            void *frames[62];
-            int n = (int)RtlCaptureStackBackTrace(0, 62, frames, NULL);
-            uintptr_t base = (uintptr_t)GetModuleHandleW(NULL);
-            fprintf(meta, "denim-trap-frames: 0x%" PRIxPTR, base);
-            for (int i = 0; i < n; i++) {
-                fprintf(meta, " 0x%" PRIxPTR, (uintptr_t)frames[i]);
-            }
-            fputc('\n', meta);
-    #elif defined(__has_include)
-    #if __has_include(<execinfo.h>)
             void *frames[64];
-            int n = backtrace(frames, 64);
+            int n = 0;
             uintptr_t base = 0;
-    #if defined(__APPLE__)
+    #if defined(_WIN32)
+            n = (int)RtlCaptureStackBackTrace(0, 62, frames, NULL);
+            base = (uintptr_t)GetModuleHandleW(NULL);
+    #elif defined(DENIM_LINUX_SYSCALLS)
+            n = denim_sys_backtrace(frames, 64);
+    #elif defined(__APPLE__)
+            extern int backtrace(void **, int);
+            extern const void *_dyld_get_image_header(uint32_t);
+            n = backtrace(frames, 64);
             base = (uintptr_t)_dyld_get_image_header(0);
-    #elif __has_include(<dlfcn.h>)
+    #else
+            extern int backtrace(void **, int);
+            struct denim_dl_info { const char *f; void *b; const char *s; void *a; };
+            extern int dladdr(const void *, struct denim_dl_info *);
             static const int denim_rt_anchor = 0;
-            Dl_info info;
-            if (dladdr(&denim_rt_anchor, &info) != 0) {
-                base = (uintptr_t)info.dli_fbase;
-            }
+            struct denim_dl_info info;
+            n = backtrace(frames, 64);
+            if (dladdr(&denim_rt_anchor, &info) != 0) { base = (uintptr_t)info.b; }
     #endif
-            fprintf(meta, "denim-trap-frames: 0x%" PRIxPTR, base);
+            char hbuf[24];
+            denim_rt_trap_meta(&sink, to_stderr, "denim-trap-frames: 0x", 21);
+            denim_rt_trap_meta(&sink, to_stderr, hbuf, denim_rt_fmt_hex_buf(hbuf, base));
             for (int i = 0; i < n; i++) {
-                fprintf(meta, " 0x%" PRIxPTR, (uintptr_t)frames[i]);
+                denim_rt_trap_meta(&sink, to_stderr, " 0x", 3);
+                denim_rt_trap_meta(&sink, to_stderr, hbuf, denim_rt_fmt_hex_buf(hbuf, (uintptr_t)frames[i]));
             }
-            fputc('\n', meta);
-    #endif
-    #endif
+            denim_rt_trap_meta(&sink, to_stderr, "\n", 1);
         }
-        if (tf != NULL) { (void)fclose(tf); }
-        (void)fflush(stderr);
+    #if defined(_WIN32)
+        if (has_tf) { (void)CloseHandle(sink.tf); }
+    #elif defined(DENIM_LINUX_SYSCALLS)
+        if (has_tf) { (void)denim_sys_close(sink.tf); }
+    #else
+        if (has_tf) { extern int close(int); (void)close(sink.tf); }
+    #endif
+    #if defined(DENIM_LINUX_SYSCALLS)
+        denim_sys_exit(70);
+    #else
+        extern _Noreturn void exit(int);
         exit(70);
+    #endif
     }
 
     #if !defined(DENIM_NO_OVERFLOW_BUILTINS) && defined(__has_builtin)
@@ -420,17 +568,20 @@ fn snapshot_emitted_c_for_m1_sum_program() {
     static inline intptr_t denim_rt_check_add_int(intptr_t a, intptr_t b, const char *file, int32_t line, int32_t check_id) {
     #ifdef DENIM_HAS_OVERFLOW_BUILTINS
         intptr_t out = 0;
-        if (__builtin_add_overflow(a, b, &out)) { denim_rt_trap(file, line, check_id, "%" PRId64 " + %" PRId64 " overflows int", (int64_t)a, (int64_t)b); }
+        if (__builtin_add_overflow(a, b, &out)) { denim_rt_trap(file, line, check_id, "%lld + %lld overflows int", (int64_t)a, (int64_t)b); }
         return out;
     #else
-        if ((b > 0 && a > INTPTR_MAX - b) || (b < 0 && a < INTPTR_MIN - b)) { denim_rt_trap(file, line, check_id, "%" PRId64 " + %" PRId64 " overflows int", (int64_t)a, (int64_t)b); }
+        if ((b > 0 && a > INTPTR_MAX - b) || (b < 0 && a < INTPTR_MIN - b)) { denim_rt_trap(file, line, check_id, "%lld + %lld overflows int", (int64_t)a, (int64_t)b); }
         return (intptr_t)((uintptr_t)a + (uintptr_t)b);
     #endif
     }
 
     static inline void denim_rt_ignore_sigpipe(void) {
-    #ifdef SIGPIPE
-        (void)signal(SIGPIPE, SIG_IGN);
+    #if defined(DENIM_LINUX_SYSCALLS)
+        denim_sys_sigpipe_ignore();
+    #elif !defined(_WIN32)
+        extern void (*signal(int, void (*)(int)))(int);
+        (void)signal(13, (void (*)(int))1);
     #endif
     }
     #if defined(_WIN32)
@@ -453,22 +604,49 @@ fn snapshot_emitted_c_for_m1_sum_program() {
         if (out_n != NULL) { *out_n = (intptr_t)total; }
         return 0;
     }
-    #else
+    #elif defined(DENIM_LINUX_SYSCALLS)
     static inline int denim_rt_write_all(int fd, const void *buf, size_t n, intptr_t *out_n) {
         const uint8_t *p = (const uint8_t *)buf;
         size_t total = 0;
         while (total < n) {
-            ssize_t w = write(fd, p + total, n - total);
+            intptr_t w = denim_sys_write(fd, p + total, n - total);
             if (w > 0) {
                 total += (size_t)w;
-            } else if (w < 0 && errno == EINTR) {
+            } else if (w == -4) {
                 continue;
             } else {
-                int err = errno;
                 if (out_n != NULL) { *out_n = (intptr_t)total; }
-                return err == EPIPE ? 2 : 1;
+                return w == -32 ? 2 : 1;
             }
         }
+        if (out_n != NULL) { *out_n = (intptr_t)total; }
+        return 0;
+    }
+    #else
+    static inline int denim_rt_write_all(int fd, const void *buf, size_t n, intptr_t *out_n) {
+        extern intptr_t write(int, const void *, size_t);
+    #if defined(__APPLE__)
+        extern int *__error(void);
+    #define DENIM_RT_ERRNO (*__error())
+    #else
+        extern int *__errno_location(void);
+    #define DENIM_RT_ERRNO (*__errno_location())
+    #endif
+        const uint8_t *p = (const uint8_t *)buf;
+        size_t total = 0;
+        while (total < n) {
+            intptr_t w = write(fd, p + total, n - total);
+            if (w > 0) {
+                total += (size_t)w;
+            } else if (w < 0 && DENIM_RT_ERRNO == 4) {
+                continue;
+            } else {
+                int err = DENIM_RT_ERRNO;
+                if (out_n != NULL) { *out_n = (intptr_t)total; }
+                return err == 32 ? 2 : 1;
+            }
+        }
+    #undef DENIM_RT_ERRNO
         if (out_n != NULL) { *out_n = (intptr_t)total; }
         return 0;
     }
@@ -497,11 +675,19 @@ fn snapshot_emitted_c_for_m1_sum_program() {
         int32_t trap_line;
     } denim_rt_fmt_writer;
     static inline _Noreturn void denim_rt_die_sigpipe(void) {
-    #ifdef SIGPIPE
-        (void)signal(SIGPIPE, SIG_DFL);
-        (void)raise(SIGPIPE);
-    #endif
+    #if defined(DENIM_LINUX_SYSCALLS)
+        denim_sys_sigpipe_raise();
+    #elif defined(_WIN32)
+        extern _Noreturn void _exit(int);
         _exit(141);
+    #else
+        extern void (*signal(int, void (*)(int)))(int);
+        extern int raise(int);
+        extern _Noreturn void _exit(int);
+        (void)signal(13, (void (*)(int))0);
+        (void)raise(13);
+        _exit(141);
+    #endif
     }
     static inline void denim_rt_fmt_flush(denim_rt_fmt_writer *w) {
         if (!w->to_fd || w->err != 0 || w->slen == 0) { return; }
@@ -557,8 +743,8 @@ fn snapshot_emitted_c_for_m1_sum_program() {
     }
     static inline void denim_rt_fmt_i64(denim_rt_fmt_writer *w, int64_t v) {
         char tmp[32];
-        int n = snprintf(tmp, sizeof(tmp), "%" PRId64, v);
-        if (n > 0) { denim_rt_fmt_write_bytes(w, tmp, (size_t)n); }
+        size_t n = denim_rt_fmt_i64_buf(tmp, v);
+        denim_rt_fmt_write_bytes(w, tmp, n);
     }
 
     static void denim_fn_main(void);
@@ -608,6 +794,82 @@ fn snapshot_emitted_c_for_m1_sum_program() {
         return 0;
     }
 
-    const char denim_rt_c_hash[] = "5c917e98bf8ca1629f26e290f6d2c355";
+    const char denim_rt_c_hash[] = "f68fb00760ea9d67fc727aa1983f0987";
     "#);
+}
+
+#[test]
+fn pure_denim_emitted_c_uses_only_freestanding_headers() {
+    let cases = [
+        (
+            "print_and_alloc.den",
+            r#"
+fn main() {
+    mut xs := [..]int{1, 2, 3}
+    xs.push(4)
+    print("xs={xs=} f={1.5 / 3.0}")
+}
+"#,
+        ),
+        (
+            "trap_and_err.den",
+            r#"
+fn main() -> Result[void, string] {
+    xs := [10, 20]
+    if xs.len == 0 {
+        panic("empty")
+    }
+    return Err("failed")
+}
+"#,
+        ),
+    ];
+    let allowed = [
+        "#include <float.h>",
+        "#include <iso646.h>",
+        "#include <limits.h>",
+        "#include <stdalign.h>",
+        "#include <stdarg.h>",
+        "#include <stdbool.h>",
+        "#include <stddef.h>",
+        "#include <stdint.h>",
+        "#include <stdnoreturn.h>",
+    ];
+    for (name, src) in cases {
+        let c = compile_to_c(name, src);
+        for line in c.lines() {
+            let trimmed = line.trim();
+            if trimmed.starts_with("#include") {
+                assert!(
+                    allowed.contains(&trimmed),
+                    "{name}: non-freestanding include in emitted C: {trimmed}"
+                );
+            }
+        }
+        // Must also compile cleanly with `-nostdlibinc` (only clang's own freestanding headers).
+        if clang_available() {
+            let dir = CgenTestDir::new("freestanding_check");
+            let c_path = dir.path.join("prog.c");
+            fs::write(&c_path, &c).expect("write C file");
+            let out = Command::new("clang")
+                .args([
+                    "-std=c11",
+                    "-nostdlibinc",
+                    "-Wall",
+                    "-Wextra",
+                    "-Werror",
+                    "-pedantic",
+                    "-fno-strict-aliasing",
+                    "-fsyntax-only",
+                ])
+                .arg(&c_path)
+                .output()
+                .expect("run clang");
+            assert!(
+                out.status.success(),
+                "{name}: failed -nostdlibinc syntax check:\n{}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+        }
+    }
 }

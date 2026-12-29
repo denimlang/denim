@@ -74,6 +74,7 @@ pub(super) struct Emitter<'a> {
     pub(super) needs_stdio_h: bool,
     pub(super) needs_unistd_h: bool,
     pub(super) needs_eprintf: bool,
+    pub(super) needs_test_idx: bool,
     pub(super) needs_inttypes_h: bool,
     pub(super) needs_string_h: bool,
     pub(super) needs_cap_context: bool,
@@ -195,6 +196,7 @@ impl<'a> Emitter<'a> {
             needs_stdio_h: false,
             needs_unistd_h: false,
             needs_eprintf: false,
+            needs_test_idx: false,
             needs_inttypes_h: false,
             needs_string_h: false,
             needs_cap_context: false,
@@ -340,6 +342,7 @@ impl<'a> Emitter<'a> {
             needs_stdlib_h: self.needs_stdlib_h,
             needs_unistd_h: self.needs_unistd_h,
             needs_eprintf: self.needs_eprintf,
+            needs_test_idx: self.needs_test_idx,
             needs_trap: self.needs_trap,
             needs_alloc_fn: self.needs_alloc_fn,
             needs_realloc_fn: self.needs_realloc_fn,
@@ -487,6 +490,7 @@ impl<'a> Emitter<'a> {
         self.needs_stdlib_h = true;
         self.needs_stdio_h = true;
         self.needs_inttypes_h = true;
+        self.needs_test_idx = true;
 
         let mut body = Vec::new();
         self.emit_main_prologue(&mut body);
@@ -500,7 +504,7 @@ impl<'a> Emitter<'a> {
                     rhs: Box::new(CExpr::IntLit(1, IntKind::I32)),
                 }),
                 then_expr: Box::new(CExpr::Call {
-                    callee: "atoi".to_string(),
+                    callee: "denim_rt_parse_test_idx".to_string(),
                     args: vec![CExpr::Index {
                         arr: Box::new(CExpr::Ident("argv".to_string())),
                         index: Box::new(CExpr::IntLit(1, IntKind::I32)),
@@ -646,20 +650,14 @@ impl<'a> Emitter<'a> {
         };
         self.needs_eprintf = true;
         self.needs_stdlib_h = true;
-        let mut err_body = vec![
-            CStmt::Expr(CExpr::Call {
-                callee: "fflush".to_string(),
-                args: vec![CExpr::Ident("stdout".to_string())],
-            }),
-            CStmt::FprintfStderr {
-                fmt_parts: vec![
-                    crate::c_ast::CFmtPart::Literal("denim-test-err-offset:%".to_string()),
-                    crate::c_ast::CFmtPart::Macro("PRIu64"),
-                    crate::c_ast::CFmtPart::Literal("\n".to_string()),
-                ],
-                args: vec![CExpr::Ident("denim_rt_test_err_offset".to_string())],
-            },
-        ];
+        let mut err_body = vec![CStmt::FprintfStderr {
+            fmt_parts: vec![
+                crate::c_ast::CFmtPart::Literal("denim-test-err-offset:%".to_string()),
+                crate::c_ast::CFmtPart::Macro("PRIu64"),
+                crate::c_ast::CFmtPart::Literal("\n".to_string()),
+            ],
+            args: vec![CExpr::Ident("denim_rt_test_err_offset".to_string())],
+        }];
         self.emit_main_err_print(&err_ty, "denim_res", &mut err_body);
         err_body.push(CStmt::Assign {
             lhs: CExpr::Ident("denim_exit".to_string()),

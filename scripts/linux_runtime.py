@@ -177,6 +177,8 @@ def files_for_toolchain(musl, builtins, own_files):
             files[f"include/{arch}/bits/{name}"] = data
         lines = musl_sources(musl, arch) + builtins_sources(builtins, arch)
         lines.append("libc denim/execinfo.c")
+        if "linux_syscalls.c" in own_files:
+            lines.append("builtins denim/linux_syscalls.c")
         files[f"sources-{arch}.txt"] = ("\n".join(lines) + "\n").encode()
     return files
 

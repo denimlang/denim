@@ -3,15 +3,25 @@
    UTF-16, since it would read bytes in its code page, and its settings are left alone. */
 #ifndef DENIM_WIN_CONSOLE
 #define DENIM_WIN_CONSOLE
-#ifndef WIN32_LEAN_AND_MEAN
-#define WIN32_LEAN_AND_MEAN
-#endif
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#include <windows.h>
+#include <stddef.h>
 #include <stdint.h>
-#include <stdlib.h>
+
+#if !defined(_WINDOWS_) && !defined(DENIM_FAKE_WINDOWS_H)
+typedef void *HANDLE;
+typedef unsigned long DWORD;
+typedef int BOOL;
+typedef unsigned short WCHAR;
+#define STD_OUTPUT_HANDLE ((DWORD)-11)
+#define STD_ERROR_HANDLE ((DWORD)-12)
+#define ERROR_BROKEN_PIPE 109UL
+#define ERROR_NO_DATA 232UL
+extern HANDLE GetStdHandle(DWORD);
+extern BOOL GetConsoleMode(HANDLE, DWORD *);
+extern BOOL WriteConsoleW(HANDLE, const void *, DWORD, DWORD *, void *);
+extern BOOL WriteFile(HANDLE, const void *, DWORD, DWORD *, void *);
+extern DWORD GetLastError(void);
+#endif
+extern int atexit(void (*)(void));
 
 /* The part of a UTF-8 character read so far: one write can end in the middle of it. */
 typedef struct {

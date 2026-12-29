@@ -86,8 +86,6 @@ pub(super) fn print_stmt(out: &mut String, stmt: &CStmt, indent: usize) {
             out.push_str(";\n");
         }
         CStmt::FprintfStderr { fmt_parts, args } => {
-            push_indent(out, indent);
-            out.push_str("(void)fflush(stdout);\n");
             print_fmt_call(out, "denim_rt_eprintf(", fmt_parts, args, indent);
         }
         CStmt::Trap {
@@ -130,8 +128,7 @@ fn print_leak_check_exit(out: &mut String) {
     out.push_str(
         "#ifdef DENIM_CHECK_LEAKS\n\
          \x20\x20\x20\x20if (denim_rt_live_allocs != 0) {\n\
-         \x20\x20\x20\x20\x20\x20\x20\x20(void)fflush(stdout);\n\
-         \x20\x20\x20\x20\x20\x20\x20\x20fprintf(stderr, \"leak: %lld allocations still live\\n\", (long long)denim_rt_live_allocs);\n\
+         \x20\x20\x20\x20\x20\x20\x20\x20denim_rt_report_leaks(denim_rt_live_allocs);\n\
          \x20\x20\x20\x20\x20\x20\x20\x20return 99;\n\
          \x20\x20\x20\x20}\n\
          #endif\n",
@@ -266,15 +263,23 @@ fn print_fmt_parts(out: &mut String, parts: &[CFmtPart]) {
                 escape_c_str_body(out, s);
             }
             CFmtPart::Macro(m) => {
-                if in_str {
+                if !in_str {
+                    if !first {
+                        out.push(' ');
+                    }
                     out.push('"');
-                    in_str = false;
+                    in_str = true;
+                    first = false;
                 }
-                if !first {
-                    out.push(' ');
-                }
-                out.push_str(m);
-                first = false;
+                let spec = match *m {
+                    "PRId8" | "PRId16" | "PRId32" => "d",
+                    "PRIu8" | "PRIu16" | "PRIu32" => "u",
+                    "PRId64" => "lld",
+                    "PRIu64" => "llu",
+                    "PRIdPTR" => "td",
+                    other => other,
+                };
+                out.push_str(spec);
             }
         }
     }

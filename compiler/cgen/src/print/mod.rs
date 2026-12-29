@@ -89,9 +89,11 @@ pub fn print_c_file(file: &CFile) -> String {
     out
 }
 
-fn needs_unistd_hdr(file: &CFile) -> bool {
-    // A dropped stream of a file is closed by the runtime.
-    file.needs_unistd_h || file.std_helpers.contains(&StdRuntimeHelper::FsOpen)
+fn needs_any_sim(file: &CFile) -> bool {
+    file.std_helpers.contains(&StdRuntimeHelper::SimDiskNew)
+        || file.std_helpers.contains(&StdRuntimeHelper::SimDiskAdd)
+        || file.std_helpers.contains(&StdRuntimeHelper::SimDiskFs)
+        || file.std_helpers.contains(&StdRuntimeHelper::SimDiskDrop)
 }
 
 /// Writes through `WriteFile`, or as UTF-16 to a console; `std.io`'s shim has the same file.
@@ -102,126 +104,319 @@ fn needs_write_all(file: &CFile) -> bool {
         || file.std_helpers.contains(&StdRuntimeHelper::FmtStderr)
 }
 
-fn print_includes(out: &mut String, file: &CFile) {
-    // Microsoft's headers warn about `getenv` and `fopen`, and warnings are errors.
-    out.push_str(
-        "#if defined(_WIN32) && !defined(_CRT_SECURE_NO_WARNINGS)\n\
-         #define _CRT_SECURE_NO_WARNINGS\n\
-         #endif\n",
-    );
-    let needs_fmt_int = file.std_helpers.contains(&StdRuntimeHelper::FmtI64)
-        || file.std_helpers.contains(&StdRuntimeHelper::FmtU64);
-    if file.needs_trap {
-        out.push_str(
-            "#if defined(__linux__) && !defined(_GNU_SOURCE)\n\
-             #define _GNU_SOURCE\n\
-             #endif\n",
-        );
-    }
-    if needs_unistd_hdr(file) {
-        out.push_str(
-            "#if !defined(_POSIX_C_SOURCE) && !defined(__APPLE__)\n\
-             #define _POSIX_C_SOURCE 200809L\n\
-             #endif\n",
-        );
-    }
-    // Includes (alphabetical, minimal)
-    if file.needs_errno_h {
-        out.push_str("#include <errno.h>\n");
-    }
-    if file.needs_inttypes_h || needs_fmt_int || file.needs_trap || !file.helpers.is_empty() {
-        out.push_str("#include <inttypes.h>\n");
-    }
-    if file.needs_trap {
-        out.push_str("#include <stdarg.h>\n");
-    } else if file.needs_eprintf {
-        out.push_str("#if defined(_WIN32)\n#include <stdarg.h>\n#endif\n");
-    }
-    out.push_str("#include <stdbool.h>\n");
-    let needs_alloc = runtime_mem::needs_alloc_runtime(file);
-    let needs_float_rt = file.std_helpers.contains(&StdRuntimeHelper::FloatOps)
+fn needs_float_runtime(file: &CFile) -> bool {
+    file.std_helpers.contains(&StdRuntimeHelper::FloatOps)
         || file.std_helpers.contains(&StdRuntimeHelper::FloatPrintF64)
         || file.std_helpers.contains(&StdRuntimeHelper::FloatPrintF32)
         || file
             .std_helpers
             .contains(&StdRuntimeHelper::FloatPrintFixed)
-        || file.std_helpers.contains(&StdRuntimeHelper::FloatParseF64);
-    if file.needs_stddef_h || needs_alloc || needs_float_rt {
+        || file.std_helpers.contains(&StdRuntimeHelper::FloatParseF64)
+}
+
+fn print_includes(out: &mut String, file: &CFile) {
+    // Pure Denim output includes only freestanding C11 headers (alphabetical, minimal).
+    if file.needs_trap || file.needs_eprintf {
+        out.push_str("#include <stdarg.h>\n");
+    }
+    out.push_str("#include <stdbool.h>\n");
+    let needs_alloc = runtime_mem::needs_alloc_runtime(file);
+    let needs_float_rt = needs_float_runtime(file);
+    let needs_fmt_int = file.std_helpers.contains(&StdRuntimeHelper::FmtI64)
+        || file.std_helpers.contains(&StdRuntimeHelper::FmtU64);
+    let needs_stddef = file.needs_stddef_h
+        || needs_alloc
+        || needs_float_rt
+        || needs_fmt_int
+        || file.needs_trap
+        || file.needs_eprintf
+        || file.needs_test_idx
+        || needs_write_all(file)
+        || file.needs_string_h
+        || file.needs_argv
+        || needs_any_sim(file)
+        || file.std_helpers.contains(&StdRuntimeHelper::FsDir)
+        || file.std_helpers.contains(&StdRuntimeHelper::FmtCstr)
+        || file.std_helpers.contains(&StdRuntimeHelper::FmtBool);
+    if needs_stddef {
         out.push_str("#include <stddef.h>\n");
     }
     out.push_str("#include <stdint.h>\n");
-    if file.needs_stdio_h || needs_fmt_int || file.needs_trap {
-        out.push_str("#include <stdio.h>\n");
-    } else if needs_alloc {
-        out.push_str("#ifdef DENIM_CHECK_LEAKS\n#include <stdio.h>\n#endif\n");
-    }
-    if file.needs_stdlib_h || file.needs_trap || needs_alloc {
-        out.push_str("#include <stdlib.h>\n");
-    }
-    if file.needs_string_h || needs_alloc || needs_float_rt {
-        out.push_str("#include <string.h>\n");
-    }
-    print_posix_and_trap_includes(out, file);
 }
 
-fn print_posix_and_trap_includes(out: &mut String, file: &CFile) {
-    if needs_write_all(file) || file.std_helpers.contains(&StdRuntimeHelper::StreamWrite) {
-        out.push_str("#include <signal.h>\n");
+fn print_freestanding_externs(out: &mut String, file: &CFile) {
+    let needs_alloc = runtime_mem::needs_alloc_runtime(file);
+    let needs_float_rt = needs_float_runtime(file);
+    let has_sim = needs_any_sim(file);
+    let needs_mem = file.needs_string_h || needs_alloc || needs_float_rt || has_sim;
+    let needs_heap = needs_alloc
+        || file.needs_argv
+        || has_sim
+        || file.std_helpers.contains(&StdRuntimeHelper::FsDir);
+    if needs_mem || needs_heap {
+        out.push('\n');
     }
-    let closes = file.std_helpers.contains(&StdRuntimeHelper::StreamClose)
-        || file.std_helpers.contains(&StdRuntimeHelper::StreamDrop);
-    if closes {
-        // A stream of a file is closed by the runtime, and Windows names `close` differently.
+    if needs_mem {
         out.push_str(
-            "#if defined(_WIN32)\n\
-             #include <io.h>\n\
-             #define denim_rt_close _close\n\
-             #else\n\
-             #include <unistd.h>\n\
-             #define denim_rt_close close\n\
+            "extern void *memcpy(void *, const void *, size_t);\n\
+             extern void *memmove(void *, const void *, size_t);\n\
+             extern void *memset(void *, int, size_t);\n\
+             extern int memcmp(const void *, const void *, size_t);\n",
+        );
+    }
+    if needs_heap {
+        out.push_str(
+            "extern void *malloc(size_t);\n\
+             extern void *realloc(void *, size_t);\n\
+             extern void *calloc(size_t, size_t);\n\
+             extern void free(void *);\n",
+        );
+    }
+    let needs_linux_sys = file.needs_trap
+        || file.needs_eprintf
+        || needs_write_all(file)
+        || file.std_helpers.contains(&StdRuntimeHelper::StreamWrite)
+        || file.std_helpers.contains(&StdRuntimeHelper::StreamClose)
+        || file.std_helpers.contains(&StdRuntimeHelper::StreamDrop)
+        || file.std_helpers.contains(&StdRuntimeHelper::OsExit)
+        || needs_alloc;
+    if needs_linux_sys {
+        out.push_str(
+            "\n#if defined(DENIM_LINUX_SYSCALLS)\n\
+             extern intptr_t denim_sys_write(int, const void *, size_t);\n\
+             extern int denim_sys_open_trunc(const char *);\n\
+             extern int denim_sys_close(int);\n\
+             extern _Noreturn void denim_sys_exit(int);\n\
+             extern void denim_sys_sigpipe_ignore(void);\n\
+             extern _Noreturn void denim_sys_sigpipe_raise(void);\n\
+             extern int denim_sys_backtrace(void **, int);\n\
              #endif\n",
         );
-    } else if needs_unistd_hdr(file) {
-        out.push_str("#if !defined(_WIN32)\n#include <unistd.h>\n#endif\n");
+    }
+}
+
+fn print_str_and_env_helpers(out: &mut String, file: &CFile) {
+    let needs_strlen = file.needs_trap
+        || file.needs_eprintf
+        || file.needs_argv
+        || file.std_helpers.contains(&StdRuntimeHelper::FmtCstr)
+        || file.std_helpers.contains(&StdRuntimeHelper::FmtBool);
+    if needs_strlen {
+        out.push_str(
+            "\nstatic inline size_t denim_rt_strlen(const char *s) {\n\
+             \x20\x20\x20\x20size_t n = 0;\n\
+             \x20\x20\x20\x20while (s[n] != '\\0') { n++; }\n\
+             \x20\x20\x20\x20return n;\n\
+             }\n",
+        );
+    }
+    if file.needs_trap || file.needs_argv {
+        out.push_str(
+            "\n__attribute__((unused)) static const char *denim_rt_getenv(const char *name) {\n\
+             #if defined(DENIM_LINUX_SYSCALLS)\n\
+             \x20\x20\x20\x20extern char **environ;\n\
+             \x20\x20\x20\x20if (environ == NULL || name == NULL) { return NULL; }\n\
+             \x20\x20\x20\x20size_t nlen = denim_rt_strlen(name);\n\
+             \x20\x20\x20\x20for (char **ep = environ; *ep != NULL; ep++) {\n\
+             \x20\x20\x20\x20\x20\x20\x20\x20const char *e = *ep;\n\
+             \x20\x20\x20\x20\x20\x20\x20\x20size_t i = 0;\n\
+             \x20\x20\x20\x20\x20\x20\x20\x20while (i < nlen && e[i] == name[i]) { i++; }\n\
+             \x20\x20\x20\x20\x20\x20\x20\x20if (i == nlen && e[nlen] == '=') { return e + nlen + 1; }\n\
+             \x20\x20\x20\x20}\n\
+             \x20\x20\x20\x20return NULL;\n\
+             #else\n\
+             \x20\x20\x20\x20extern char *getenv(const char *);\n\
+             \x20\x20\x20\x20return getenv(name);\n\
+             #endif\n\
+             }\n",
+        );
+    }
+}
+
+fn print_int_fmt_helpers(out: &mut String, file: &CFile) {
+    let needs_u64 = file.needs_trap
+        || file.needs_eprintf
+        || file.std_helpers.contains(&StdRuntimeHelper::FmtU64)
+        || file.std_helpers.contains(&StdRuntimeHelper::FmtI64)
+        || runtime_mem::needs_alloc_runtime(file);
+    let needs_i64 = file.needs_trap
+        || file.needs_eprintf
+        || file.std_helpers.contains(&StdRuntimeHelper::FmtI64)
+        || runtime_mem::needs_alloc_runtime(file);
+    if needs_u64 {
+        out.push_str(
+            "\n__attribute__((unused)) static size_t denim_rt_fmt_u64_buf(char *out, uint64_t v) {\n\
+             \x20\x20\x20\x20char rev[24];\n\
+             \x20\x20\x20\x20size_t len = 0;\n\
+             \x20\x20\x20\x20do { rev[len++] = (char)('0' + (v % 10u)); v /= 10u; } while (v != 0u);\n\
+             \x20\x20\x20\x20for (size_t i = 0; i < len; i++) { out[i] = rev[len - 1u - i]; }\n\
+             \x20\x20\x20\x20return len;\n\
+             }\n",
+        );
+    }
+    if needs_i64 {
+        out.push_str(
+            "__attribute__((unused)) static size_t denim_rt_fmt_i64_buf(char *out, int64_t v) {\n\
+             \x20\x20\x20\x20if (v < 0) {\n\
+             \x20\x20\x20\x20\x20\x20\x20\x20out[0] = '-';\n\
+             \x20\x20\x20\x20\x20\x20\x20\x20return 1u + denim_rt_fmt_u64_buf(out + 1, (uint64_t)0 - (uint64_t)v);\n\
+             \x20\x20\x20\x20}\n\
+             \x20\x20\x20\x20return denim_rt_fmt_u64_buf(out, (uint64_t)v);\n\
+             }\n",
+        );
     }
     if file.needs_trap {
-        // Windows takes its call stack from `windows.h`, which the console code includes.
         out.push_str(
-            "#if !defined(_WIN32) && defined(__has_include)\n\
-             #if __has_include(<execinfo.h>)\n\
-             #include <execinfo.h>\n\
-             #if defined(__APPLE__)\n\
-             #include <mach-o/dyld.h>\n\
-             #elif __has_include(<dlfcn.h>)\n\
-             #include <dlfcn.h>\n\
-             #endif\n\
-             #endif\n\
-             #endif\n",
+            "static size_t denim_rt_fmt_hex_buf(char *out, uintptr_t v) {\n\
+             \x20\x20\x20\x20static const char hex[] = \"0123456789abcdef\";\n\
+             \x20\x20\x20\x20char rev[24];\n\
+             \x20\x20\x20\x20size_t len = 0;\n\
+             \x20\x20\x20\x20do { rev[len++] = hex[v & 0xfu]; v >>= 4; } while (v != 0u);\n\
+             \x20\x20\x20\x20for (size_t i = 0; i < len; i++) { out[i] = rev[len - 1u - i]; }\n\
+             \x20\x20\x20\x20return len;\n\
+             }\n",
         );
     }
 }
 
-/// How a crash report is written: on Windows `stderr` goes the way `eprint` does, so that
-/// text beyond ASCII shows in a console too.
+fn print_stderr_and_vfmt(out: &mut String, file: &CFile) {
+    let needs_stderr =
+        file.needs_trap || file.needs_eprintf || runtime_mem::needs_alloc_runtime(file);
+    if needs_stderr {
+        out.push_str(
+            "\n__attribute__((unused)) static void denim_rt_stderr_write(const char *s, size_t n) {\n\
+             \x20\x20\x20\x20if (n == 0) { return; }\n\
+             #if defined(_WIN32)\n\
+             \x20\x20\x20\x20DWORD wrote = 0;\n\
+             \x20\x20\x20\x20(void)dwin_write(GetStdHandle(STD_ERROR_HANDLE), s, (DWORD)n, &wrote);\n\
+             #elif defined(DENIM_LINUX_SYSCALLS)\n\
+             \x20\x20\x20\x20size_t done = 0;\n\
+             \x20\x20\x20\x20while (done < n) {\n\
+             \x20\x20\x20\x20\x20\x20\x20\x20intptr_t w = denim_sys_write(2, s + done, n - done);\n\
+             \x20\x20\x20\x20\x20\x20\x20\x20if (w > 0) { done += (size_t)w; } else if (w != -4) { break; }\n\
+             \x20\x20\x20\x20}\n\
+             #else\n\
+             \x20\x20\x20\x20extern intptr_t write(int, const void *, size_t);\n\
+             \x20\x20\x20\x20size_t done = 0;\n\
+             \x20\x20\x20\x20while (done < n) {\n\
+             \x20\x20\x20\x20\x20\x20\x20\x20intptr_t w = write(2, s + done, n - done);\n\
+             \x20\x20\x20\x20\x20\x20\x20\x20if (w > 0) { done += (size_t)w; } else { break; }\n\
+             \x20\x20\x20\x20}\n\
+             #endif\n\
+             }\n",
+        );
+    }
+    if file.needs_trap || file.needs_eprintf {
+        out.push_str(
+            "static void denim_rt_vfmt(void (*emit)(void *, const char *, size_t), void *ctx, const char *fmt, va_list ap) {\n\
+             \x20\x20\x20\x20char num[32];\n\
+             \x20\x20\x20\x20const char *p = fmt;\n\
+             \x20\x20\x20\x20while (*p != '\\0') {\n\
+             \x20\x20\x20\x20\x20\x20\x20\x20const char *start = p;\n\
+             \x20\x20\x20\x20\x20\x20\x20\x20while (*p != '\\0' && *p != '%') { p++; }\n\
+             \x20\x20\x20\x20\x20\x20\x20\x20if (p > start) { emit(ctx, start, (size_t)(p - start)); }\n\
+             \x20\x20\x20\x20\x20\x20\x20\x20if (*p == '\\0') { break; }\n\
+             \x20\x20\x20\x20\x20\x20\x20\x20p++;\n\
+             \x20\x20\x20\x20\x20\x20\x20\x20if (*p == '%') {\n\
+             \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20emit(ctx, \"%\", 1);\n\
+             \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20p++;\n\
+             \x20\x20\x20\x20\x20\x20\x20\x20} else if (*p == 's') {\n\
+             \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20const char *s = va_arg(ap, const char *);\n\
+             \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20if (s == NULL) { s = \"(null)\"; }\n\
+             \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20emit(ctx, s, denim_rt_strlen(s));\n\
+             \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20p++;\n\
+             \x20\x20\x20\x20\x20\x20\x20\x20} else if (p[0] == '.' && p[1] == '*' && p[2] == 's') {\n\
+             \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20int n = va_arg(ap, int);\n\
+             \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20const char *s = va_arg(ap, const char *);\n\
+             \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20if (n > 0 && s != NULL) { emit(ctx, s, (size_t)n); }\n\
+             \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20p += 3;\n\
+             \x20\x20\x20\x20\x20\x20\x20\x20} else if (*p == 'd') {\n\
+             \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20size_t n = denim_rt_fmt_i64_buf(num, (int64_t)va_arg(ap, int));\n\
+             \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20emit(ctx, num, n);\n\
+             \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20p++;\n\
+             \x20\x20\x20\x20\x20\x20\x20\x20} else if (*p == 'u') {\n\
+             \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20size_t n = denim_rt_fmt_u64_buf(num, (uint64_t)va_arg(ap, unsigned int));\n\
+             \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20emit(ctx, num, n);\n\
+             \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20p++;\n\
+             \x20\x20\x20\x20\x20\x20\x20\x20} else if (p[0] == 'l' && p[1] == 'l' && p[2] == 'd') {\n\
+             \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20size_t n = denim_rt_fmt_i64_buf(num, va_arg(ap, int64_t));\n\
+             \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20emit(ctx, num, n);\n\
+             \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20p += 3;\n\
+             \x20\x20\x20\x20\x20\x20\x20\x20} else if (p[0] == 'l' && p[1] == 'l' && p[2] == 'u') {\n\
+             \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20size_t n = denim_rt_fmt_u64_buf(num, va_arg(ap, uint64_t));\n\
+             \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20emit(ctx, num, n);\n\
+             \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20p += 3;\n\
+             \x20\x20\x20\x20\x20\x20\x20\x20} else if (p[0] == 't' && p[1] == 'd') {\n\
+             \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20size_t n = denim_rt_fmt_i64_buf(num, (int64_t)va_arg(ap, intptr_t));\n\
+             \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20emit(ctx, num, n);\n\
+             \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20p += 2;\n\
+             \x20\x20\x20\x20\x20\x20\x20\x20} else {\n\
+             \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20emit(ctx, \"%\", 1);\n\
+             \x20\x20\x20\x20\x20\x20\x20\x20}\n\
+             \x20\x20\x20\x20}\n\
+             }\n",
+        );
+    }
+}
+
+/// How a crash report is written without `<stdio.h>`, `<stdlib.h>` or POSIX/Win32 headers.
 fn print_trap_output(out: &mut String) {
     out.push_str(
-        "\nstatic void denim_rt_trap_out(FILE *f, const char *s, size_t n) {\n\
+        "\ntypedef struct {\n\
          #if defined(_WIN32)\n\
-         \x20\x20\x20\x20if (f == stderr) {\n\
-         \x20\x20\x20\x20\x20\x20\x20\x20DWORD wrote = 0;\n\
-         \x20\x20\x20\x20\x20\x20\x20\x20(void)dwin_write(GetStdHandle(STD_ERROR_HANDLE), s, (DWORD)n, &wrote);\n\
-         \x20\x20\x20\x20\x20\x20\x20\x20return;\n\
+         \x20\x20\x20\x20HANDLE tf;\n\
+         #else\n\
+         \x20\x20\x20\x20int tf;\n\
+         #endif\n\
+         } denim_rt_trap_sink;\n\
+         static void denim_rt_trap_file_write(const denim_rt_trap_sink *sink, const char *s, size_t n) {\n\
+         \x20\x20\x20\x20if (n == 0) { return; }\n\
+         #if defined(_WIN32)\n\
+         \x20\x20\x20\x20if (sink->tf == (HANDLE)(uintptr_t)-1) { return; }\n\
+         \x20\x20\x20\x20DWORD wrote = 0;\n\
+         \x20\x20\x20\x20(void)WriteFile(sink->tf, s, (DWORD)n, &wrote, NULL);\n\
+         #elif defined(DENIM_LINUX_SYSCALLS)\n\
+         \x20\x20\x20\x20if (sink->tf < 0) { return; }\n\
+         \x20\x20\x20\x20size_t done = 0;\n\
+         \x20\x20\x20\x20while (done < n) {\n\
+         \x20\x20\x20\x20\x20\x20\x20\x20intptr_t w = denim_sys_write(sink->tf, s + done, n - done);\n\
+         \x20\x20\x20\x20\x20\x20\x20\x20if (w > 0) { done += (size_t)w; } else if (w != -4) { break; }\n\
+         \x20\x20\x20\x20}\n\
+         #else\n\
+         \x20\x20\x20\x20if (sink->tf < 0) { return; }\n\
+         \x20\x20\x20\x20extern intptr_t write(int, const void *, size_t);\n\
+         \x20\x20\x20\x20size_t done = 0;\n\
+         \x20\x20\x20\x20while (done < n) {\n\
+         \x20\x20\x20\x20\x20\x20\x20\x20intptr_t w = write(sink->tf, s + done, n - done);\n\
+         \x20\x20\x20\x20\x20\x20\x20\x20if (w > 0) { done += (size_t)w; } else { break; }\n\
          \x20\x20\x20\x20}\n\
          #endif\n\
-         \x20\x20\x20\x20(void)fwrite(s, 1, n, f);\n\
          }\n\
-         static void denim_rt_trap_at(FILE *f, const char *file, int32_t line) {\n\
-         \x20\x20\x20\x20char at[32];\n\
-         \x20\x20\x20\x20size_t len = 0;\n\
-         \x20\x20\x20\x20while (file[len] != '\\0') { len++; }\n\
-         \x20\x20\x20\x20int n = snprintf(at, sizeof(at), \":%d: trap: \", (int)line);\n\
-         \x20\x20\x20\x20denim_rt_trap_out(f, file, len);\n\
-         \x20\x20\x20\x20denim_rt_trap_out(f, at, (size_t)n);\n\
+         static void denim_rt_trap_both(const denim_rt_trap_sink *sink, const char *s, size_t n) {\n\
+         \x20\x20\x20\x20denim_rt_stderr_write(s, n);\n\
+         \x20\x20\x20\x20denim_rt_trap_file_write(sink, s, n);\n\
+         }\n\
+         static void denim_rt_trap_meta(const denim_rt_trap_sink *sink, bool to_stderr, const char *s, size_t n) {\n\
+         \x20\x20\x20\x20if (to_stderr) { denim_rt_stderr_write(s, n); }\n\
+         \x20\x20\x20\x20else { denim_rt_trap_file_write(sink, s, n); }\n\
+         }\n\
+         static void denim_rt_trap_emit_escaped(void *ctx, const char *s, size_t n) {\n\
+         \x20\x20\x20\x20const denim_rt_trap_sink *sink = (const denim_rt_trap_sink *)ctx;\n\
+         \x20\x20\x20\x20static const char hex[] = \"0123456789abcdef\";\n\
+         \x20\x20\x20\x20for (size_t i = 0; i < n; i++) {\n\
+         \x20\x20\x20\x20\x20\x20\x20\x20unsigned char c = (unsigned char)s[i];\n\
+         \x20\x20\x20\x20\x20\x20\x20\x20if (c == '\\n') { denim_rt_trap_both(sink, \"\\\\n\", 2); }\n\
+         \x20\x20\x20\x20\x20\x20\x20\x20else if (c == '\\r') { denim_rt_trap_both(sink, \"\\\\r\", 2); }\n\
+         \x20\x20\x20\x20\x20\x20\x20\x20else if (c == '\\t') { denim_rt_trap_both(sink, \"\\\\t\", 2); }\n\
+         \x20\x20\x20\x20\x20\x20\x20\x20else if (c == '\\0') { denim_rt_trap_both(sink, \"\\\\0\", 2); }\n\
+         \x20\x20\x20\x20\x20\x20\x20\x20else if (c < 0x20 || c == 0x7f) {\n\
+         \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20char esc[4];\n\
+         \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20esc[0] = '\\\\'; esc[1] = 'x'; esc[2] = hex[c >> 4]; esc[3] = hex[c & 0xf];\n\
+         \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20denim_rt_trap_both(sink, esc, 4);\n\
+         \x20\x20\x20\x20\x20\x20\x20\x20} else {\n\
+         \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20denim_rt_trap_both(sink, s + i, 1);\n\
+         \x20\x20\x20\x20\x20\x20\x20\x20}\n\
+         \x20\x20\x20\x20}\n\
          }\n",
     );
 }
@@ -229,136 +424,151 @@ fn print_trap_output(out: &mut String) {
 fn print_trap_runtime(out: &mut String) {
     print_trap_output(out);
     out.push_str(
-        "static void denim_rt_fputs_escaped(FILE *f, const char *s, size_t n) {\n\
-         \x20\x20\x20\x20static const char hex[] = \"0123456789abcdef\";\n\
-         \x20\x20\x20\x20for (size_t i = 0; i < n; i++) {\n\
-         \x20\x20\x20\x20\x20\x20\x20\x20unsigned char c = (unsigned char)s[i];\n\
-         \x20\x20\x20\x20\x20\x20\x20\x20if (c == '\\n') { denim_rt_trap_out(f, \"\\\\n\", 2); }\n\
-         \x20\x20\x20\x20\x20\x20\x20\x20else if (c == '\\r') { denim_rt_trap_out(f, \"\\\\r\", 2); }\n\
-         \x20\x20\x20\x20\x20\x20\x20\x20else if (c == '\\t') { denim_rt_trap_out(f, \"\\\\t\", 2); }\n\
-         \x20\x20\x20\x20\x20\x20\x20\x20else if (c == '\\0') { denim_rt_trap_out(f, \"\\\\0\", 2); }\n\
-         \x20\x20\x20\x20\x20\x20\x20\x20else if (c < 0x20 || c == 0x7f) {\n\
-         \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20char esc[4];\n\
-         \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20esc[0] = '\\\\'; esc[1] = 'x'; esc[2] = hex[c >> 4]; esc[3] = hex[c & 0xf];\n\
-         \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20denim_rt_trap_out(f, esc, 4);\n\
-         \x20\x20\x20\x20\x20\x20\x20\x20} else {\n\
-         \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20denim_rt_trap_out(f, s + i, 1);\n\
-         \x20\x20\x20\x20\x20\x20\x20\x20}\n\
-         \x20\x20\x20\x20}\n\
-         }\n\
-         static _Noreturn void denim_rt_trap(const char *file, int32_t line, int32_t check_id, const char *fmt, ...) {\n\
-         \x20\x20\x20\x20va_list ap, ap2;\n\
-         \x20\x20\x20\x20(void)fflush(stdout);\n\
+        "static _Noreturn void denim_rt_trap(const char *file, int32_t line, int32_t check_id, const char *fmt, ...) {\n\
+         \x20\x20\x20\x20denim_rt_trap_sink sink;\n\
+         \x20\x20\x20\x20bool has_tf = false;\n\
+         \x20\x20\x20\x20bool want_frames = false;\n\
          #if defined(_WIN32)\n\
-         \x20\x20\x20\x20/* The wide forms, for a temporary folder whose name is not in the code page. */\n\
-         \x20\x20\x20\x20const wchar_t *tf_path = _wgetenv(L\"DENIM_TRAP_FILE\");\n\
-         \x20\x20\x20\x20FILE *tf = (tf_path != NULL && tf_path[0] != L'\\0') ? _wfopen(tf_path, L\"w\") : NULL;\n\
+         \x20\x20\x20\x20extern DWORD GetEnvironmentVariableW(const WCHAR *, WCHAR *, DWORD);\n\
+         \x20\x20\x20\x20extern HANDLE CreateFileW(const WCHAR *, DWORD, DWORD, void *, DWORD, DWORD, HANDLE);\n\
+         \x20\x20\x20\x20extern BOOL CloseHandle(HANDLE);\n\
+         \x20\x20\x20\x20extern unsigned short RtlCaptureStackBackTrace(DWORD, DWORD, void **, DWORD *);\n\
+         \x20\x20\x20\x20extern HANDLE GetModuleHandleW(const WCHAR *);\n\
+         \x20\x20\x20\x20sink.tf = (HANDLE)(uintptr_t)-1;\n\
+         \x20\x20\x20\x20WCHAR tf_path[1024];\n\
+         \x20\x20\x20\x20DWORD tf_len = GetEnvironmentVariableW(L\"DENIM_TRAP_FILE\", tf_path, 1024);\n\
+         \x20\x20\x20\x20if (tf_len > 0 && tf_len < 1024) {\n\
+         \x20\x20\x20\x20\x20\x20\x20\x20sink.tf = CreateFileW(tf_path, 0x40000000UL, 3UL, NULL, 2UL, 0x80UL, NULL);\n\
+         \x20\x20\x20\x20\x20\x20\x20\x20has_tf = sink.tf != (HANDLE)(uintptr_t)-1;\n\
+         \x20\x20\x20\x20}\n\
+         \x20\x20\x20\x20WCHAR tf_flag[2];\n\
+         \x20\x20\x20\x20want_frames = has_tf || GetEnvironmentVariableW(L\"DENIM_TRAP_FRAMES\", tf_flag, 2) > 0;\n\
          #else\n\
-         \x20\x20\x20\x20const char *tf_path = getenv(\"DENIM_TRAP_FILE\");\n\
-         \x20\x20\x20\x20FILE *tf = (tf_path != NULL && tf_path[0] != '\\0') ? fopen(tf_path, \"w\") : NULL;\n\
+         \x20\x20\x20\x20sink.tf = -1;\n\
+         \x20\x20\x20\x20const char *tf_path = denim_rt_getenv(\"DENIM_TRAP_FILE\");\n\
+         \x20\x20\x20\x20if (tf_path != NULL && tf_path[0] != '\\0') {\n\
+         #if defined(DENIM_LINUX_SYSCALLS)\n\
+         \x20\x20\x20\x20\x20\x20\x20\x20sink.tf = denim_sys_open_trunc(tf_path);\n\
+         #elif defined(__APPLE__)\n\
+         \x20\x20\x20\x20\x20\x20\x20\x20extern int open(const char *, int, ...);\n\
+         \x20\x20\x20\x20\x20\x20\x20\x20sink.tf = open(tf_path, 0x0601, 0666);\n\
+         #else\n\
+         \x20\x20\x20\x20\x20\x20\x20\x20extern int open(const char *, int, ...);\n\
+         \x20\x20\x20\x20\x20\x20\x20\x20sink.tf = open(tf_path, 0x0241, 0666);\n\
          #endif\n\
-         \x20\x20\x20\x20denim_rt_trap_at(stderr, file, line);\n\
-         \x20\x20\x20\x20if (tf != NULL) { denim_rt_trap_at(tf, file, line); }\n\
-         \x20\x20\x20\x20char sbuf[512];\n\
+         \x20\x20\x20\x20\x20\x20\x20\x20has_tf = sink.tf >= 0;\n\
+         \x20\x20\x20\x20}\n\
+         \x20\x20\x20\x20want_frames = has_tf || denim_rt_getenv(\"DENIM_TRAP_FRAMES\") != NULL;\n\
+         #endif\n\
+         \x20\x20\x20\x20char lbuf[24];\n\
+         \x20\x20\x20\x20size_t llen = denim_rt_fmt_i64_buf(lbuf, (int64_t)line);\n\
+         \x20\x20\x20\x20denim_rt_trap_both(&sink, file, denim_rt_strlen(file));\n\
+         \x20\x20\x20\x20denim_rt_trap_both(&sink, \":\", 1);\n\
+         \x20\x20\x20\x20denim_rt_trap_both(&sink, lbuf, llen);\n\
+         \x20\x20\x20\x20denim_rt_trap_both(&sink, \": trap: \", 8);\n\
+         \x20\x20\x20\x20va_list ap;\n\
          \x20\x20\x20\x20va_start(ap, fmt);\n\
-         \x20\x20\x20\x20va_copy(ap2, ap);\n\
-         \x20\x20\x20\x20int need = vsnprintf(sbuf, sizeof(sbuf), fmt, ap);\n\
+         \x20\x20\x20\x20denim_rt_vfmt(denim_rt_trap_emit_escaped, &sink, fmt, ap);\n\
          \x20\x20\x20\x20va_end(ap);\n\
-         \x20\x20\x20\x20if (need >= 0 && (size_t)need < sizeof(sbuf)) {\n\
-         \x20\x20\x20\x20\x20\x20\x20\x20denim_rt_fputs_escaped(stderr, sbuf, (size_t)need);\n\
-         \x20\x20\x20\x20\x20\x20\x20\x20if (tf != NULL) { denim_rt_fputs_escaped(tf, sbuf, (size_t)need); }\n\
-         \x20\x20\x20\x20} else if (need > 0) {\n\
-         \x20\x20\x20\x20\x20\x20\x20\x20char *hbuf = (char *)malloc((size_t)need + 1);\n\
-         \x20\x20\x20\x20\x20\x20\x20\x20if (hbuf != NULL) {\n\
-         \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20(void)vsnprintf(hbuf, (size_t)need + 1, fmt, ap2);\n\
-         \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20denim_rt_fputs_escaped(stderr, hbuf, (size_t)need);\n\
-         \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20if (tf != NULL) { denim_rt_fputs_escaped(tf, hbuf, (size_t)need); }\n\
-         \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20free(hbuf);\n\
-         \x20\x20\x20\x20\x20\x20\x20\x20} else {\n\
-         \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20denim_rt_fputs_escaped(stderr, sbuf, sizeof(sbuf) - 1);\n\
-         \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20if (tf != NULL) { denim_rt_fputs_escaped(tf, sbuf, sizeof(sbuf) - 1); }\n\
-         \x20\x20\x20\x20\x20\x20\x20\x20}\n\
-         \x20\x20\x20\x20}\n\
-         \x20\x20\x20\x20va_end(ap2);\n\
-         \x20\x20\x20\x20denim_rt_trap_out(stderr, \"\\n\", 1);\n\
-         \x20\x20\x20\x20if (tf != NULL) { denim_rt_trap_out(tf, \"\\n\", 1); }\n\
-         \x20\x20\x20\x20FILE *meta = (tf != NULL) ? tf : (getenv(\"DENIM_TRAP_FRAMES\") != NULL ? stderr : NULL);\n\
-         \x20\x20\x20\x20if (meta != NULL) {\n\
+         \x20\x20\x20\x20denim_rt_trap_both(&sink, \"\\n\", 1);\n\
+         \x20\x20\x20\x20if (want_frames) {\n\
+         \x20\x20\x20\x20\x20\x20\x20\x20bool to_stderr = !has_tf;\n\
          \x20\x20\x20\x20\x20\x20\x20\x20if (check_id > 0) {\n\
-         \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20fprintf(meta, \"denim-trap-check: %d\\n\", (int)check_id);\n\
+         \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20char cbuf[24];\n\
+         \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20size_t clen = denim_rt_fmt_i64_buf(cbuf, (int64_t)check_id);\n\
+         \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20denim_rt_trap_meta(&sink, to_stderr, \"denim-trap-check: \", 18);\n\
+         \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20denim_rt_trap_meta(&sink, to_stderr, cbuf, clen);\n\
+         \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20denim_rt_trap_meta(&sink, to_stderr, \"\\n\", 1);\n\
          \x20\x20\x20\x20\x20\x20\x20\x20}\n\
-         #if defined(_WIN32)\n\
-         \x20\x20\x20\x20\x20\x20\x20\x20void *frames[62];\n\
-         \x20\x20\x20\x20\x20\x20\x20\x20int n = (int)RtlCaptureStackBackTrace(0, 62, frames, NULL);\n\
-         \x20\x20\x20\x20\x20\x20\x20\x20uintptr_t base = (uintptr_t)GetModuleHandleW(NULL);\n\
-         \x20\x20\x20\x20\x20\x20\x20\x20fprintf(meta, \"denim-trap-frames: 0x%\" PRIxPTR, base);\n\
-         \x20\x20\x20\x20\x20\x20\x20\x20for (int i = 0; i < n; i++) {\n\
-         \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20fprintf(meta, \" 0x%\" PRIxPTR, (uintptr_t)frames[i]);\n\
-         \x20\x20\x20\x20\x20\x20\x20\x20}\n\
-         \x20\x20\x20\x20\x20\x20\x20\x20fputc('\\n', meta);\n\
-         #elif defined(__has_include)\n\
-         #if __has_include(<execinfo.h>)\n\
          \x20\x20\x20\x20\x20\x20\x20\x20void *frames[64];\n\
-         \x20\x20\x20\x20\x20\x20\x20\x20int n = backtrace(frames, 64);\n\
+         \x20\x20\x20\x20\x20\x20\x20\x20int n = 0;\n\
          \x20\x20\x20\x20\x20\x20\x20\x20uintptr_t base = 0;\n\
-         #if defined(__APPLE__)\n\
+         #if defined(_WIN32)\n\
+         \x20\x20\x20\x20\x20\x20\x20\x20n = (int)RtlCaptureStackBackTrace(0, 62, frames, NULL);\n\
+         \x20\x20\x20\x20\x20\x20\x20\x20base = (uintptr_t)GetModuleHandleW(NULL);\n\
+         #elif defined(DENIM_LINUX_SYSCALLS)\n\
+         \x20\x20\x20\x20\x20\x20\x20\x20n = denim_sys_backtrace(frames, 64);\n\
+         #elif defined(__APPLE__)\n\
+         \x20\x20\x20\x20\x20\x20\x20\x20extern int backtrace(void **, int);\n\
+         \x20\x20\x20\x20\x20\x20\x20\x20extern const void *_dyld_get_image_header(uint32_t);\n\
+         \x20\x20\x20\x20\x20\x20\x20\x20n = backtrace(frames, 64);\n\
          \x20\x20\x20\x20\x20\x20\x20\x20base = (uintptr_t)_dyld_get_image_header(0);\n\
-         #elif __has_include(<dlfcn.h>)\n\
+         #else\n\
+         \x20\x20\x20\x20\x20\x20\x20\x20extern int backtrace(void **, int);\n\
+         \x20\x20\x20\x20\x20\x20\x20\x20struct denim_dl_info { const char *f; void *b; const char *s; void *a; };\n\
+         \x20\x20\x20\x20\x20\x20\x20\x20extern int dladdr(const void *, struct denim_dl_info *);\n\
          \x20\x20\x20\x20\x20\x20\x20\x20static const int denim_rt_anchor = 0;\n\
-         \x20\x20\x20\x20\x20\x20\x20\x20Dl_info info;\n\
-         \x20\x20\x20\x20\x20\x20\x20\x20if (dladdr(&denim_rt_anchor, &info) != 0) {\n\
-         \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20base = (uintptr_t)info.dli_fbase;\n\
-         \x20\x20\x20\x20\x20\x20\x20\x20}\n\
+         \x20\x20\x20\x20\x20\x20\x20\x20struct denim_dl_info info;\n\
+         \x20\x20\x20\x20\x20\x20\x20\x20n = backtrace(frames, 64);\n\
+         \x20\x20\x20\x20\x20\x20\x20\x20if (dladdr(&denim_rt_anchor, &info) != 0) { base = (uintptr_t)info.b; }\n\
          #endif\n\
-         \x20\x20\x20\x20\x20\x20\x20\x20fprintf(meta, \"denim-trap-frames: 0x%\" PRIxPTR, base);\n\
+         \x20\x20\x20\x20\x20\x20\x20\x20char hbuf[24];\n\
+         \x20\x20\x20\x20\x20\x20\x20\x20denim_rt_trap_meta(&sink, to_stderr, \"denim-trap-frames: 0x\", 21);\n\
+         \x20\x20\x20\x20\x20\x20\x20\x20denim_rt_trap_meta(&sink, to_stderr, hbuf, denim_rt_fmt_hex_buf(hbuf, base));\n\
          \x20\x20\x20\x20\x20\x20\x20\x20for (int i = 0; i < n; i++) {\n\
-         \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20fprintf(meta, \" 0x%\" PRIxPTR, (uintptr_t)frames[i]);\n\
+         \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20denim_rt_trap_meta(&sink, to_stderr, \" 0x\", 3);\n\
+         \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20denim_rt_trap_meta(&sink, to_stderr, hbuf, denim_rt_fmt_hex_buf(hbuf, (uintptr_t)frames[i]));\n\
          \x20\x20\x20\x20\x20\x20\x20\x20}\n\
-         \x20\x20\x20\x20\x20\x20\x20\x20fputc('\\n', meta);\n\
-         #endif\n\
-         #endif\n\
+         \x20\x20\x20\x20\x20\x20\x20\x20denim_rt_trap_meta(&sink, to_stderr, \"\\n\", 1);\n\
          \x20\x20\x20\x20}\n\
-         \x20\x20\x20\x20if (tf != NULL) { (void)fclose(tf); }\n\
-         \x20\x20\x20\x20(void)fflush(stderr);\n",
+         #if defined(_WIN32)\n\
+         \x20\x20\x20\x20if (has_tf) { (void)CloseHandle(sink.tf); }\n\
+         #elif defined(DENIM_LINUX_SYSCALLS)\n\
+         \x20\x20\x20\x20if (has_tf) { (void)denim_sys_close(sink.tf); }\n\
+         #else\n\
+         \x20\x20\x20\x20if (has_tf) { extern int close(int); (void)close(sink.tf); }\n\
+         #endif\n",
     );
-    let _ = writeln!(out, "    exit({});\n}}", crate::TRAP_EXIT_CODE);
+    let _ = writeln!(
+        out,
+        "#if defined(DENIM_LINUX_SYSCALLS)\n\
+         \x20\x20\x20\x20denim_sys_exit({});\n\
+         #else\n\
+         \x20\x20\x20\x20extern _Noreturn void exit(int);\n\
+         \x20\x20\x20\x20exit({});\n\
+         #endif\n}}",
+        crate::TRAP_EXIT_CODE,
+        crate::TRAP_EXIT_CODE
+    );
 }
 
-/// How `main` reports the `Err` it returns. On Windows it goes the way `eprint` does, since
-/// `fprintf` would write `\r\n` and show text beyond ASCII wrongly in a console.
+/// How `main` reports the `Err` it returns, without `<stdio.h>`.
 fn print_eprintf(out: &mut String) {
     out.push_str(
-        "\n#if defined(_WIN32)\n\
-         __attribute__((unused)) static void denim_rt_eprintf(const char *fmt, ...) {\n\
-         \x20\x20\x20\x20va_list ap, ap2;\n\
-         \x20\x20\x20\x20char small[512];\n\
-         \x20\x20\x20\x20va_start(ap, fmt);\n\
-         \x20\x20\x20\x20va_copy(ap2, ap);\n\
-         \x20\x20\x20\x20int need = vsnprintf(small, sizeof(small), fmt, ap);\n\
-         \x20\x20\x20\x20va_end(ap);\n\
-         \x20\x20\x20\x20char *text = small;\n\
-         \x20\x20\x20\x20if (need >= (int)sizeof(small)) {\n\
-         \x20\x20\x20\x20\x20\x20\x20\x20text = (char *)malloc((size_t)need + 1);\n\
-         \x20\x20\x20\x20\x20\x20\x20\x20if (text != NULL) { (void)vsnprintf(text, (size_t)need + 1, fmt, ap2); }\n\
-         \x20\x20\x20\x20\x20\x20\x20\x20else { text = small; need = (int)sizeof(small) - 1; }\n\
-         \x20\x20\x20\x20}\n\
-         \x20\x20\x20\x20va_end(ap2);\n\
-         \x20\x20\x20\x20DWORD wrote = 0;\n\
-         \x20\x20\x20\x20if (need > 0) { (void)dwin_write(GetStdHandle(STD_ERROR_HANDLE), text, (DWORD)need, &wrote); }\n\
-         \x20\x20\x20\x20if (text != small) { free(text); }\n\
+        "\nstatic void denim_rt_eprintf_emit(void *ctx, const char *s, size_t n) {\n\
+         \x20\x20\x20\x20(void)ctx;\n\
+         \x20\x20\x20\x20denim_rt_stderr_write(s, n);\n\
          }\n\
-         #else\n\
-         #define denim_rt_eprintf(...) fprintf(stderr, __VA_ARGS__)\n\
-         #endif\n",
+         __attribute__((unused)) static void denim_rt_eprintf(const char *fmt, ...) {\n\
+         \x20\x20\x20\x20va_list ap;\n\
+         \x20\x20\x20\x20va_start(ap, fmt);\n\
+         \x20\x20\x20\x20denim_rt_vfmt(denim_rt_eprintf_emit, NULL, fmt, ap);\n\
+         \x20\x20\x20\x20va_end(ap);\n\
+         }\n",
     );
 }
 
 fn print_runtime_preamble(out: &mut String, file: &CFile) {
-    if file.needs_trap || file.needs_eprintf || needs_write_all(file) {
+    let needs_alloc = runtime_mem::needs_alloc_runtime(file);
+    print_freestanding_externs(out, file);
+    if file.needs_trap || file.needs_eprintf || needs_write_all(file) || needs_alloc {
         let _ = write!(out, "\n#if defined(_WIN32)\n{WIN_CONSOLE}#endif\n");
     }
+    print_str_and_env_helpers(out, file);
+    print_int_fmt_helpers(out, file);
+    print_stderr_and_vfmt(out, file);
     if file.needs_eprintf {
         print_eprintf(out);
+    }
+    if file.needs_test_idx {
+        out.push_str(
+            "\nstatic int denim_rt_parse_test_idx(const char *s) {\n\
+             \x20\x20\x20\x20if (s == NULL || *s < '0' || *s > '9') { return -1; }\n\
+             \x20\x20\x20\x20int v = 0;\n\
+             \x20\x20\x20\x20while (*s >= '0' && *s <= '9') { v = v * 10 + (*s - '0'); s++; }\n\
+             \x20\x20\x20\x20return v;\n\
+             }\n",
+        );
     }
 
     // Runtime trap & checked helpers (emitted only when used)
@@ -366,11 +576,16 @@ fn print_runtime_preamble(out: &mut String, file: &CFile) {
         print_trap_runtime(out);
     }
 
-    let needs_alloc = runtime_mem::needs_alloc_runtime(file);
     if needs_alloc {
         out.push_str(
             "\n#ifdef DENIM_CHECK_LEAKS\n\
              static int64_t denim_rt_live_allocs = 0;\n\
+             __attribute__((unused)) static void denim_rt_report_leaks(int64_t n) {\n\
+             \x20\x20\x20\x20char buf[24];\n\
+             \x20\x20\x20\x20denim_rt_stderr_write(\"leak: \", 6);\n\
+             \x20\x20\x20\x20denim_rt_stderr_write(buf, denim_rt_fmt_i64_buf(buf, n));\n\
+             \x20\x20\x20\x20denim_rt_stderr_write(\" allocations still live\\n\", 24);\n\
+             }\n\
              #endif\n\
              \nstatic inline void *denim_rt_alloc(size_t n) {\n\
              \x20\x20\x20\x20void *p = malloc(n == 0 ? 1 : n);\n\
@@ -488,7 +703,7 @@ fn print_helper(out: &mut String, helper: RuntimeHelper) {
             let _ = write!(
                 out,
                 "static inline void denim_rt_check_div_overflow_{suf}({ty} a, {ty} b, const char *file, int32_t line, int32_t check_id) {{\n\
-                 \x20\x20\x20\x20if (a == {min_s} && b == ({ty})-1) {{ denim_rt_trap(file, line, check_id, \"%\" PRId64 \" / %\" PRId64 \" overflows {tname}\", (int64_t)a, (int64_t)b); }}\n\
+                 \x20\x20\x20\x20if (a == {min_s} && b == ({ty})-1) {{ denim_rt_trap(file, line, check_id, \"%lld / %lld overflows {tname}\", (int64_t)a, (int64_t)b); }}\n\
                  }}\n"
             );
         }
@@ -499,7 +714,7 @@ fn print_helper(out: &mut String, helper: RuntimeHelper) {
         RuntimeHelper::CheckBounds => {
             out.push_str(
                 "static inline void denim_rt_check_bounds(intptr_t idx, intptr_t len, const char *file, int32_t line, int32_t check_id) {\n\
-                 \x20\x20\x20\x20if (idx < 0 || idx >= len) { denim_rt_trap(file, line, check_id, \"index %\" PRId64 \" is out of bounds for length %\" PRId64, (int64_t)idx, (int64_t)len); }\n\
+                 \x20\x20\x20\x20if (idx < 0 || idx >= len) { denim_rt_trap(file, line, check_id, \"index %lld is out of bounds for length %lld\", (int64_t)idx, (int64_t)len); }\n\
                  }\n",
             );
         }
@@ -507,9 +722,9 @@ fn print_helper(out: &mut String, helper: RuntimeHelper) {
             out.push_str(
                 "static inline void denim_rt_check_slice(intptr_t start, intptr_t end, intptr_t len, bool inclusive, const char *file, int32_t line, int32_t check_id) {\n\
                  \x20\x20\x20\x20if (inclusive) {\n\
-                 \x20\x20\x20\x20\x20\x20\x20\x20if (start < 0 || end < start || end >= len) { denim_rt_trap(file, line, check_id, \"slice bounds %\" PRId64 \"..=%\" PRId64 \" out of range for length %\" PRId64, (int64_t)start, (int64_t)end, (int64_t)len); }\n\
+                 \x20\x20\x20\x20\x20\x20\x20\x20if (start < 0 || end < start || end >= len) { denim_rt_trap(file, line, check_id, \"slice bounds %lld..=%lld out of range for length %lld\", (int64_t)start, (int64_t)end, (int64_t)len); }\n\
                  \x20\x20\x20\x20} else {\n\
-                 \x20\x20\x20\x20\x20\x20\x20\x20if (start < 0 || end < start || end > len) { denim_rt_trap(file, line, check_id, \"slice bounds %\" PRId64 \"..%\" PRId64 \" out of range for length %\" PRId64, (int64_t)start, (int64_t)end, (int64_t)len); }\n\
+                 \x20\x20\x20\x20\x20\x20\x20\x20if (start < 0 || end < start || end > len) { denim_rt_trap(file, line, check_id, \"slice bounds %lld..%lld out of range for length %lld\", (int64_t)start, (int64_t)end, (int64_t)len); }\n\
                  \x20\x20\x20\x20}\n\
                  }\n",
             );
@@ -530,11 +745,11 @@ fn print_helper(out: &mut String, helper: RuntimeHelper) {
                  \x20\x20\x20\x20bool b_before_a = b_incl ? (b_hi < a_lo) : (b_hi <= a_lo);\n\
                  \x20\x20\x20\x20if (!a_empty && !b_empty && !a_before_b && !b_before_a) {\n\
                  \x20\x20\x20\x20\x20\x20\x20\x20if (a_incl && b_incl && a_lo == a_hi && b_lo == b_hi) {\n\
-                 \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20denim_rt_trap(file, line, check_id, \"aliasing mutable borrow: indices %\" PRId64 \" and %\" PRId64 \" must be distinct\", (int64_t)a_lo, (int64_t)b_lo);\n\
+                 \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20denim_rt_trap(file, line, check_id, \"aliasing mutable borrow: indices %lld and %lld must be distinct\", (int64_t)a_lo, (int64_t)b_lo);\n\
                  \x20\x20\x20\x20\x20\x20\x20\x20}\n\
                  \x20\x20\x20\x20\x20\x20\x20\x20int64_t ae = (int64_t)a_hi + (a_incl ? 1 : 0);\n\
                  \x20\x20\x20\x20\x20\x20\x20\x20int64_t be = (int64_t)b_hi + (b_incl ? 1 : 0);\n\
-                 \x20\x20\x20\x20\x20\x20\x20\x20denim_rt_trap(file, line, check_id, \"aliasing mutable borrow: ranges %\" PRId64 \"..%\" PRId64 \" and %\" PRId64 \"..%\" PRId64 \" overlap\", (int64_t)a_lo, ae, (int64_t)b_lo, be);\n\
+                 \x20\x20\x20\x20\x20\x20\x20\x20denim_rt_trap(file, line, check_id, \"aliasing mutable borrow: ranges %lld..%lld and %lld..%lld overlap\", (int64_t)a_lo, ae, (int64_t)b_lo, be);\n\
                  \x20\x20\x20\x20}\n\
                  }\n",
             );
@@ -554,9 +769,9 @@ fn print_helper(out: &mut String, helper: RuntimeHelper) {
 
 const fn int_fmt_cast(k: IntKind) -> (&'static str, &'static str) {
     if k.is_unsigned() {
-        ("PRIu64", "(uint64_t)")
+        ("llu", "(uint64_t)")
     } else {
-        ("PRId64", "(int64_t)")
+        ("lld", "(int64_t)")
     }
 }
 
@@ -569,7 +784,7 @@ fn binop_overflow_trap(op: &str, k: IntKind) -> String {
     let (fmt, cast) = int_fmt_cast(k);
     let tname = k.name();
     format!(
-        "denim_rt_trap(file, line, check_id, \"%\" {fmt} \" {sym} %\" {fmt} \" overflows {tname}\", {cast}a, {cast}b)"
+        "denim_rt_trap(file, line, check_id, \"%{fmt} {sym} %{fmt} overflows {tname}\", {cast}a, {cast}b)"
     )
 }
 
@@ -579,9 +794,8 @@ fn print_checked_neg_helper(out: &mut String, k: IntKind) {
     let suf = c_type_suffix(k);
     let min_s = signed_min_expr(k).unwrap_or("INT32_MIN");
     let tname = k.name();
-    let trap = format!(
-        "denim_rt_trap(file, line, check_id, \"-(%\" PRId64 \") overflows {tname}\", (int64_t)a)"
-    );
+    let trap =
+        format!("denim_rt_trap(file, line, check_id, \"-(%lld) overflows {tname}\", (int64_t)a)");
     let neg_expr = if k.bit_width() < 32 {
         format!("({ty})((uint32_t)0 - (uint32_t)({uty})a)")
     } else {
@@ -703,7 +917,7 @@ fn print_shift_range_helper(out: &mut String, k: IntKind) {
         let _ = write!(
             out,
             "static inline void denim_rt_check_shift_range_{suf}(int64_t b, const char *file, int32_t line, int32_t check_id) {{\n\
-             \x20\x20\x20\x20if (b < 0 || b >= (int64_t)(sizeof(intptr_t) * 8)) {{ denim_rt_trap(file, line, check_id, \"shift count %\" PRId64 \" is out of range for {tname} (0..%\" PRId64 \")\", b, (int64_t)(sizeof(intptr_t) * 8)); }}\n\
+             \x20\x20\x20\x20if (b < 0 || b >= (int64_t)(sizeof(intptr_t) * 8)) {{ denim_rt_trap(file, line, check_id, \"shift count %lld is out of range for {tname} (0..%lld)\", b, (int64_t)(sizeof(intptr_t) * 8)); }}\n\
              }}\n"
         );
     } else {
@@ -711,7 +925,7 @@ fn print_shift_range_helper(out: &mut String, k: IntKind) {
         let _ = write!(
             out,
             "static inline void denim_rt_check_shift_range_{suf}(int64_t b, const char *file, int32_t line, int32_t check_id) {{\n\
-             \x20\x20\x20\x20if (b < 0 || b >= {width}) {{ denim_rt_trap(file, line, check_id, \"shift count %\" PRId64 \" is out of range for {tname} (0..{width})\", b); }}\n\
+             \x20\x20\x20\x20if (b < 0 || b >= {width}) {{ denim_rt_trap(file, line, check_id, \"shift count %lld is out of range for {tname} (0..{width})\", b); }}\n\
              }}\n"
         );
     }
@@ -724,7 +938,7 @@ fn print_shl_overflow_helper(out: &mut String, k: IntKind) {
     let (fmt, cast) = int_fmt_cast(k);
     let tname = k.name();
     let trap = format!(
-        "denim_rt_trap(file, line, check_id, \"%\" {fmt} \" << %\" PRId64 \" overflows {tname}\", {cast}a, b)"
+        "denim_rt_trap(file, line, check_id, \"%{fmt} << %lld overflows {tname}\", {cast}a, b)"
     );
     if k == IntKind::Int {
         let _ = write!(
@@ -787,7 +1001,7 @@ fn print_check_convert_helper(out: &mut String, from: IntKind, to: IntKind) {
     let (fmt, cast) = int_fmt_cast(byte_kind(from));
     let to_name = to.name();
     let trap = format!(
-        "denim_rt_trap(file, line, check_id, \"integer conversion %\" {fmt} \" is out of range for {to_name}\", {cast}v)"
+        "denim_rt_trap(file, line, check_id, \"integer conversion %{fmt} is out of range for {to_name}\", {cast}v)"
     );
     let mut checks = String::new();
     for condition in convert_range_conditions(byte_kind(from), to) {

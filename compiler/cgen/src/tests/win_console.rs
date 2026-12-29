@@ -8,12 +8,13 @@ use super::{CgenTestDir, clang_available};
 /// A `windows.h` with only what `win_console.h` uses. Handle 1 is standard output and 2
 /// standard error; both are consoles unless `is_console` is 0.
 const FAKE_WINDOWS_H: &str = r"
+#define DENIM_FAKE_WINDOWS_H 1
 #include <stdint.h>
 #include <string.h>
 typedef void *HANDLE;
-typedef uint32_t DWORD;
+typedef unsigned long DWORD;
 typedef int BOOL;
-typedef uint16_t WCHAR;
+typedef unsigned short WCHAR;
 #define STD_OUTPUT_HANDLE ((DWORD)-11)
 #define STD_ERROR_HANDLE ((DWORD)-12)
 
@@ -51,8 +52,10 @@ static inline BOOL WriteFile(HANDLE h, const void *data, DWORD n, DWORD *wrote, 
 ";
 
 const PROGRAM: &str = r#"
+#include "windows.h"
 #include "win_console.h"
 #include <stdio.h>
+#include <stdlib.h>
 
 static int failures = 0;
 
@@ -184,7 +187,7 @@ fn windows_console_code_left_uncalled_compiles() {
     let dir = CgenTestDir::new("win_console_uncalled");
     fs::write(dir.path.join("windows.h"), FAKE_WINDOWS_H).expect("write windows.h");
     let header = include_str!("../../runtime/win_console.h");
-    let source = format!("{header}\nint main(void) {{ return 0; }}\n");
+    let source = format!("#include \"windows.h\"\n{header}\nint main(void) {{ return 0; }}\n");
     fs::write(dir.path.join("main.c"), source).expect("write main.c");
     let compile = Command::new("clang")
         .args(["-std=c11", "-Wall", "-Wextra", "-Werror", "-pedantic"])

@@ -358,6 +358,10 @@ def take_linux(cache, out):
         if name.startswith("builtins/")
     }
     own = {p.name: p.read_bytes() for p in sorted((ROOT / "lib/targets/linux").iterdir())}
+    rt_dir = ROOT / "lib/compiler_rt"
+    if rt_dir.is_dir():
+        for p in sorted(rt_dir.glob("*.c")):
+            own[p.name] = p.read_bytes()
     files = linux_runtime.files_for_toolchain(musl, builtins, own)
     for name, data in files.items():
         write(out / "lib/targets/linux" / name, data)

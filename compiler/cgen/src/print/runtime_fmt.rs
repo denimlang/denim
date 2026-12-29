@@ -118,11 +118,19 @@ fn print_fmt_writer_core(out: &mut String, file: &CFile) {
         };
         out.push_str(&format!(
             "static inline _Noreturn void denim_rt_die_sigpipe(void) {{\n\
-             #ifdef SIGPIPE\n\
-             \x20\x20\x20\x20(void)signal(SIGPIPE, SIG_DFL);\n\
-             \x20\x20\x20\x20(void)raise(SIGPIPE);\n\
-             #endif\n\
+             #if defined(DENIM_LINUX_SYSCALLS)\n\
+             \x20\x20\x20\x20denim_sys_sigpipe_raise();\n\
+             #elif defined(_WIN32)\n\
+             \x20\x20\x20\x20extern _Noreturn void _exit(int);\n\
              \x20\x20\x20\x20_exit(141);\n\
+             #else\n\
+             \x20\x20\x20\x20extern void (*signal(int, void (*)(int)))(int);\n\
+             \x20\x20\x20\x20extern int raise(int);\n\
+             \x20\x20\x20\x20extern _Noreturn void _exit(int);\n\
+             \x20\x20\x20\x20(void)signal(13, (void (*)(int))0);\n\
+             \x20\x20\x20\x20(void)raise(13);\n\
+             \x20\x20\x20\x20_exit(141);\n\
+             #endif\n\
              }}\n\
              static inline void denim_rt_fmt_flush(denim_rt_fmt_writer *w) {{\n\
              \x20\x20\x20\x20if (!w->to_fd || w->err != 0 || w->slen == 0) {{ return; }}\n\
@@ -371,7 +379,7 @@ fn print_fmt_scalar_helpers(out: &mut String, file: &CFile) {
     if has(StdRuntimeHelper::FmtCstr) || has(StdRuntimeHelper::FmtBool) {
         out.push_str(
             "static inline void denim_rt_fmt_cstr(denim_rt_fmt_writer *w, const char *s) {\n\
-             \x20\x20\x20\x20denim_rt_fmt_write_bytes(w, s, strlen(s));\n\
+             \x20\x20\x20\x20denim_rt_fmt_write_bytes(w, s, denim_rt_strlen(s));\n\
              }\n",
         );
     }
@@ -415,8 +423,8 @@ fn print_fmt_scalar_helpers(out: &mut String, file: &CFile) {
         out.push_str(
             "static inline void denim_rt_fmt_i64(denim_rt_fmt_writer *w, int64_t v) {\n\
              \x20\x20\x20\x20char tmp[32];\n\
-             \x20\x20\x20\x20int n = snprintf(tmp, sizeof(tmp), \"%\" PRId64, v);\n\
-             \x20\x20\x20\x20if (n > 0) { denim_rt_fmt_write_bytes(w, tmp, (size_t)n); }\n\
+             \x20\x20\x20\x20size_t n = denim_rt_fmt_i64_buf(tmp, v);\n\
+             \x20\x20\x20\x20denim_rt_fmt_write_bytes(w, tmp, n);\n\
              }\n",
         );
     }
@@ -424,8 +432,8 @@ fn print_fmt_scalar_helpers(out: &mut String, file: &CFile) {
         out.push_str(
             "static inline void denim_rt_fmt_u64(denim_rt_fmt_writer *w, uint64_t v) {\n\
              \x20\x20\x20\x20char tmp[32];\n\
-             \x20\x20\x20\x20int n = snprintf(tmp, sizeof(tmp), \"%\" PRIu64, v);\n\
-             \x20\x20\x20\x20if (n > 0) { denim_rt_fmt_write_bytes(w, tmp, (size_t)n); }\n\
+             \x20\x20\x20\x20size_t n = denim_rt_fmt_u64_buf(tmp, v);\n\
+             \x20\x20\x20\x20denim_rt_fmt_write_bytes(w, tmp, n);\n\
              }\n",
         );
     }
