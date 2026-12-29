@@ -5563,3 +5563,57 @@ fn main() {
         assert_eq!(after, src, "denim fix must not rewrite {name}");
     }
 }
+
+#[test]
+fn ref_drop_chain_debug_release_and_san() {
+    let dir = temp_dir("ref_drop_chain");
+    let src =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/run/ref_drop_chain.den");
+    let expected = "\
+shapes=ok
+shared=5
+weak_gone=true
+alloc_freed=0
+order_node_drop:
+C2
+C1
+C0
+order_after_guard:
+A2
+A1
+A0
+order_before_guard:
+B0
+B1
+B2
+order_both:
+N2
+G2
+N1
+G1
+N0
+G0
+";
+    for mode in ["--debug", "--release"] {
+        let out = crate::common::denim_cmd()
+            .args(["run", mode, src.to_str().unwrap()])
+            .output()
+            .expect("denim run ref_drop_chain");
+        assert!(
+            out.status.success(),
+            "ref_drop_chain failed in {mode}:\nstdout: {}\nstderr: {}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert_eq!(
+            String::from_utf8_lossy(&out.stdout),
+            expected,
+            "stdout mismatch in {mode}"
+        );
+    }
+
+    let (_, run, san_run) = build_emit_and_run_san(&src, &dir, "ref_drop_chain");
+    assert!(run.status.success(), "run failed");
+    assert!(san_run.status.success(), "san_run failed");
+    assert_eq!(String::from_utf8_lossy(&san_run.stdout), expected);
+}

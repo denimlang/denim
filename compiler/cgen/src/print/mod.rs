@@ -22,7 +22,7 @@ use self::decl::{
     print_zero_init,
 };
 use self::expr::print_int_lit;
-use self::stmt::print_line_directive;
+use self::stmt::{ColdTrapSink, print_line_directive};
 
 /// Prints a `CFile` AST as clean, warning-free C11 source code.
 #[must_use]
@@ -30,6 +30,15 @@ pub fn print_c_file(file: &CFile) -> String {
     let mut out = String::new();
 
     print_includes(&mut out, file);
+    out.push_str(
+        "\n#if defined(__clang__)\n\
+         #define DENIM_ASSUME(x) __builtin_assume(x)\n\
+         #elif defined(__GNUC__) && __GNUC__ >= 13\n\
+         #define DENIM_ASSUME(x) __attribute__((assume(x)))\n\
+         #else\n\
+         #define DENIM_ASSUME(x) ((void)0)\n\
+         #endif\n",
+    );
     if file.pin_64_bit {
         out.push_str("\n_Static_assert(sizeof(intptr_t) == 8, \"package requires 64-bit int\");\n");
     } else {
@@ -71,20 +80,29 @@ pub fn print_c_file(file: &CFile) -> String {
     runtime_fmt::print_fmt_runtime(&mut out, file);
     print_globals_and_protos(&mut out, file);
 
+    let mut cold_traps = ColdTrapSink::default();
+    let mut fns_out = String::new();
+
     // On-demand runtime helpers (equality, drop, move, clone, list/ref/weak/lock/atomic/closure)
     for helper_fn in &file.eq_helpers {
-        out.push('\n');
-        print_fn(&mut out, helper_fn);
+        fns_out.push('\n');
+        print_fn(&mut fns_out, helper_fn, &mut cold_traps);
     }
 
     // Function definitions
     for func in &file.functions {
-        out.push('\n');
+        fns_out.push('\n');
         if let Some((fn_file, line)) = file.fn_starts.get(&func.name) {
-            print_line_directive(&mut out, fn_file, *line);
+            print_line_directive(&mut fns_out, fn_file, *line);
         }
-        print_fn(&mut out, func);
+        print_fn(&mut fns_out, func, &mut cold_traps);
     }
+
+    if !cold_traps.defs.is_empty() {
+        out.push('\n');
+        out.push_str(&cold_traps.defs);
+    }
+    out.push_str(&fns_out);
 
     out
 }
@@ -424,7 +442,18 @@ fn print_trap_output(out: &mut String) {
 fn print_trap_runtime(out: &mut String) {
     print_trap_output(out);
     out.push_str(
-        "static _Noreturn void denim_rt_trap(const char *file, int32_t line, int32_t check_id, const char *fmt, ...) {\n\
+        "#if defined(__GNUC__) || defined(__clang__)\n\
+         #define DENIM_COLD _Noreturn __attribute__((noinline))\n\
+         #define DENIM_UNLIKELY(x) __builtin_expect(!!(x), 0)\n\
+         #define DENIM_UNREACHABLE() __builtin_unreachable()\n\
+         #define DENIM_UNUSED __attribute__((unused))\n\
+         #else\n\
+         #define DENIM_COLD _Noreturn\n\
+         #define DENIM_UNLIKELY(x) (x)\n\
+         #define DENIM_UNREACHABLE() ((void)0)\n\
+         #define DENIM_UNUSED\n\
+         #endif\n\
+         static DENIM_COLD void denim_rt_trap(const char *file, int32_t line, int32_t check_id, const char *fmt, ...) {\n\
          \x20\x20\x20\x20denim_rt_trap_sink sink;\n\
          \x20\x20\x20\x20bool has_tf = false;\n\
          \x20\x20\x20\x20bool want_frames = false;\n\
@@ -683,15 +712,26 @@ fn print_helper(out: &mut String, helper: RuntimeHelper) {
         RuntimeHelper::CheckDivZero { kind: k, is_rem } => {
             let ty = c_int_type(k);
             let suf = c_type_suffix(k);
-            let (prefix, msg) = if is_rem {
-                ("denim_rt_check_rem_zero", "remainder by zero")
+            let (prefix, fail_prefix, msg) = if is_rem {
+                (
+                    "denim_rt_check_rem_zero",
+                    "denim_rt_fail_rem_zero",
+                    "remainder by zero",
+                )
             } else {
-                ("denim_rt_check_div_zero", "division by zero")
+                (
+                    "denim_rt_check_div_zero",
+                    "denim_rt_fail_div_zero",
+                    "division by zero",
+                )
             };
             let _ = write!(
                 out,
-                "static inline void {prefix}_{suf}({ty} b, const char *file, int32_t line, int32_t check_id) {{\n\
-                 \x20\x20\x20\x20if (b == 0) {{ denim_rt_trap(file, line, check_id, \"{msg}\"); }}\n\
+                "static DENIM_COLD void {fail_prefix}_{suf}(const char *file, int32_t line, int32_t check_id) {{\n\
+                 \x20\x20\x20\x20denim_rt_trap(file, line, check_id, \"{msg}\");\n\
+                 }}\n\
+                 static inline void {prefix}_{suf}({ty} b, void (*fail)(void)) {{\n\
+                 \x20\x20\x20\x20if (DENIM_UNLIKELY(b == 0)) {{ fail(); DENIM_UNREACHABLE(); }}\n\
                  }}\n"
             );
         }
@@ -702,8 +742,11 @@ fn print_helper(out: &mut String, helper: RuntimeHelper) {
             let tname = k.name();
             let _ = write!(
                 out,
-                "static inline void denim_rt_check_div_overflow_{suf}({ty} a, {ty} b, const char *file, int32_t line, int32_t check_id) {{\n\
-                 \x20\x20\x20\x20if (a == {min_s} && b == ({ty})-1) {{ denim_rt_trap(file, line, check_id, \"%lld / %lld overflows {tname}\", (int64_t)a, (int64_t)b); }}\n\
+                "static DENIM_COLD void denim_rt_fail_div_overflow_{suf}({ty} a, {ty} b, const char *file, int32_t line, int32_t check_id) {{\n\
+                 \x20\x20\x20\x20denim_rt_trap(file, line, check_id, \"%lld / %lld overflows {tname}\", (int64_t)a, (int64_t)b);\n\
+                 }}\n\
+                 static inline void denim_rt_check_div_overflow_{suf}({ty} a, {ty} b, void (*fail)({ty}, {ty})) {{\n\
+                 \x20\x20\x20\x20if (DENIM_UNLIKELY(a == {min_s} && b == ({ty})-1)) {{ fail(a, b); DENIM_UNREACHABLE(); }}\n\
                  }}\n"
             );
         }
@@ -713,43 +756,56 @@ fn print_helper(out: &mut String, helper: RuntimeHelper) {
         RuntimeHelper::ConvertFits { from, to } => print_convert_fits_helper(out, from, to),
         RuntimeHelper::CheckBounds => {
             out.push_str(
-                "static inline void denim_rt_check_bounds(intptr_t idx, intptr_t len, const char *file, int32_t line, int32_t check_id) {\n\
-                 \x20\x20\x20\x20if (idx < 0 || idx >= len) { denim_rt_trap(file, line, check_id, \"index %lld is out of bounds for length %lld\", (int64_t)idx, (int64_t)len); }\n\
+                "static DENIM_COLD void denim_rt_fail_bounds(intptr_t idx, intptr_t len, const char *file, int32_t line, int32_t check_id) {\n\
+                 \x20\x20\x20\x20denim_rt_trap(file, line, check_id, \"index %lld is out of bounds for length %lld\", (int64_t)idx, (int64_t)len);\n\
+                 }\n\
+                 static inline void denim_rt_check_bounds(intptr_t idx, intptr_t len, void (*fail)(intptr_t, intptr_t)) {\n\
+                 \x20\x20\x20\x20if (DENIM_UNLIKELY((uintptr_t)idx >= (uintptr_t)len)) { fail(idx, len); DENIM_UNREACHABLE(); }\n\
                  }\n",
             );
         }
         RuntimeHelper::CheckSlice => {
             out.push_str(
-                "static inline void denim_rt_check_slice(intptr_t start, intptr_t end, intptr_t len, bool inclusive, const char *file, int32_t line, int32_t check_id) {\n\
+                "static DENIM_COLD void denim_rt_fail_slice(intptr_t start, intptr_t end, intptr_t len, bool inclusive, const char *file, int32_t line, int32_t check_id) {\n\
+                 \x20\x20\x20\x20if (inclusive) { denim_rt_trap(file, line, check_id, \"slice bounds %lld..=%lld out of range for length %lld\", (int64_t)start, (int64_t)end, (int64_t)len); }\n\
+                 \x20\x20\x20\x20denim_rt_trap(file, line, check_id, \"slice bounds %lld..%lld out of range for length %lld\", (int64_t)start, (int64_t)end, (int64_t)len);\n\
+                 }\n\
+                 static inline void denim_rt_check_slice(intptr_t start, intptr_t end, intptr_t len, bool inclusive, void (*fail)(intptr_t, intptr_t, intptr_t)) {\n\
                  \x20\x20\x20\x20if (inclusive) {\n\
-                 \x20\x20\x20\x20\x20\x20\x20\x20if (start < 0 || end < start || end >= len) { denim_rt_trap(file, line, check_id, \"slice bounds %lld..=%lld out of range for length %lld\", (int64_t)start, (int64_t)end, (int64_t)len); }\n\
+                 \x20\x20\x20\x20\x20\x20\x20\x20if (DENIM_UNLIKELY(start < 0 || end < start || end >= len)) { fail(start, end, len); DENIM_UNREACHABLE(); }\n\
                  \x20\x20\x20\x20} else {\n\
-                 \x20\x20\x20\x20\x20\x20\x20\x20if (start < 0 || end < start || end > len) { denim_rt_trap(file, line, check_id, \"slice bounds %lld..%lld out of range for length %lld\", (int64_t)start, (int64_t)end, (int64_t)len); }\n\
+                 \x20\x20\x20\x20\x20\x20\x20\x20if (DENIM_UNLIKELY(start < 0 || end < start || end > len)) { fail(start, end, len); DENIM_UNREACHABLE(); }\n\
                  \x20\x20\x20\x20}\n\
                  }\n",
             );
         }
         RuntimeHelper::CheckAssert => {
             out.push_str(
-                "static inline void denim_rt_check_assert(bool cond, const char *file, int32_t line, int32_t check_id) {\n\
-                 \x20\x20\x20\x20if (!cond) { denim_rt_trap(file, line, check_id, \"assertion failed\"); }\n\
+                "static DENIM_COLD void denim_rt_fail_assert(const char *file, int32_t line, int32_t check_id) {\n\
+                 \x20\x20\x20\x20denim_rt_trap(file, line, check_id, \"assertion failed\");\n\
+                 }\n\
+                 static inline void denim_rt_check_assert(bool cond, void (*fail)(void)) {\n\
+                 \x20\x20\x20\x20if (DENIM_UNLIKELY(!cond)) { fail(); DENIM_UNREACHABLE(); }\n\
                  }\n",
             );
         }
         RuntimeHelper::CheckBorrowDistinct => {
             out.push_str(
-                "static inline void denim_rt_check_borrow_distinct(intptr_t a_lo, intptr_t a_hi, bool a_incl, intptr_t b_lo, intptr_t b_hi, bool b_incl, const char *file, int32_t line, int32_t check_id) {\n\
+                "static DENIM_COLD void denim_rt_fail_borrow_distinct(intptr_t a_lo, intptr_t a_hi, bool a_incl, intptr_t b_lo, intptr_t b_hi, bool b_incl, const char *file, int32_t line, int32_t check_id) {\n\
+                 \x20\x20\x20\x20if (a_incl && b_incl && a_lo == a_hi && b_lo == b_hi) {\n\
+                 \x20\x20\x20\x20\x20\x20\x20\x20denim_rt_trap(file, line, check_id, \"aliasing mutable borrow: indices %lld and %lld must be distinct\", (int64_t)a_lo, (int64_t)b_lo);\n\
+                 \x20\x20\x20\x20}\n\
+                 \x20\x20\x20\x20int64_t ae = (int64_t)a_hi + (a_incl ? 1 : 0);\n\
+                 \x20\x20\x20\x20int64_t be = (int64_t)b_hi + (b_incl ? 1 : 0);\n\
+                 \x20\x20\x20\x20denim_rt_trap(file, line, check_id, \"aliasing mutable borrow: ranges %lld..%lld and %lld..%lld overlap\", (int64_t)a_lo, ae, (int64_t)b_lo, be);\n\
+                 }\n\
+                 static inline void denim_rt_check_borrow_distinct(intptr_t a_lo, intptr_t a_hi, bool a_incl, intptr_t b_lo, intptr_t b_hi, bool b_incl, void (*fail)(intptr_t, intptr_t, intptr_t, intptr_t)) {\n\
                  \x20\x20\x20\x20bool a_empty = a_incl ? (a_hi < a_lo) : (a_hi <= a_lo);\n\
                  \x20\x20\x20\x20bool b_empty = b_incl ? (b_hi < b_lo) : (b_hi <= b_lo);\n\
                  \x20\x20\x20\x20bool a_before_b = a_incl ? (a_hi < b_lo) : (a_hi <= b_lo);\n\
                  \x20\x20\x20\x20bool b_before_a = b_incl ? (b_hi < a_lo) : (b_hi <= a_lo);\n\
-                 \x20\x20\x20\x20if (!a_empty && !b_empty && !a_before_b && !b_before_a) {\n\
-                 \x20\x20\x20\x20\x20\x20\x20\x20if (a_incl && b_incl && a_lo == a_hi && b_lo == b_hi) {\n\
-                 \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20denim_rt_trap(file, line, check_id, \"aliasing mutable borrow: indices %lld and %lld must be distinct\", (int64_t)a_lo, (int64_t)b_lo);\n\
-                 \x20\x20\x20\x20\x20\x20\x20\x20}\n\
-                 \x20\x20\x20\x20\x20\x20\x20\x20int64_t ae = (int64_t)a_hi + (a_incl ? 1 : 0);\n\
-                 \x20\x20\x20\x20\x20\x20\x20\x20int64_t be = (int64_t)b_hi + (b_incl ? 1 : 0);\n\
-                 \x20\x20\x20\x20\x20\x20\x20\x20denim_rt_trap(file, line, check_id, \"aliasing mutable borrow: ranges %lld..%lld and %lld..%lld overlap\", (int64_t)a_lo, ae, (int64_t)b_lo, be);\n\
+                 \x20\x20\x20\x20if (DENIM_UNLIKELY(!a_empty && !b_empty && !a_before_b && !b_before_a)) {\n\
+                 \x20\x20\x20\x20\x20\x20\x20\x20fail(a_lo, a_hi, b_lo, b_hi); DENIM_UNREACHABLE();\n\
                  \x20\x20\x20\x20}\n\
                  }\n",
             );
@@ -794,8 +850,6 @@ fn print_checked_neg_helper(out: &mut String, k: IntKind) {
     let suf = c_type_suffix(k);
     let min_s = signed_min_expr(k).unwrap_or("INT32_MIN");
     let tname = k.name();
-    let trap =
-        format!("denim_rt_trap(file, line, check_id, \"-(%lld) overflows {tname}\", (int64_t)a)");
     let neg_expr = if k.bit_width() < 32 {
         format!("({ty})((uint32_t)0 - (uint32_t)({uty})a)")
     } else {
@@ -803,13 +857,16 @@ fn print_checked_neg_helper(out: &mut String, k: IntKind) {
     };
     let _ = write!(
         out,
-        "static inline {ty} denim_rt_check_neg_{suf}({ty} a, const char *file, int32_t line, int32_t check_id) {{\n\
+        "static DENIM_COLD void denim_rt_fail_neg_{suf}({ty} a, const char *file, int32_t line, int32_t check_id) {{\n\
+         \x20\x20\x20\x20denim_rt_trap(file, line, check_id, \"-(%lld) overflows {tname}\", (int64_t)a);\n\
+         }}\n\
+         static inline {ty} denim_rt_check_neg_{suf}({ty} a, void (*fail)({ty})) {{\n\
          #ifdef DENIM_HAS_OVERFLOW_BUILTINS\n\
          \x20\x20\x20\x20{ty} out = 0;\n\
-         \x20\x20\x20\x20if (__builtin_sub_overflow(({ty})0, a, &out)) {{ {trap}; }}\n\
+         \x20\x20\x20\x20if (DENIM_UNLIKELY(__builtin_sub_overflow(({ty})0, a, &out))) {{ fail(a); DENIM_UNREACHABLE(); }}\n\
          \x20\x20\x20\x20return out;\n\
          #else\n\
-         \x20\x20\x20\x20if (a == {min_s}) {{ {trap}; }}\n\
+         \x20\x20\x20\x20if (DENIM_UNLIKELY(a == {min_s})) {{ fail(a); DENIM_UNREACHABLE(); }}\n\
          \x20\x20\x20\x20return {neg_expr};\n\
          #endif\n\
          }}\n"
@@ -820,17 +877,35 @@ fn print_checked_binop_helper(out: &mut String, op: &str, k: IntKind) {
     let ty = c_int_type(k);
     let suf = c_type_suffix(k);
     let trap = binop_overflow_trap(op, k);
+    let fail = "fail(a, b); DENIM_UNREACHABLE()";
     let _ = write!(
         out,
-        "static inline {ty} denim_rt_check_{op}_{suf}({ty} a, {ty} b, const char *file, int32_t line, int32_t check_id) {{\n\
+        "static DENIM_COLD void denim_rt_fail_{op}_{suf}({ty} a, {ty} b, const char *file, int32_t line, int32_t check_id) {{\n\
+         \x20\x20\x20\x20{trap};\n\
+         }}\n\
+         DENIM_UNUSED static inline {ty} denim_rt_check_{op}_{suf}({ty} a, {ty} b, void (*fail)({ty}, {ty})) {{\n\
          #ifdef DENIM_HAS_OVERFLOW_BUILTINS\n\
          \x20\x20\x20\x20{ty} out = 0;\n\
-         \x20\x20\x20\x20if (__builtin_{op}_overflow(a, b, &out)) {{ {trap}; }}\n\
+         \x20\x20\x20\x20if (DENIM_UNLIKELY(__builtin_{op}_overflow(a, b, &out))) {{ {fail}; }}\n\
          \x20\x20\x20\x20return out;\n\
          #else\n"
     );
-    print_checked_binop_fallback(out, op, k, &trap);
+    print_checked_binop_fallback(out, op, k, fail);
     out.push_str("#endif\n}\n");
+    if op == "add" {
+        let loc_fail = format!("denim_rt_fail_add_{suf}(a, b, file, line, check_id)");
+        let _ = write!(
+            out,
+            "DENIM_UNUSED static inline {ty} denim_rt_check_add_{suf}_loc({ty} a, {ty} b, const char *file, int32_t line, int32_t check_id) {{\n\
+             #ifdef DENIM_HAS_OVERFLOW_BUILTINS\n\
+             \x20\x20\x20\x20{ty} out = 0;\n\
+             \x20\x20\x20\x20if (DENIM_UNLIKELY(__builtin_add_overflow(a, b, &out))) {{ {loc_fail}; }}\n\
+             \x20\x20\x20\x20return out;\n\
+             #else\n"
+        );
+        print_checked_binop_fallback(out, op, k, &loc_fail);
+        out.push_str("#endif\n}\n");
+    }
 }
 
 fn print_checked_binop_fallback(out: &mut String, op: &str, k: IntKind, trap: &str) {
@@ -916,16 +991,22 @@ fn print_shift_range_helper(out: &mut String, k: IntKind) {
     if k == IntKind::Int {
         let _ = write!(
             out,
-            "static inline void denim_rt_check_shift_range_{suf}(int64_t b, const char *file, int32_t line, int32_t check_id) {{\n\
-             \x20\x20\x20\x20if (b < 0 || b >= (int64_t)(sizeof(intptr_t) * 8)) {{ denim_rt_trap(file, line, check_id, \"shift count %lld is out of range for {tname} (0..%lld)\", b, (int64_t)(sizeof(intptr_t) * 8)); }}\n\
+            "static DENIM_COLD void denim_rt_fail_shift_range_{suf}(int64_t b, const char *file, int32_t line, int32_t check_id) {{\n\
+             \x20\x20\x20\x20denim_rt_trap(file, line, check_id, \"shift count %lld is out of range for {tname} (0..%lld)\", b, (int64_t)(sizeof(intptr_t) * 8));\n\
+             }}\n\
+             static inline void denim_rt_check_shift_range_{suf}(int64_t b, void (*fail)(int64_t)) {{\n\
+             \x20\x20\x20\x20if (DENIM_UNLIKELY((uint64_t)b >= (uint64_t)(sizeof(intptr_t) * 8))) {{ fail(b); DENIM_UNREACHABLE(); }}\n\
              }}\n"
         );
     } else {
         let width = k.bit_width();
         let _ = write!(
             out,
-            "static inline void denim_rt_check_shift_range_{suf}(int64_t b, const char *file, int32_t line, int32_t check_id) {{\n\
-             \x20\x20\x20\x20if (b < 0 || b >= {width}) {{ denim_rt_trap(file, line, check_id, \"shift count %lld is out of range for {tname} (0..{width})\", b); }}\n\
+            "static DENIM_COLD void denim_rt_fail_shift_range_{suf}(int64_t b, const char *file, int32_t line, int32_t check_id) {{\n\
+             \x20\x20\x20\x20denim_rt_trap(file, line, check_id, \"shift count %lld is out of range for {tname} (0..{width})\", b);\n\
+             }}\n\
+             static inline void denim_rt_check_shift_range_{suf}(int64_t b, void (*fail)(int64_t)) {{\n\
+             \x20\x20\x20\x20if (DENIM_UNLIKELY((uint64_t)b >= (uint64_t){width})) {{ fail(b); DENIM_UNREACHABLE(); }}\n\
              }}\n"
         );
     }
@@ -940,17 +1021,24 @@ fn print_shl_overflow_helper(out: &mut String, k: IntKind) {
     let trap = format!(
         "denim_rt_trap(file, line, check_id, \"%{fmt} << %lld overflows {tname}\", {cast}a, b)"
     );
+    let fail = "fail(a, b); DENIM_UNREACHABLE()";
+    let _ = write!(
+        out,
+        "static DENIM_COLD void denim_rt_fail_shl_overflow_{suf}({ty} a, int64_t b, const char *file, int32_t line, int32_t check_id) {{\n\
+         \x20\x20\x20\x20{trap};\n\
+         }}\n"
+    );
     if k == IntKind::Int {
         let _ = write!(
             out,
-            "static inline void denim_rt_check_shl_overflow_{suf}(intptr_t a, int64_t b, const char *file, int32_t line, int32_t check_id) {{\n\
+            "static inline void denim_rt_check_shl_overflow_{suf}(intptr_t a, int64_t b, void (*fail)(intptr_t, int64_t)) {{\n\
              \x20\x20\x20\x20uintptr_t ua = (uintptr_t)a;\n\
              \x20\x20\x20\x20uintptr_t limit = (uintptr_t)1 << ((unsigned)(sizeof(intptr_t) * 8 - 1) - (unsigned)b);\n\
              \x20\x20\x20\x20if (a >= 0) {{\n\
-             \x20\x20\x20\x20\x20\x20\x20\x20if (ua >= limit) {{ {trap}; }}\n\
+             \x20\x20\x20\x20\x20\x20\x20\x20if (DENIM_UNLIKELY(ua >= limit)) {{ {fail}; }}\n\
              \x20\x20\x20\x20}} else {{\n\
              \x20\x20\x20\x20\x20\x20\x20\x20uintptr_t mag = (uintptr_t)0 - ua;\n\
-             \x20\x20\x20\x20\x20\x20\x20\x20if (mag > limit) {{ {trap}; }}\n\
+             \x20\x20\x20\x20\x20\x20\x20\x20if (DENIM_UNLIKELY(mag > limit)) {{ {fail}; }}\n\
              \x20\x20\x20\x20}}\n\
              }}\n"
         );
@@ -961,9 +1049,9 @@ fn print_shl_overflow_helper(out: &mut String, k: IntKind) {
     if k.is_unsigned() {
         let _ = write!(
             out,
-            "static inline void denim_rt_check_shl_overflow_{suf}({ty} a, int64_t b, const char *file, int32_t line, int32_t check_id) {{\n\
+            "static inline void denim_rt_check_shl_overflow_{suf}({ty} a, int64_t b, void (*fail)({ty}, int64_t)) {{\n\
              \x20\x20\x20\x20{ty} res = ({ty})(({promo})a << (unsigned)b);\n\
-             \x20\x20\x20\x20if (({ty})(res >> (unsigned)b) != a) {{ {trap}; }}\n\
+             \x20\x20\x20\x20if (DENIM_UNLIKELY(({ty})(res >> (unsigned)b) != a)) {{ {fail}; }}\n\
              }}\n"
         );
     } else {
@@ -980,14 +1068,14 @@ fn print_shl_overflow_helper(out: &mut String, k: IntKind) {
         };
         let _ = write!(
             out,
-            "static inline void denim_rt_check_shl_overflow_{suf}({ty} a, int64_t b, const char *file, int32_t line, int32_t check_id) {{\n\
+            "static inline void denim_rt_check_shl_overflow_{suf}({ty} a, int64_t b, void (*fail)({ty}, int64_t)) {{\n\
              \x20\x20\x20\x20{promo} ua = {ua_init};\n\
              \x20\x20\x20\x20{promo} limit = ({promo})1 << ({max_shift}U - (unsigned)b);\n\
              \x20\x20\x20\x20if (a >= 0) {{\n\
-             \x20\x20\x20\x20\x20\x20\x20\x20if (ua >= limit) {{ {trap}; }}\n\
+             \x20\x20\x20\x20\x20\x20\x20\x20if (DENIM_UNLIKELY(ua >= limit)) {{ {fail}; }}\n\
              \x20\x20\x20\x20}} else {{\n\
              \x20\x20\x20\x20\x20\x20\x20\x20{promo} mag = {mag_init};\n\
-             \x20\x20\x20\x20\x20\x20\x20\x20if (mag > limit) {{ {trap}; }}\n\
+             \x20\x20\x20\x20\x20\x20\x20\x20if (DENIM_UNLIKELY(mag > limit)) {{ {fail}; }}\n\
              \x20\x20\x20\x20}}\n\
              }}\n"
         );
@@ -1000,16 +1088,27 @@ fn print_check_convert_helper(out: &mut String, from: IntKind, to: IntKind) {
     let to_s = c_type_suffix(to);
     let (fmt, cast) = int_fmt_cast(byte_kind(from));
     let to_name = to.name();
-    let trap = format!(
-        "denim_rt_trap(file, line, check_id, \"integer conversion %{fmt} is out of range for {to_name}\", {cast}v)"
-    );
+    let conditions = convert_range_conditions(byte_kind(from), to);
     let mut checks = String::new();
-    for condition in convert_range_conditions(byte_kind(from), to) {
-        let _ = writeln!(checks, "    if ({condition}) {{ {trap}; }}");
+    let _ = write!(
+        out,
+        "static DENIM_COLD void denim_rt_fail_conv_{from_s}_{to_s}({from_ty} v, const char *file, int32_t line, int32_t check_id) {{\n\
+         \x20\x20\x20\x20denim_rt_trap(file, line, check_id, \"integer conversion %{fmt} is out of range for {to_name}\", {cast}v);\n\
+         }}\n"
+    );
+    if conditions.is_empty() {
+        checks.push_str("    (void)v;\n    (void)fail;\n");
+    } else {
+        for condition in conditions {
+            let _ = writeln!(
+                checks,
+                "    if (DENIM_UNLIKELY({condition})) {{ fail(v); DENIM_UNREACHABLE(); }}"
+            );
+        }
     }
     let _ = write!(
         out,
-        "static inline void denim_rt_check_conv_{from_s}_{to_s}({from_ty} v, const char *file, int32_t line, int32_t check_id) {{\n\
+        "static inline void denim_rt_check_conv_{from_s}_{to_s}({from_ty} v, void (*fail)({from_ty})) {{\n\
          {checks}\
          }}\n"
     );

@@ -899,6 +899,7 @@ fn build_struct_rule_check_fn(
         rule_check_coll: None,
         test_assert_regions: builder.test_assert_regions,
         entry_assume_regions: builder.entry_assume_regions,
+        entry_facts: Vec::new(),
         written_reqs: Vec::new(),
         span: s.span,
         decl_line: line_index.line_of(s.span.start),

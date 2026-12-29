@@ -1,0 +1,46 @@
+// expect: view=30
+// expect: list_no_resize=60
+// expect: list_resize=100
+struct Buf {
+    xs: [..]int
+
+    fn scale(mut self, factor: int) {
+        for i in 0..self.xs.len {
+            self.xs[i] = self.xs[i] * factor
+        }
+    }
+
+    fn grow_and_sum(mut self, extra: int) -> int {
+        self.xs.push(extra)
+        mut s := 0
+        for v in self.xs {
+            s += v
+        }
+        return s
+    }
+}
+
+fn add_into(mut out: []int, a: []int, b: []int) {
+    assert(out.len == a.len && a.len == b.len)
+    for i in 0..out.len {
+        out[i] = a[i] + b[i]
+    }
+}
+
+fn main() {
+    a := [1, 2, 3, 4]
+    b := [4, 5, 6, 5]
+    mut out := [0, 0, 0, 0]
+    add_into(mut out, a, b)
+    mut sum := 0
+    for v in out {
+        sum += v
+    }
+    print("view={sum}")
+
+    mut buf := Buf{xs: [..]int{10, 20}}
+    buf.scale(2)
+    print("list_no_resize={buf.xs[0] + buf.xs[1]}")
+    total := buf.grow_and_sum(40)
+    print("list_resize={total}")
+}

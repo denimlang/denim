@@ -9,9 +9,11 @@ mod target;
 #[cfg(test)]
 mod tests;
 
+use std::collections::HashMap;
+
 use denim_mir::{
-    AssertOrigin, CheckFact, CheckKind, MirFn, MirModule, MirPrintPart, MirStmt, MirType,
-    Terminator,
+    AssertOrigin, BinaryOp, CheckFact, CheckKind, MirEntryFact, MirFactAtom, MirFn, MirLocalId,
+    MirModule, MirPrintPart, MirStmt, MirType, Operand, Place, PlaceBase, Rvalue, Terminator,
 };
 
 pub use alloc_none_ghosts::check_alloc_none_ghosts;
@@ -121,6 +123,7 @@ fn keep_checks_and_assumes_as_runtime(f: &mut MirFn) {
 }
 
 fn erase_entry_assumes(f: &mut MirFn) {
+    extract_entry_facts(f);
     for &(entry_bb, after_bb) in &f.entry_assume_regions {
         if let Some(bb) = f.blocks.get_mut(entry_bb.0) {
             bb.stmts.clear();
@@ -135,6 +138,159 @@ fn erase_entry_assumes(f: &mut MirFn) {
                     if matches!(fact.as_ref(), CheckFact::Assert { origin: AssertOrigin::EntryAssume, .. })
             )
         });
+    }
+}
+
+/// Extracts pure, side-effect-free entry comparisons (`x >= 0`, `x in lo..=hi`, `a <= b.len`)
+/// from `bb0`'s `EntryAssume` checks before they are erased, so backends can emit `assume` hints.
+fn extract_entry_facts(f: &mut MirFn) {
+    if f.is_rule_check_fn() || f.is_test || f.blocks.is_empty() {
+        return;
+    }
+    let mut bool_defs: HashMap<MirLocalId, Vec<MirEntryFact>> = HashMap::new();
+    let mut atom_defs: HashMap<MirLocalId, MirFactAtom> = HashMap::new();
+    let mut facts = Vec::new();
+    for stmt in &f.blocks[0].stmts {
+        match stmt {
+            MirStmt::Assign { place, rvalue, .. } => {
+                if !place.projections.is_empty() {
+                    break;
+                }
+                let PlaceBase::Local(id) = place.base else {
+                    break;
+                };
+                if f.locals[id.0].is_param {
+                    break;
+                }
+                match rvalue.as_ref() {
+                    Rvalue::Use(op) => {
+                        if let Some(a) = operand_to_fact_atom(f, op, &atom_defs) {
+                            atom_defs.insert(id, a);
+                        }
+                    }
+                    Rvalue::Len { place: lp, .. } if is_pure_entry_place(f, lp) => {
+                        atom_defs.insert(id, MirFactAtom::Len(lp.clone()));
+                    }
+                    Rvalue::Binary {
+                        op,
+                        lhs,
+                        rhs,
+                        result_ty,
+                        ..
+                    } => match op {
+                        BinaryOp::Lt
+                        | BinaryOp::LtEq
+                        | BinaryOp::Gt
+                        | BinaryOp::GtEq
+                        | BinaryOp::Eq
+                        | BinaryOp::NotEq => {
+                            if let (Some(l), Some(r)) = (
+                                operand_to_fact_atom(f, lhs, &atom_defs),
+                                operand_to_fact_atom(f, rhs, &atom_defs),
+                            ) {
+                                bool_defs.insert(
+                                    id,
+                                    vec![MirEntryFact {
+                                        lhs: l,
+                                        op: *op,
+                                        rhs: r,
+                                    }],
+                                );
+                            }
+                        }
+                        BinaryOp::Shl => {
+                            if let MirType::Int(k) = result_ty
+                                && let (Some(l), Some(r)) = (
+                                    operand_to_fact_atom(f, lhs, &atom_defs),
+                                    operand_to_fact_atom(f, rhs, &atom_defs),
+                                )
+                            {
+                                atom_defs
+                                    .insert(id, MirFactAtom::Shl(Box::new(l), Box::new(r), *k));
+                            }
+                        }
+                        BinaryOp::And => {
+                            if let (Some(l_id), Some(r_id)) =
+                                (operand_local(lhs), operand_local(rhs))
+                                && let (Some(lf), Some(rf)) =
+                                    (bool_defs.get(&l_id), bool_defs.get(&r_id))
+                            {
+                                let mut combined = lf.clone();
+                                combined.extend(rf.iter().cloned());
+                                bool_defs.insert(id, combined);
+                            }
+                        }
+                        _ => {}
+                    },
+                    _ => {}
+                }
+            }
+            MirStmt::Check {
+                fact, certified, ..
+            } => {
+                if let CheckFact::Assert {
+                    origin: AssertOrigin::EntryAssume,
+                    cond,
+                    ..
+                } = fact.as_ref()
+                {
+                    if let Some(cid) = operand_local(cond)
+                        && let Some(fs) = bool_defs.get(&cid)
+                    {
+                        facts.extend(fs.iter().cloned());
+                    }
+                } else if !*certified {
+                    break;
+                }
+            }
+            _ => break,
+        }
+    }
+    f.entry_facts = facts;
+}
+
+fn operand_local(op: &Operand) -> Option<MirLocalId> {
+    match op {
+        Operand::Copy(p) | Operand::Move(p) if p.projections.is_empty() => match p.base {
+            PlaceBase::Local(id) => Some(id),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+fn is_pure_entry_place(f: &MirFn, p: &Place) -> bool {
+    let is_param_base = match p.base {
+        PlaceBase::Local(id) | PlaceBase::Deref(id) => f.locals[id.0].is_param,
+        PlaceBase::Global(_) => false,
+    };
+    is_param_base
+        && p.projections
+            .iter()
+            .all(|proj| matches!(proj, denim_mir::Projection::Field { .. }))
+}
+
+fn operand_to_fact_atom(
+    f: &MirFn,
+    op: &Operand,
+    atom_defs: &HashMap<MirLocalId, MirFactAtom>,
+) -> Option<MirFactAtom> {
+    match op {
+        Operand::ConstInt(v, k) => Some(MirFactAtom::Int(*v, *k)),
+        Operand::Copy(p) | Operand::Move(p) => {
+            if p.projections.is_empty()
+                && let PlaceBase::Local(id) = p.base
+                && let Some(atom) = atom_defs.get(&id)
+            {
+                return Some(atom.clone());
+            }
+            if is_pure_entry_place(f, p) && matches!(p.ty, MirType::Int(_)) {
+                Some(MirFactAtom::Place(p.clone()))
+            } else {
+                None
+            }
+        }
+        _ => None,
     }
 }
 

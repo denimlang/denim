@@ -55,6 +55,8 @@ pub(crate) enum Step {
     CompileC { frameworks: bool },
     /// Links, and may compile Denim's own C on the way.
     Link(LinkKind),
+    /// `denim cc`: compiles C (with bundled C headers) and optionally links in one command.
+    Cc { link: bool },
 }
 
 /// Where call stacks are read from.
@@ -107,6 +109,11 @@ impl Toolchain {
         }
     }
 
+    /// Whether the toolchain comes from the bundled `libexec/` beside `denim`.
+    pub(crate) fn is_bundled(&self) -> bool {
+        matches!(self.source, Source::Bundled(_))
+    }
+
     /// The compiler as `-v` and error messages name it.
     pub(crate) fn cc_name(&self) -> String {
         self.cc().to_string_lossy().into_owned()
@@ -121,7 +128,13 @@ impl Toolchain {
         step: Step,
     ) -> Result<Vec<String>, String> {
         let Source::Bundled(libexec) = &self.source else {
-            // Only the bundle has the headers and libraries of cross-built Linux or macOS.
+            // Only the bundle has the headers and libraries of cross-built targets.
+            if matches!(step, Step::Cc { .. }) && platform != Platform::Host {
+                return Err(
+                    "cross-building for this target needs the toolchain that ships with denim"
+                        .to_string(),
+                );
+            }
             return match platform {
                 Platform::LinuxX86_64
                 | Platform::LinuxArm64
@@ -144,14 +157,21 @@ impl Toolchain {
         if let Some(runtime) = &linux {
             match step {
                 Step::CompileDenim | Step::Link(_) => args.extend(runtime.compile_denim_args()),
-                Step::CompileC { .. } => args.extend(runtime.compile_c_args()),
+                Step::CompileC { .. } | Step::Cc { .. } => args.extend(runtime.compile_c_args()),
             }
         }
         let macos = self.macos_runtime(platform, mode, resource_dir.clone())?;
         if let Some(runtime) = &macos {
             match step {
                 Step::CompileDenim => args.extend(runtime.compile_denim_args()),
-                Step::CompileC { frameworks: false } => args.extend(runtime.compile_c_args()?),
+                Step::CompileC { frameworks: false } | Step::Cc { link: false } => {
+                    args.extend(runtime.compile_c_args()?)
+                }
+                Step::Cc { link: true } => {
+                    args.extend(runtime.compile_c_args()?);
+                    args.push("-Qunused-arguments".to_string());
+                    args.extend(runtime.link_start(true));
+                }
                 Step::CompileC { frameworks: true } => {
                     args.push("-isysroot".to_string());
                     args.push(self.sdk.get_or_init(find_sdk).clone()?);
@@ -196,9 +216,29 @@ impl Toolchain {
                         args.extend(runtime.link_start(kind == LinkKind::WithC));
                     }
                 }
+                Step::Cc { link } => {
+                    if !(platform == Platform::Host && cfg!(windows)) {
+                        args.push(format!("--target={}-w64-mingw32", platform.arch()));
+                    }
+                    args.push("-nostdlibinc".to_string());
+                    args.push("-isystem".to_string());
+                    args.push(
+                        root.join("lib/targets/windows/include")
+                            .display()
+                            .to_string(),
+                    );
+                    if link {
+                        args.push("-Qunused-arguments".to_string());
+                        if let Some(runtime) =
+                            self.windows_runtime(platform, mode, resource_dir.clone(), true)?
+                        {
+                            args.extend(runtime.link_start(true));
+                        }
+                    }
+                }
             }
         }
-        if let Step::Link(_) = step {
+        if matches!(step, Step::Link(_) | Step::Cc { link: true }) {
             let linker = tool_in(libexec, linker_name(platform));
             if !linker.is_file() {
                 return Err(format!(

@@ -67,10 +67,18 @@ The `denim` of another host is cross-built with `cargo build --release -p denim-
 
 ### `scripts/smoke_test.py`
 
-Run on the archive's own host: unpacks it into a temporary folder and checks, with an empty `PATH`, `build`, `run`, `test`, a trap with its call stack, a program that calls C, and `--target` cross-builds (built, not run).
+Run on the archive's own host: unpacks it into a temporary folder and checks, with an empty `PATH`, `build`, `run`, `test`, a trap with its call stack, a program that calls C, `denim cc` (one-step, `-c` then link, `-shared` error), and `--target` cross-builds (built, not run).
 
 ```sh
 python3 scripts/smoke_test.py target/release-archives/denim-<version>-<host>.tar.xz
+```
+
+### `scripts/test_cc_projects.py`
+
+Downloads pinned zlib and sqlite3 sources, checks their SHA-256, builds both with `denim cc` (including zlib via its own Makefile with `CC="denim cc"` on macOS/Linux), and runs a test program for each. Supports `--targets` to cross-build all four Windows and Linux targets on one host and `--run-dir` to run the resulting binaries on another host.
+
+```sh
+python3 scripts/test_cc_projects.py --archive target/release-archives/denim-<version>-<host>.tar.xz
 ```
 
 ## Which C compiler `denim` runs
@@ -78,10 +86,19 @@ python3 scripts/smoke_test.py target/release-archives/denim-<version>-<host>.tar
 In this order:
 
 1. `DENIM_CC`, if set: a `clang` or `gcc` of your choice, as a name or a path. The other tools still come from `PATH`.
-2. `libexec/denim-cc` beside the real `denim` program (a link to `denim` is followed), as in a release archive. Its linker, `dsymutil` and symbolizer are used too, never ones from `PATH`. On macOS it needs Apple's SDK: `SDKROOT`, else what `xcrun` reports, else the Command Line Tools. For Linux it uses no headers or libraries of the machine: programs are linked statically against musl, which `denim` compiles from `lib/targets/linux/` into its cache (`<cache>/denim/rt/`) at the first Linux build.
+2. `libexec/denim-cc` beside the real `denim` program (a link to `denim` is followed), as in a release archive. Its linker, `dsymutil` and symbolizer are used too, never ones from `PATH`. Pure Denim and standard C programs need no host SDK on Windows, Linux or macOS (only Apple frameworks on macOS still use `SDKROOT` or `xcrun`). Target runtimes and import libraries are compiled from `lib/` into `<cache>/denim/rt/` on first use.
 3. `clang` on `PATH`, which is what `cargo test` uses.
 
 `-v` shows the commands that ran.
+
+## `denim cc`
+
+`denim cc` runs the bundled clang as a C compiler with Denim's bundled headers, linker and target runtime, passing through clang's own flags in order (including `-x c -` from stdin and `@file` response files) so `CC="denim cc"` works in Makefiles.
+
+- `denim cc file.c -o app` compiles and links in one step; `-c`, `-S`, `-E`, `-fsyntax-only`, `-M`, `-MM`, `--version`, `--help` and `-print-*` skip link flags.
+- `denim cc --target <name>` (or `--target=<name>`) cross-compiles for `linux-x86_64`, `linux-arm64`, `windows-x86_64`, `windows-arm64`, `macos-x86_64` and `macos-arm64`.
+- `-lm`, `-lpthread` and `-ldl` link on Linux, Windows and macOS; unsupported modes such as `-shared`, C++ and Apple frameworks fail with a plain error naming the flag.
+- Without a bundle, `denim cc` invokes `DENIM_CC` or `clang` from `PATH` with the arguments unchanged. Run `denim help cc` for Denim's help (`denim cc --help` goes to clang).
 
 ## Useful `denim` CLI flags for compiler work
 

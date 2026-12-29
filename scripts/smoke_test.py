@@ -5,9 +5,9 @@
 
 It runs on the archive's own host, unpacks into a temporary folder, and runs `denim`
 with an empty `PATH`, a new home and a new cache: `build`, `run`, `test`, a trap
-with its call stack, a program that calls C, and `--target` cross-builds, whose
-programs are checked by their file format only. Python is needed for this script,
-not by `denim`. On macOS the C headers still come from Apple's SDK.
+with its call stack, a program that calls C, `denim cc`, and `--target` cross-builds,
+whose programs are checked by their file format only. Python is needed for this script,
+not by `denim`.
 """
 
 import argparse
@@ -84,6 +84,29 @@ fn main() {
 }
 
 C_OUTPUT = "from C: 12\ndigits=2\n"
+
+CC_ONE_C = """#include <math.h>
+#include <stdio.h>
+
+int main(void) {
+    printf("cc_one=%d\\n", (int)sqrt(81.0));
+    return 0;
+}
+"""
+
+CC_A_C = """int cc_mul(int a, int b) {
+    return a * b;
+}
+"""
+
+CC_B_C = """#include <stdio.h>
+int cc_mul(int a, int b);
+
+int main(void) {
+    printf("cc_ab=%d\\n", cc_mul(6, 7));
+    return 0;
+}
+"""
 
 # Target: (the first bytes of a program, the CPU the header names).
 TARGETS = {
@@ -163,7 +186,17 @@ def main():
         denim = unpack(args.archive.resolve(), root / "unpacked")
         env = clean_environment(root)
         work = root / "work"
-        write_files(work, {"hello.den": HELLO, "tests.den": TESTS, "trap.den": TRAP})
+        write_files(
+            work,
+            {
+                "hello.den": HELLO,
+                "tests.den": TESTS,
+                "trap.den": TRAP,
+                "cc_one.c": CC_ONE_C,
+                "cc_a.c": CC_A_C,
+                "cc_b.c": CC_B_C,
+            },
+        )
         write_files(work / "app", C_PACKAGE)
 
         def denim_runs(*command, cwd=work):
@@ -211,10 +244,14 @@ def main():
             check(attempt, code == 0 and out == HELLO_OUTPUT, out + err)
         code, out, err = denim_runs("test", "tests.den")
         check("test", code == 0, out + err)
+        has_dsymutil = (denim.parent / "libexec" / f"dsymutil{exe}").is_file()
         for mode in ("debug", "release"):
             code, out, err = denim_runs("run", f"--{mode}", "trap.den")
             text = out + err
             check(f"a trap names file and line ({mode})", code == 70 and "trap.den:2: trap: boom 3" in text, text)
+            if mode == "release" and platform.system() == "Darwin" and not has_dsymutil:
+                print("skip a trap has a call stack (release, no bundled dsymutil on Intel Mac)")
+                continue
             # The call of `inner` can only come from the call stack.
             found = "trap.den:6" in text
             detail = "" if found else text + call_stack_details(mode)
@@ -222,6 +259,32 @@ def main():
         for mode in ("debug", "release"):
             code, out, err = denim_runs("run", f"--{mode}", cwd=work / "app")
             check(f"a program that calls C ({mode})", code == 0 and out == C_OUTPUT, out + err)
+
+        # `denim cc`: one-step compile+link, two-step `-c` then link, and `-shared` error.
+        cc_one = work / f"cc_one{exe}"
+        code, out, err = denim_runs("cc", "cc_one.c", "-lm", "-o", str(cc_one))
+        ok_one = code == 0 and cc_one.is_file()
+        if ok_one:
+            rc, r_out, r_err = program_runs(cc_one)
+            ok_one = (rc, r_out) == (0, "cc_one=9\n")
+            out, err = r_out, r_err
+        check("denim cc compile and link in one step", ok_one, out + err)
+
+        code_a, out_a, err_a = denim_runs("cc", "-c", "cc_a.c", "-o", "cc_a.o")
+        code_b, out_b, err_b = denim_runs("cc", "-c", "cc_b.c", "-o", "cc_b.o")
+        cc_ab = work / f"cc_ab{exe}"
+        libs = ["-lpthread", "-lm"] if os.name == "nt" else ["-lpthread", "-ldl", "-lm"]
+        code_l, out_l, err_l = denim_runs("cc", "cc_a.o", "cc_b.o", *libs, "-o", str(cc_ab))
+        ok_ab = code_a == 0 and code_b == 0 and code_l == 0 and cc_ab.is_file()
+        detail_ab = out_a + err_a + out_b + err_b + out_l + err_l
+        if ok_ab:
+            rc, r_out, r_err = program_runs(cc_ab)
+            ok_ab = (rc, r_out) == (0, "cc_ab=42\n")
+            detail_ab = r_out + r_err
+        check("denim cc compile with -c then link", ok_ab, detail_ab)
+
+        code_s, out_s, err_s = denim_runs("cc", "-shared", "cc_one.c", "-o", "libbad.so")
+        check("denim cc rejects -shared cleanly", code_s != 0 and "-shared" in (out_s + err_s), out_s + err_s)
 
         system = {"Darwin": "macos", "Linux": "linux", "Windows": "windows"}[platform.system()]
         for target, expected in TARGETS.items():
@@ -231,6 +294,11 @@ def main():
                 built = folder / "out" / target / "release" / (stem + (".exe" if target.startswith("windows") else ""))
                 ok = code == 0 and built.is_file() and machine_of(built) == expected
                 check(f"--target {target}: {name} program built (not run here, on {system})", ok, out + err)
+
+            cc_out = work / f"cc_{target}{'.exe' if target.startswith('windows') else ''}"
+            code, out, err = denim_runs("cc", "--target", target, "cc_one.c", "-lm", "-o", str(cc_out))
+            ok = code == 0 and cc_out.is_file() and machine_of(cc_out) == expected
+            check(f"denim cc --target {target}: built (not run here, on {system})", ok, out + err)
 
     print(f"{len(failures)} failed" if failures else "all passed")
     sys.exit(1 if failures else 0)

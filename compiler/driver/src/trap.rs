@@ -242,11 +242,25 @@ fn symbolize_with_atos(bin_path: &Path, base: u64, addrs: &[u64]) -> Option<Vec<
     }
     let stdout = String::from_utf8_lossy(&output.stdout);
     let mut frames = Vec::new();
+    let mut group: Vec<RawFrame> = Vec::new();
+    let flush = |group: &mut Vec<RawFrame>, frames: &mut Vec<RawFrame>| {
+        let is_cold_split = group.last().is_some_and(|f| f.c_symbol.contains(".cold."));
+        if !is_cold_split {
+            frames.append(group);
+        } else {
+            group.clear();
+        }
+    };
     for line in stdout.lines() {
+        if line.trim().is_empty() {
+            flush(&mut group, &mut frames);
+            continue;
+        }
         if let Some(frame) = parse_atos_line(line) {
-            frames.push(frame);
+            group.push(frame);
         }
     }
+    flush(&mut group, &mut frames);
     Some(frames)
 }
 
@@ -341,19 +355,38 @@ fn symbolize_with_addr2line(bin_path: &Path, base: u64, addrs: &[u64]) -> Option
 
 fn parse_pair_symbolizer_output(stdout: &str) -> Vec<RawFrame> {
     let mut frames = Vec::new();
-    let mut lines = stdout.lines().filter(|l| !l.trim().is_empty());
-    while let (Some(sym_line), Some(loc_line)) = (lines.next(), lines.next()) {
-        let c_symbol = sym_line.trim().trim_start_matches('_').to_string();
+    let mut group: Vec<RawFrame> = Vec::new();
+    let flush = |group: &mut Vec<RawFrame>, frames: &mut Vec<RawFrame>| {
+        // LLVM's HotColdSplit outlines cold trap paths into `<fn>.cold.<N>` chunks that repeat
+        // the caller's inlined DWARF stack; skip the split chunk so the caller's frame is not doubled.
+        let is_cold_split = group.last().is_some_and(|f| f.c_symbol.contains(".cold."));
+        if !is_cold_split {
+            frames.append(group);
+        } else {
+            group.clear();
+        }
+    };
+    let mut lines = stdout.lines().peekable();
+    while let Some(line) = lines.next() {
+        if line.trim().is_empty() {
+            flush(&mut group, &mut frames);
+            continue;
+        }
+        let Some(loc_line) = lines.next() else {
+            break;
+        };
+        let c_symbol = line.trim().trim_start_matches('_').to_string();
         if c_symbol == "??" {
             continue;
         }
         let (file, line) = parse_location(loc_line);
-        frames.push(RawFrame {
+        group.push(RawFrame {
             c_symbol,
             file,
             line,
         });
     }
+    flush(&mut group, &mut frames);
     frames
 }
 

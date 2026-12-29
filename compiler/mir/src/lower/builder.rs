@@ -936,6 +936,7 @@ impl<'a, 'b> FnBuilder<'a, 'b> {
             rule_check_coll: None,
             test_assert_regions: self.test_assert_regions,
             entry_assume_regions: self.entry_assume_regions,
+            entry_facts: Vec::new(),
             written_reqs: self.written_reqs,
             span: hir_fn.span,
             decl_line: self.line_index.line_of(hir_fn.span.start),

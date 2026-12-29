@@ -397,7 +397,13 @@ impl MacOsRuntime {
                 list_path.display()
             )
         })?;
-        let key = cache_key(root, cc, &format!("macos-{arch}"), mode, &[]);
+        let key = cache_key(
+            root,
+            cc,
+            &format!("macos-{arch}"),
+            mode,
+            &[b"empty-libs-v1"],
+        );
         let cache = run_cache::runtime_cache_dir()
             .map_err(|e| format!("cannot make the runtime cache folder: {e}"))?;
         let runtime = Self {
@@ -460,6 +466,12 @@ impl MacOsRuntime {
         command.current_dir(out).arg("rcsD").arg("libbuiltins.a");
         command.args(units.iter().map(|u| &u.1));
         run("macOS compiler-rt", command)?;
+        // macOS folds libm, libpthread and libdl into libSystem.B.dylib, but C Makefiles
+        // still pass `-lm`, `-lpthread` and `-ldl`. Write standard empty `ar` archives.
+        for library in ["libm.a", "libpthread.a", "libdl.a"] {
+            fs::write(out.join(library), b"!<arch>\n")
+                .map_err(|e| format!("cannot write {library}: {e}"))?;
+        }
         let _ = fs::remove_dir_all(out.join("o"));
         Ok(())
     }
@@ -521,11 +533,15 @@ impl MacOsRuntime {
 
     pub(crate) fn link_start(&self, has_c: bool) -> Vec<String> {
         let sdk_ver = if has_c { "26.3" } else { "11.0" };
-        vec![
+        let mut args = vec![
             format!("--target={}", self.triple()),
             "-nostdlib".to_string(),
             format!("-Wl,-platform_version,macos,11.0,{sdk_ver}"),
-        ]
+        ];
+        if has_c {
+            args.push(format!("-L{}", self.built.display()));
+        }
+        args
     }
 
     pub(crate) fn link_end(&self, has_c: bool) -> Result<Vec<String>, String> {

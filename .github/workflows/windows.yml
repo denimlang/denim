@@ -56,6 +56,21 @@ jobs:
       - name: Smoke test
         run: python scripts/smoke_test.py (Get-Item target/release-archives/*.zip)
 
+      - name: Build and test zlib and sqlite3 with denim cc
+        run: |
+          if ("${{ matrix.host }}" -eq "windows-x86_64") {
+            python scripts/test_cc_projects.py --denim "$env:RUNNER_TEMP/unpacked/denim/denim.exe" --targets host,linux-x86_64,linux-arm64 --out-dir cross-linux-from-windows
+          } else {
+            python scripts/test_cc_projects.py --denim "$env:RUNNER_TEMP/unpacked/denim/denim.exe" --targets host
+          }
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+
+      - uses: actions/upload-artifact@v4
+        if: ${{ matrix.host == 'windows-x86_64' }}
+        with:
+          name: cross-linux-from-windows
+          path: cross-linux-from-windows
+
       - name: Debug builds
         if: ${{ !cancelled() && !inputs.smoke_only }}
         env:
@@ -81,3 +96,25 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ inputs.release }}
         run: gh release upload "$env:TAG" (Get-Item target/release-archives/*.zip)
+
+  run-cross-linux:
+    needs: corpus
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { runner: ubuntu-24.04, target: linux-x86_64 }
+          - { runner: ubuntu-24.04-arm, target: linux-arm64 }
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: cross-linux-from-windows
+          path: cross-linux-from-windows
+      - name: Run Windows-cross-built zlib and sqlite3 on ${{ matrix.target }}
+        shell: bash
+        run: |
+          chmod +x cross-linux-from-windows/${{ matrix.target }}/*
+          python3 scripts/test_cc_projects.py --run-dir cross-linux-from-windows/${{ matrix.target }}

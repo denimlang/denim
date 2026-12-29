@@ -1,0 +1,229 @@
+// expect: shapes=ok
+// expect: shared=5
+// expect: weak_gone=true
+// expect: alloc_freed=0
+// expect: order_node_drop:
+// expect: C2
+// expect: C1
+// expect: C0
+// expect: order_after_guard:
+// expect: A2
+// expect: A1
+// expect: A0
+// expect: order_before_guard:
+// expect: B0
+// expect: B1
+// expect: B2
+// expect: order_both:
+// expect: N2
+// expect: G2
+// expect: N1
+// expect: G1
+// expect: N0
+// expect: G0
+use std.mem
+
+struct FirstNode {
+    next: Option[ref FirstNode]
+    val: int
+}
+
+struct MidNode {
+    tag: string
+    next: Option[ref MidNode]
+    val: int
+}
+
+struct LastNode {
+    val: int
+    next: Option[ref LastNode]
+}
+
+enum List {
+    Nil
+    Cons(val: int, next: ref List)
+}
+
+enum Link {
+    End
+    More(node: ref EnumLinkNode)
+}
+
+struct EnumLinkNode {
+    val: int
+    next: Link
+}
+
+struct Guard {
+    label: string
+
+    fn drop(mut self) {
+        print(self.label)
+    }
+}
+
+struct CustomNode {
+    val: int
+    next: Option[ref CustomNode]
+
+    fn drop(mut self) {
+        print("C{self.val}")
+    }
+}
+
+struct AfterGuardNode {
+    next: Option[ref AfterGuardNode]
+    g: Guard
+}
+
+struct BeforeGuardNode {
+    g: Guard
+    next: Option[ref BeforeGuardNode]
+}
+
+struct BothDropNode {
+    next: Option[ref BothDropNode]
+    g: Guard
+    id: int
+
+    fn drop(mut self) {
+        print("N{self.id}")
+    }
+}
+
+fn build_first(n: int) {
+    mut h := Option[ref FirstNode]{}
+    for i in 0..n {
+        node := ref FirstNode{next: h.take(), val: i}
+        h = own node
+    }
+}
+
+fn build_mid(n: int) {
+    mut h := Option[ref MidNode]{}
+    for i in 0..n {
+        node := ref MidNode{tag: "x", next: h.take(), val: i}
+        h = own node
+    }
+}
+
+fn build_last(n: int) {
+    mut h := Option[ref LastNode]{}
+    for i in 0..n {
+        node := ref LastNode{val: i, next: h.take()}
+        h = own node
+    }
+}
+
+fn build_enum_list(n: int) {
+    mut h := ref List.Nil
+    for i in 0..n {
+        h = ref List.Cons(i, own h)
+    }
+}
+
+fn build_enum_link(n: int) {
+    mut h := Link.End
+    for i in 0..n {
+        node := ref EnumLinkNode{val: i, next: own h}
+        h = Link.More(own node)
+    }
+}
+
+fn test_shared_and_weak() {
+    mut head := Option[ref LastNode]{}
+    mut saved := Option[ref LastNode]{}
+    mut mid_weak := Option[weak LastNode]{}
+    for i in 0..10 {
+        node := ref LastNode{val: i, next: head.take()}
+        if i == 5 {
+            saved = node.clone()
+        }
+        if i == 7 {
+            mid_weak = weak node
+        }
+        head = own node
+    }
+    head = None
+    switch saved {
+        case Some(n):
+            print("shared={n.val}")
+        case None:
+            print("shared=none")
+    }
+    switch mid_weak {
+        case Some(w):
+            print("weak_gone={w.upgrade() == None}")
+        case None:
+            print("weak_gone=false")
+    }
+}
+
+fn test_mixed_allocators() {
+    mut lim := mem.Limit.new(1024 * 1024)
+    mut heap_tail := Option[ref LastNode]{}
+    for i in 0..5 {
+        node := ref LastNode{val: i, next: heap_tail.take()}
+        heap_tail = own node
+    }
+    with Alloc = lim.alloc() {
+        mut head := heap_tail.take()
+        for i in 5..10 {
+            node := ref LastNode{val: i, next: head.take()}
+            head = own node
+        }
+        head = None
+    }
+    print("alloc_freed={lim.used()}")
+}
+
+fn drop_custom_node() {
+    mut h := Option[ref CustomNode]{}
+    for i in 0..3 {
+        node := ref CustomNode{val: i, next: h.take()}
+        h = own node
+    }
+}
+
+fn drop_after_guard() {
+    mut h := Option[ref AfterGuardNode]{}
+    for i in 0..3 {
+        node := ref AfterGuardNode{next: h.take(), g: Guard{label: "A{i}"}}
+        h = own node
+    }
+}
+
+fn drop_before_guard() {
+    mut h := Option[ref BeforeGuardNode]{}
+    for i in 0..3 {
+        node := ref BeforeGuardNode{g: Guard{label: "B{i}"}, next: h.take()}
+        h = own node
+    }
+}
+
+fn drop_both() {
+    mut h := Option[ref BothDropNode]{}
+    for i in 0..3 {
+        node := ref BothDropNode{next: h.take(), g: Guard{label: "G{i}"}, id: i}
+        h = own node
+    }
+}
+
+fn main() {
+    build_first(200000)
+    build_mid(200000)
+    build_last(200000)
+    build_enum_list(200000)
+    build_enum_link(200000)
+    print("shapes=ok")
+    test_shared_and_weak()
+    test_mixed_allocators()
+    print("order_node_drop:")
+    drop_custom_node()
+    print("order_after_guard:")
+    drop_after_guard()
+    print("order_before_guard:")
+    drop_before_guard()
+    print("order_both:")
+    drop_both()
+}

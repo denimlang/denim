@@ -1456,6 +1456,23 @@ pub struct MirInstantiation {
 }
 
 /// A MIR function represented as a control-flow graph of basic blocks.
+/// Pure, side-effect-free entry assumption atom extracted from `EntryAssume` checks.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum MirFactAtom {
+    Place(Place),
+    Len(Place),
+    Int(i128, IntKind),
+    Shl(Box<MirFactAtom>, Box<MirFactAtom>, IntKind),
+}
+
+/// Pure comparison guaranteed to hold on function entry (for backend `assume` hints).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MirEntryFact {
+    pub lhs: MirFactAtom,
+    pub op: denim_sema::BinaryOp,
+    pub rhs: MirFactAtom,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MirFn {
     pub id: FnId,
@@ -1509,6 +1526,8 @@ pub struct MirFn {
     /// `(entry_bb, after_bb)` regions for prover-only `EntryAssume` instantiations so
     /// `denim-lower` bypasses them unconditionally before C codegen.
     pub entry_assume_regions: Vec<(BlockId, BlockId)>,
+    /// Pure entry comparisons extracted from `EntryAssume` checks before erasure.
+    pub entry_facts: Vec<MirEntryFact>,
     /// What the source asks of a caller, in order: the span of each parameter whose type has a
     /// rule and of each top `assert`. The `EntryAssume` checks they become carry the same span.
     pub written_reqs: Vec<Span>,

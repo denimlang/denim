@@ -7,7 +7,7 @@ use denim_sema::{FloatKind, IntKind};
 use crate::c_ast::{CFn, CFnProto, CGlobal, CType, CTypedef, CTypedefKind};
 
 use super::expr::print_init;
-use super::stmt::print_stmt;
+use super::stmt::{ColdTrapSink, print_stmt};
 
 pub(crate) fn c_int_type(k: IntKind) -> &'static str {
     match k {
@@ -293,7 +293,7 @@ pub(super) fn print_proto(out: &mut String, p: &CFnProto) {
     out.push(')');
 }
 
-pub(super) fn print_fn(out: &mut String, func: &CFn) {
+pub(super) fn print_fn(out: &mut String, func: &CFn, traps: &mut ColdTrapSink) {
     print_proto(
         out,
         &CFnProto {
@@ -317,7 +317,7 @@ pub(super) fn print_fn(out: &mut String, func: &CFn) {
         out.push_str(";\n");
     }
     for stmt in &func.body {
-        print_stmt(out, stmt, 4);
+        print_stmt(out, stmt, 4, traps);
     }
 
     out.push_str("}\n");

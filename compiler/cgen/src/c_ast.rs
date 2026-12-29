@@ -324,6 +324,8 @@ pub enum CStmt {
     },
     /// Guarded `#ifdef DENIM_CHECK_LEAKS` leak check emitted at normal exit of `main`.
     LeakCheckExit,
+    /// Compiler optimization hint (`DENIM_ASSUME(cond)`), guaranteed true by Denim.
+    Assume(CExpr),
 }
 
 /// One runtime check statement emitted before an unchecked op.

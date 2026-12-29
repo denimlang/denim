@@ -20,8 +20,9 @@ pub use stmt::{
 };
 pub use types::{
     BasicBlock, BlockId, MirCBindings, MirCCall, MirClosureCapture, MirConst, MirConstInit,
-    MirDistinct, MirElemBoundSpec, MirElemRule, MirElemRuleSpec, MirEnum, MirEnumVariant,
-    MirExtern, MirField, MirFn, MirFnParamType, MirGlobal, MirInstantiation, MirLocal, MirLocalId,
-    MirModule, MirRuleBound, MirRuleCmpOp, MirSourceFile, MirStruct, MirStructBound, MirStructRule,
-    MirTest, MirType, MirUnsafeSite, MirUnsafeSiteKind, holds_cell,
+    MirDistinct, MirElemBoundSpec, MirElemRule, MirElemRuleSpec, MirEntryFact, MirEnum,
+    MirEnumVariant, MirExtern, MirFactAtom, MirField, MirFn, MirFnParamType, MirGlobal,
+    MirInstantiation, MirLocal, MirLocalId, MirModule, MirRuleBound, MirRuleCmpOp, MirSourceFile,
+    MirStruct, MirStructBound, MirStructRule, MirTest, MirType, MirUnsafeSite, MirUnsafeSiteKind,
+    holds_cell,
 };

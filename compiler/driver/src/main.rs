@@ -3,6 +3,7 @@
 mod actions;
 mod c_build;
 mod c_pkg;
+mod cc;
 mod complete;
 mod definition;
 mod guard_action;
@@ -55,6 +56,9 @@ fn main() -> ExitCode {
     let cmd = first.to_string_lossy();
     if cmd == "run" {
         return cmd_run(&raw_args[1..]);
+    }
+    if cmd == "cc" {
+        return cc::cmd_cc(&raw_args[1..]);
     }
     let args: Vec<String> = raw_args
         .iter()

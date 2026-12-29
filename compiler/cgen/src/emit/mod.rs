@@ -26,7 +26,7 @@ use denim_mir::{
 use denim_sema::{ConstId, FnId, IntKind, StructId};
 
 use crate::c_ast::{
-    CExpr, CFile, CFn, CFnProto, CGlobal, CInit, CStmt, CType, CTypedef, RuntimeHelper,
+    CCmpOp, CExpr, CFile, CFn, CFnProto, CGlobal, CInit, CStmt, CType, CTypedef, RuntimeHelper,
     StdRuntimeHelper,
 };
 
@@ -114,6 +114,9 @@ pub(super) struct Emitter<'a> {
     pub(super) cur_captures: HashMap<MirLocalId, usize>,
     pub(super) cur_const_ptr_params: HashSet<MirLocalId>,
     pub(super) cur_const_aliases: HashMap<MirLocalId, ConstId>,
+    pub(super) cur_local_views: HashMap<MirLocalId, String>,
+    pub(super) cur_local_fields: HashMap<(MirLocalId, usize), String>,
+    pub(super) cur_used_local_containers: HashSet<String>,
     /// Stack-allocated capture structs and argument temporaries in the current function.
     pub(super) cur_extra_locals: Vec<(String, CType)>,
 }
@@ -232,6 +235,9 @@ impl<'a> Emitter<'a> {
             cur_captures: HashMap::new(),
             cur_const_ptr_params: HashSet::new(),
             cur_const_aliases: HashMap::new(),
+            cur_local_views: HashMap::new(),
+            cur_local_fields: HashMap::new(),
+            cur_used_local_containers: HashSet::new(),
             cur_extra_locals: Vec::new(),
         }
     }
@@ -922,13 +928,19 @@ impl<'a> Emitter<'a> {
         self.cur_captures = capture_map;
         self.cur_const_ptr_params = const_ptr_set;
         self.cur_const_aliases = const_aliases;
+        self.cur_local_views.clear();
+        self.cur_local_fields.clear();
+        self.cur_used_local_containers.clear();
         self.cur_extra_locals.clear();
 
-        let mut body = Vec::new();
+        let container_copies =
+            opt::compute_local_container_copies(self.mir, f, &live_locals, &self.cur_captures);
+
+        let mut prologue = Vec::new();
         if uses_env {
             let env_ty_name = self.ensure_closure_env_type(f.id);
             let env_ptr_ty = CType::Ptr(Box::new(CType::Named(env_ty_name)));
-            body.push(CStmt::VarDecl {
+            prologue.push(CStmt::VarDecl {
                 name: "denim_e".to_string(),
                 ty: env_ptr_ty.clone(),
                 init: CInit::Expr(CExpr::Cast {
@@ -937,13 +949,62 @@ impl<'a> Emitter<'a> {
                 }),
             });
         }
-        self.emit_fn_blocks(f, &referenced_blocks, &live_locals, &mut body);
+        let mut pending_copies: Vec<(String, CStmt)> = Vec::new();
+        for pid in container_copies.view_params {
+            if let MirType::Ptr(inner) = &f.locals[pid.0].ty {
+                let c_ty = self.lower_type(inner);
+                let pname = local_c_name(&f.locals[pid.0]);
+                let local_name = format!("_denim_v_{pname}");
+                pending_copies.push((
+                    local_name.clone(),
+                    CStmt::VarDecl {
+                        name: local_name.clone(),
+                        ty: c_ty,
+                        init: CInit::Expr(CExpr::Deref(Box::new(CExpr::Ident(pname)))),
+                    },
+                ));
+                self.cur_local_views.insert(pid, local_name);
+            }
+        }
+        for (pid, fidx) in container_copies.field_containers {
+            if let MirType::Ptr(inner) = &f.locals[pid.0].ty
+                && let MirType::Struct(sid) = inner.as_ref()
+            {
+                let fld = &self.mir.structs[sid.0].fields[fidx];
+                let c_ty = self.lower_type(&fld.ty);
+                let pname = local_c_name(&f.locals[pid.0]);
+                let fname = format!("f_{}", fld.name);
+                let local_name = format!("_denim_f_{pname}_{fname}");
+                pending_copies.push((
+                    local_name.clone(),
+                    CStmt::VarDecl {
+                        name: local_name.clone(),
+                        ty: c_ty,
+                        init: CInit::Expr(field_access_ptr(CExpr::Ident(pname), &fname)),
+                    },
+                ));
+                self.cur_local_fields.insert((pid, fidx), local_name);
+            }
+        }
+        let mut fn_body = Vec::new();
+        self.emit_fn_blocks(f, &referenced_blocks, &live_locals, &mut fn_body);
+        for (name, decl) in pending_copies {
+            if self.cur_used_local_containers.contains(&name) {
+                prologue.push(decl);
+            }
+        }
+        self.emit_entry_assumes(f, &live_locals, &mut prologue);
+        prologue.append(&mut fn_body);
+        let body = prologue;
         locals.append(&mut self.cur_extra_locals);
 
         self.cur_is_own_closure = false;
         self.cur_captures.clear();
         self.cur_const_ptr_params.clear();
         self.cur_const_aliases.clear();
+        self.cur_local_views.clear();
+        self.cur_local_fields.clear();
+        self.cur_used_local_containers.clear();
 
         CFn {
             is_static: true,
@@ -954,6 +1015,191 @@ impl<'a> Emitter<'a> {
             locals,
             unused_params,
             body,
+        }
+    }
+
+    fn emit_entry_assumes(
+        &mut self,
+        f: &MirFn,
+        live_locals: &HashSet<MirLocalId>,
+        out: &mut Vec<CStmt>,
+    ) {
+        if f.is_rule_check_fn() || f.is_test {
+            return;
+        }
+        let zero = CExpr::IntLit(0, IntKind::Int);
+        for &pid in &f.params {
+            if !live_locals.contains(&pid) || self.cur_captures.contains_key(&pid) {
+                continue;
+            }
+            let pname = local_c_name(&f.locals[pid.0]);
+            let ty = &f.locals[pid.0].ty;
+            match ty {
+                MirType::View { .. } | MirType::List { .. } | MirType::String => {
+                    let base = if self.cur_const_ptr_params.contains(&pid) {
+                        field_access_ptr(CExpr::Ident(pname), "len")
+                    } else {
+                        field_access(CExpr::Ident(pname), "len")
+                    };
+                    out.push(CStmt::Assume(CExpr::Cmp {
+                        op: CCmpOp::GtEq,
+                        lhs: Box::new(base),
+                        rhs: Box::new(zero.clone()),
+                    }));
+                }
+                MirType::Ptr(inner) => match inner.as_ref() {
+                    MirType::View { .. } | MirType::List { .. } | MirType::String => {
+                        let len_expr = if let Some(vname) = self.cur_local_views.get(&pid)
+                            && self.cur_used_local_containers.contains(vname)
+                        {
+                            field_access(CExpr::Ident(vname.clone()), "len")
+                        } else {
+                            field_access_ptr(CExpr::Ident(pname), "len")
+                        };
+                        out.push(CStmt::Assume(CExpr::Cmp {
+                            op: CCmpOp::GtEq,
+                            lhs: Box::new(len_expr),
+                            rhs: Box::new(zero.clone()),
+                        }));
+                    }
+                    MirType::Struct(sid) => {
+                        for (fidx, fld) in self.mir.structs[sid.0].fields.iter().enumerate() {
+                            if matches!(
+                                fld.ty,
+                                MirType::View { .. } | MirType::List { .. } | MirType::String
+                            ) {
+                                let len_expr = if let Some(fname) =
+                                    self.cur_local_fields.get(&(pid, fidx))
+                                    && self.cur_used_local_containers.contains(fname)
+                                {
+                                    field_access(CExpr::Ident(fname.clone()), "len")
+                                } else {
+                                    field_access(
+                                        field_access_ptr(
+                                            CExpr::Ident(pname.clone()),
+                                            &format!("f_{}", fld.name),
+                                        ),
+                                        "len",
+                                    )
+                                };
+                                out.push(CStmt::Assume(CExpr::Cmp {
+                                    op: CCmpOp::GtEq,
+                                    lhs: Box::new(len_expr),
+                                    rhs: Box::new(zero.clone()),
+                                }));
+                            }
+                        }
+                    }
+                    _ => {}
+                },
+                MirType::Struct(sid) => {
+                    let via_ptr = self.cur_const_ptr_params.contains(&pid);
+                    for fld in &self.mir.structs[sid.0].fields {
+                        if matches!(
+                            fld.ty,
+                            MirType::View { .. } | MirType::List { .. } | MirType::String
+                        ) {
+                            let fexpr = if via_ptr {
+                                field_access_ptr(
+                                    CExpr::Ident(pname.clone()),
+                                    &format!("f_{}", fld.name),
+                                )
+                            } else {
+                                field_access(
+                                    CExpr::Ident(pname.clone()),
+                                    &format!("f_{}", fld.name),
+                                )
+                            };
+                            out.push(CStmt::Assume(CExpr::Cmp {
+                                op: CCmpOp::GtEq,
+                                lhs: Box::new(field_access(fexpr, "len")),
+                                rhs: Box::new(zero.clone()),
+                            }));
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        for fact in &f.entry_facts {
+            if let (Some(lhs), Some(rhs)) = (
+                self.emit_fact_atom(f, &fact.lhs, live_locals),
+                self.emit_fact_atom(f, &fact.rhs, live_locals),
+            ) {
+                let op = match fact.op {
+                    denim_sema::BinaryOp::Lt => CCmpOp::Lt,
+                    denim_sema::BinaryOp::LtEq => CCmpOp::LtEq,
+                    denim_sema::BinaryOp::Gt => CCmpOp::Gt,
+                    denim_sema::BinaryOp::GtEq => CCmpOp::GtEq,
+                    denim_sema::BinaryOp::Eq => CCmpOp::Eq,
+                    denim_sema::BinaryOp::NotEq => CCmpOp::NotEq,
+                    _ => continue,
+                };
+                out.push(CStmt::Assume(CExpr::Cmp {
+                    op,
+                    lhs: Box::new(lhs),
+                    rhs: Box::new(rhs),
+                }));
+            }
+        }
+    }
+
+    fn emit_fact_atom(
+        &mut self,
+        f: &MirFn,
+        atom: &denim_mir::MirFactAtom,
+        live_locals: &HashSet<MirLocalId>,
+    ) -> Option<CExpr> {
+        match atom {
+            denim_mir::MirFactAtom::Int(v, k) => Some(CExpr::IntLit(*v, *k)),
+            denim_mir::MirFactAtom::Place(p) => {
+                if !self.fact_place_is_live(p, live_locals) {
+                    return None;
+                }
+                Some(self.emit_place(f, p))
+            }
+            denim_mir::MirFactAtom::Len(p) => {
+                if !self.fact_place_is_live(p, live_locals) {
+                    return None;
+                }
+                Some(field_access(self.emit_place(f, p), "len"))
+            }
+            denim_mir::MirFactAtom::Shl(lhs, rhs, k) => {
+                let l = self.emit_fact_atom(f, lhs, live_locals)?;
+                let r = self.emit_fact_atom(f, rhs, live_locals)?;
+                Some(CExpr::Shift {
+                    op: crate::c_ast::CShiftOp::Shl,
+                    kind: *k,
+                    lhs: Box::new(l),
+                    rhs: Box::new(r),
+                })
+            }
+        }
+    }
+
+    fn fact_place_is_live(&self, p: &denim_mir::Place, live_locals: &HashSet<MirLocalId>) -> bool {
+        match p.base {
+            denim_mir::PlaceBase::Local(id) | denim_mir::PlaceBase::Deref(id) => {
+                if !live_locals.contains(&id) || self.cur_captures.contains_key(&id) {
+                    return false;
+                }
+                if let denim_mir::PlaceBase::Deref(did) = p.base {
+                    if let Some(vname) = self.cur_local_views.get(&did)
+                        && !self.cur_used_local_containers.contains(vname)
+                    {
+                        return false;
+                    }
+                    if let Some(denim_mir::Projection::Field { field_idx, .. }) =
+                        p.projections.first()
+                        && let Some(fname) = self.cur_local_fields.get(&(did, *field_idx))
+                        && !self.cur_used_local_containers.contains(fname)
+                    {
+                        return false;
+                    }
+                }
+                true
+            }
+            denim_mir::PlaceBase::Global(_) => false,
         }
     }
 

@@ -84,6 +84,7 @@ fn empty_fn(locals: Vec<MirLocal>, param_count: usize) -> MirFn {
         rule_check_coll: None,
         test_assert_regions: Vec::new(),
         entry_assume_regions: Vec::new(),
+        entry_facts: Vec::new(),
         written_reqs: Vec::new(),
         span: Span::new(0, 0),
         decl_line: 1,

@@ -1,0 +1,116 @@
+# Builds Denim on macOS, packs it with its toolchain, and tests the archive with
+# DEVELOPER_DIR=/nonexistent and no SDKROOT. Started by hand only:
+#     gh workflow run macos.yml
+#     gh workflow run macos.yml -f smoke_only=true
+name: macOS
+
+on:
+  workflow_dispatch:
+    inputs:
+      smoke_only:
+        description: Run the smoke test and C project builds, leave out tests/run
+        type: boolean
+        default: false
+      release:
+        description: Tag of a draft release that gets the tested archive
+        default: ""
+
+# Writing is for the last step alone, which adds the archive to a release.
+permissions:
+  contents: write
+
+jobs:
+  corpus:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { runner: macos-15, host: macos-arm64 }
+          - { runner: macos-15-intel, host: macos-x86_64 }
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build denim
+        run: |
+          rustc -vV
+          cargo build --release -p denim-driver
+
+      - name: Pack and unpack the release archive
+        run: |
+          python3 scripts/build_toolchain.py --host ${{ matrix.host }}
+          python3 scripts/package_release.py --host ${{ matrix.host }} --denim target/release/denim
+          mkdir -p "$RUNNER_TEMP/unpacked"
+          tar -xf target/release-archives/*.tar.xz -C "$RUNNER_TEMP/unpacked"
+
+      - name: Smoke test
+        run: |
+          unset SDKROOT
+          DEVELOPER_DIR=/nonexistent python3 scripts/smoke_test.py target/release-archives/*.tar.xz
+
+      - name: Build and test zlib and sqlite3 with denim cc
+        run: |
+          unset SDKROOT
+          if [ "${{ matrix.host }}" = "macos-arm64" ]; then
+            DEVELOPER_DIR=/nonexistent python3 scripts/test_cc_projects.py \
+              --denim "$RUNNER_TEMP/unpacked/denim/denim" \
+              --targets host,linux-x86_64,linux-arm64,windows-x86_64,windows-arm64 \
+              --out-dir cross-from-macos
+          else
+            DEVELOPER_DIR=/nonexistent python3 scripts/test_cc_projects.py \
+              --denim "$RUNNER_TEMP/unpacked/denim/denim" \
+              --targets host
+          fi
+
+      - uses: actions/upload-artifact@v4
+        if: ${{ matrix.host == 'macos-arm64' }}
+        with:
+          name: cross-from-macos
+          path: cross-from-macos
+
+      - name: Debug and release corpus
+        if: ${{ !cancelled() && !inputs.smoke_only }}
+        run: |
+          unset SDKROOT
+          mkdir -p results
+          DEVELOPER_DIR=/nonexistent python3 scripts/run_corpus.py --denim "$RUNNER_TEMP/unpacked/denim/denim" --json results/debug.json
+          DEVELOPER_DIR=/nonexistent python3 scripts/run_corpus.py --denim "$RUNNER_TEMP/unpacked/denim/denim" --release --json results/release.json
+
+      - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() }}
+        with:
+          name: results-${{ matrix.host }}
+          path: results/*.json
+          if-no-files-found: ignore
+
+      - name: Add the archive to the release
+        if: ${{ inputs.release != '' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.release }}
+        run: gh release upload "$TAG" target/release-archives/*.tar.xz
+
+  run-cross-from-macos:
+    needs: corpus
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { runner: ubuntu-24.04, target: linux-x86_64 }
+          - { runner: ubuntu-24.04-arm, target: linux-arm64 }
+          - { runner: windows-latest, target: windows-x86_64 }
+          - { runner: windows-11-arm, target: windows-arm64 }
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: cross-from-macos
+          path: cross-from-macos
+      - name: Run macOS-cross-built zlib and sqlite3 on ${{ matrix.target }}
+        shell: bash
+        run: |
+          chmod +x cross-from-macos/${{ matrix.target }}/* 2>/dev/null || true
+          python3 scripts/test_cc_projects.py --run-dir cross-from-macos/${{ matrix.target }} || python scripts/test_cc_projects.py --run-dir cross-from-macos/${{ matrix.target }}

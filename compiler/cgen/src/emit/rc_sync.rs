@@ -440,7 +440,7 @@ impl Emitter<'_> {
             body.push(CStmt::Assign {
                 lhs: val_f,
                 rhs: CExpr::Call {
-                    callee: format!("denim_rt_check_add_{}", kind.name()),
+                    callee: format!("denim_rt_check_add_{}_loc", kind.name()),
                     args: vec![
                         CExpr::Ident("old".to_string()),
                         delta_id,

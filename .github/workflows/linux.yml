@@ -64,6 +64,27 @@ jobs:
           mkdir -p results
           docker run --rm -e SMOKE_ONLY -v "$PWD:/lang:ro" -v "$PWD/results:/results" -v "$RUNNER_TEMP/inside.sh:/inside.sh:ro" ubuntu:24.04 bash /inside.sh
 
+      - name: Build and test zlib and sqlite3 with denim cc
+        run: |
+          mkdir -p "$RUNNER_TEMP/unpacked"
+          tar -xf target/release-archives/*.tar.xz -C "$RUNNER_TEMP/unpacked"
+          if [ "${{ matrix.host }}" = "linux-x86_64" ]; then
+            python3 scripts/test_cc_projects.py \
+              --denim "$RUNNER_TEMP/unpacked/denim/denim" \
+              --targets host,windows-x86_64,windows-arm64 \
+              --out-dir cross-windows-from-linux
+          else
+            python3 scripts/test_cc_projects.py \
+              --denim "$RUNNER_TEMP/unpacked/denim/denim" \
+              --targets host
+          fi
+
+      - uses: actions/upload-artifact@v4
+        if: ${{ matrix.host == 'linux-x86_64' }}
+        with:
+          name: cross-windows-from-linux
+          path: cross-windows-from-linux
+
       - uses: actions/upload-artifact@v4
         if: ${{ !cancelled() }}
         with:
@@ -77,3 +98,23 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ inputs.release }}
         run: gh release upload "$TAG" target/release-archives/*.tar.xz
+
+  run-cross-windows:
+    needs: corpus
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { runner: windows-latest, target: windows-x86_64 }
+          - { runner: windows-11-arm, target: windows-arm64 }
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: cross-windows-from-linux
+          path: cross-windows-from-linux
+      - name: Run Linux-cross-built zlib and sqlite3 on ${{ matrix.target }}
+        shell: pwsh
+        run: python scripts/test_cc_projects.py --run-dir cross-windows-from-linux/${{ matrix.target }}

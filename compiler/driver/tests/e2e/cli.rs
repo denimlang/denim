@@ -5594,3 +5594,165 @@ fn c_for_windows_includes_no_posix_header() {
         }
     }
 }
+
+#[test]
+fn denim_cc_compile_link_stdin_response_file_and_help() {
+    let dir = temp_dir("denim_cc_e2e");
+
+    // `denim help cc` prints Denim's help; `denim cc --help` goes to clang.
+    let help = crate::common::denim_cmd()
+        .args(["help", "cc"])
+        .output()
+        .expect("denim help cc");
+    assert!(help.status.success());
+    let help_out = String::from_utf8_lossy(&help.stdout);
+    assert!(help_out.contains("denim cc"), "{help_out}");
+
+    let cc_help = crate::common::denim_cmd()
+        .args(["cc", "--help"])
+        .output()
+        .expect("denim cc --help");
+    assert!(cc_help.status.success());
+    let cc_help_out = String::from_utf8_lossy(&cc_help.stdout);
+    assert!(
+        cc_help_out.contains("OVERVIEW:") || cc_help_out.contains("USAGE:"),
+        "expected clang --help output, got:\n{cc_help_out}"
+    );
+
+    // Compile and link in one step.
+    let one_c = dir.join("one.c");
+    fs::write(
+        &one_c,
+        "#include <stdio.h>\nint main(void) { printf(\"one=ok\\n\"); return 0; }\n",
+    )
+    .expect("write one.c");
+    let one_bin = dir.join(if cfg!(windows) { "one.exe" } else { "one" });
+    let out = crate::common::denim_cmd()
+        .args([
+            "cc",
+            one_c.to_str().unwrap(),
+            "-o",
+            one_bin.to_str().unwrap(),
+        ])
+        .output()
+        .expect("denim cc one.c");
+    assert!(
+        out.status.success(),
+        "denim cc one.c failed:\n{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let run = Command::new(&one_bin).output().expect("run one");
+    assert!(run.status.success());
+    assert_eq!(String::from_utf8_lossy(&run.stdout), "one=ok\n");
+
+    // Compile with `-c` then link objects only.
+    let a_c = dir.join("a.c");
+    let b_c = dir.join("b.c");
+    let a_o = dir.join("a.o");
+    let b_o = dir.join("b.o");
+    fs::write(&a_c, "int add(int x, int y) { return x + y; }\n").expect("write a.c");
+    fs::write(
+        &b_c,
+        "#include <stdio.h>\nint add(int, int);\nint main(void) { printf(\"sum=%d\\n\", add(20, 22)); return 0; }\n",
+    )
+    .expect("write b.c");
+    for (src, obj) in [(&a_c, &a_o), (&b_c, &b_o)] {
+        let c = crate::common::denim_cmd()
+            .args([
+                "cc",
+                "-c",
+                src.to_str().unwrap(),
+                "-o",
+                obj.to_str().unwrap(),
+            ])
+            .output()
+            .expect("denim cc -c");
+        assert!(c.status.success(), "{}", String::from_utf8_lossy(&c.stderr));
+    }
+    let ab_bin = dir.join(if cfg!(windows) { "ab.exe" } else { "ab" });
+    let link = crate::common::denim_cmd()
+        .args([
+            "cc",
+            a_o.to_str().unwrap(),
+            b_o.to_str().unwrap(),
+            "-o",
+            ab_bin.to_str().unwrap(),
+        ])
+        .output()
+        .expect("denim cc objects");
+    assert!(
+        link.status.success(),
+        "{}",
+        String::from_utf8_lossy(&link.stderr)
+    );
+    let run_ab = Command::new(&ab_bin).output().expect("run ab");
+    assert!(run_ab.status.success());
+    assert_eq!(String::from_utf8_lossy(&run_ab.stdout), "sum=42\n");
+
+    // `-x c -` from stdin.
+    let stdin_bin = dir.join(if cfg!(windows) { "stdin.exe" } else { "stdin" });
+    let stdin_out = run_denim_with_stdin(
+        &dir,
+        &["cc", "-x", "c", "-", "-o", stdin_bin.to_str().unwrap()],
+        "#include <stdio.h>\nint main(void) { printf(\"stdin=ok\\n\"); return 0; }\n",
+    );
+    assert!(
+        stdin_out.status.success(),
+        "denim cc -x c - failed:\n{}",
+        String::from_utf8_lossy(&stdin_out.stderr)
+    );
+    let run_stdin = Command::new(&stdin_bin).output().expect("run stdin");
+    assert!(run_stdin.status.success());
+    assert_eq!(String::from_utf8_lossy(&run_stdin.stdout), "stdin=ok\n");
+
+    // `@file` response file.
+    let rsp = dir.join("args.rsp");
+    let rsp_bin = dir.join(if cfg!(windows) { "rsp.exe" } else { "rsp" });
+    fs::write(
+        &rsp,
+        format!("\"{}\" -o \"{}\"\n", one_c.display(), rsp_bin.display()),
+    )
+    .expect("write rsp");
+    let rsp_out = crate::common::denim_cmd()
+        .args(["cc", &format!("@{}", rsp.display())])
+        .output()
+        .expect("denim cc @rsp");
+    assert!(
+        rsp_out.status.success(),
+        "denim cc @rsp failed:\n{}",
+        String::from_utf8_lossy(&rsp_out.stderr)
+    );
+    let run_rsp = Command::new(&rsp_bin).output().expect("run rsp");
+    assert!(run_rsp.status.success());
+    assert_eq!(String::from_utf8_lossy(&run_rsp.stdout), "one=ok\n");
+
+    // Unknown `--target` gives the same hint as `denim build`.
+    let bad_target = crate::common::denim_cmd()
+        .args(["cc", "--target=bogus", one_c.to_str().unwrap()])
+        .output()
+        .expect("denim cc --target=bogus");
+    assert_eq!(bad_target.status.code(), Some(2));
+    let bad_err = String::from_utf8_lossy(&bad_target.stderr);
+    assert!(
+        bad_err.contains("unknown target `bogus`") && bad_err.contains("windows-x86_64"),
+        "{bad_err}"
+    );
+
+    // Cross-target without a bundle gives the bundled-toolchain error.
+    let cross = crate::common::denim_cmd()
+        .args([
+            "cc",
+            "--target",
+            "windows-x86_64",
+            "-c",
+            one_c.to_str().unwrap(),
+        ])
+        .output()
+        .expect("denim cc --target windows-x86_64");
+    assert!(!cross.status.success());
+    let cross_err = String::from_utf8_lossy(&cross.stderr);
+    assert!(
+        cross_err.contains("ships with denim"),
+        "expected bundled-toolchain error, got:\n{cross_err}"
+    );
+}

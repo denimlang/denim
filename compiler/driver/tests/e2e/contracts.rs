@@ -1327,9 +1327,11 @@ fn indexed_write_checks_value_before_store_and_proves_const() {
     let fn_body = &trap_c[fn_start..];
     let trap_pos = fn_body
         .find("denim_rt_trap")
+        .or_else(|| fn_body.find("denim_rt_ts_"))
         .expect("expected rule trap in denim_fn_write_bad");
     let store_pos = fn_body
         .find("->data[")
+        .or_else(|| fn_body.find(".data["))
         .expect("expected indexed store in denim_fn_write_bad");
     assert!(
         trap_pos < store_pos,
@@ -1483,9 +1485,11 @@ fn main() {
     let fn_body = &trap_c[fn_start..];
     let trap_pos = fn_body
         .find("denim_rt_trap")
+        .or_else(|| fn_body.find("denim_rt_ts_"))
         .expect("rule trap in write_bad_field");
     let store_pos = fn_body
         .find("->data[")
+        .or_else(|| fn_body.find(".data["))
         .expect("element field store in write_bad_field");
     assert!(
         trap_pos < store_pos,

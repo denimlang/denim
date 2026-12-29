@@ -268,6 +268,14 @@ fn snapshot_emitted_c_for_m1_sum_program() {
     #include <stddef.h>
     #include <stdint.h>
 
+    #if defined(__clang__)
+    #define DENIM_ASSUME(x) __builtin_assume(x)
+    #elif defined(__GNUC__) && __GNUC__ >= 13
+    #define DENIM_ASSUME(x) __attribute__((assume(x)))
+    #else
+    #define DENIM_ASSUME(x) ((void)0)
+    #endif
+
     _Static_assert(sizeof(intptr_t) == 4 || sizeof(intptr_t) == 8, "denim requires 32-bit or 64-bit int");
 
     extern void *(memcpy)(void *, const void *, size_t);
@@ -457,7 +465,18 @@ fn snapshot_emitted_c_for_m1_sum_program() {
             }
         }
     }
-    static _Noreturn void denim_rt_trap(const char *file, int32_t line, int32_t check_id, const char *fmt, ...) {
+    #if defined(__GNUC__) || defined(__clang__)
+    #define DENIM_COLD _Noreturn __attribute__((noinline))
+    #define DENIM_UNLIKELY(x) __builtin_expect(!!(x), 0)
+    #define DENIM_UNREACHABLE() __builtin_unreachable()
+    #define DENIM_UNUSED __attribute__((unused))
+    #else
+    #define DENIM_COLD _Noreturn
+    #define DENIM_UNLIKELY(x) (x)
+    #define DENIM_UNREACHABLE() ((void)0)
+    #define DENIM_UNUSED
+    #endif
+    static DENIM_COLD void denim_rt_trap(const char *file, int32_t line, int32_t check_id, const char *fmt, ...) {
         denim_rt_trap_sink sink;
         bool has_tf = false;
         bool want_frames = false;
@@ -565,13 +584,26 @@ fn snapshot_emitted_c_for_m1_sum_program() {
     #endif
     #endif
 
-    static inline intptr_t denim_rt_check_add_int(intptr_t a, intptr_t b, const char *file, int32_t line, int32_t check_id) {
+    static DENIM_COLD void denim_rt_fail_add_int(intptr_t a, intptr_t b, const char *file, int32_t line, int32_t check_id) {
+        denim_rt_trap(file, line, check_id, "%lld + %lld overflows int", (int64_t)a, (int64_t)b);
+    }
+    DENIM_UNUSED static inline intptr_t denim_rt_check_add_int(intptr_t a, intptr_t b, void (*fail)(intptr_t, intptr_t)) {
     #ifdef DENIM_HAS_OVERFLOW_BUILTINS
         intptr_t out = 0;
-        if (__builtin_add_overflow(a, b, &out)) { denim_rt_trap(file, line, check_id, "%lld + %lld overflows int", (int64_t)a, (int64_t)b); }
+        if (DENIM_UNLIKELY(__builtin_add_overflow(a, b, &out))) { fail(a, b); DENIM_UNREACHABLE(); }
         return out;
     #else
-        if ((b > 0 && a > INTPTR_MAX - b) || (b < 0 && a < INTPTR_MIN - b)) { denim_rt_trap(file, line, check_id, "%lld + %lld overflows int", (int64_t)a, (int64_t)b); }
+        if ((b > 0 && a > INTPTR_MAX - b) || (b < 0 && a < INTPTR_MIN - b)) { fail(a, b); DENIM_UNREACHABLE(); }
+        return (intptr_t)((uintptr_t)a + (uintptr_t)b);
+    #endif
+    }
+    DENIM_UNUSED static inline intptr_t denim_rt_check_add_int_loc(intptr_t a, intptr_t b, const char *file, int32_t line, int32_t check_id) {
+    #ifdef DENIM_HAS_OVERFLOW_BUILTINS
+        intptr_t out = 0;
+        if (DENIM_UNLIKELY(__builtin_add_overflow(a, b, &out))) { denim_rt_fail_add_int(a, b, file, line, check_id); }
+        return out;
+    #else
+        if ((b > 0 && a > INTPTR_MAX - b) || (b < 0 && a < INTPTR_MIN - b)) { denim_rt_fail_add_int(a, b, file, line, check_id); }
         return (intptr_t)((uintptr_t)a + (uintptr_t)b);
     #endif
     }
@@ -749,6 +781,9 @@ fn snapshot_emitted_c_for_m1_sum_program() {
 
     static void denim_fn_main(void);
 
+    static DENIM_COLD void denim_rt_ts_0(intptr_t a, intptr_t b) { denim_rt_fail_add_int(a, b, "sum.den", 4, 0); }
+    static DENIM_COLD void denim_rt_ts_1(intptr_t a, intptr_t b) { denim_rt_fail_add_int(a, b, "sum.den", 3, 0); }
+
     #line 1 "sum.den"
     static void denim_fn_main(void) {
         intptr_t v_total_0 = 0;
@@ -770,9 +805,9 @@ fn snapshot_emitted_c_for_m1_sum_program() {
         if (_t1) { goto bb2; } else { goto bb4; }
     bb2:
     #line 4 "sum.den"
-        v_total_0 = denim_rt_check_add_int(v_total_0, v_i_1, "sum.den", 4, 0);
+        v_total_0 = denim_rt_check_add_int(v_total_0, v_i_1, denim_rt_ts_0);
     #line 3 "sum.den"
-        v_i_1 = denim_rt_check_add_int(v_i_1, 1, "sum.den", 3, 0);
+        v_i_1 = denim_rt_check_add_int(v_i_1, 1, denim_rt_ts_1);
         goto bb1;
     bb4:
     #line 6 "sum.den"
@@ -794,7 +829,7 @@ fn snapshot_emitted_c_for_m1_sum_program() {
         return 0;
     }
 
-    const char denim_rt_c_hash[] = "78b9ed69c31ca67f1322a5a7d2324021";
+    const char denim_rt_c_hash[] = "da3d4013c7c34b204af926c991094c1b";
     "#);
 }
 

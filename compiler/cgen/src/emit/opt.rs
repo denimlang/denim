@@ -452,3 +452,433 @@ fn visit_check_for_addr(fact: &CheckFact, bad: &mut HashSet<MirLocalId>) {
         }
     }
 }
+
+/// Parameters and `mut self` struct fields whose `{data, len}` header is never modified or
+/// passed by mutable pointer inside `f`, so `cgen` can copy the header into a stack local
+/// at function entry and avoid reloading `data` on every element write.
+pub(super) struct LocalContainerCopies {
+    pub(super) view_params: Vec<MirLocalId>,
+    pub(super) field_containers: Vec<(MirLocalId, usize)>,
+}
+
+pub(super) fn compute_local_container_copies(
+    mir: &MirModule,
+    f: &MirFn,
+    live_locals: &HashSet<MirLocalId>,
+    captures: &HashMap<MirLocalId, usize>,
+) -> LocalContainerCopies {
+    let mut cand_views: HashSet<MirLocalId> = HashSet::new();
+    let mut cand_struct_params: HashMap<MirLocalId, StructId> = HashMap::new();
+    for &pid in &f.params {
+        if !live_locals.contains(&pid) || captures.contains_key(&pid) {
+            continue;
+        }
+        if let MirType::Ptr(inner) = &f.locals[pid.0].ty {
+            match inner.as_ref() {
+                MirType::View { .. } | MirType::List { .. } => {
+                    cand_views.insert(pid);
+                }
+                MirType::Struct(sid) => {
+                    let has_container = mir.structs[sid.0]
+                        .fields
+                        .iter()
+                        .any(|fld| matches!(fld.ty, MirType::List { .. } | MirType::View { .. }));
+                    if has_container {
+                        cand_struct_params.insert(pid, *sid);
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    if cand_views.is_empty() && cand_struct_params.is_empty() {
+        return LocalContainerCopies {
+            view_params: Vec::new(),
+            field_containers: Vec::new(),
+        };
+    }
+
+    let mut bad_params: HashSet<MirLocalId> = HashSet::new();
+    let mut bad_fields: HashSet<(MirLocalId, usize)> = HashSet::new();
+    let mut used_fields: HashSet<(MirLocalId, usize)> = HashSet::new();
+
+    for blk in &f.blocks {
+        for stmt in &blk.stmts {
+            visit_stmt_for_container_copies(
+                stmt,
+                &cand_struct_params,
+                &mut bad_params,
+                &mut bad_fields,
+                &mut used_fields,
+            );
+        }
+        match &blk.terminator {
+            Terminator::Return(Some(op)) => {
+                visit_operand_for_container_copies(
+                    op,
+                    &cand_struct_params,
+                    &mut bad_params,
+                    &mut bad_fields,
+                    &mut used_fields,
+                );
+            }
+            Terminator::Branch { cond, .. } => {
+                visit_operand_for_container_copies(
+                    cond,
+                    &cand_struct_params,
+                    &mut bad_params,
+                    &mut bad_fields,
+                    &mut used_fields,
+                );
+            }
+            Terminator::Return(None) | Terminator::Goto(_) | Terminator::Unreachable => {}
+        }
+    }
+
+    let view_params: Vec<MirLocalId> = f
+        .params
+        .iter()
+        .copied()
+        .filter(|pid| cand_views.contains(pid) && !bad_params.contains(pid))
+        .collect();
+
+    let mut field_containers = Vec::new();
+    for &pid in &f.params {
+        if bad_params.contains(&pid) {
+            continue;
+        }
+        let Some(&sid) = cand_struct_params.get(&pid) else {
+            continue;
+        };
+        for (fidx, fld) in mir.structs[sid.0].fields.iter().enumerate() {
+            if matches!(fld.ty, MirType::List { .. } | MirType::View { .. })
+                && used_fields.contains(&(pid, fidx))
+                && !bad_fields.contains(&(pid, fidx))
+            {
+                field_containers.push((pid, fidx));
+            }
+        }
+    }
+
+    LocalContainerCopies {
+        view_params,
+        field_containers,
+    }
+}
+
+fn note_place_read(
+    place: &Place,
+    cand_structs: &HashMap<MirLocalId, StructId>,
+    bad_params: &mut HashSet<MirLocalId>,
+    bad_fields: &mut HashSet<(MirLocalId, usize)>,
+    used_fields: &mut HashSet<(MirLocalId, usize)>,
+) {
+    match place.base {
+        PlaceBase::Local(id) => {
+            bad_params.insert(id);
+        }
+        PlaceBase::Deref(id) => {
+            if cand_structs.contains_key(&id)
+                && let Some(denim_mir::Projection::Field { field_idx, .. }) =
+                    place.projections.first()
+            {
+                used_fields.insert((id, *field_idx));
+            }
+        }
+        PlaceBase::Global(_) => {}
+    }
+    for proj in &place.projections {
+        if let denim_mir::Projection::Index { index, .. } = proj {
+            visit_operand_for_container_copies(
+                index,
+                cand_structs,
+                bad_params,
+                bad_fields,
+                used_fields,
+            );
+        }
+    }
+}
+
+fn note_place_header_mut(
+    place: &Place,
+    cand_structs: &HashMap<MirLocalId, StructId>,
+    bad_params: &mut HashSet<MirLocalId>,
+    bad_fields: &mut HashSet<(MirLocalId, usize)>,
+    used_fields: &mut HashSet<(MirLocalId, usize)>,
+) {
+    note_place_read(place, cand_structs, bad_params, bad_fields, used_fields);
+    if let PlaceBase::Deref(id) = place.base {
+        if place.projections.is_empty() {
+            bad_params.insert(id);
+        } else if place.projections.len() == 1
+            && let denim_mir::Projection::Field { field_idx, .. } = place.projections[0]
+        {
+            bad_fields.insert((id, field_idx));
+        }
+    }
+}
+
+fn visit_operand_for_container_copies(
+    op: &Operand,
+    cand_structs: &HashMap<MirLocalId, StructId>,
+    bad_params: &mut HashSet<MirLocalId>,
+    bad_fields: &mut HashSet<(MirLocalId, usize)>,
+    used_fields: &mut HashSet<(MirLocalId, usize)>,
+) {
+    match op {
+        Operand::Copy(p) => note_place_read(p, cand_structs, bad_params, bad_fields, used_fields),
+        Operand::Move(p) => {
+            note_place_header_mut(p, cand_structs, bad_params, bad_fields, used_fields)
+        }
+        _ => {}
+    }
+}
+
+fn visit_rvalue_for_container_copies(
+    rvalue: &Rvalue,
+    cand_structs: &HashMap<MirLocalId, StructId>,
+    bad_params: &mut HashSet<MirLocalId>,
+    bad_fields: &mut HashSet<(MirLocalId, usize)>,
+    used_fields: &mut HashSet<(MirLocalId, usize)>,
+) {
+    rvalue.visit_operands(|op| {
+        visit_operand_for_container_copies(op, cand_structs, bad_params, bad_fields, used_fields)
+    });
+    match rvalue {
+        Rvalue::Len { place, .. }
+        | Rvalue::ReadString(place)
+        | Rvalue::ReadTag(place)
+        | Rvalue::Slice { place, .. }
+        | Rvalue::ListToView { place, .. }
+        | Rvalue::ArrayToView { place, .. }
+        | Rvalue::ReadPayload {
+            place,
+            move_out: false,
+            ..
+        } => {
+            note_place_read(place, cand_structs, bad_params, bad_fields, used_fields);
+        }
+        Rvalue::ViewAddrOf { place, .. }
+        | Rvalue::AddrOfPayload { place, .. }
+        | Rvalue::ListPop { place, .. }
+        | Rvalue::Replace { place, .. }
+        | Rvalue::ListClone { place, .. }
+        | Rvalue::ListTryClone { place, .. }
+        | Rvalue::ListTryPush { place, .. }
+        | Rvalue::ListTryInsert { place, .. }
+        | Rvalue::ListTryReserve { place, .. }
+        | Rvalue::RefClone { place, .. }
+        | Rvalue::ValueClone { place, .. }
+        | Rvalue::ValueTryClone { place, .. }
+        | Rvalue::CloneIn { place, .. }
+        | Rvalue::TryCloneIn { place, .. }
+        | Rvalue::RefGet { place, .. }
+        | Rvalue::RefMakeMut { place, .. }
+        | Rvalue::RefTryMakeMut { place, .. }
+        | Rvalue::WeakNew { place, .. }
+        | Rvalue::WeakUpgrade { place, .. }
+        | Rvalue::WeakClone { place, .. }
+        | Rvalue::AtomicLoad { place, .. }
+        | Rvalue::AtomicAdd { place, .. }
+        | Rvalue::AtomicCompareExchange { place, .. }
+        | Rvalue::LockGet { place, .. }
+        | Rvalue::LockReplace { place, .. }
+        | Rvalue::ReadPayload {
+            place,
+            move_out: true,
+            ..
+        } => {
+            note_place_header_mut(place, cand_structs, bad_params, bad_fields, used_fields);
+        }
+        _ => {}
+    }
+}
+
+fn visit_stmt_for_container_copies(
+    stmt: &MirStmt,
+    cand_structs: &HashMap<MirLocalId, StructId>,
+    bad_params: &mut HashSet<MirLocalId>,
+    bad_fields: &mut HashSet<(MirLocalId, usize)>,
+    used_fields: &mut HashSet<(MirLocalId, usize)>,
+) {
+    match stmt {
+        MirStmt::Assign { place, rvalue, .. } => {
+            note_place_header_mut(place, cand_structs, bad_params, bad_fields, used_fields);
+            visit_rvalue_for_container_copies(
+                rvalue,
+                cand_structs,
+                bad_params,
+                bad_fields,
+                used_fields,
+            );
+        }
+        MirStmt::Call { dest, args, .. } | MirStmt::ConceptCall { dest, args, .. } => {
+            if let Some(p) = dest {
+                note_place_header_mut(p, cand_structs, bad_params, bad_fields, used_fields);
+            }
+            for a in args {
+                visit_operand_for_container_copies(
+                    a,
+                    cand_structs,
+                    bad_params,
+                    bad_fields,
+                    used_fields,
+                );
+            }
+        }
+        MirStmt::CallIndirect {
+            dest, callee, args, ..
+        } => {
+            if let Some(p) = dest {
+                note_place_header_mut(p, cand_structs, bad_params, bad_fields, used_fields);
+            }
+            visit_operand_for_container_copies(
+                callee,
+                cand_structs,
+                bad_params,
+                bad_fields,
+                used_fields,
+            );
+            for a in args {
+                visit_operand_for_container_copies(
+                    a,
+                    cand_structs,
+                    bad_params,
+                    bad_fields,
+                    used_fields,
+                );
+            }
+        }
+        MirStmt::ListPush { place, value, .. }
+        | MirStmt::AtomicStore { place, value, .. }
+        | MirStmt::LockSet { place, value, .. } => {
+            note_place_header_mut(place, cand_structs, bad_params, bad_fields, used_fields);
+            visit_operand_for_container_copies(
+                value,
+                cand_structs,
+                bad_params,
+                bad_fields,
+                used_fields,
+            );
+        }
+        MirStmt::ListInsert {
+            place,
+            index,
+            value,
+            ..
+        } => {
+            note_place_header_mut(place, cand_structs, bad_params, bad_fields, used_fields);
+            visit_operand_for_container_copies(
+                index,
+                cand_structs,
+                bad_params,
+                bad_fields,
+                used_fields,
+            );
+            visit_operand_for_container_copies(
+                value,
+                cand_structs,
+                bad_params,
+                bad_fields,
+                used_fields,
+            );
+        }
+        MirStmt::ListTruncate { place, new_len, .. } => {
+            note_place_header_mut(place, cand_structs, bad_params, bad_fields, used_fields);
+            visit_operand_for_container_copies(
+                new_len,
+                cand_structs,
+                bad_params,
+                bad_fields,
+                used_fields,
+            );
+        }
+        MirStmt::ListReserve { place, cap, .. } => {
+            note_place_header_mut(place, cand_structs, bad_params, bad_fields, used_fields);
+            visit_operand_for_container_copies(
+                cap,
+                cand_structs,
+                bad_params,
+                bad_fields,
+                used_fields,
+            );
+        }
+        MirStmt::Swap { a, b, .. } => {
+            note_place_header_mut(a, cand_structs, bad_params, bad_fields, used_fields);
+            note_place_header_mut(b, cand_structs, bad_params, bad_fields, used_fields);
+        }
+        MirStmt::ListClear { place, .. } | MirStmt::Drop { place, .. } => {
+            note_place_header_mut(place, cand_structs, bad_params, bad_fields, used_fields);
+        }
+        MirStmt::Check { fact, .. } => {
+            for op in fact.operands() {
+                visit_operand_for_container_copies(
+                    op,
+                    cand_structs,
+                    bad_params,
+                    bad_fields,
+                    used_fields,
+                );
+            }
+            if let CheckFact::Panic { parts } | CheckFact::Assert { message: parts, .. } =
+                fact.as_ref()
+            {
+                for p in parts {
+                    if let denim_mir::MirPrintPart::Value { operand, .. } = p {
+                        visit_operand_for_container_copies(
+                            operand,
+                            cand_structs,
+                            bad_params,
+                            bad_fields,
+                            used_fields,
+                        );
+                    }
+                }
+            }
+        }
+        MirStmt::ContextPush { value, .. } => {
+            visit_operand_for_container_copies(
+                value,
+                cand_structs,
+                bad_params,
+                bad_fields,
+                used_fields,
+            );
+        }
+        MirStmt::RawWrite { ptr, value, .. } => {
+            visit_operand_for_container_copies(
+                ptr,
+                cand_structs,
+                bad_params,
+                bad_fields,
+                used_fields,
+            );
+            visit_operand_for_container_copies(
+                value,
+                cand_structs,
+                bad_params,
+                bad_fields,
+                used_fields,
+            );
+        }
+        MirStmt::Print { parts, .. } => {
+            for p in parts {
+                if let denim_mir::MirPrintPart::Value { operand, .. } = p {
+                    visit_operand_for_container_copies(
+                        operand,
+                        cand_structs,
+                        bad_params,
+                        bad_fields,
+                        used_fields,
+                    );
+                }
+            }
+        }
+        MirStmt::LoanStart { .. }
+        | MirStmt::LoanEnd(_)
+        | MirStmt::RefMakeMutEnd { .. }
+        | MirStmt::LiveEnd { .. }
+        | MirStmt::ContextPop { .. } => {}
+    }
+}

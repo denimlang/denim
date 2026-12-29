@@ -8,7 +8,8 @@ use denim_syntax::ansi;
 
 /// All built top-level commands recognised by `denim`.
 pub(crate) const KNOWN_COMMANDS: &[&str] = &[
-    "new", "run", "build", "test", "check", "report", "fix", "fmt", "update", "help", "version",
+    "new", "run", "build", "test", "cc", "check", "report", "fix", "fmt", "update", "help",
+    "version",
 ];
 
 /// Returns `true` when `NO_COLOR` is set to a non-empty value (`spec/messages.md`).
@@ -42,6 +43,7 @@ pub(crate) fn format_overview(color: bool) -> String {
     write_cmd_row(&mut out, "run", "build and run a program", color);
     write_cmd_row(&mut out, "build", "build a program", color);
     write_cmd_row(&mut out, "test", "run the tests", color);
+    write_cmd_row(&mut out, "cc", "compile C with the bundled clang", color);
     out.push('\n');
     write_heading(&mut out, "Check and prove", color);
     write_cmd_row(&mut out, "check", "find errors and prove the rules", color);
@@ -188,6 +190,21 @@ fn command_help_page(cmd: &str) -> Option<HelpPage> {
                 ("--profile", "print time per compiler stage to stderr"),
             ],
             example: "denim test parser",
+        },
+        "cc" => HelpPage {
+            summary: "Run the bundled clang as a C compiler with Denim's headers and linker.",
+            usage: &["denim cc [--target <name>] [clang flags and files...]"],
+            flags: &[
+                (
+                    "--target <name>",
+                    "build for linux, windows or macos, x86_64 or arm64",
+                ),
+                (
+                    "--help",
+                    "passed through to clang (use `denim help cc` here)",
+                ),
+            ],
+            example: "denim cc hello.c -o hello",
         },
         "check" => HelpPage {
             summary: "Type-check and prove a package or source file.",

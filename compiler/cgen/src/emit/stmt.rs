@@ -1085,6 +1085,7 @@ impl Emitter<'_> {
     }
 
     pub(super) fn emit_place(&mut self, f: &MirFn, place: &Place) -> CExpr {
+        let mut proj_start = 0usize;
         let mut cur = match place.base {
             PlaceBase::Local(id) => {
                 if let Some(&cid) = self.cur_const_aliases.get(&id) {
@@ -1099,11 +1100,24 @@ impl Emitter<'_> {
                     }
                 }
             }
-            PlaceBase::Deref(id) => CExpr::Deref(Box::new(self.emit_local_base(f, id))),
+            PlaceBase::Deref(id) => {
+                if let Some(local_name) = self.cur_local_views.get(&id).cloned() {
+                    self.cur_used_local_containers.insert(local_name.clone());
+                    CExpr::Ident(local_name)
+                } else if let Some(Projection::Field { field_idx, .. }) = place.projections.first()
+                    && let Some(local_name) = self.cur_local_fields.get(&(id, *field_idx)).cloned()
+                {
+                    self.cur_used_local_containers.insert(local_name.clone());
+                    proj_start = 1;
+                    CExpr::Ident(local_name)
+                } else {
+                    CExpr::Deref(Box::new(self.emit_local_base(f, id)))
+                }
+            }
             PlaceBase::Global(gid) => CExpr::Ident(self.global_c_names[gid.0].clone()),
         };
 
-        for proj in &place.projections {
+        for proj in &place.projections[proj_start..] {
             match proj {
                 Projection::Field {
                     struct_id,
