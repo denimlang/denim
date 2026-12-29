@@ -842,13 +842,10 @@ fn main() {
         if let Some(cond) = t.strip_prefix("#if") {
             let active = if cond.contains("__APPLE__") {
                 !cond.contains("!defined(__APPLE__)")
-            } else if cond.contains("_WIN32")
-                || cond.contains("DENIM_LINUX_SYSCALLS")
-                || cond.contains("__linux__")
-            {
-                false
             } else {
-                true
+                !(cond.contains("_WIN32")
+                    || cond.contains("DENIM_LINUX_SYSCALLS")
+                    || cond.contains("__linux__"))
             };
             stack.push(active);
             continue;

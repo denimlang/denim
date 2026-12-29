@@ -40,6 +40,7 @@ from pathlib import Path
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import linux_runtime  # noqa: E402
+import windows_runtime  # noqa: E402
 
 ROOT = Path(__file__).resolve().parent.parent
 
@@ -125,56 +126,6 @@ HOSTS = {
     "windows-arm64": ("windows", None, "mingw-windows-arm64", None),
 }
 
-# The Windows targets every host can build for.
-TARGET_ARCHES = ("x86_64", "aarch64")
-
-# What linking a Windows program takes: the startup objects, clang's default
-# mingw libraries, and what `std` asks for (`shell32`, `bcrypt`, `ntdll`).
-# `libm.a` is empty, and is here because C packages ask for `-lm`.
-WINDOWS_RUNTIME_LIBS = (
-    "crt2.o",
-    "crtbegin.o",
-    "crtend.o",
-    "libadvapi32.a",
-    "libbcrypt.a",
-    "libkernel32.a",
-    "libm.a",
-    "libmingw32.a",
-    "libmingwex.a",
-    "libmoldname.a",
-    "libmsvcrt.a",
-    "libntdll.a",
-    "libshell32.a",
-    "libuser32.a",
-)
-
-# The system DLLs that C packages commonly ask for, and winpthreads, whose
-# headers come with the others. Only its static library ships, so a program
-# needs no DLL of ours; `-lpthread` and `-lwinpthread` name the same one.
-WINDOWS_PACKAGE_LIBS = (
-    "libcomctl32.a",
-    "libcomdlg32.a",
-    "libcrypt32.a",
-    "libdbghelp.a",
-    "libdwmapi.a",
-    "libgdi32.a",
-    "libimm32.a",
-    "libiphlpapi.a",
-    "libole32.a",
-    "liboleaut32.a",
-    "libopengl32.a",
-    "libpthread.a",
-    "libsecur32.a",
-    "libsetupapi.a",
-    "libshlwapi.a",
-    "libuserenv.a",
-    "libuuid.a",
-    "libversion.a",
-    "libwinmm.a",
-    "libwinpthread.a",
-    "libws2_32.a",
-)
-
 # clang's own headers: the C ones, and the x86 and Arm intrinsics. The rest are
 # for GPUs, other CPUs, C++ and sanitizers.
 CLANG_HEADERS = re.compile(
@@ -186,14 +137,6 @@ CLANG_HEADERS = re.compile(
 # mingw-w64's headers, without the C++ library and the files only resource and
 # IDL compilers read.
 MINGW_HEADERS = re.compile(r"(?!c\+\+/|mach-o/).*\.(h|inl|c)")
-
-# Read by clang from the folder it runs in, chosen by the target triple.
-WINDOWS_CONFIG = """\
---sysroot=<CFGDIR>/../lib/targets/windows
--rtlib=compiler-rt
--unwindlib=none
--fuse-ld=lld
-"""
 
 LLD_NAMES = ("ld64.lld", "ld.lld", "lld-link")
 
@@ -280,12 +223,6 @@ def mingw_files(system):
         "COPYING.winpthreads.txt",
     ):
         files[f"x86_64-w64-mingw32/share/mingw32/{name}"] = [f"licenses/mingw-w64/{name}"]
-    for arch in TARGET_ARCHES:
-        builtins = f"lib/clang/23/lib/windows/libclang_rt.builtins-{arch}.a"
-        files[builtins] = [builtins]
-        for library in WINDOWS_RUNTIME_LIBS + WINDOWS_PACKAGE_LIBS:
-            source = f"{arch}-w64-mingw32/lib/{library}"
-            files[source] = [f"lib/targets/windows/{source}"]
     return files
 
 
@@ -417,6 +354,21 @@ def take_macos(cache, out):
     return linux_runtime.digest(files)
 
 
+def take_windows(cache, out):
+    """Writes `lib/targets/windows/` `.def` and CRT/winpthreads sources (no `.a`/`.lib`/`.o`)."""
+    archive = fetch("zig-source", cache)
+    kept = cache / f"zig-mingw-{PINS['zig-source'][3][:16]}.tar"
+    if not kept.exists():
+        print(f"unpacking mingw-w64 sources and .def files from {archive.name}", flush=True)
+        linux_runtime.pack(linux_runtime.read_tree(archive, windows_runtime.mingw_member), kept)
+    unpacked = linux_runtime.read_tree(kept, lambda name: name)
+    entry = (ROOT / "lib/targets/windows/denim_entry.c").read_bytes()
+    files = windows_runtime.files_for_toolchain(unpacked, entry)
+    for name, data in files.items():
+        write(out / "lib/targets/windows" / name, data)
+    return linux_runtime.digest(files)
+
+
 def run(*command):
     result = subprocess.run(command, capture_output=True, text=True)
     if result.returncode:
@@ -466,14 +418,18 @@ def assemble(host, cache, out):
             os.symlink("lld", out / "libexec" / name)
         os.symlink("llvm-ar", out / "libexec/llvm-dlltool")
 
-    for target in TARGET_ARCHES:
-        # clang looks for the file under the triple as it was spelled or normalized.
-        for vendor in ("w64", "pc"):
-            write(out / f"libexec/{target}-{vendor}-windows-gnu.cfg", WINDOWS_CONFIG.encode())
-
     builtins, compiler_rt = take_compiler_rt(cache, out)
     linux = take_linux(cache, builtins, out)
     macos = take_macos(cache, out)
+    windows = take_windows(cache, out)
+
+    prebuilt = [
+        p.relative_to(out).as_posix()
+        for p in sorted(out.rglob("*"))
+        if p.is_file() and p.suffix in (".a", ".lib", ".o")
+    ]
+    if prebuilt:
+        fail(f"archive must ship no prebuilt .a/.lib/.o, found: {', '.join(prebuilt[:10])}")
 
     sources = [PINS[name] for name in (mingw, "musl", "llvm-source", "zig-source", dsymutil) if name]
     notes = [f"Denim C toolchain for {host}", ""]
@@ -481,6 +437,7 @@ def assemble(host, cache, out):
     notes.append(f"compiler-rt sources\nsha256 {compiler_rt}")
     notes.append(f"linux runtime sources\nsha256 {linux}")
     notes.append(f"macos runtime sources\nsha256 {macos}")
+    notes.append(f"windows runtime sources\nsha256 {windows}")
     if system == "macos" and not dsymutil:
         notes.append("\ndsymutil is missing: LLVM 23.x has no build of it for this host.")
     write(out / "toolchain.txt", ("\n".join(notes) + "\n").encode())

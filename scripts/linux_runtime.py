@@ -171,6 +171,8 @@ def builtins_files_for_toolchain(builtins):
     for arch in ARCHES:
         names = [line.removeprefix("builtins builtins/") for line in builtins_sources(builtins, arch)]
         files[f"sources-{arch}.txt"] = ("\n".join(names) + "\n").encode()
+        win_names = sorted(names + [f"{arch}/chkstk.S"])
+        files[f"sources-windows-{arch}.txt"] = ("\n".join(win_names) + "\n").encode()
     return files
 
 

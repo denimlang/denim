@@ -547,6 +547,482 @@ impl MacOsRuntime {
     }
 }
 
+/// Compiler flags used to build mingw-w64 CRT/mingw32/mingwex sources (from Zig's `mingw.zig`).
+const MINGW_CRT_FLAGS: &[&str] = &[
+    "-w",
+    "-std=gnu11",
+    "-O2",
+    "-fno-omit-frame-pointer",
+    "-D__USE_MINGW_ANSI_STDIO=0",
+    "-D_UCRT",
+    "-D__MSVCRT_VERSION__=0xE00",
+    "-D_CRTBLD",
+    "-D_SYSCRT=1",
+    "-D_WIN32_WINNT=0x0f00",
+    "-DCRTDLL=1",
+    "-DHAVE_CONFIG_H",
+];
+
+/// Compiler flags used to build mingw-w64 winpthreads sources.
+const WINPTHREAD_FLAGS: &[&str] = &[
+    "-w",
+    "-std=gnu11",
+    "-O2",
+    "-fno-omit-frame-pointer",
+    "-D__USE_MINGW_ANSI_STDIO=0",
+    "-DIN_WINPTHREAD",
+];
+
+/// One CPU's Windows runtime: pure-Denim entry + builtins + core import libraries,
+/// plus on-demand mingw-w64 CRT/runtime/winpthreads and extra DLL import libraries for C packages.
+#[derive(Debug)]
+pub(crate) struct WindowsRuntime {
+    /// `lib/targets/windows` of the bundled toolchain.
+    sources: PathBuf,
+    /// `lib/compiler_rt` of the bundled toolchain.
+    compiler_rt: PathBuf,
+    /// `<root>/lib/clang/<ver>` resource dir for freestanding headers.
+    resource_dir: Option<PathBuf>,
+    /// Cache dir for pure Denim (`denim_entry.o`, `libbuiltins.a`, core DLL import libs).
+    pure_dir: PathBuf,
+    /// Cache dir for C packages (`crt2.o`, `crtbegin.o`, `libmingw32.a`, `libmingwex.a`,
+    /// `libwinpthread.a`, extra DLL import libs).
+    c_dir: Option<PathBuf>,
+    arch: &'static str,
+}
+
+impl WindowsRuntime {
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn ensure(
+        root: &Path,
+        cc: &Path,
+        ar: &Path,
+        dlltool: &Path,
+        resource_dir: Option<PathBuf>,
+        arch: &'static str,
+        mode: BuildMode,
+        needs_c: bool,
+    ) -> Result<Self, String> {
+        let sources = root.join("lib/targets/windows");
+        let list_path = sources.join(format!("sources-{arch}.txt"));
+        let list = fs::read_to_string(&list_path).map_err(|_| {
+            format!(
+                "the bundled Windows runtime is missing: there is no `{}`",
+                list_path.display()
+            )
+        })?;
+        let compiler_rt = root.join("lib/compiler_rt");
+        let builtins_path = compiler_rt.join(format!("sources-windows-{arch}.txt"));
+        let builtins_list = fs::read_to_string(&builtins_path).map_err(|_| {
+            format!(
+                "the bundled compiler-rt sources are missing: there is no `{}`",
+                builtins_path.display()
+            )
+        })?;
+        if !dlltool.is_file() {
+            return Err(format!(
+                "the bundled `llvm-dlltool` is missing: there is no `{}`",
+                dlltool.display()
+            ));
+        }
+        let cache = run_cache::runtime_cache_dir()
+            .map_err(|e| format!("cannot make the runtime cache folder: {e}"))?;
+        let pure_key = cache_key(root, cc, &format!("windows-pure-{arch}"), mode, &[]);
+        let pure_dir = cache.join(pure_key);
+        let c_dir = if needs_c {
+            let c_key = cache_key(
+                root,
+                cc,
+                &format!("windows-c-{arch}"),
+                mode,
+                &[MINGW_CRT_FLAGS.concat().as_bytes()],
+            );
+            Some(cache.join(c_key))
+        } else {
+            None
+        };
+        let runtime = Self {
+            sources,
+            compiler_rt,
+            resource_dir,
+            pure_dir,
+            c_dir,
+            arch,
+        };
+        ensure_cached_dir(
+            &runtime.pure_dir,
+            || eprintln!("denim: building the Windows runtime for {arch} (first build only)"),
+            |staging| runtime.build_pure(cc, ar, dlltool, &list, &builtins_list, staging),
+        )?;
+        if let Some(ref c_dir) = runtime.c_dir {
+            ensure_cached_dir(
+                c_dir,
+                || eprintln!("denim: building the Windows C runtime for {arch} (first build only)"),
+                |staging| runtime.build_c(cc, ar, dlltool, &list, staging),
+            )?;
+        }
+        Ok(runtime)
+    }
+
+    fn triple(&self) -> String {
+        format!("{}-w64-mingw32", self.arch)
+    }
+
+    fn dlltool_machine(&self) -> &'static str {
+        if self.arch == "aarch64" {
+            "arm64"
+        } else {
+            "i386:x86-64"
+        }
+    }
+
+    fn def_macro(&self) -> &'static str {
+        if self.arch == "aarch64" {
+            "-DDEF_ARM64=1"
+        } else {
+            "-DDEF_X64=1"
+        }
+    }
+
+    fn build_pure(
+        &self,
+        cc: &Path,
+        ar: &Path,
+        dlltool: &Path,
+        list: &str,
+        builtins_list: &str,
+        out: &Path,
+    ) -> Result<(), String> {
+        fs::create_dir_all(out.join("o")).map_err(|e| format!("cannot write the runtime: {e}"))?;
+        fs::create_dir_all(out.join("def"))
+            .map_err(|e| format!("cannot write the runtime: {e}"))?;
+
+        // 1. Small pure-Denim PE entry object.
+        let mut entry = hermetic_command(cc.as_os_str());
+        entry.arg(format!("--target={}", self.triple()));
+        if let Some(res) = &self.resource_dir {
+            entry.arg("-resource-dir").arg(res);
+        }
+        entry
+            .args([
+                "-std=c11",
+                "-O2",
+                "-fno-omit-frame-pointer",
+                "-nostdlibinc",
+                "-w",
+                "-c",
+            ])
+            .arg(self.sources.join("denim_entry.c"))
+            .arg("-o")
+            .arg(out.join("denim_entry.o"));
+        run("Windows entry object", entry)?;
+
+        // 2. compiler-rt builtins (including chkstk.S).
+        let units: Vec<(&str, String)> = builtins_list
+            .lines()
+            .map(str::trim)
+            .filter(|line| !line.is_empty())
+            .enumerate()
+            .map(|(i, path)| (path, format!("o/{i}.o")))
+            .collect();
+        self.compile_builtins(cc, &units, out)?;
+        let mut ar_cmd = Command::new(ar);
+        ar_cmd.current_dir(out).arg("rcsD").arg("libbuiltins.a");
+        ar_cmd.args(units.iter().map(|u| &u.1));
+        run("Windows compiler-rt", ar_cmd)?;
+
+        // 3. Core DLL import libraries from `.def` / `.def.in`.
+        let defs: Vec<(&str, &str)> = list
+            .lines()
+            .filter_map(|line| {
+                let mut parts = line.split_whitespace();
+                (parts.next()? == "def_core").then_some((parts.next()?, parts.next()?))
+            })
+            .collect();
+        self.build_import_libs(cc, dlltool, &defs, out)?;
+        fs::copy(out.join("libucrtbase.a"), out.join("libmsvcrt.a"))
+            .map_err(|e| format!("cannot copy libucrtbase.a to libmsvcrt.a: {e}"))?;
+
+        let _ = fs::remove_dir_all(out.join("o"));
+        let _ = fs::remove_dir_all(out.join("def"));
+        Ok(())
+    }
+
+    fn build_c(
+        &self,
+        cc: &Path,
+        ar: &Path,
+        dlltool: &Path,
+        list: &str,
+        out: &Path,
+    ) -> Result<(), String> {
+        fs::create_dir_all(out.join("o")).map_err(|e| format!("cannot write the runtime: {e}"))?;
+        fs::create_dir_all(out.join("def"))
+            .map_err(|e| format!("cannot write the runtime: {e}"))?;
+
+        let mut units: Vec<(&str, &str, String)> = Vec::new();
+        let mut defs: Vec<(&str, &str)> = Vec::new();
+        for (i, line) in list.lines().enumerate() {
+            let mut parts = line.split_whitespace();
+            let Some(kind) = parts.next() else {
+                continue;
+            };
+            match kind {
+                "def_extra" => {
+                    if let (Some(lib), Some(path)) = (parts.next(), parts.next()) {
+                        defs.push((lib, path));
+                    }
+                }
+                "crt2" | "crtbegin" => {
+                    if let Some(path) = parts.next() {
+                        units.push((kind, path, format!("{kind}.o")));
+                    }
+                }
+                "mingw32" | "mingwex" | "winpthread" => {
+                    if let Some(path) = parts.next() {
+                        units.push((kind, path, format!("o/{i}.o")));
+                    }
+                }
+                _ => {}
+            }
+        }
+
+        // Compile all CRT, mingw32, mingwex and winpthreads units in parallel.
+        let next = AtomicUsize::new(0);
+        let jobs = thread::available_parallelism().map_or(1, std::num::NonZeroUsize::get);
+        thread::scope(|scope| {
+            let workers: Vec<_> = (0..jobs)
+                .map(|_| {
+                    scope.spawn(|| {
+                        while let Some((kind, source, object)) =
+                            units.get(next.fetch_add(1, Ordering::Relaxed))
+                        {
+                            run(
+                                "Windows C runtime",
+                                self.compile_mingw_unit(cc, kind, source, &out.join(object)),
+                            )?;
+                        }
+                        Ok(())
+                    })
+                })
+                .collect();
+            workers.into_iter().try_for_each(|worker| {
+                worker
+                    .join()
+                    .unwrap_or_else(|_| Err("a runtime build thread failed".to_string()))
+            })
+        })?;
+
+        for (kind, library) in [
+            ("mingw32", "libmingw32.a"),
+            ("mingwex", "libmingwex.a"),
+            ("winpthread", "libwinpthread.a"),
+        ] {
+            let mut cmd = Command::new(ar);
+            cmd.current_dir(out).arg("rcsD").arg(library);
+            cmd.args(units.iter().filter(|u| u.0 == kind).map(|u| &u.2));
+            run("Windows C runtime", cmd)?;
+        }
+        fs::copy(out.join("libwinpthread.a"), out.join("libpthread.a"))
+            .map_err(|e| format!("cannot copy libwinpthread.a to libpthread.a: {e}"))?;
+        for empty in ["libm.a", "libmoldname.a"] {
+            let mut cmd = Command::new(ar);
+            cmd.current_dir(out).arg("rcsD").arg(empty);
+            run("Windows C runtime", cmd)?;
+        }
+
+        self.build_import_libs(cc, dlltool, &defs, out)?;
+        let _ = fs::remove_dir_all(out.join("o"));
+        let _ = fs::remove_dir_all(out.join("def"));
+        Ok(())
+    }
+
+    fn compile_builtins(
+        &self,
+        cc: &Path,
+        units: &[(&str, String)],
+        out: &Path,
+    ) -> Result<(), String> {
+        let next = AtomicUsize::new(0);
+        let jobs = thread::available_parallelism().map_or(1, std::num::NonZeroUsize::get);
+        thread::scope(|scope| {
+            let workers: Vec<_> = (0..jobs)
+                .map(|_| {
+                    scope.spawn(|| {
+                        while let Some((source, object)) =
+                            units.get(next.fetch_add(1, Ordering::Relaxed))
+                        {
+                            let mut cmd = hermetic_command(cc.as_os_str());
+                            cmd.arg(format!("--target={}", self.triple()));
+                            if let Some(res) = &self.resource_dir {
+                                cmd.arg("-resource-dir").arg(res);
+                            }
+                            cmd.args([
+                                "-std=c11",
+                                "-O2",
+                                "-fno-builtin",
+                                "-fno-omit-frame-pointer",
+                                "-fno-stack-protector",
+                                "-nostdlibinc",
+                                "-w",
+                            ]);
+                            if self.arch == "aarch64" {
+                                cmd.arg("-mno-outline-atomics");
+                            }
+                            cmd.arg("-isystem")
+                                .arg(self.sources.join("include"))
+                                .arg("-I")
+                                .arg(&self.compiler_rt)
+                                .arg("-c")
+                                .arg(self.compiler_rt.join(source))
+                                .arg("-o")
+                                .arg(out.join(object));
+                            run("Windows compiler-rt", cmd)?;
+                        }
+                        Ok(())
+                    })
+                })
+                .collect();
+            workers.into_iter().try_for_each(|worker| {
+                worker
+                    .join()
+                    .unwrap_or_else(|_| Err("a runtime build thread failed".to_string()))
+            })
+        })
+    }
+
+    fn compile_mingw_unit(&self, cc: &Path, kind: &str, source: &str, object: &Path) -> Command {
+        let mut cmd = hermetic_command(cc.as_os_str());
+        cmd.arg(format!("--target={}", self.triple()));
+        if let Some(res) = &self.resource_dir {
+            cmd.arg("-resource-dir").arg(res);
+        }
+        cmd.arg("-nostdlibinc");
+        if self.arch == "aarch64" {
+            cmd.arg("-mno-outline-atomics");
+        }
+        if kind == "winpthread" {
+            cmd.args(WINPTHREAD_FLAGS);
+            cmd.arg("-I").arg(self.sources.join("src/winpthreads"));
+        } else {
+            cmd.args(MINGW_CRT_FLAGS);
+            cmd.arg("-I").arg(self.sources.join("src/include"));
+        }
+        cmd.arg("-isystem")
+            .arg(self.sources.join("include"))
+            .arg("-c")
+            .arg(self.sources.join(source))
+            .arg("-o")
+            .arg(object);
+        cmd
+    }
+
+    fn build_import_libs(
+        &self,
+        cc: &Path,
+        dlltool: &Path,
+        defs: &[(&str, &str)],
+        out: &Path,
+    ) -> Result<(), String> {
+        let next = AtomicUsize::new(0);
+        let jobs = thread::available_parallelism().map_or(1, std::num::NonZeroUsize::get);
+        thread::scope(|scope| {
+            let workers: Vec<_> = (0..jobs)
+                .map(|_| {
+                    scope.spawn(|| {
+                        while let Some((lib, rel_path)) =
+                            defs.get(next.fetch_add(1, Ordering::Relaxed))
+                        {
+                            let src_path = self.sources.join(rel_path);
+                            let def_path = if rel_path.ends_with(".def.in") {
+                                let pp = out.join(format!("def/{lib}.def"));
+                                let mut pre = hermetic_command(cc.as_os_str());
+                                pre.arg(format!("--target={}", self.triple()))
+                                    .args(["-E", "-P", "-x", "c", self.def_macro(), "-w"])
+                                    .arg("-I")
+                                    .arg(self.sources.join("src/def-include"))
+                                    .arg(&src_path)
+                                    .arg("-o")
+                                    .arg(&pp);
+                                run("Windows import library", pre)?;
+                                pp
+                            } else {
+                                src_path
+                            };
+                            let mut dt = Command::new(dlltool);
+                            dt.arg("-m")
+                                .arg(self.dlltool_machine())
+                                .arg("-d")
+                                .arg(&def_path)
+                                .arg("-l")
+                                .arg(out.join(format!("lib{lib}.a")));
+                            run("Windows import library", dt)?;
+                        }
+                        Ok(())
+                    })
+                })
+                .collect();
+            workers.into_iter().try_for_each(|worker| {
+                worker
+                    .join()
+                    .unwrap_or_else(|_| Err("a runtime build thread failed".to_string()))
+            })
+        })
+    }
+
+    pub(crate) fn link_start(&self, has_c: bool) -> Vec<String> {
+        let mut args = vec![
+            format!("--target={}", self.triple()),
+            "-nostdlib".to_string(),
+            "-Wl,--subsystem,console".to_string(),
+        ];
+        if has_c {
+            if let Some(ref c_dir) = self.c_dir {
+                args.push(format!("-L{}", c_dir.display()));
+                args.push(format!("-L{}", self.pure_dir.display()));
+                args.push(c_dir.join("crt2.o").display().to_string());
+                args.push(c_dir.join("crtbegin.o").display().to_string());
+            }
+        } else {
+            args.push("-Wl,-e,mainCRTStartup".to_string());
+            args.push(format!("-L{}", self.pure_dir.display()));
+            args.push(self.pure_dir.join("denim_entry.o").display().to_string());
+        }
+        args
+    }
+
+    pub(crate) fn link_end(&self, has_c: bool) -> Vec<String> {
+        let pure = |name: &str| self.pure_dir.join(name).display().to_string();
+        if has_c && let Some(ref c_dir) = self.c_dir {
+            let c_lib = |name: &str| c_dir.join(name).display().to_string();
+            return vec![
+                "-Wl,--start-group".to_string(),
+                c_lib("libmingw32.a"),
+                c_lib("libmingwex.a"),
+                pure("libmsvcrt.a"),
+                pure("libkernel32.a"),
+                pure("libntdll.a"),
+                pure("libbcrypt.a"),
+                pure("libshell32.a"),
+                pure("libadvapi32.a"),
+                pure("libuser32.a"),
+                pure("libbuiltins.a"),
+                "-Wl,--end-group".to_string(),
+            ];
+        }
+        vec![
+            "-Wl,--start-group".to_string(),
+            pure("libucrtbase.a"),
+            pure("libkernel32.a"),
+            pure("libntdll.a"),
+            pure("libbcrypt.a"),
+            pure("libshell32.a"),
+            pure("libbuiltins.a"),
+            "-Wl,--end-group".to_string(),
+        ]
+    }
+}
+
 /// The variables that make clang or lld look in folders of the machine's own.
 const HOST_SEARCH_VARIABLES: &[&str] = &[
     "CPATH",

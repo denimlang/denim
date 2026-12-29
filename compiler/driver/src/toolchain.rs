@@ -17,7 +17,7 @@ use denim_lower::TargetOs;
 
 use crate::BuildMode;
 use crate::platform::Platform;
-use crate::rt_cache::{self, LinuxRuntime, MacOsRuntime};
+use crate::rt_cache::{self, LinuxRuntime, MacOsRuntime, WindowsRuntime};
 
 /// The environment variable that names the C compiler to use.
 const CC_ENV: &str = "DENIM_CC";
@@ -169,11 +169,34 @@ impl Toolchain {
             // Only the mingw headers ship, so do not rely on clang's default.
             args.push(format!("--target={}-w64-mingw32", env::consts::ARCH));
         }
-        if platform.os() == TargetOs::Windows && matches!(step, Step::CompileDenim | Step::Link(_))
-        {
-            // Pure Denim C uses only clang's freestanding headers; never consult host/libc headers.
-            // Avoid `-ffreestanding`, which implies `-fno-builtin` and loses memcpy/malloc builtins.
-            args.push("-nostdlibinc".to_string());
+        if platform.os() == TargetOs::Windows {
+            match step {
+                Step::CompileDenim => {
+                    // Pure Denim C uses only clang's freestanding headers; never consult host/libc headers.
+                    // Avoid `-ffreestanding`, which implies `-fno-builtin` and loses memcpy/malloc builtins.
+                    args.push("-nostdlibinc".to_string());
+                }
+                Step::CompileC { .. } => {
+                    args.push("-nostdlibinc".to_string());
+                    args.push("-isystem".to_string());
+                    args.push(
+                        root.join("lib/targets/windows/include")
+                            .display()
+                            .to_string(),
+                    );
+                }
+                Step::Link(kind) => {
+                    args.push("-nostdlibinc".to_string());
+                    if let Some(runtime) = self.windows_runtime(
+                        platform,
+                        mode,
+                        resource_dir.clone(),
+                        kind == LinkKind::WithC,
+                    )? {
+                        args.extend(runtime.link_start(kind == LinkKind::WithC));
+                    }
+                }
+            }
         }
         if let Step::Link(_) = step {
             let linker = tool_in(libexec, linker_name(platform));
@@ -207,6 +230,11 @@ impl Toolchain {
             && let Some(runtime) = self.macos_runtime(platform, mode, self.resource_dir())?
         {
             return runtime.link_end(kind == LinkKind::WithC);
+        }
+        if let Some(runtime) =
+            self.windows_runtime(platform, mode, self.resource_dir(), kind == LinkKind::WithC)?
+        {
+            return Ok(runtime.link_end(kind == LinkKind::WithC));
         }
         Ok(Vec::new())
     }
@@ -253,6 +281,36 @@ impl Toolchain {
         let cc = PathBuf::from(self.cc());
         let ar = tool_in(libexec, "llvm-ar");
         MacOsRuntime::ensure(root, &cc, &ar, resource_dir, platform.arch(), mode).map(Some)
+    }
+
+    fn windows_runtime(
+        &self,
+        platform: Platform,
+        mode: BuildMode,
+        resource_dir: Option<PathBuf>,
+        needs_c: bool,
+    ) -> Result<Option<WindowsRuntime>, String> {
+        let Source::Bundled(libexec) = &self.source else {
+            return Ok(None);
+        };
+        if platform.os() != TargetOs::Windows {
+            return Ok(None);
+        }
+        let root = libexec.parent().unwrap_or(libexec);
+        let cc = PathBuf::from(self.cc());
+        let ar = tool_in(libexec, "llvm-ar");
+        let dlltool = tool_in(libexec, "llvm-dlltool");
+        WindowsRuntime::ensure(
+            root,
+            &cc,
+            &ar,
+            &dlltool,
+            resource_dir,
+            platform.arch(),
+            mode,
+            needs_c,
+        )
+        .map(Some)
     }
 
     /// What collects the debug info of a macOS program; none if the bundle has none.
@@ -522,22 +580,30 @@ mod tests {
         let error = tools
             .clang_args(BuildMode::Debug, windows, Step::Link(LinkKind::PureDenim))
             .unwrap_err();
-        assert!(error.contains("ld.lld"), "{error}");
+        assert!(error.contains("sources-x86_64.txt"), "{error}");
         assert_eq!(
             tools
                 .clang_args(BuildMode::Debug, windows, Step::CompileDenim)
                 .unwrap(),
             ["-nostdlibinc".to_string()]
         );
-        assert!(
+        assert_eq!(
             tools
                 .clang_args(
                     BuildMode::Debug,
                     windows,
                     Step::CompileC { frameworks: false }
                 )
-                .unwrap()
-                .is_empty()
+                .unwrap(),
+            [
+                "-nostdlibinc".to_string(),
+                "-isystem".to_string(),
+                bundle
+                    .0
+                    .join("lib/targets/windows/include")
+                    .display()
+                    .to_string(),
+            ]
         );
     }
 
@@ -548,25 +614,17 @@ mod tests {
         fs::create_dir_all(resource.join("include")).unwrap();
         let tools = Toolchain::locate(None, Some(&bundle.denim()));
         let libexec = bundle.0.join("libexec");
-        let args = tools
-            .clang_args(
-                BuildMode::Debug,
-                Platform::WindowsArm64,
-                Step::Link(LinkKind::PureDenim),
-            )
-            .unwrap();
-        let linker = format!("--ld-path={}", tool_in(&libexec, "ld.lld").display());
         assert_eq!(
-            args,
+            tools
+                .clang_args(BuildMode::Debug, Platform::WindowsArm64, Step::CompileDenim)
+                .unwrap(),
             [
                 "-resource-dir".to_string(),
                 resource.display().to_string(),
                 "-nostdlibinc".to_string(),
-                "-fuse-ld=lld".to_string(),
-                linker,
             ]
         );
-        // User C compilation gets `-resource-dir`, never `-nostdlibinc`.
+        // User C compilation gets `-resource-dir` and bundled mingw headers, never host headers.
         let c_args = tools
             .clang_args(
                 BuildMode::Debug,
@@ -576,7 +634,17 @@ mod tests {
             .unwrap();
         assert_eq!(
             c_args,
-            ["-resource-dir".to_string(), resource.display().to_string()]
+            [
+                "-resource-dir".to_string(),
+                resource.display().to_string(),
+                "-nostdlibinc".to_string(),
+                "-isystem".to_string(),
+                bundle
+                    .0
+                    .join("lib/targets/windows/include")
+                    .display()
+                    .to_string(),
+            ]
         );
         assert_eq!(tools.dsymutil(), Some(tool_in(&libexec, "dsymutil")));
     }
