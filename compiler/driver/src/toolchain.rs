@@ -380,7 +380,7 @@ fn bundled_libexec(exe: &Path) -> Option<PathBuf> {
 }
 
 /// Windows spells a canonical path `\\?\C:\...`, which not every tool reads.
-fn without_verbatim_prefix(path: &Path) -> PathBuf {
+pub(crate) fn without_verbatim_prefix(path: &Path) -> PathBuf {
     match path.to_str().and_then(|p| p.strip_prefix(r"\\?\")) {
         Some(rest) if cfg!(windows) && !rest.starts_with("UNC") => PathBuf::from(rest),
         _ => path.to_path_buf(),

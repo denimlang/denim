@@ -2821,12 +2821,16 @@ fn compile_c_with_clang_macos_repro(
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
         .unwrap_or_else(|| Path::new("."));
-    let canon_obj_dir = fs::canonicalize(obj_dir).unwrap_or_else(|_| obj_dir.to_path_buf());
+    let canon_obj_dir = toolchain::without_verbatim_prefix(
+        &fs::canonicalize(obj_dir).unwrap_or_else(|_| obj_dir.to_path_buf()),
+    );
     let c_dir = c_path
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
         .unwrap_or_else(|| Path::new("."));
-    let canon_c_dir = fs::canonicalize(c_dir).unwrap_or_else(|_| c_dir.to_path_buf());
+    let canon_c_dir = toolchain::without_verbatim_prefix(
+        &fs::canonicalize(c_dir).unwrap_or_else(|_| c_dir.to_path_buf()),
+    );
 
     let mut cc_args = toolchain_args(tools, cmd_name, mode, platform, Step::CompileDenim)?;
     cc_args.extend(
@@ -2837,7 +2841,9 @@ fn compile_c_with_clang_macos_repro(
             .map(|s| (*s).to_string()),
     );
     if let Ok(cwd) = std::env::current_dir() {
-        let canon_cwd = fs::canonicalize(&cwd).unwrap_or_else(|_| cwd.clone());
+        let canon_cwd = toolchain::without_verbatim_prefix(
+            &fs::canonicalize(&cwd).unwrap_or_else(|_| cwd.clone()),
+        );
         push_unique_prefix_map(&mut cc_args, &cwd);
         push_unique_prefix_map(&mut cc_args, &canon_cwd);
     }
@@ -2863,12 +2869,14 @@ fn compile_c_with_clang_macos_repro(
     link_args.extend(link.libs.iter().cloned());
     link_args.extend(link_end_args(tools, cmd_name, mode, platform, link_kind)?);
     if link.lto != c_build::Lto::Off {
-        // Keeps the object LTO makes, which `dsymutil` reads the debug info from.
         link_args.push("-flto".to_string());
-        link_args.push(format!(
-            "-Wl,-object_path_lto,{}",
-            canon_obj_dir.join("lto.o").display()
-        ));
+        if tools.dsymutil().is_some() {
+            // Keeps the object LTO makes, which `dsymutil` reads the debug info from.
+            link_args.push(format!(
+                "-Wl,-object_path_lto,{}",
+                canon_obj_dir.join("lto.o").display()
+            ));
+        }
     }
     let (link_out, link_dur) = verbose::measure(|| {
         let output = tools.cc_command().args(&link_args).output();
