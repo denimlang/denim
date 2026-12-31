@@ -1,7 +1,9 @@
 //! Compile-time reachability check for branches on built-in `target.os`.
 //!
 //! Every branch is type-checked and proved for every target OS, and any branch
-//! that can never be true for any OS is rejected as a compile error.
+//! that can never be true for any OS is rejected as a compile error. A branch that only
+//! systems missing from the package's `targets` reach is noted in `unlisted_code`: its
+//! errors are dropped here, and lowering leaves it out.
 
 use std::collections::HashMap;
 
@@ -13,6 +15,7 @@ use crate::hir::{
     HirBlock, HirExpr, HirExprKind, HirFn, HirIfBranch, HirIfExpr, HirPattern, HirStmt,
     HirStmtKind, HirSwitch,
 };
+use crate::hir_walk::for_each_operand;
 use crate::types::{EnumId, LocalId, StdIntrinsic};
 
 use super::Checker;
@@ -22,6 +25,28 @@ const OS_MACOS: u8 = 1 << 1;
 const OS_LINUX: u8 = 1 << 2;
 const OS_ALL: u8 = OS_WINDOWS | OS_MACOS | OS_LINUX;
 const ALL_BITS: [u8; 3] = [OS_WINDOWS, OS_MACOS, OS_LINUX];
+
+/// The systems a package's `targets` lists.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ListedOs {
+    pub windows: bool,
+    pub macos: bool,
+    pub linux: bool,
+}
+
+impl ListedOs {
+    pub const ALL: Self = Self {
+        windows: true,
+        macos: true,
+        linux: true,
+    };
+
+    fn bits(self) -> u8 {
+        (u8::from(self.windows) * OS_WINDOWS)
+            | (u8::from(self.macos) * OS_MACOS)
+            | (u8::from(self.linux) * OS_LINUX)
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum TriBool {
@@ -64,6 +89,8 @@ enum OsExprVal {
 
 #[derive(Default, Clone)]
 struct LocalVals {
+    /// The systems of the package whose function is being walked, one bit each.
+    listed: u8,
     os_locals: HashMap<LocalId, OsExprVal>,
     bool_locals: HashMap<LocalId, [TriBool; 3]>,
 }
@@ -71,12 +98,37 @@ struct LocalVals {
 impl<'a> Checker<'a> {
     pub(super) fn check_target_os_branches(&mut self, functions: &[HirFn]) {
         for f in functions {
-            if f.is_generic_template {
-                continue;
-            }
-            let mut locals = LocalVals::default();
+            let listed = self.listed_os.get(&f.pkg).unwrap_or(&ListedOs::ALL);
+            let mut locals = LocalVals {
+                listed: listed.bits(),
+                ..LocalVals::default()
+            };
+            let errors_before = self.errors.len();
             self.check_target_os_block(&f.body, OS_ALL, &mut locals);
+            if f.is_generic_template {
+                // Walked for what it leaves out; its instances report impossible branches.
+                self.errors.truncate(errors_before);
+            }
         }
+        self.drop_unlisted_diagnostics();
+    }
+
+    /// Notes `span`, reached by the systems in `reached`, when the package lists none of them.
+    fn note_unlisted(&mut self, span: Span, reached: u8, locals: &LocalVals) {
+        if reached != 0 && reached & locals.listed == 0 {
+            self.unlisted_code.insert(span);
+        }
+    }
+
+    fn drop_unlisted_diagnostics(&mut self) {
+        let unlisted = &self.unlisted_code;
+        let listed = |span: Span| {
+            !unlisted
+                .iter()
+                .any(|out| out.start <= span.start && span.end <= out.end)
+        };
+        self.errors.retain(|e| listed(e.span));
+        self.hints.retain(|h| listed(h.span));
     }
 
     fn os_variant_bit(&self, enum_id: EnumId, variant_idx: usize) -> Option<u8> {
@@ -193,6 +245,7 @@ impl<'a> Checker<'a> {
                 }
             }
             let mut inner = locals.clone();
+            self.note_unlisted(br.body.span, true_set, locals);
             self.check_target_os_block(&br.body, true_set, &mut inner);
             remaining = false_set;
         }
@@ -201,6 +254,7 @@ impl<'a> Checker<'a> {
                 self.report_impossible_target_branch(eb.span);
             }
             let mut inner = locals.clone();
+            self.note_unlisted(eb.span, remaining, locals);
             self.check_target_os_block(eb, remaining, &mut inner);
         }
     }
@@ -222,12 +276,14 @@ impl<'a> Checker<'a> {
                     self.report_impossible_target_branch(br.cond.span);
                 }
             }
+            self.note_unlisted(br.value.span, true_set, locals);
             self.check_target_os_expr(&br.value, true_set, locals);
             remaining = false_set;
         }
         if chain_used_target && allowed != 0 && remaining == 0 {
             self.report_impossible_target_branch(if_expr.else_expr.span);
         }
+        self.note_unlisted(if_expr.else_expr.span, remaining, locals);
         self.check_target_os_expr(&if_expr.else_expr, remaining, locals);
     }
 
@@ -258,6 +314,11 @@ impl<'a> Checker<'a> {
                 self.report_impossible_target_branch(case.span);
             }
             let mut inner = locals.clone();
+            self.note_unlisted(case.span, branch_os, locals);
+            self.note_unlisted(case.body.span, branch_os, locals);
+            if let Some(val) = &case.value {
+                self.note_unlisted(val.span, branch_os, locals);
+            }
             self.check_target_os_block(&case.body, branch_os, &mut inner);
             if let Some(val) = &case.value {
                 self.check_target_os_expr(val, branch_os, &inner);
@@ -282,88 +343,6 @@ impl<'a> Checker<'a> {
         match &expr.kind {
             HirExprKind::If(ie) => self.check_target_os_if_expr(ie, allowed, locals),
             HirExprKind::Switch(sw) => self.check_target_os_switch(sw, allowed, locals),
-            HirExprKind::Unary { expr: inner, .. }
-            | HirExprKind::Widen { expr: inner, .. }
-            | HirExprKind::Convert { expr: inner, .. }
-            | HirExprKind::FloatConv { expr: inner, .. }
-            | HirExprKind::DistinctCast(inner)
-            | HirExprKind::ArrayToView(inner)
-            | HirExprKind::ListToView(inner)
-            | HirExprKind::Ref(inner)
-            | HirExprKind::RefTryNew(inner)
-            | HirExprKind::Weak(inner)
-            | HirExprKind::Own(inner)
-            | HirExprKind::RefDeref(inner)
-            | HirExprKind::AddrOf { place: inner, .. }
-            | HirExprKind::Deref(inner)
-            | HirExprKind::AtomicNew(inner)
-            | HirExprKind::LockNew(inner)
-            | HirExprKind::OptionSome(inner)
-            | HirExprKind::ResultErr(inner)
-            | HirExprKind::Try { expr: inner, .. }
-            | HirExprKind::Field { object: inner, .. } => {
-                self.check_target_os_expr(inner, allowed, locals);
-            }
-            HirExprKind::ResultOk(Some(inner)) => self.check_target_os_expr(inner, allowed, locals),
-            HirExprKind::Binary { lhs, rhs, .. }
-            | HirExprKind::RefSame { lhs, rhs }
-            | HirExprKind::PtrSame { lhs, rhs } => {
-                self.check_target_os_expr(lhs, allowed, locals);
-                self.check_target_os_expr(rhs, allowed, locals);
-            }
-            HirExprKind::Index { object, index } => {
-                self.check_target_os_expr(object, allowed, locals);
-                self.check_target_os_expr(index, allowed, locals);
-            }
-            HirExprKind::Slice {
-                object, start, end, ..
-            } => {
-                self.check_target_os_expr(object, allowed, locals);
-                if let Some(s) = start {
-                    self.check_target_os_expr(s, allowed, locals);
-                }
-                if let Some(e) = end {
-                    self.check_target_os_expr(e, allowed, locals);
-                }
-            }
-            _ => self.check_target_os_expr_compound(expr, allowed, locals),
-        }
-    }
-
-    fn check_target_os_expr_compound(&mut self, expr: &HirExpr, allowed: u8, locals: &LocalVals) {
-        match &expr.kind {
-            HirExprKind::Call { args, .. }
-            | HirExprKind::GenericCall { args, .. }
-            | HirExprKind::StdIntrinsic { args, .. } => {
-                for a in args {
-                    self.check_target_os_expr(&a.value, allowed, locals);
-                }
-            }
-            HirExprKind::CallIndirect { callee, args } => {
-                self.check_target_os_expr(callee, allowed, locals);
-                for a in args {
-                    self.check_target_os_expr(&a.value, allowed, locals);
-                }
-            }
-            HirExprKind::MethodCall { receiver, args, .. }
-            | HirExprKind::ConceptMethodCall { receiver, args, .. } => {
-                self.check_target_os_expr(receiver, allowed, locals);
-                for a in args {
-                    self.check_target_os_expr(&a.value, allowed, locals);
-                }
-            }
-            HirExprKind::ArrayLit(elems)
-            | HirExprKind::ListLit { elems, .. }
-            | HirExprKind::EnumVariant { args: elems, .. } => {
-                for e in elems {
-                    self.check_target_os_expr(e, allowed, locals);
-                }
-            }
-            HirExprKind::StructLit { fields, .. } => {
-                for (_, e) in fields {
-                    self.check_target_os_expr(e, allowed, locals);
-                }
-            }
             HirExprKind::Or {
                 expr: inner,
                 fallback,
@@ -387,29 +366,16 @@ impl<'a> Checker<'a> {
                 let mut inner = locals.clone();
                 self.check_target_os_block(&cl.body, allowed, &mut inner);
             }
-            HirExprKind::StringInterp(parts)
-            | HirExprKind::Print { parts, .. }
-            | HirExprKind::Panic { parts } => {
-                self.check_target_os_parts(parts, allowed, locals);
-            }
-            _ => {}
-        }
-    }
-
-    fn check_target_os_parts(
-        &mut self,
-        parts: &[crate::hir::HirStringPart],
-        allowed: u8,
-        locals: &LocalVals,
-    ) {
-        for p in parts {
-            match p {
-                crate::hir::HirStringPart::Expr { expr, .. }
-                | crate::hir::HirStringPart::DebugExpr { expr, .. } => {
-                    self.check_target_os_expr(expr, allowed, locals);
+            HirExprKind::Unsafe { body, value } => {
+                let mut inner = locals.clone();
+                self.check_target_os_block(body, allowed, &mut inner);
+                if let Some(value) = value {
+                    self.check_target_os_expr(value, allowed, &inner);
                 }
-                crate::hir::HirStringPart::Literal(_) => {}
             }
+            _ => for_each_operand(expr, &mut |e| {
+                self.check_target_os_expr(e, allowed, locals);
+            }),
         }
     }
 

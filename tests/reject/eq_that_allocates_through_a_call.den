@@ -1,0 +1,24 @@
+// error-line: 15
+// error-contains: `eq` may not allocate: call to allocating function `copy_of`
+
+fn copy_of(s: string) -> string {
+    return s.clone()
+}
+
+struct Name {
+    text: string
+
+    fn eq(self, other: Name) -> bool {
+        if self.text.len != other.text.len {
+            return false
+        }
+        mine := copy_of(self.text)
+        return mine == other.text
+    }
+}
+
+fn main() {
+    a := Name{text: "a"}
+    b := Name{text: "b"}
+    print("{a == b}")
+}

@@ -7,14 +7,17 @@ use std::process::{Command, ExitCode, Output};
 
 use denim_syntax::SyntaxError;
 
+use crate::c_build::NativeBuild;
 use crate::help;
 use crate::lock;
+use crate::platform::Platform;
 use crate::target::{LoadedTarget, find_current_package_root, load_target_for_tests};
 use crate::toolchain::Toolchain;
 use crate::verbose::{self, StageLog};
 use crate::{
-    BuildMode, CFiles, ProvedModule, apply_mode_flag, compile_c_with_clang, has_help_flag,
-    line_col_of, prepare_out_dir, reject_quiet_with_output, trap,
+    Backend, BuildMode, CFiles, ProvedModule, apply_mode_flag, check_llvm_flags,
+    compile_c_with_clang, has_help_flag, line_col_of, prepare_out_dir, reject_quiet_with_output,
+    trap,
 };
 
 struct TestArgs {
@@ -25,6 +28,7 @@ struct TestArgs {
     profile: bool,
     quiet: bool,
     mode: BuildMode,
+    backend: Backend,
 }
 
 struct TestBuildPaths {
@@ -110,15 +114,27 @@ pub(crate) fn cmd_test(args: &[String]) -> ExitCode {
         return ExitCode::from(1);
     }
 
-    let (c_source, test_names, proved, lower_dur) =
-        match compile_tests_to_c(&target, parsed.short_mode, parsed.quiet, &mut stages) {
-            Ok(v) => v,
-            Err(diag) => {
-                stages.print_only();
-                eprint!("{diag}");
-                return ExitCode::from(1);
-            }
-        };
+    let host = crate::platform::Platform::Host;
+    if let Err(diag) = crate::target::check_platform_listed(&target, host, parsed.short_mode) {
+        stages.print_only();
+        eprint!("{diag}");
+        return ExitCode::from(1);
+    }
+
+    let CompiledTests {
+        c_source,
+        ll_source,
+        test_names,
+        proved,
+        lower_dur,
+    } = match compile_tests_to_c(&target, &parsed, &mut stages) {
+        Ok(v) => v,
+        Err(diag) => {
+            stages.print_only();
+            eprint!("{diag}");
+            return ExitCode::from(1);
+        }
+    };
 
     let selected: Vec<(usize, &str)> = test_names
         .iter()
@@ -156,39 +172,17 @@ pub(crate) fn cmd_test(args: &[String]) -> ExitCode {
     stages.record_wrote(&build.c_path, lower_dur + write_dur);
     let native = crate::c_build::plan(&proved.mir, &target);
     let tools = Toolchain::find();
-    let link = match crate::c_build::compile(
+    if let Err(code) = link_tests(
         &tools,
-        "denim test",
+        &build,
         parsed.mode,
-        crate::platform::Platform::Host,
-        &build.c_path,
         &native,
+        ll_source.as_deref(),
         &target,
+        &mut stages,
     ) {
-        Ok(link) => link,
-        Err(code) => {
-            stages.print_only();
-            return code;
-        }
-    };
-    let files = CFiles {
-        c: &build.c_path,
-        obj: &build.obj_path,
-        bin: &build.bin_path,
-    };
-    match compile_c_with_clang(
-        &tools,
-        "denim test",
-        parsed.mode,
-        crate::platform::Platform::Host,
-        &files,
-        &link,
-    ) {
-        Ok(cmds) => stages.record_compiled_all(cmds),
-        Err(code) => {
-            stages.print_only();
-            return code;
-        }
+        stages.print_only();
+        return code;
     }
     run_selected_tests(
         &tools,
@@ -201,18 +195,60 @@ pub(crate) fn cmd_test(args: &[String]) -> ExitCode {
     )
 }
 
+/// Compiles the C, and the IR beside it under `--backend=llvm`, and links the test binary.
+fn link_tests(
+    tools: &Toolchain,
+    build: &TestBuildPaths,
+    mode: BuildMode,
+    native: &NativeBuild,
+    ll_source: Option<&str>,
+    target: &LoadedTarget,
+    stages: &mut StageLog,
+) -> Result<(), ExitCode> {
+    let mut link = crate::c_build::compile(
+        tools,
+        "denim test",
+        mode,
+        Platform::Host,
+        &build.c_path,
+        native,
+        target,
+    )?;
+    if let Some(ll) = ll_source {
+        crate::c_build::compile_ll(
+            tools,
+            "denim test",
+            mode,
+            Platform::Host,
+            &build.c_path,
+            ll,
+            &mut link,
+        )?;
+    }
+    let files = CFiles {
+        c: &build.c_path,
+        obj: &build.obj_path,
+        bin: &build.bin_path,
+    };
+    let cmds = compile_c_with_clang(tools, "denim test", mode, Platform::Host, &files, &link)?;
+    stages.record_compiled_all(cmds);
+    Ok(())
+}
+
 fn parse_test_args(args: &[String]) -> Result<TestArgs, ExitCode> {
     let mut short_mode = false;
     let mut verbose = false;
     let mut profile = false;
     let mut quiet = false;
     let mut mode_opt: Option<BuildMode> = None;
+    let mut backend = Backend::C;
     let mut positionals: Vec<&str> = Vec::new();
     for arg in args {
         match arg.as_str() {
             "--short" => short_mode = true,
             "-v" | "--verbose" => verbose = true,
             "--profile" => profile = true,
+            "--backend=llvm" => backend = Backend::Llvm,
             "-q" | "--quiet" => quiet = true,
             "--debug" => {
                 apply_mode_flag("denim test", "test", &mut mode_opt, BuildMode::Debug)?;
@@ -243,14 +279,19 @@ fn parse_test_args(args: &[String]) -> Result<TestArgs, ExitCode> {
         }
     };
     reject_quiet_with_output("denim test", "test", quiet, verbose, profile)?;
+    let mode = mode_opt.unwrap_or(BuildMode::Debug);
+    if backend == Backend::Llvm {
+        check_llvm_flags("denim test", "test", Some(mode), Platform::Host, false)?;
+    }
     Ok(TestArgs {
+        backend,
         quiet,
         target_arg,
         filter,
         short_mode,
         verbose,
         profile,
-        mode: mode_opt.unwrap_or(BuildMode::Debug),
+        mode,
     })
 }
 
@@ -263,14 +304,26 @@ fn render_test_errors(target: &LoadedTarget, errs: &[SyntaxError], short_mode: b
     help::wrap_message_output(&rendered, short_mode, Some(&closing))
 }
 
+struct CompiledTests {
+    c_source: String,
+    /// With `--backend=llvm`, the IR beside `c_source`, which is then its companion.
+    ll_source: Option<String>,
+    test_names: Vec<String>,
+    proved: ProvedModule,
+    lower_dur: std::time::Duration,
+}
+
 fn compile_tests_to_c(
     target: &LoadedTarget,
-    short_mode: bool,
-    quiet: bool,
+    args: &TestArgs,
     stages: &mut StageLog,
-) -> Result<(String, Vec<String>, ProvedModule, std::time::Duration), String> {
+) -> Result<CompiledTests, String> {
+    let (short_mode, quiet) = (args.short_mode, args.quiet);
     if !target.parse_errors.is_empty() {
         let mut errs = target.parse_errors.clone();
+        errs.extend(crate::partial_check::errors_in_the_rest(
+            target, true, true, stages,
+        ));
         errs.sort_by_key(|e| (e.span.start, e.span.end));
         return Err(render_test_errors(target, &errs, short_mode));
     }
@@ -343,26 +396,34 @@ fn compile_tests_to_c(
         ..denim_lower::LowerOptions::default()
     };
     lock::create_lockfile_if_missing(target, &checked.pkg_reports, true, short_mode);
-    let ((c_source, test_names), lower_dur) = verbose::measure(|| {
+    let (emitted, lower_dur) = verbose::measure(|| {
         if crate::safety_net_enabled() {
             denim_lower::lower_module_safety_net(&mut mir, test_opts);
         } else {
             denim_lower::lower_module(&mut mir, test_opts);
         }
         mir.test_harness = true;
-        let test_names = mir.tests.iter().map(|t| t.name.clone()).collect();
-        (denim_cgen::emit_c(&mir), test_names)
+        match args.backend {
+            Backend::C => Ok((denim_cgen::emit_c(&mir), None)),
+            Backend::Llvm => {
+                denim_cgen::emit_llvm(&mir).map(|program| (program.companion_c, Some(program.ll)))
+            }
+        }
     });
-    Ok((
+    let (c_source, ll_source) =
+        emitted.map_err(|unsupported| crate::llvm_unsupported(target, &unsupported))?;
+    let test_names = mir.tests.iter().map(|t| t.name.clone()).collect();
+    Ok(CompiledTests {
         c_source,
+        ll_source,
         test_names,
-        ProvedModule {
+        proved: ProvedModule {
             mir,
             summary,
             counts,
         },
         lower_dur,
-    ))
+    })
 }
 
 fn run_selected_tests(

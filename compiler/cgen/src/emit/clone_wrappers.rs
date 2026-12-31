@@ -1,6 +1,8 @@
 //! Composite `try_clone` bodies (`Result`, `enum`, fixed arrays) and public allocator-aware
 //! `clone` / `clone_in` / `try_clone` / `try_clone_in` entry wrappers.
 
+use crate::c_ast::CTree;
+use crate::c_ast::child;
 use denim_mir::{EnumId, MirType};
 use denim_sema::IntKind;
 
@@ -19,73 +21,113 @@ impl Emitter<'_> {
         body: &mut Vec<CStmt>,
     ) {
         body.push(CStmt::Assign {
-            lhs: CExpr::Deref(Box::new(out_id.clone())),
-            rhs: zero_expr_for_type(c_ty),
+            lhs: CExpr::deref(child(out_id.clone(), &mut self.tree), &self.tree),
+            rhs: zero_expr_for_type(c_ty, &mut self.tree),
         });
-        let src_tag = field_access(src_id.clone(), "tag");
-        let out_tag = field_access_ptr(out_id.clone(), "tag");
+        let src_tag = field_access(src_id.clone(), "tag", &mut self.tree);
+        let out_tag = field_access_ptr(out_id.clone(), "tag", &mut self.tree);
         let mut ok_body = Vec::new();
         if *ok != MirType::Void {
             let ok_clone = self.ensure_try_clone_val_helper(ok);
             let src_ok = field_access(
-                field_access(field_access(src_id.clone(), "data"), "ok"),
+                field_access(
+                    field_access(src_id.clone(), "data", &mut self.tree),
+                    "ok",
+                    &mut self.tree,
+                ),
                 "f_0",
+                &mut self.tree,
             );
             let out_ok = field_access(
-                field_access(field_access_ptr(out_id.clone(), "data"), "ok"),
+                field_access(
+                    field_access_ptr(out_id.clone(), "data", &mut self.tree),
+                    "ok",
+                    &mut self.tree,
+                ),
                 "f_0",
+                &mut self.tree,
             );
             ok_body.push(CStmt::If {
-                cond: CExpr::BoolNot(Box::new(CExpr::Call {
-                    callee: ok_clone,
-                    args: vec![
-                        src_ok,
-                        CExpr::Ident("alloc".to_string()),
-                        CExpr::AddrOf(Box::new(out_ok)),
-                    ],
-                })),
-                then_body: vec![CStmt::Return(Some(CExpr::BoolLit(false)))],
+                cond: CExpr::not(child(
+                    CExpr::call_in(
+                        ok_clone,
+                        vec![
+                            src_ok,
+                            CExpr::ident("alloc", CType::VoidPtr),
+                            CExpr::addr_of(child(out_ok, &mut self.tree), &mut self.tree),
+                        ],
+                        &self.tree,
+                    ),
+                    &mut self.tree,
+                )),
+                then_body: vec![CStmt::Return(Some(CExpr::boolean(false)))],
                 else_body: Vec::new(),
             });
         }
         ok_body.push(CStmt::Assign {
             lhs: out_tag.clone(),
-            rhs: CExpr::IntLit(0, IntKind::I32),
+            rhs: CExpr::int(0, IntKind::I32),
         });
 
         let mut err_body = Vec::new();
         if *err != MirType::Void {
             let err_clone = self.ensure_try_clone_val_helper(err);
-            let src_err = field_access(field_access(field_access(src_id, "data"), "err"), "f_0");
-            let out_err =
-                field_access(field_access(field_access_ptr(out_id, "data"), "err"), "f_0");
+            let src_err = field_access(
+                field_access(
+                    field_access(src_id, "data", &mut self.tree),
+                    "err",
+                    &mut self.tree,
+                ),
+                "f_0",
+                &mut self.tree,
+            );
+            let out_err = field_access(
+                field_access(
+                    field_access_ptr(out_id, "data", &mut self.tree),
+                    "err",
+                    &mut self.tree,
+                ),
+                "f_0",
+                &mut self.tree,
+            );
             err_body.push(CStmt::If {
-                cond: CExpr::BoolNot(Box::new(CExpr::Call {
-                    callee: err_clone,
-                    args: vec![
-                        src_err,
-                        CExpr::Ident("alloc".to_string()),
-                        CExpr::AddrOf(Box::new(out_err)),
-                    ],
-                })),
-                then_body: vec![CStmt::Return(Some(CExpr::BoolLit(false)))],
+                cond: CExpr::not(child(
+                    CExpr::call_in(
+                        err_clone,
+                        vec![
+                            src_err,
+                            CExpr::ident("alloc", CType::VoidPtr),
+                            CExpr::addr_of(child(out_err, &mut self.tree), &mut self.tree),
+                        ],
+                        &self.tree,
+                    ),
+                    &mut self.tree,
+                )),
+                then_body: vec![CStmt::Return(Some(CExpr::boolean(false)))],
                 else_body: Vec::new(),
             });
         }
         err_body.push(CStmt::Assign {
             lhs: out_tag,
-            rhs: CExpr::IntLit(1, IntKind::I32),
+            rhs: CExpr::int(1, IntKind::I32),
         });
         body.push(CStmt::If {
-            cond: CExpr::Cmp {
-                op: CCmpOp::Eq,
-                lhs: Box::new(src_tag),
-                rhs: Box::new(CExpr::IntLit(0, IntKind::I32)),
-            },
+            cond: CExpr::cmp(
+                CCmpOp::Eq,
+                child(src_tag, &mut self.tree),
+                child(
+                    CExpr::converted(
+                        CExpr::int(0, IntKind::I32),
+                        CType::Int(IntKind::U8),
+                        &mut self.tree,
+                    ),
+                    &mut self.tree,
+                ),
+            ),
             then_body: ok_body,
             else_body: err_body,
         });
-        body.push(CStmt::Return(Some(CExpr::BoolLit(true))));
+        body.push(CStmt::Return(Some(CExpr::boolean(true))));
     }
 
     pub(super) fn build_try_clone_enum_body(
@@ -97,12 +139,12 @@ impl Emitter<'_> {
         body: &mut Vec<CStmt>,
     ) {
         body.push(CStmt::Assign {
-            lhs: CExpr::Deref(Box::new(out_id.clone())),
-            rhs: zero_expr_for_type(c_ty),
+            lhs: CExpr::deref(child(out_id.clone(), &mut self.tree), &self.tree),
+            rhs: zero_expr_for_type(c_ty, &mut self.tree),
         });
-        let src_tag = field_access(src_id.clone(), "tag");
+        let src_tag = field_access(src_id.clone(), "tag", &mut self.tree);
         body.push(CStmt::Assign {
-            lhs: field_access_ptr(out_id.clone(), "tag"),
+            lhs: field_access_ptr(out_id.clone(), "tag", &mut self.tree),
             rhs: src_tag.clone(),
         });
         let variants: Vec<(usize, Vec<(String, MirType)>)> = self.mir.enums[eid.0]
@@ -125,16 +167,21 @@ impl Emitter<'_> {
                 continue;
             }
             let mut v_stmts = Vec::new();
-            let src_v = field_access(field_access(src_id.clone(), "data"), &format!("v_{v_idx}"));
-            let out_v = field_access(
-                field_access_ptr(out_id.clone(), "data"),
+            let src_v = field_access(
+                field_access(src_id.clone(), "data", &mut self.tree),
                 &format!("v_{v_idx}"),
+                &mut self.tree,
+            );
+            let out_v = field_access(
+                field_access_ptr(out_id.clone(), "data", &mut self.tree),
+                &format!("v_{v_idx}"),
+                &mut self.tree,
             );
             for (fi, (fname, fty)) in vfields.iter().enumerate() {
                 if self.mir.is_copy_type(fty) && !self.mir.has_custom_clone(fty) {
                     v_stmts.push(CStmt::Assign {
-                        lhs: field_access(out_v.clone(), fname),
-                        rhs: field_access(src_v.clone(), fname),
+                        lhs: field_access(out_v.clone(), fname, &mut self.tree),
+                        rhs: field_access(src_v.clone(), fname, &mut self.tree),
                     });
                 } else {
                     let fclone = self.ensure_try_clone_val_helper(fty);
@@ -142,44 +189,58 @@ impl Emitter<'_> {
                     for (prev_name, prev_ty) in vfields[..fi].iter().rev() {
                         if self.mir.needs_drop(prev_ty) {
                             let fdrop = self.ensure_drop_helper(prev_ty);
-                            fail_body.push(CStmt::Expr(CExpr::Call {
-                                callee: fdrop,
-                                args: vec![CExpr::AddrOf(Box::new(field_access(
-                                    out_v.clone(),
-                                    prev_name,
-                                )))],
-                            }));
+                            fail_body.push(CStmt::Expr(CExpr::call_in(
+                                fdrop,
+                                vec![CExpr::addr_of(
+                                    child(
+                                        field_access(out_v.clone(), prev_name, &mut self.tree),
+                                        &mut self.tree,
+                                    ),
+                                    &mut self.tree,
+                                )],
+                                &self.tree,
+                            )));
                         }
                     }
-                    fail_body.push(CStmt::Return(Some(CExpr::BoolLit(false))));
+                    fail_body.push(CStmt::Return(Some(CExpr::boolean(false))));
                     v_stmts.push(CStmt::If {
-                        cond: CExpr::BoolNot(Box::new(CExpr::Call {
-                            callee: fclone,
-                            args: vec![
-                                field_access(src_v.clone(), fname),
-                                CExpr::Ident("alloc".to_string()),
-                                CExpr::AddrOf(Box::new(field_access(out_v.clone(), fname))),
-                            ],
-                        })),
+                        cond: CExpr::not(child(
+                            CExpr::call_in(
+                                fclone,
+                                vec![
+                                    field_access(src_v.clone(), fname, &mut self.tree),
+                                    CExpr::ident("alloc", CType::VoidPtr),
+                                    CExpr::addr_of(
+                                        child(
+                                            field_access(out_v.clone(), fname, &mut self.tree),
+                                            &mut self.tree,
+                                        ),
+                                        &mut self.tree,
+                                    ),
+                                ],
+                                &self.tree,
+                            ),
+                            &mut self.tree,
+                        )),
                         then_body: fail_body,
                         else_body: Vec::new(),
                     });
                 }
             }
             body.push(CStmt::If {
-                cond: CExpr::Cmp {
-                    op: CCmpOp::Eq,
-                    lhs: Box::new(src_tag.clone()),
-                    rhs: Box::new(CExpr::IntLit(
-                        i128::try_from(*v_idx + 1).unwrap_or(1),
-                        tag_kind,
-                    )),
-                },
+                cond: CExpr::cmp(
+                    CCmpOp::Eq,
+                    child(src_tag.clone(), &mut self.tree),
+                    child(
+                        CExpr::int(i128::try_from(*v_idx + 1).unwrap_or(1), tag_kind),
+                        &mut self.tree,
+                    ),
+                ),
                 then_body: v_stmts,
                 else_body: Vec::new(),
             });
         }
-        body.push(CStmt::Return(Some(CExpr::BoolLit(true))));
+        body.push(CStmt::Return(Some(CExpr::boolean(true))));
     }
 
     pub(super) fn build_try_clone_array_body(
@@ -192,88 +253,125 @@ impl Emitter<'_> {
         body: &mut Vec<CStmt>,
     ) {
         body.push(CStmt::Assign {
-            lhs: CExpr::Deref(Box::new(out_id.clone())),
-            rhs: zero_expr_for_type(c_ty),
+            lhs: CExpr::deref(child(out_id.clone(), &mut self.tree), &self.tree),
+            rhs: zero_expr_for_type(c_ty, &mut self.tree),
         });
         if len > 0 {
             let elem_clone = self.ensure_try_clone_val_helper(elem);
             body.push(CStmt::VarDecl {
                 name: "i".to_string(),
                 ty: CType::Int(IntKind::Int),
-                init: CInit::Expr(CExpr::IntLit(0, IntKind::Int)),
+                init: CInit::Expr(CExpr::int(0, IntKind::Int)),
             });
-            let i_id = CExpr::Ident("i".to_string());
+            let i_id = CExpr::ident("i", CType::Int(IntKind::Int));
             let mut fail_body = Vec::new();
             if self.mir.needs_drop(elem) {
                 let elem_drop = self.ensure_drop_helper(elem);
                 fail_body.push(CStmt::While {
-                    cond: CExpr::Cmp {
-                        op: CCmpOp::Gt,
-                        lhs: Box::new(i_id.clone()),
-                        rhs: Box::new(CExpr::IntLit(0, IntKind::Int)),
-                    },
+                    cond: CExpr::cmp(
+                        CCmpOp::Gt,
+                        child(i_id.clone(), &mut self.tree),
+                        child(CExpr::int(0, IntKind::Int), &mut self.tree),
+                    ),
                     body: vec![
                         CStmt::Assign {
                             lhs: i_id.clone(),
-                            rhs: CExpr::WrapArith {
-                                op: CWrapOp::Sub,
-                                kind: IntKind::Int,
-                                lhs: Box::new(i_id.clone()),
-                                rhs: Box::new(CExpr::IntLit(1, IntKind::Int)),
-                            },
+                            rhs: CExpr::wrap_arith(
+                                CWrapOp::Sub,
+                                IntKind::Int,
+                                child(i_id.clone(), &mut self.tree),
+                                child(CExpr::int(1, IntKind::Int), &mut self.tree),
+                            ),
                         },
-                        CStmt::Expr(CExpr::Call {
-                            callee: elem_drop,
-                            args: vec![CExpr::AddrOf(Box::new(CExpr::Index {
-                                arr: Box::new(field_access_ptr(out_id.clone(), "data")),
-                                index: Box::new(i_id.clone()),
-                            }))],
-                        }),
+                        CStmt::Expr(CExpr::call_in(
+                            elem_drop,
+                            vec![CExpr::addr_of(
+                                child(
+                                    CExpr::index(
+                                        child(
+                                            field_access_ptr(
+                                                out_id.clone(),
+                                                "data",
+                                                &mut self.tree,
+                                            ),
+                                            &mut self.tree,
+                                        ),
+                                        child(i_id.clone(), &mut self.tree),
+                                        &self.tree,
+                                    ),
+                                    &mut self.tree,
+                                ),
+                                &mut self.tree,
+                            )],
+                            &self.tree,
+                        )),
                     ],
                 });
             }
-            fail_body.push(CStmt::Return(Some(CExpr::BoolLit(false))));
+            fail_body.push(CStmt::Return(Some(CExpr::boolean(false))));
             body.push(CStmt::While {
-                cond: CExpr::Cmp {
-                    op: CCmpOp::Lt,
-                    lhs: Box::new(i_id.clone()),
-                    rhs: Box::new(CExpr::IntLit(
-                        i128::try_from(len).unwrap_or(0),
-                        IntKind::Int,
-                    )),
-                },
+                cond: CExpr::cmp(
+                    CCmpOp::Lt,
+                    child(i_id.clone(), &mut self.tree),
+                    child(
+                        CExpr::int(i128::try_from(len).unwrap_or(0), IntKind::Int),
+                        &mut self.tree,
+                    ),
+                ),
                 body: vec![
                     CStmt::If {
-                        cond: CExpr::BoolNot(Box::new(CExpr::Call {
-                            callee: elem_clone,
-                            args: vec![
-                                CExpr::Index {
-                                    arr: Box::new(field_access(src_id, "data")),
-                                    index: Box::new(i_id.clone()),
-                                },
-                                CExpr::Ident("alloc".to_string()),
-                                CExpr::AddrOf(Box::new(CExpr::Index {
-                                    arr: Box::new(field_access_ptr(out_id, "data")),
-                                    index: Box::new(i_id.clone()),
-                                })),
-                            ],
-                        })),
+                        cond: CExpr::not(child(
+                            CExpr::call_in(
+                                elem_clone,
+                                vec![
+                                    CExpr::index(
+                                        child(
+                                            field_access(src_id, "data", &mut self.tree),
+                                            &mut self.tree,
+                                        ),
+                                        child(i_id.clone(), &mut self.tree),
+                                        &self.tree,
+                                    ),
+                                    CExpr::ident("alloc", CType::VoidPtr),
+                                    CExpr::addr_of(
+                                        child(
+                                            CExpr::index(
+                                                child(
+                                                    field_access_ptr(
+                                                        out_id,
+                                                        "data",
+                                                        &mut self.tree,
+                                                    ),
+                                                    &mut self.tree,
+                                                ),
+                                                child(i_id.clone(), &mut self.tree),
+                                                &self.tree,
+                                            ),
+                                            &mut self.tree,
+                                        ),
+                                        &mut self.tree,
+                                    ),
+                                ],
+                                &self.tree,
+                            ),
+                            &mut self.tree,
+                        )),
                         then_body: fail_body,
                         else_body: Vec::new(),
                     },
                     CStmt::Assign {
                         lhs: i_id.clone(),
-                        rhs: CExpr::WrapArith {
-                            op: CWrapOp::Add,
-                            kind: IntKind::Int,
-                            lhs: Box::new(i_id),
-                            rhs: Box::new(CExpr::IntLit(1, IntKind::Int)),
-                        },
+                        rhs: CExpr::wrap_arith(
+                            CWrapOp::Add,
+                            IntKind::Int,
+                            child(i_id, &mut self.tree),
+                            child(CExpr::int(1, IntKind::Int), &mut self.tree),
+                        ),
                     },
                 ],
             });
         }
-        body.push(CStmt::Return(Some(CExpr::BoolLit(true))));
+        body.push(CStmt::Return(Some(CExpr::boolean(true))));
     }
 
     pub(super) fn custom_clone_fns_of(
@@ -293,7 +391,7 @@ impl Emitter<'_> {
         }
     }
 
-    pub(super) fn emit_custom_clone_arg(&self, fid: denim_sema::FnId, src: CExpr) -> CExpr {
+    pub(super) fn emit_custom_clone_arg(&mut self, fid: denim_sema::FnId, src: CExpr) -> CExpr {
         if self
             .const_ptr_params
             .get(fid.0)
@@ -301,7 +399,7 @@ impl Emitter<'_> {
             .copied()
             .unwrap_or(false)
         {
-            CExpr::AddrOf(Box::new(src))
+            CExpr::addr_of(child(src, &mut self.tree), &mut self.tree)
         } else {
             src
         }
@@ -310,56 +408,72 @@ impl Emitter<'_> {
     fn push_custom_clone_alloc_switch(&mut self, body: &mut Vec<CStmt>) -> CStmt {
         self.mark_cap_context_needed();
         self.needs_stddef_h = true;
-        let alloc_id = CExpr::Ident("alloc".to_string());
-        let ctx_alloc = field_access(CExpr::Ident("denim_rt_ctx".to_string()), "alloc");
-        let prev_alloc = CExpr::Ident("_prev_alloc".to_string());
+        let alloc_id = CExpr::ident("alloc", CType::VoidPtr);
+        let ctx_alloc = field_access(self.var("denim_rt_ctx"), "alloc", &mut self.tree);
+        let prev_alloc = CExpr::ident(
+            "_prev_alloc",
+            CType::Named("denim_rt_cap_Alloc".to_string()),
+        );
         let alloc_cap_ty = CType::Named("denim_rt_cap_Alloc".to_string());
-        let alloc_hdr_ptr_ty = CType::Ptr(Box::new(CType::Named("denim_rt_alloc_hdr".to_string())));
+        let alloc_hdr_ptr_ty = CType::Ptr(child(
+            CType::Named("denim_rt_alloc_hdr".to_string()),
+            &mut self.tree,
+        ));
         body.push(CStmt::VarDecl {
             name: "_prev_alloc".to_string(),
             ty: alloc_cap_ty.clone(),
             init: CInit::Expr(ctx_alloc.clone()),
         });
         body.push(CStmt::If {
-            cond: CExpr::Cmp {
-                op: CCmpOp::NotEq,
-                lhs: Box::new(alloc_id.clone()),
-                rhs: Box::new(CExpr::Ident("NULL".to_string())),
-            },
+            cond: CExpr::cmp(
+                CCmpOp::NotEq,
+                child(alloc_id.clone(), &mut self.tree),
+                child(CExpr::null(), &mut self.tree),
+            ),
             then_body: vec![
                 CStmt::VarDecl {
                     name: "_hdr".to_string(),
                     ty: alloc_hdr_ptr_ty.clone(),
-                    init: CInit::Expr(CExpr::Cast {
-                        ty: alloc_hdr_ptr_ty,
-                        expr: Box::new(alloc_id.clone()),
-                    }),
+                    init: CInit::Expr(CExpr::cast(
+                        alloc_hdr_ptr_ty.clone(),
+                        child(alloc_id.clone(), &mut self.tree),
+                    )),
                 },
                 CStmt::Assign {
                     lhs: ctx_alloc.clone(),
-                    rhs: CExpr::CompoundLit {
-                        ty: alloc_cap_ty,
-                        init: Box::new(CInit::StructFields(vec![
-                            ("ctx".to_string(), CInit::Expr(alloc_id.clone())),
-                            (
-                                "vt".to_string(),
-                                CInit::Expr(field_access_ptr(
-                                    CExpr::Ident("_hdr".to_string()),
-                                    "vt",
-                                )),
-                            ),
-                        ])),
-                    },
+                    rhs: CExpr::compound(
+                        alloc_cap_ty,
+                        child(
+                            CInit::StructFields(vec![
+                                ("ctx".to_string(), CInit::Expr(alloc_id.clone())),
+                                (
+                                    "vt".to_string(),
+                                    CInit::Expr(field_access_ptr(
+                                        CExpr::ident(
+                                            "_hdr",
+                                            CType::Ptr(child(
+                                                CType::Named("denim_rt_alloc_hdr".to_string()),
+                                                &mut self.tree,
+                                            )),
+                                        ),
+                                        "vt",
+                                        &mut self.tree,
+                                    )),
+                                ),
+                            ]),
+                            &mut self.tree,
+                        ),
+                    ),
                 },
             ],
             else_body: Vec::new(),
         });
         CStmt::If {
-            cond: CExpr::Cmp {
-                op: CCmpOp::NotEq,
-                lhs: Box::new(alloc_id),
-                rhs: Box::new(CExpr::Ident("NULL".to_string())),
-            },
+            cond: CExpr::cmp(
+                CCmpOp::NotEq,
+                child(alloc_id, &mut self.tree),
+                child(CExpr::null(), &mut self.tree),
+            ),
             then_body: vec![CStmt::Assign {
                 lhs: ctx_alloc,
                 rhs: prev_alloc,
@@ -383,44 +497,54 @@ impl Emitter<'_> {
             let src_arg = self.emit_custom_clone_arg(tc_fid, src_id);
             body.push(CStmt::VarDecl {
                 name: "_res".to_string(),
-                ty: res_c_ty,
-                init: CInit::Expr(CExpr::Call {
-                    callee: self.fn_c_names[tc_fid.0].clone(),
-                    args: vec![src_arg],
-                }),
+                ty: res_c_ty.clone(),
+                init: CInit::Expr(CExpr::call_in(
+                    self.fn_c_names[tc_fid.0].clone(),
+                    vec![src_arg],
+                    &self.tree,
+                )),
             });
             body.push(restore_stmt);
-            let res_id = CExpr::Ident("_res".to_string());
+            let res_id = CExpr::ident("_res", res_c_ty.clone());
             let ok_val = field_access(
-                field_access(field_access(res_id.clone(), "data"), "ok"),
+                field_access(
+                    field_access(res_id.clone(), "data", &mut self.tree),
+                    "ok",
+                    &mut self.tree,
+                ),
                 "f_0",
+                &mut self.tree,
             );
             body.push(CStmt::If {
-                cond: CExpr::Cmp {
-                    op: CCmpOp::Eq,
-                    lhs: Box::new(field_access(res_id, "tag")),
-                    rhs: Box::new(CExpr::IntLit(0, IntKind::I32)),
-                },
+                cond: CExpr::cmp(
+                    CCmpOp::Eq,
+                    child(field_access(res_id, "tag", &mut self.tree), &mut self.tree),
+                    child(
+                        CExpr::converted(
+                            CExpr::int(0, IntKind::I32),
+                            CType::Int(IntKind::U8),
+                            &mut self.tree,
+                        ),
+                        &mut self.tree,
+                    ),
+                ),
                 then_body: vec![
                     CStmt::Assign {
-                        lhs: CExpr::Deref(Box::new(out_id)),
+                        lhs: CExpr::deref(child(out_id, &mut self.tree), &self.tree),
                         rhs: ok_val,
                     },
-                    CStmt::Return(Some(CExpr::BoolLit(true))),
+                    CStmt::Return(Some(CExpr::boolean(true))),
                 ],
-                else_body: vec![CStmt::Return(Some(CExpr::BoolLit(false)))],
+                else_body: vec![CStmt::Return(Some(CExpr::boolean(false)))],
             });
         } else if let Some(c_fid) = clone_fn {
             let src_arg = self.emit_custom_clone_arg(c_fid, src_id);
             body.push(CStmt::Assign {
-                lhs: CExpr::Deref(Box::new(out_id)),
-                rhs: CExpr::Call {
-                    callee: self.fn_c_names[c_fid.0].clone(),
-                    args: vec![src_arg],
-                },
+                lhs: CExpr::deref(child(out_id, &mut self.tree), &self.tree),
+                rhs: CExpr::call_in(self.fn_c_names[c_fid.0].clone(), vec![src_arg], &self.tree),
             });
             body.push(restore_stmt);
-            body.push(CStmt::Return(Some(CExpr::BoolLit(true))));
+            body.push(CStmt::Return(Some(CExpr::boolean(true))));
         }
     }
 
@@ -431,12 +555,13 @@ impl Emitter<'_> {
         }
         let src_c_ty = self.lower_type(ty);
         if let (Some(c_fid), _) = self.custom_clone_fns_of(ty) {
-            let src_arg = self.emit_custom_clone_arg(c_fid, CExpr::Ident("src".to_string()));
-            let body = vec![CStmt::Return(Some(CExpr::Call {
-                callee: self.fn_c_names[c_fid.0].clone(),
-                args: vec![src_arg],
-            }))];
-            self.push_rt_helper(CFn {
+            let src_arg = self.emit_custom_clone_arg(c_fid, CExpr::ident("src", src_c_ty.clone()));
+            let body = vec![CStmt::Return(Some(CExpr::call_in(
+                self.fn_c_names[c_fid.0].clone(),
+                vec![src_arg],
+                &self.tree,
+            )))];
+            let helper = CFn {
                 is_static: true,
                 is_inline: false,
                 name: fn_name.clone(),
@@ -445,11 +570,12 @@ impl Emitter<'_> {
                     ("file".to_string(), CType::ConstCharPtr),
                     ("line".to_string(), CType::Int(IntKind::I32)),
                 ],
-                ret: src_c_ty,
+                ret: src_c_ty.clone(),
                 locals: Vec::new(),
                 unused_params: vec!["file".to_string(), "line".to_string()],
                 body,
-            });
+            };
+            self.push_rt_helper(helper);
             return fn_name;
         }
         self.needs_trap = true;
@@ -466,44 +592,53 @@ impl Emitter<'_> {
             CStmt::VarDecl {
                 name: "out".to_string(),
                 ty: out_c_ty.clone(),
-                init: CInit::Expr(zero_expr_for_type(&out_c_ty)),
+                init: CInit::Expr(zero_expr_for_type(&out_c_ty, &mut self.tree)),
             },
             CStmt::If {
-                cond: CExpr::BoolNot(Box::new(CExpr::Call {
-                    callee: try_fn,
-                    args: vec![
-                        CExpr::Ident("src".to_string()),
-                        CExpr::Ident("NULL".to_string()),
-                        CExpr::AddrOf(Box::new(CExpr::Ident("out".to_string()))),
+                cond: CExpr::not(child(
+                    CExpr::call_in(
+                        try_fn,
+                        vec![
+                            CExpr::ident("src", src_c_ty.clone()),
+                            CExpr::null(),
+                            CExpr::addr_of(
+                                child(CExpr::ident("out", out_c_ty.clone()), &mut self.tree),
+                                &mut self.tree,
+                            ),
+                        ],
+                        &self.tree,
+                    ),
+                    &mut self.tree,
+                )),
+                then_body: vec![CStmt::Expr(CExpr::call(
+                    "denim_rt_trap".to_string(),
+                    vec![
+                        CExpr::ident("file", CType::ConstCharPtr),
+                        CExpr::ident("line", CType::Int(IntKind::I32)),
+                        CExpr::int(0, IntKind::I32),
+                        CExpr::string("out of memory".to_string()),
                     ],
-                })),
-                then_body: vec![CStmt::Expr(CExpr::Call {
-                    callee: "denim_rt_trap".to_string(),
-                    args: vec![
-                        CExpr::Ident("file".to_string()),
-                        CExpr::Ident("line".to_string()),
-                        CExpr::IntLit(0, IntKind::I32),
-                        CExpr::StringLit("out of memory".to_string()),
-                    ],
-                })],
+                    CType::Void,
+                ))],
                 else_body: Vec::new(),
             },
-            CStmt::Return(Some(CExpr::Ident("out".to_string()))),
+            CStmt::Return(Some(CExpr::ident("out", out_c_ty.clone()))),
         ];
-        self.push_rt_helper(CFn {
+        let helper = CFn {
             is_static: true,
             is_inline: false,
             name: fn_name.clone(),
             params: vec![
-                ("src".to_string(), src_c_ty),
+                ("src".to_string(), src_c_ty.clone()),
                 ("file".to_string(), CType::ConstCharPtr),
                 ("line".to_string(), CType::Int(IntKind::I32)),
             ],
-            ret: out_c_ty,
+            ret: out_c_ty.clone(),
             locals: Vec::new(),
             unused_params: Vec::new(),
             body,
-        });
+        };
+        self.push_rt_helper(helper);
         fn_name
     }
 
@@ -527,18 +662,19 @@ impl Emitter<'_> {
         if let (Some(c_fid), _) = self.custom_clone_fns_of(ty) {
             let mut body = Vec::new();
             let restore_stmt = self.push_custom_clone_alloc_switch(&mut body);
-            let src_arg = self.emit_custom_clone_arg(c_fid, CExpr::Ident("src".to_string()));
+            let src_arg = self.emit_custom_clone_arg(c_fid, CExpr::ident("src", src_c_ty.clone()));
             body.push(CStmt::VarDecl {
                 name: "_out".to_string(),
                 ty: src_c_ty.clone(),
-                init: CInit::Expr(CExpr::Call {
-                    callee: self.fn_c_names[c_fid.0].clone(),
-                    args: vec![src_arg],
-                }),
+                init: CInit::Expr(CExpr::call_in(
+                    self.fn_c_names[c_fid.0].clone(),
+                    vec![src_arg],
+                    &self.tree,
+                )),
             });
             body.push(restore_stmt);
-            body.push(CStmt::Return(Some(CExpr::Ident("_out".to_string()))));
-            self.push_rt_helper(CFn {
+            body.push(CStmt::Return(Some(CExpr::ident("_out", src_c_ty.clone()))));
+            let helper = CFn {
                 is_static: true,
                 is_inline: false,
                 name: fn_name.clone(),
@@ -548,11 +684,12 @@ impl Emitter<'_> {
                     ("file".to_string(), CType::ConstCharPtr),
                     ("line".to_string(), CType::Int(IntKind::I32)),
                 ],
-                ret: src_c_ty,
+                ret: src_c_ty.clone(),
                 locals: Vec::new(),
                 unused_params: vec!["file".to_string(), "line".to_string()],
                 body,
-            });
+            };
+            self.push_rt_helper(helper);
             return fn_name;
         }
         self.needs_trap = true;
@@ -569,45 +706,54 @@ impl Emitter<'_> {
             CStmt::VarDecl {
                 name: "out".to_string(),
                 ty: out_c_ty.clone(),
-                init: CInit::Expr(zero_expr_for_type(&out_c_ty)),
+                init: CInit::Expr(zero_expr_for_type(&out_c_ty, &mut self.tree)),
             },
             CStmt::If {
-                cond: CExpr::BoolNot(Box::new(CExpr::Call {
-                    callee: try_fn,
-                    args: vec![
-                        CExpr::Ident("src".to_string()),
-                        CExpr::Ident("alloc".to_string()),
-                        CExpr::AddrOf(Box::new(CExpr::Ident("out".to_string()))),
+                cond: CExpr::not(child(
+                    CExpr::call_in(
+                        try_fn,
+                        vec![
+                            CExpr::ident("src", src_c_ty.clone()),
+                            CExpr::ident("alloc", CType::VoidPtr),
+                            CExpr::addr_of(
+                                child(CExpr::ident("out", out_c_ty.clone()), &mut self.tree),
+                                &mut self.tree,
+                            ),
+                        ],
+                        &self.tree,
+                    ),
+                    &mut self.tree,
+                )),
+                then_body: vec![CStmt::Expr(CExpr::call(
+                    "denim_rt_trap".to_string(),
+                    vec![
+                        CExpr::ident("file", CType::ConstCharPtr),
+                        CExpr::ident("line", CType::Int(IntKind::I32)),
+                        CExpr::int(0, IntKind::I32),
+                        CExpr::string("out of memory".to_string()),
                     ],
-                })),
-                then_body: vec![CStmt::Expr(CExpr::Call {
-                    callee: "denim_rt_trap".to_string(),
-                    args: vec![
-                        CExpr::Ident("file".to_string()),
-                        CExpr::Ident("line".to_string()),
-                        CExpr::IntLit(0, IntKind::I32),
-                        CExpr::StringLit("out of memory".to_string()),
-                    ],
-                })],
+                    CType::Void,
+                ))],
                 else_body: Vec::new(),
             },
-            CStmt::Return(Some(CExpr::Ident("out".to_string()))),
+            CStmt::Return(Some(CExpr::ident("out", out_c_ty.clone()))),
         ];
-        self.push_rt_helper(CFn {
+        let helper = CFn {
             is_static: true,
             is_inline: false,
             name: fn_name.clone(),
             params: vec![
-                ("src".to_string(), src_c_ty),
+                ("src".to_string(), src_c_ty.clone()),
                 ("alloc".to_string(), CType::VoidPtr),
                 ("file".to_string(), CType::ConstCharPtr),
                 ("line".to_string(), CType::Int(IntKind::I32)),
             ],
-            ret: out_c_ty,
+            ret: out_c_ty.clone(),
             locals: Vec::new(),
             unused_params: Vec::new(),
             body,
-        });
+        };
+        self.push_rt_helper(helper);
         fn_name
     }
 
@@ -640,21 +786,24 @@ impl Emitter<'_> {
         };
         let res_c_ty = self.lower_type(&res_mir_ty);
         let body = build_try_clone_res_body(
+            &src_c_ty,
             &out_c_ty,
             &res_c_ty,
             try_fn,
-            CExpr::Ident("NULL".to_string()),
+            CExpr::null(),
+            &mut self.tree,
         );
-        self.push_rt_helper(CFn {
+        let helper = CFn {
             is_static: true,
             is_inline: false,
             name: fn_name.clone(),
-            params: vec![("src".to_string(), src_c_ty)],
+            params: vec![("src".to_string(), src_c_ty.clone())],
             ret: res_c_ty,
             locals: Vec::new(),
             unused_params: Vec::new(),
             body,
-        });
+        };
+        self.push_rt_helper(helper);
         fn_name
     }
 
@@ -683,70 +832,86 @@ impl Emitter<'_> {
         };
         let res_c_ty = self.lower_type(&res_mir_ty);
         let body = build_try_clone_res_body(
+            &src_c_ty,
             &out_c_ty,
             &res_c_ty,
             try_fn,
-            CExpr::Ident("alloc".to_string()),
+            CExpr::ident("alloc", CType::VoidPtr),
+            &mut self.tree,
         );
-        self.push_rt_helper(CFn {
+        let helper = CFn {
             is_static: true,
             is_inline: false,
             name: fn_name.clone(),
             params: vec![
-                ("src".to_string(), src_c_ty),
+                ("src".to_string(), src_c_ty.clone()),
                 ("alloc".to_string(), CType::VoidPtr),
             ],
             ret: res_c_ty,
             locals: Vec::new(),
             unused_params: Vec::new(),
             body,
-        });
+        };
+        self.push_rt_helper(helper);
         fn_name
     }
 }
 
 fn build_try_clone_res_body(
+    src_c_ty: &CType,
     c_ty: &CType,
     res_c_ty: &CType,
     try_fn: String,
     alloc_arg: CExpr,
+    tree: &mut CTree,
 ) -> Vec<CStmt> {
     vec![
         CStmt::VarDecl {
             name: "out".to_string(),
             ty: c_ty.clone(),
-            init: CInit::Expr(zero_expr_for_type(c_ty)),
+            init: CInit::Expr(zero_expr_for_type(c_ty, tree)),
         },
         CStmt::If {
-            cond: CExpr::BoolNot(Box::new(CExpr::Call {
-                callee: try_fn,
-                args: vec![
-                    CExpr::Ident("src".to_string()),
-                    alloc_arg,
-                    CExpr::AddrOf(Box::new(CExpr::Ident("out".to_string()))),
-                ],
-            })),
-            then_body: vec![CStmt::Return(Some(alloc_err_expr(res_c_ty.clone())))],
+            cond: CExpr::not(child(
+                CExpr::call_in(
+                    try_fn,
+                    vec![
+                        CExpr::ident("src", src_c_ty.clone()),
+                        alloc_arg,
+                        CExpr::addr_of(child(CExpr::ident("out", c_ty.clone()), tree), tree),
+                    ],
+                    tree,
+                ),
+                tree,
+            )),
+            then_body: vec![CStmt::Return(Some(alloc_err_expr(res_c_ty.clone(), tree)))],
             else_body: Vec::new(),
         },
-        CStmt::Return(Some(CExpr::CompoundLit {
-            ty: res_c_ty.clone(),
-            init: Box::new(CInit::StructFields(vec![
-                (
-                    "tag".to_string(),
-                    CInit::Expr(CExpr::IntLit(0, IntKind::I32)),
-                ),
-                (
-                    "data".to_string(),
-                    CInit::StructFields(vec![(
-                        "ok".to_string(),
+        CStmt::Return(Some(CExpr::compound(
+            res_c_ty.clone(),
+            child(
+                CInit::StructFields(vec![
+                    (
+                        "tag".to_string(),
+                        CInit::Expr(CExpr::converted(
+                            CExpr::int(0, IntKind::I32),
+                            CType::Int(IntKind::U8),
+                            tree,
+                        )),
+                    ),
+                    (
+                        "data".to_string(),
                         CInit::StructFields(vec![(
-                            "f_0".to_string(),
-                            CInit::Expr(CExpr::Ident("out".to_string())),
+                            "ok".to_string(),
+                            CInit::StructFields(vec![(
+                                "f_0".to_string(),
+                                CInit::Expr(CExpr::ident("out", c_ty.clone())),
+                            )]),
                         )]),
-                    )]),
-                ),
-            ])),
-        })),
+                    ),
+                ]),
+                tree,
+            ),
+        ))),
     ]
 }

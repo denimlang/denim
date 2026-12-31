@@ -7,7 +7,7 @@ fn main() {
     and_v := (or_all & u8(0x0C))
     xor_v := (or_all ^ u8(1))
     not_v := ~u8(0x0F)
-    mut sh := 2
+    mut sh := u32(2)
     sh <<= 4
     shr_v := sh >> 2
     cmp := (sh & u32(32)) != u32(0)

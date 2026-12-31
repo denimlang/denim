@@ -338,7 +338,7 @@ fn check_probe_b_case(dir: &std::path::Path, main_src: &str, expect_ok: bool) ->
 }
 
 #[test]
-fn r10_probe_b_oom_error_and_try_make_mut_under_san() {
+fn r10_probe_b_oom_error_and_try_clone_mut_under_san() {
     let dir = TempDir::new("r10_probe_b");
     let b_dir = dir.0.join("probe_b");
     fs::create_dir_all(&b_dir).expect("mkdir probe_b");
@@ -367,11 +367,11 @@ fn main() -> int {
         false,
     );
     assert!(
-        err_b.contains("read-only") && err_b.contains("make_mut()"),
+        err_b.contains("read-only") && err_b.contains("clone_mut()"),
         "unexpected probe b diagnostic:\n{err_b}"
     );
 
-    // 2. `with mut s := r.make_mut()` fails under `oom = "error"` suggesting `.try_make_mut()?`.
+    // 2. `with mut s := r.clone_mut()` fails under `oom = "error"` suggesting `.try_clone_mut()?`.
     let err_mm = check_probe_b_case(
         &b_dir,
         "\
@@ -379,7 +379,7 @@ struct S { xs: [..]int }
 fn run() -> Result[int, _] {
     mut r := ref.try_new(S{ xs: [1, 2, 3][..].try_clone()? })?
     r2 := r.clone()
-    with mut s := r.make_mut() {
+    with mut s := r.clone_mut() {
         for mut x in s.xs { x += 1 }
     }
     return Ok(r2.xs[0] + r.xs[0])
@@ -392,12 +392,12 @@ fn main() -> int {
         false,
     );
     assert!(
-        err_mm.contains("`.make_mut()` stops on out-of-memory")
-            && err_mm.contains("`.try_make_mut()?`"),
+        err_mm.contains("`.clone_mut()` stops on out-of-memory")
+            && err_mm.contains("`.try_clone_mut()?`"),
         "unexpected make_mut oom diagnostic:\n{err_mm}"
     );
 
-    // 3. `with mut s := r.try_make_mut()?` passes `oom = "error"` and runs cleanly under sanitizers.
+    // 3. `with mut s := r.try_clone_mut()?` passes `oom = "error"` and runs cleanly under sanitizers.
     check_probe_b_case(
         &b_dir,
         "\
@@ -405,7 +405,7 @@ struct S { xs: [..]int }
 fn run() -> Result[int, _] {
     mut r := ref.try_new(S{ xs: [1, 2, 3][..].try_clone()? })?
     r2 := r.clone()
-    with mut s := r.try_make_mut()? {
+    with mut s := r.try_clone_mut()? {
         for mut x in s.xs { x += 1 }
     }
     return Ok(r2.xs[0] + r.xs[0])
@@ -431,47 +431,47 @@ fn r10_ref_readonly_and_make_mut_weak_clone_in_rejects() {
         (
             "assign_field.den",
             "struct S { x: int }\nfn main() {\n    mut r := ref S{ x: 1 }\n    r.x = 2\n}\n",
-            &["read-only", "r.make_mut()"],
+            &["read-only", "r.clone_mut()"],
         ),
         (
             "with_mut_field.den",
             "struct S { xs: [..]int }\nfn main() {\n    mut r := ref S{ xs: [..]int{1} }\n    with mut xs := r.xs { xs.push(2) }\n}\n",
-            &["read-only", "r.make_mut()"],
+            &["read-only", "r.clone_mut()"],
         ),
         (
             "mut_method_on_ref.den",
             "struct S {\n    x: int\n\n    fn bump(mut self) { self.x += 1 }\n}\nfn main() {\n    mut r := ref S{ x: 1 }\n    r.bump()\n}\n",
-            &["read-only", "r.make_mut()"],
+            &["read-only", "r.clone_mut()"],
         ),
         (
             "mut_arg_field.den",
             "struct S { xs: [..]int }\nfn add(mut xs: [..]int) { xs.push(1) }\nfn main() {\n    mut r := ref S{ xs: [..]int{1} }\n    add(mut r.xs)\n}\n",
-            &["read-only", "r.make_mut()"],
+            &["read-only", "r.clone_mut()"],
         ),
         (
             "mut_view_binding.den",
             "struct S { xs: [..]int }\nfn main() {\n    mut r := ref S{ xs: [..]int{1} }\n    mut v := r.xs[..]\n    v[0] = 2\n}\n",
-            &["cannot bind read-only view to `mut v`", "r.make_mut()"],
+            &["cannot bind read-only view to `mut v`", "r.clone_mut()"],
         ),
         (
             "make_mut_missing_with_mut.den",
-            "struct S { x: int }\nfn main() {\n    mut r := ref S{ x: 1 }\n    with s := r.make_mut() { _ := s.x }\n}\n",
-            &["target of `with mut`", "with mut s := r.make_mut()"],
+            "struct S { x: int }\nfn main() {\n    mut r := ref S{ x: 1 }\n    with s := r.clone_mut() { _ := s.x }\n}\n",
+            &["target of `with mut`", "with mut s := r.clone_mut()"],
         ),
         (
             "make_mut_immutable_ref.den",
-            "struct S { x: int }\nfn main() {\n    r := ref S{ x: 1 }\n    with mut s := r.make_mut() { s.x = 2 }\n}\n",
+            "struct S { x: int }\nfn main() {\n    r := ref S{ x: 1 }\n    with mut s := r.clone_mut() { s.x = 2 }\n}\n",
             &["`r` is fixed and cannot be changed", "mut r"],
         ),
         (
-            "try_make_mut_without_try.den",
-            "struct S { x: int }\nfn f() -> Result[void, _] {\n    mut r := ref S{ x: 1 }\n    with mut s := r.try_make_mut() { _ := s }\n    return Ok()\n}\nfn main() { _ := f() }\n",
-            &["try_make_mut()?"],
+            "try_clone_mut_without_try.den",
+            "struct S { x: int }\nfn f() -> Result[void, _] {\n    mut r := ref S{ x: 1 }\n    with mut s := r.try_clone_mut() { _ := s }\n    return Ok()\n}\nfn main() { _ := f() }\n",
+            &["try_clone_mut()?"],
         ),
         (
-            "try_make_mut_alloc_none.den",
-            "use std.mem\nstruct S { x: int }\nfn f() -> Result[void, _] {\n    mut r := ref S{ x: 1 }\n    with Alloc = mem.none {\n        with mut s := r.try_make_mut()? { s.x = 2 }\n    }\n    return Ok()\n}\nfn main() { _ := f() }\n",
-            &["`.try_make_mut()` allocation is not allowed inside `with Alloc = mem.none`"],
+            "try_clone_mut_alloc_none.den",
+            "use std.mem\nstruct S { x: int }\nfn f() -> Result[void, _] {\n    mut r := ref S{ x: 1 }\n    with Alloc = mem.none {\n        with mut s := r.try_clone_mut()? { s.x = 2 }\n    }\n    return Ok()\n}\nfn main() { _ := f() }\n",
+            &["`.try_clone_mut()` allocation is not allowed inside `with Alloc = mem.none`"],
         ),
         (
             "try_clone_in_weak_list.den",
@@ -517,7 +517,7 @@ struct Outer {
 fn main() {
     mut r := ref Outer{ lo: 1, hi: 2, inner: Inner{ n: 1 } }
     for i in 0..2 {
-        with mut s := r.make_mut() {
+        with mut s := r.clone_mut() {
             s.lo += 10
             s.inner.n = 100
             if i == 1 {
@@ -544,7 +544,7 @@ use std.os
 struct Range { lo: int, hi: int, assert(lo <= hi) }
 fn main() {
     mut r := ref Range{ lo: 1, hi: 5 }
-    with mut s := r.make_mut() {
+    with mut s := r.clone_mut() {
         s.lo += os.args().len * 20
     }
     print(\"{r.lo}\")
@@ -561,7 +561,7 @@ fn main() {
         "unexpected fallthrough trap:\n{err_fall}"
     );
 
-    // Trap on `return` inside `with mut s := r.make_mut()` when nested ruled struct is broken.
+    // Trap on `return` inside `with mut s := r.clone_mut()` when nested ruled struct is broken.
     let trap_ret = dir.0.join("trap_ret.den");
     fs::write(
         &trap_ret,
@@ -570,7 +570,7 @@ use std.os
 struct Inner { n: int in 0..=3 }
 struct Outer { inner: Inner }
 fn bad(mut r: ref Outer, x: int, early: bool) -> int {
-    with mut s := r.make_mut() {
+    with mut s := r.clone_mut() {
         s.inner.n = x
         if early {
             return 1
@@ -602,17 +602,17 @@ fn r10_ref_readonly_extra_forms_and_borrow_rejects() {
         (
             "index_assign.den",
             "struct S { xs: [..]int }\nfn main() {\n    mut r := ref S{ xs: [..]int{1, 2} }\n    r.xs[0] = 9\n}\n",
-            &["read-only", "r.make_mut()"],
+            &["read-only", "r.clone_mut()"],
         ),
         (
             "compound_assign.den",
             "struct S { x: int }\nfn main() {\n    mut r := ref S{ x: 1 }\n    r.x += 1\n}\n",
-            &["read-only", "r.make_mut()"],
+            &["read-only", "r.clone_mut()"],
         ),
         (
             "for_mut_ref.den",
             "struct S { xs: [..]int }\nfn main() {\n    mut r := ref S{ xs: [..]int{1, 2} }\n    for mut x in r.xs { x += 1 }\n}\n",
-            &["read-only", "r.make_mut()"],
+            &["read-only", "r.clone_mut()"],
         ),
         (
             "enum_weak_clone_in.den",
@@ -621,7 +621,7 @@ fn r10_ref_readonly_extra_forms_and_borrow_rejects() {
         ),
         (
             "read_r_inside_make_mut.den",
-            "struct S { x: int }\nfn main() {\n    mut r := ref S{ x: 1 }\n    with mut s := r.make_mut() {\n        s.x = 2\n        print(\"{r.x}\")\n    }\n}\n",
+            "struct S { x: int }\nfn main() {\n    mut r := ref S{ x: 1 }\n    with mut s := r.clone_mut() {\n        s.x = 2\n        print(\"{r.x}\")\n    }\n}\n",
             &["cannot read `r` while it is mutably borrowed by `s`"],
         ),
     ];
@@ -646,14 +646,14 @@ fn r10_ref_readonly_extra_forms_and_borrow_rejects() {
 fn r10_make_mut_continue_and_or_break_exits_and_field_ref_under_san() {
     let dir = TempDir::new("r10_exits_field");
 
-    // Field `box.r.make_mut()` works cleanly under ASan/UBSan.
+    // Field `box.r.clone_mut()` works cleanly under ASan/UBSan.
     let field_src = "\
 struct S { x: int }
 struct Box { r: ref S }
 fn main() {
     mut b := Box{ r: ref S{ x: 1 } }
     r2 := b.r.clone()
-    with mut s := b.r.make_mut() {
+    with mut s := b.r.clone_mut() {
         s.x = 42
     }
     print(\"{r2.x} {b.r.x}\")
@@ -664,7 +664,7 @@ fn main() {
         "1 42"
     );
 
-    // `continue` exit inside `with mut s := r.make_mut()` traps on broken struct rule.
+    // `continue` exit inside `with mut s := r.clone_mut()` traps on broken struct rule.
     let trap_cont = dir.0.join("trap_continue.den");
     fs::write(
         &trap_cont,
@@ -674,7 +674,7 @@ struct Range { lo: int, hi: int, assert(lo <= hi) }
 fn main() {
     mut r := ref Range{ lo: 1, hi: 5 }
     for i in 0..2 {
-        with mut s := r.make_mut() {
+        with mut s := r.clone_mut() {
             s.lo += os.args().len * 20
             if i == 0 {
                 continue
@@ -694,7 +694,7 @@ fn main() {
         "unexpected continue trap:\n{err_cont}"
     );
 
-    // `or { break }` exit inside `with mut s := r.make_mut()` traps on broken struct rule.
+    // `or { break }` exit inside `with mut s := r.clone_mut()` traps on broken struct rule.
     let trap_or_break = dir.0.join("trap_or_break.den");
     fs::write(
         &trap_or_break,
@@ -705,7 +705,7 @@ fn maybe() -> Option[int] { return None }
 fn main() {
     mut r := ref Range{ lo: 1, hi: 5 }
     for _ in 0..2 {
-        with mut s := r.make_mut() {
+        with mut s := r.clone_mut() {
             s.lo += os.args().len * 20
             _ := maybe() or { break }
             s.hi += os.args().len * 20
@@ -2611,4 +2611,32 @@ fn main() {
         String::from_utf8_lossy(&run_out.stdout).trim(),
         "drop:oom-1\nstate_none=true\nstate_mut_none=true\nlist_oom=true\nref_oom=true"
     );
+}
+
+#[test]
+fn oom_error_lets_no_system_result_through() {
+    let dir = TempDir::new("oom_system_results");
+    let pkg = dir.0.join("strict");
+    fs::create_dir_all(pkg.join("src")).expect("mkdir strict");
+    fs::write(
+        pkg.join("package.toml"),
+        "[package]\nname = \"strict\"\nversion = \"0.1.0\"\n\n[checks]\noom = \"error\"\n",
+    )
+    .expect("write package.toml");
+    fs::write(
+        pkg.join("src/main.den"),
+        "use std.fs\nuse std.os\n\nfn main() {\n    a := os.cwd()\n    b := os.vars()\n    c := fs.temp_dir()\n    print(\"{a.len} {b.len} {c.len}\")\n}\n",
+    )
+    .expect("write main.den");
+    let out = crate::common::denim_cmd()
+        .args(["check", pkg.to_str().unwrap()])
+        .output()
+        .expect("denim check strict");
+    let err = String::from_utf8_lossy(&out.stderr);
+    for call in ["`os.cwd`", "`os.vars`", "`fs.temp_dir`"] {
+        assert!(
+            !out.status.success() && err.contains(&format!("{call} may stop on out-of-memory")),
+            "{err}"
+        );
+    }
 }

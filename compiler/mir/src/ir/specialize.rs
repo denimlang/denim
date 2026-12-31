@@ -692,6 +692,7 @@ fn specialize_check_fact(fact: &mut CheckFact, mapping: &[(TypeParamId, IntKind)
                 }
             }
         }
+        CheckFact::StackDepth { .. } => {}
     }
 }
 

@@ -10,6 +10,7 @@ use crate::types::{CapKind, FloatKind, IntKind, StdIntrinsic, Type, TypeOwner};
 use super::Checker;
 use super::context::{FnContext, ParamSig};
 use super::expr::hir_error;
+use super::renamed::{current_sort_name, plain_sort_call};
 
 impl<'a> Checker<'a> {
     pub(super) fn check_float_from_bits_call(
@@ -160,8 +161,7 @@ impl<'a> Checker<'a> {
             | "clear" | "truncate" | "reserve" | "try_reserve" | "swap" => {
                 self.check_list_mut_method(hir_recv, elem_ty, method, args, span, ctx)
             }
-            "sort" | "sort_by" | "try_sort" | "try_sort_by" | "sort_unstable"
-            | "sort_unstable_by" | "binary_search" | "lower_bound" => {
+            name if is_sort_or_search_name(name) => {
                 self.report_sort_search_method_rewrite(&hir_recv, method, args, span, ctx)
             }
             "utf8" | "raw_str" if *elem_ty.peel_alias() == Type::Int(IntKind::U8) => {
@@ -894,7 +894,20 @@ impl<'a> Checker<'a> {
         if matches!(method.name.as_str(), "clone_in" | "try_clone_in") {
             return self.check_generic_clone_method(hir_recv, method, args, span, ctx);
         }
-        if matches!(method.name.as_str(), "make_mut" | "try_make_mut") {
+        let old_make_mut = matches!(method.name.as_str(), "make_mut" | "try_make_mut")
+            && self.ref_inner_method_owner(&inner_ty, method).is_none();
+        if old_make_mut {
+            let new = method.name.replace("make_mut", "clone_mut");
+            self.errors.push(
+                SemaError::new(format!("`{}` is now `{new}`", method.name), method.span)
+                    .with_safe_fix(
+                        method.span,
+                        new.clone(),
+                        format!("renamed `{}` to `{new}`", method.name),
+                    ),
+            );
+        }
+        if old_make_mut || matches!(method.name.as_str(), "clone_mut" | "try_clone_mut") {
             return self
                 .check_ref_make_mut_call(hir_recv, inner_ty, recv_span, method, args, span, ctx);
         }
@@ -959,7 +972,7 @@ impl<'a> Checker<'a> {
         span: Span,
         ctx: &mut FnContext,
     ) -> HirExpr {
-        let fallible = method.name == "try_make_mut";
+        let fallible = method.name.starts_with("try_");
         let hir_args = self.check_call_args(&method.name, &[], args, span, ctx);
         if let Err(err) = self.check_place_mutability(&hir_recv, ctx) {
             self.errors.push(*err);
@@ -988,13 +1001,13 @@ impl<'a> Checker<'a> {
             };
             let (msg, fix) = if fallible {
                 (
-                    "`.try_make_mut()` can only be used as `with mut s := ...try_make_mut()?`",
-                    format!("write `with mut s := {recv_text}.try_make_mut()? {{ ... }}`"),
+                    "`.try_clone_mut()` can only be used as `with mut s := ...try_clone_mut()?`",
+                    format!("write `with mut s := {recv_text}.try_clone_mut()? {{ ... }}`"),
                 )
             } else {
                 (
-                    "`.make_mut()` can only be used as the target of `with mut`",
-                    format!("write `with mut s := {recv_text}.make_mut() {{ ... }}`"),
+                    "`.clone_mut()` can only be used as the target of `with mut`",
+                    format!("write `with mut s := {recv_text}.clone_mut() {{ ... }}`"),
                 )
             };
             self.errors.push(SemaError::new(msg, span).with_fix(fix));
@@ -1396,11 +1409,12 @@ impl<'a> Checker<'a> {
         let name = method.name.as_str();
         let recv_src = self.slice(hir_recv.span).trim();
         let (is_mut, expected_arity) = match name {
-            "sort" | "try_sort" | "sort_unstable" => (true, 0usize),
-            "sort_by" | "try_sort_by" | "sort_unstable_by" => (true, 1usize),
+            "sort" | "try_sort" | "sort_unstable" | "sort_in_place" => (true, 0usize),
             "binary_search" | "lower_bound" => (false, 1usize),
-            _ => unreachable!(),
+            _ => (true, 1usize),
         };
+        // The function written instead, by the name it has now.
+        let new_name = current_sort_name(name);
         let recv_arg = if is_mut {
             format!("mut {recv_src}")
         } else {
@@ -1408,25 +1422,47 @@ impl<'a> Checker<'a> {
         };
         let mut err = SemaError::new(format!("`{name}` is a function, not a method"), method.span);
         if args.len() == expected_arity {
-            let (fix_span, replacement) = if expected_arity == 0 {
-                (span, format!("{name}({recv_arg})"))
+            let (fix_span, replacement) = if name == "sort" {
+                (span, plain_sort_call(&recv_arg, ctx))
+            } else if expected_arity == 0 {
+                (span, format!("{new_name}({recv_arg})"))
             } else {
                 let prefix_span = Span::new(hir_recv.span.start, args[0].span.start);
-                (prefix_span, format!("{name}({recv_arg}, "))
+                (prefix_span, format!("{new_name}({recv_arg}, "))
             };
             err = err.with_safe_fix(
                 fix_span,
                 replacement,
-                format!("rewrote `.{name}(...)` to `{name}(...)`"),
+                format!("rewrote `.{name}(...)` to `{new_name}(...)`"),
             );
         } else if expected_arity == 0 {
-            err = err.with_fix(format!("call `{name}({recv_arg})`"));
+            err = err.with_fix(format!("call `{new_name}({recv_arg})`"));
         } else {
-            err = err.with_fix(format!("call `{name}({recv_arg}, ...)`"));
+            err = err.with_fix(format!("call `{new_name}({recv_arg}, ...)`"));
         }
         self.errors.push(err);
         hir_error(span)
     }
+}
+
+/// A sorting or searching function of `std.core`, under the name it has or had: written as a
+/// method it is rewritten into the call.
+pub(super) fn is_sort_or_search_name(name: &str) -> bool {
+    matches!(
+        name,
+        "sort"
+            | "try_sort"
+            | "sort_by"
+            | "try_sort_by"
+            | "sort_unstable"
+            | "sort_unstable_by"
+            | "sort_in_place"
+            | "sort_in_place_by"
+            | "sort_stable_alloc_by"
+            | "try_sort_stable_alloc_by"
+            | "binary_search"
+            | "lower_bound"
+    )
 }
 
 /// `swap(mut self, i: int, j: int)` on a list or a mutable view.

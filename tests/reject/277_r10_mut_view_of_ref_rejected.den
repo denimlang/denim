@@ -1,5 +1,5 @@
 // error-line: 6
-// error-contains: make_mut()
+// error-contains: clone_mut()
 struct S { xs: [..]int }
 fn main() {
     r := ref S{ xs: [..]int{1, 2, 3} }

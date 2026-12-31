@@ -1,0 +1,21 @@
+// error-line: 11
+// error-contains: `drop` may not allocate: `.push()` allocation
+
+struct Log {
+    last: Option[int]
+    lines: [..]int
+
+    fn drop(mut self) {
+        x := self.last or {
+            print("none")
+            self.lines.push(1)
+            return
+        }
+        print("{x}")
+    }
+}
+
+fn main() {
+    log := Log{last: None, lines: [..]int{}}
+    print("{log.lines.len}")
+}

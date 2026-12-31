@@ -35,9 +35,14 @@ impl MirModule {
             .collect();
         roots.extend(self.entry_fn);
         roots.extend(self.tests.iter().map(|t| t.fn_id));
+        self.fns_reached_from(roots)
+    }
+
+    /// `roots` and all that they reach, generic templates included: an instance is verified
+    /// through its template, which nothing calls.
+    fn fns_reached_from(&self, mut roots: Vec<FnId>) -> HashSet<FnId> {
         loop {
             let reached = self.collect_reachable_fns(&roots);
-            // An instance is verified through its template, which nothing calls.
             let templates: Vec<FnId> = reached
                 .iter()
                 .filter_map(|id| self.functions.get(id.0)?.instantiated_from.as_ref())
@@ -49,5 +54,27 @@ impl MirModule {
             }
             roots.extend(templates);
         }
+    }
+
+    /// How many `unsafe` sites of std the program can come to run: from `main`, or from every
+    /// function outside std when there is no `main`.
+    #[must_use]
+    pub fn reached_std_unsafe_count(&self) -> usize {
+        let reached = match self.entry_fn {
+            Some(entry) => self.fns_reached_from(vec![entry]),
+            None => self.fns_used_outside_std(),
+        };
+        self.unsafe_sites
+            .iter()
+            .filter(|site| site.is_std)
+            .filter(|site| {
+                self.functions.iter().any(|f| {
+                    f.is_std
+                        && reached.contains(&f.id)
+                        && f.span.start <= site.span.start
+                        && site.span.end <= f.span.end
+                })
+            })
+            .count()
     }
 }

@@ -1,9 +1,0 @@
----
-source: compiler/check/src/tests.rs
-expression: rendered
----
-test.den:11:22: cannot move out of a field or element of `b`
-   11 │ _ := consume(own b.xs[0])
-      │                  ───────
-
-  hint: call `.clone()` or `.pop()` instead

@@ -1,7 +1,7 @@
 //! Type checking for `Ptr[T]` and `MutPtr[T]` pointers.
 
 use denim_syntax::Span;
-use denim_syntax::ast::{CallArg, Expr, ExprKind, ParamMode, UnaryOp};
+use denim_syntax::ast::{CallArg, Expr, ParamMode};
 
 use crate::diagnostic::SemaError;
 use crate::hir::{
@@ -55,7 +55,6 @@ impl<'a> Checker<'a> {
         mutable: bool,
         args: &[CallArg],
         span: Span,
-        expected: Option<&Type>,
         ctx: &mut FnContext,
     ) -> HirExpr {
         let ctor_name = if mutable { "MutPtr" } else { "Ptr" };
@@ -93,28 +92,6 @@ impl<'a> Checker<'a> {
         } else {
             Type::Ptr(Box::new(hir_place.ty.clone()))
         };
-        if let Some(exp) = expected
-            && (!mutable || ctx.mut_prefix_allowed_span == Some(span))
-            && self.expected_already_wants_ptr(exp, mutable, &hir_place.ty)
-        {
-            let arg_text = self.slice(arg.value.span).to_string();
-            let replacement = if mutable {
-                format!("mut {arg_text}")
-            } else {
-                arg_text
-            };
-            self.hints.push(
-                SemaError::hint(
-                    format!("`{ctor_name}(...)` is not needed when a pointer is already expected"),
-                    span,
-                )
-                .with_safe_fix(
-                    span,
-                    replacement,
-                    format!("removed redundant `{ctor_name}(...)`"),
-                ),
-            );
-        }
         HirExpr {
             kind: HirExprKind::AddrOf {
                 place: Box::new(hir_place),
@@ -122,16 +99,6 @@ impl<'a> Checker<'a> {
             },
             ty: ptr_ty,
             span,
-        }
-    }
-
-    fn expected_already_wants_ptr(&self, expected: &Type, mutable: bool, inner_ty: &Type) -> bool {
-        match expected.peel_alias() {
-            Type::Ptr(t) => !mutable && **t == *inner_ty,
-            Type::MutPtr(t) => mutable && **t == *inner_ty,
-            Type::Option(inner) => self.expected_already_wants_ptr(inner, mutable, inner_ty),
-            Type::Result { ok, .. } => self.expected_already_wants_ptr(ok, mutable, inner_ty),
-            _ => false,
         }
     }
 
@@ -237,32 +204,6 @@ impl<'a> Checker<'a> {
             kind: HirExprKind::Deref(Box::new(hir_inner)),
             ty: target_ty,
             span,
-        }
-    }
-
-    /// Emits a hint with a safe fix when `*p` is written in a position where reach-through
-    /// already applies.
-    pub(super) fn emit_redundant_deref_hint(&mut self, expr: &Expr) {
-        let stripped = super::first_use::strip_parens(expr);
-        if let ExprKind::Unary {
-            op: UnaryOp::Deref,
-            expr: inner,
-        } = &stripped.kind
-        {
-            let inner_text = self.slice(inner.span).to_string();
-            if !inner_text.contains('\n') {
-                self.hints.push(
-                    SemaError::hint(
-                        "redundant `*`: pointers reach through automatically here",
-                        expr.span,
-                    )
-                    .with_safe_fix(
-                        expr.span,
-                        inner_text,
-                        "removed redundant `*`",
-                    ),
-                );
-            }
         }
     }
 

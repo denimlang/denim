@@ -440,13 +440,14 @@ fn proof_store_enforces_size_cap_by_evicting_oldest_entries() {
     let entry_size = encode_cert_bundle(&sample).len() as u64;
     // Cap allows at most 2 entries at a time.
     let cap = entry_size * 2 + 16;
-    let mut store = ProofStore::in_dir(dir.clone(), cap, "v1");
-
-    store.save("key_oldest", &sample);
+    // An entry an earlier run left, then a later run that saves two more.
+    ProofStore::in_dir(dir.clone(), cap, "v1").save("key_oldest", &sample);
     thread::sleep(Duration::from_millis(20));
+    let mut store = ProofStore::in_dir(dir.clone(), cap, "v1");
     store.save("key_middle", &sample);
     thread::sleep(Duration::from_millis(20));
     store.save("key_newest", &sample);
+    store.trim();
 
     let files = dir_cert_files(&dir);
     let total_bytes: u64 = files.iter().map(|(_, sz)| *sz).sum();
@@ -460,6 +461,40 @@ fn proof_store_enforces_size_cap_by_evicting_oldest_entries() {
         "oldest entry must be evicted first"
     );
     assert!(dir.join("key_newest.cert").exists());
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn proof_store_keeps_what_the_current_run_used_even_over_the_cap() {
+    let dir = fresh_store_dir("cap_used");
+    let cert = vec![LinearFnCert::default()];
+    let entry_size = encode_cert_bundle(&cert).len() as u64;
+    // Room for one entry.
+    let cap = entry_size + entry_size / 2;
+    let mut earlier = ProofStore::in_dir(dir.clone(), u64::MAX, "v1");
+    for key in ["loaded", "unused_1", "unused_2"] {
+        earlier.save(key, &cert);
+    }
+    thread::sleep(Duration::from_millis(20));
+
+    let mut run = ProofStore::in_dir(dir.clone(), cap, "v1");
+    assert!(run.load("loaded").is_some());
+    run.save("saved_1", &cert);
+    run.save("saved_2", &cert);
+    run.trim();
+    for key in ["loaded", "saved_1", "saved_2"] {
+        assert!(dir.join(format!("{key}.cert")).exists(), "{key} was used");
+    }
+    assert_eq!(dir_cert_files(&dir).len(), 3);
+
+    // The next run uses none of them and writes one, so the store comes back within the cap.
+    let mut next = ProofStore::in_dir(dir.clone(), cap, "v1");
+    next.save("other", &cert);
+    next.trim();
+    let left = dir_cert_files(&dir);
+    assert_eq!(left.len(), 1, "{left:?}");
+    assert!(dir.join("other.cert").exists());
 
     let _ = fs::remove_dir_all(&dir);
 }

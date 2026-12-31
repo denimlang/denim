@@ -1,0 +1,18 @@
+// error-line: 12
+// error-contains: `put` replaces all of `self`
+
+fn put[T](mut x: T, own y: T) {
+    x = own y
+}
+
+struct R {
+    n: int
+
+    fn drop(mut self) {
+        put(mut self, R{n: 0})
+    }
+}
+
+fn main() {
+    _ := R{n: 7}
+}

@@ -1,10 +1,13 @@
 //! Shared C11 compile/run test harness and C emission snapshots for `denim-cgen`.
 
+mod atomics;
 mod leaks;
+mod llvm;
 mod m1;
 mod m2;
 mod m3;
 mod traps;
+mod typed;
 mod win_console;
 
 use std::fs;
@@ -95,6 +98,7 @@ pub(super) fn compile_to_c(file_name: &str, src: &str) -> String {
         render_errors(file_name, src, &checked.errors)
     );
     let mir = lower(file_name, src, &checked.module);
+    typed::assert_types(&mir, file_name);
     emit_c(&mir)
 }
 
@@ -117,10 +121,16 @@ pub(super) fn compile_to_c_proved(
         report.rejections
     );
     summary.sync_certified(&mir);
+    typed::assert_types(&mir, file_name);
     (emit_c(&mir), summary)
 }
 
 pub(super) fn compile_m3_to_c(file_name: &str, src: &str, is_test_build: bool) -> String {
+    emit_c(&lower_m3(file_name, src, is_test_build))
+}
+
+/// The module both backends emit from: checked, proved and with drops.
+pub(super) fn lower_m3(file_name: &str, src: &str, is_test_build: bool) -> denim_mir::MirModule {
     let checked = check(src);
     assert!(
         checked.errors.is_empty(),
@@ -148,7 +158,7 @@ pub(super) fn compile_m3_to_c(file_name: &str, src: &str, is_test_build: bool) -
             ..denim_lower::LowerOptions::default()
         },
     );
-    emit_c(&mir)
+    mir
 }
 
 /// The C without `runtime/win_console.h`, which is the same text in every program that

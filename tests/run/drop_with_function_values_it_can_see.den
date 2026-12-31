@@ -1,0 +1,33 @@
+// expect: 2 items
+// expect: 0
+// expect: 1
+// expect: 2
+
+struct Good {
+    n: int
+
+    fn drop(mut self) {
+        each(self.n, n => print(n))
+        f := show
+        f(self.n)
+    }
+}
+
+fn show(n: int) {
+    print(n)
+}
+
+fn each(n: int, f: fn(int)) {
+    again(n, f)
+}
+
+fn again(n: int, f: fn(int)) {
+    for i in 0..n {
+        f(i)
+    }
+}
+
+fn main() {
+    g := Good{n: 2}
+    print("{g.n} items")
+}

@@ -139,6 +139,7 @@ pub(super) fn check_pub_missing_req(
         || func.is_closure
         || func.is_global_init
         || func.name == "main"
+        || func.checks_its_own_requirements()
     {
         return None;
     }
@@ -194,6 +195,7 @@ pub(super) fn check_pub_missing_req(
         | CheckFact::DivNoOverflow { .. }
         | CheckFact::ShlNoOverflow { .. }
         | CheckFact::Panic { .. }
+        | CheckFact::StackDepth { .. }
         | CheckFact::Assert { .. }
         | CheckFact::DisjointRanges { .. } => None,
     }?;

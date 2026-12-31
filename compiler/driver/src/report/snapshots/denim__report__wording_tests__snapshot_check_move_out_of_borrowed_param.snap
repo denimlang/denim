@@ -1,0 +1,9 @@
+---
+source: compiler/driver/src/report/wording_tests.rs
+expression: user_output(src)
+---
+test.den:6:12: cannot move out of borrowed parameter `xs`
+    6 │ return consume(own xs)
+      │        ─────────────── parameter is borrowed (not `own`) on line 5
+
+  hint: mark the parameter `own xs` or call `xs.clone()`

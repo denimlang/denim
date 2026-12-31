@@ -56,6 +56,7 @@ fn main() -> Result[void, io.Error] {
         deps: std::collections::HashMap::new(),
         test_deps: std::collections::HashMap::new(),
         int_width: crate::IntWidth::Portable32Or64,
+        listed_os: crate::ListedOs::ALL,
         files: vec![parsed.file],
     };
     let res = crate::check_workspace_with_options(
@@ -707,39 +708,18 @@ fn main() {
 
 #[test]
 fn same_type_conversion_emits_hint_with_fix_and_skips_aliases_and_distinct() {
-    let hint = check_single_hint(
+    // A number conversion shows how wide the number is, so no hint asks to delete it.
+    let numbers = crate::check(
         "\
-fn f(x: int) -> int {
-    return int(x)
+fn f(x: int, y: i32, a: [2]u8) -> int {
+    b := i32(y)
+    c := [2]u8(a)
+    return int(x + 1) * 2 + int(b) + int(c[0])
 }
 ",
     );
-    assert_eq!(
-        hint,
-        "\
-test.den:2:12: hint: `x` already has type `int`
-    2 │ return int(x)
-      │        ──────
-  fix │ return x
-"
-    );
-
-    let bin_hint = check_single_hint(
-        "\
-fn f(x: int) -> int {
-    return int(x + 1) * 2
-}
-",
-    );
-    assert_eq!(
-        bin_hint,
-        "\
-test.den:2:12: hint: `x + 1` already has type `int`
-    2 │ return int(x + 1) * 2
-      │        ──────────
-  fix │ return (x + 1) * 2
-"
-    );
+    assert!(numbers.errors.is_empty(), "errors: {:?}", numbers.errors);
+    assert!(numbers.hints.is_empty(), "hints: {:?}", numbers.hints);
 
     let str_hint = check_single_hint(
         "\
@@ -1066,9 +1046,9 @@ fn main() {
 }
 
 #[test]
-fn types_from_first_use_and_redundant_hints() {
-    // `mut status := 0; waitpid(pid, mut status, 0)` makes `status` a `c_int` (`i32`).
-    let m1 = check_ok(
+fn none_takes_its_type_from_first_use_and_numbers_from_their_line() {
+    // `mut status := 0` is an `int`; a later `i32` use asks for the type on that line.
+    let status = check_single_error(
         "\
 fn waitpid(pid: i32, mut status: i32, opts: i32) {
     _ := pid
@@ -1082,11 +1062,10 @@ fn main() {
 }
 ",
     );
-    let main_fn = m1.functions.iter().find(|f| f.name == "main").unwrap();
-    let status_loc = main_fn.locals.iter().find(|l| l.name == "status").unwrap();
-    assert_eq!(
-        status_loc.ty,
-        crate::types::Type::Int(crate::types::IntKind::I32)
+    assert!(
+        status.contains("`status` is `int` from the line that sets it, but is used as `i32`")
+            && status.contains("fix 7 │ mut status := i32(0)"),
+        "got:\n{status}"
     );
 
     // `mut pct := 50; pct += 80; if pct > 100 { pct = 100 }; apply(pct)` builds as unruled `int`.
@@ -1109,37 +1088,54 @@ fn main() {
         crate::types::Type::Int(crate::types::IntKind::Int)
     );
 
-    // `x := 300; take_u8(x)` is a compile error naming both lines.
-    let err_range = check_single_error(
-        "\
-fn take_u8(v: u8) { _ := v }
-fn main() {
-    x := 300
-    take_u8(x)
-}
-",
+    // No single type would fix these, so the errors stay about `int` and none is from a use.
+    for body in [
+        "x := 300\n    take_u8(x)",
+        "mut x := 0\n    take_u8(x)\n    take_i32(mut x)",
+    ] {
+        let src = format!(
+            "fn take_u8(v: u8) {{ _ := v }}\nfn take_i32(mut v: i32) {{ _ := v }}\nfn main() {{\n    {body}\n}}\n"
+        );
+        let res = crate::check(&src);
+        let rendered = crate::render_errors("test.den", &src, &res.errors);
+        assert!(
+            !res.errors.is_empty()
+                && rendered.contains("got `int`")
+                && !rendered.contains("the line that sets it"),
+            "{rendered}"
+        );
+    }
+
+    // Only the local that the error is about is named; an unrelated error stays.
+    let mixed = crate::check(
+        "fn take_u8(v: u8) { _ := v }\nfn main() {\n    a := 1\n    mut b := 0\n    b += i32(2)\n    take_u8(a)\n    _ := b\n    _ := missing\n}\n",
     );
+    let messages: Vec<&str> = mixed.errors.iter().map(|e| e.message.as_str()).collect();
+    assert_eq!(messages.len(), 2, "{messages:?}");
     assert!(
-        err_range.contains("`300` does not fit in `u8`")
-            && err_range.contains("type `u8` decided from first use on line 4"),
-        "got:\n{err_range}"
+        messages.iter().any(|m| m.starts_with("`a` is `int` from"))
+            && messages.iter().any(|m| m.contains("missing")),
+        "{messages:?}"
     );
 
-    // Later disagreeing use names the first deciding use.
-    let err_disagree = check_single_error(
+    // `Map.new()` and `None` keep first use; a number beside them has its own line's type.
+    let none = check_ok(
         "\
-fn take_u8(v: u8) { _ := v }
-fn take_i32(mut v: i32) { _ := v }
 fn main() {
-    mut x := 0
-    take_u8(x)
-    take_i32(mut x)
+    n := 3
+    mut best := None
+    best = n
+    _ := best
 }
 ",
     );
-    assert!(
-        err_disagree.contains("type `u8` decided from first use on line 5"),
-        "got:\n{err_disagree}"
+    let main3 = none.functions.iter().find(|f| f.name == "main").unwrap();
+    let best = main3.locals.iter().find(|l| l.name == "best").unwrap();
+    assert_eq!(
+        best.ty,
+        crate::types::Type::Option(Box::new(crate::types::Type::Int(
+            crate::types::IntKind::Int
+        )))
     );
 
     // `mut xs := list(); xs.push(own s)` and `mut opt := None; opt = Some(s2)`.
@@ -1192,45 +1188,16 @@ fn main() {
         no_hint_res.hints
     );
 
-    let hint_conv = check_single_hint(
-        "\
-fn take_u8(v: u8) { _ := v }
-fn main() {
-    x := u8(5)
-    take_u8(x)
-}
-",
+    // `T(...)` around a literal shows the width, so no hint asks to delete it.
+    let widths = crate::check(
+        "fn take_u8(v: u8) { _ := v }\nfn main() {\n    x := u8(5)\n    take_u8(x)\n    y := i32(0)\n    _ := y\n}\n",
     );
     assert!(
-        hint_conv.contains("first use decides `u8`") && hint_conv.contains("fix │ x := 5"),
-        "got:\n{hint_conv}"
+        widths.errors.is_empty() && widths.hints.is_empty(),
+        "{:?} {:?}",
+        widths.errors,
+        widths.hints
     );
-
-    // No hint where leaving the conversion out changes a type or fails to build.
-    for body in [
-        "mut acc := w64(0)\n    acc = acc * 10 + w64(u8(7))\n    _ := acc",
-        "a := w64(0)\n    b := a + a\n    _ := b",
-        "x := i64(1)\n    y := x * 2\n    take_i64(y)",
-    ] {
-        let src = format!("fn take_i64(v: i64) {{ _ := v }}\nfn main() {{\n    {body}\n}}\n");
-        let res = crate::check(&src);
-        assert!(
-            res.errors.is_empty()
-                && !res
-                    .hints
-                    .iter()
-                    .any(|h| h.message.contains("is not needed here; first use")),
-            "{body}: {:?} {:?}",
-            res.errors,
-            res.hints
-        );
-    }
-
-    // Each of these is fine alone, but without both `T(...)` nothing decides `u8`.
-    let pair = crate::check(
-        "fn main() {\n    a := u8(1)\n    b := u8(2)\n    c := a + b\n    _ := c\n}\n",
-    );
-    assert_eq!(pair.hints.len(), 1, "{:?}", pair.hints);
 }
 
 #[test]
@@ -1420,9 +1387,9 @@ fn main() {
 }
 
 #[test]
-fn for_range_literal_type_from_body() {
-    // `for i in 8..33 { take_u8(i) }` builds with `i: u8`.
-    let m1 = check_ok(
+fn for_range_literal_is_int_unless_an_end_says_otherwise() {
+    // A body that needs a `u8` asks for it on the line of the range.
+    let narrow = check_single_error(
         "\
 fn take_u8(b: u8) { _ := b }
 fn main() {
@@ -1432,11 +1399,13 @@ fn main() {
 }
 ",
     );
-    let main1 = m1.functions.iter().find(|f| f.name == "main").unwrap();
-    let i1 = main1.locals.iter().find(|l| l.name == "i").unwrap();
-    assert_eq!(i1.ty, crate::types::Type::Int(crate::types::IntKind::U8));
+    assert!(
+        narrow.contains("`i` is `int` from the line that sets it, but is used as `u8`")
+            && narrow.contains("fix 3 │ for i in u8(8)..33 {"),
+        "got:\n{narrow}"
+    );
 
-    // `for i in 0..3 { if takes_i64(i) { print(xs[i]) } }` still builds with `i: int`.
+    // An `int` widens to `i64`, so this builds, with `i: int`.
     let m2 = check_ok(
         "\
 fn takes_i64(v: i64) -> bool { return v >= 0 }
@@ -1454,27 +1423,8 @@ fn main() {
     let i2 = main2.locals.iter().find(|l| l.name == "i").unwrap();
     assert_eq!(i2.ty, crate::types::Type::Int(crate::types::IntKind::Int));
 
-    // `take_u32(i)` then `take_u8(i)` is an error on the second, naming the first.
-    let err_conflict = check_single_error(
-        "\
-fn take_u32(v: u32) { _ := v }
-fn take_u8(v: u8) { _ := v }
-fn main() {
-    for i in 8..33 {
-        take_u32(i)
-        take_u8(i)
-    }
-}
-",
-    );
-    assert!(
-        err_conflict.contains("expected `u8`, got `u32`")
-            && err_conflict.contains("type `u32` decided from first use on line 5"),
-        "got:\n{err_conflict}"
-    );
-
-    // `0..300` as `u8` is a compile error naming both lines.
-    let err_300 = check_single_error(
+    // No `u8` holds 300, so there is no type to name and the error is about `int`.
+    let too_big = check_single_error(
         "\
 fn take_u8(v: u8) { _ := v }
 fn main() {
@@ -1485,27 +1435,8 @@ fn main() {
 ",
     );
     assert!(
-        err_300.contains("`300` does not fit in `u8`")
-            && err_300.contains("type `u8` decided from first use on line 4"),
-        "got:\n{err_300}"
-    );
-
-    // `0..256` as `u8` gets the fix `0..=255` and names both lines.
-    let err_256 = check_single_error(
-        "\
-fn take_u8(v: u8) { _ := v }
-fn main() {
-    for i in 0..256 {
-        take_u8(i)
-    }
-}
-",
-    );
-    assert!(
-        err_256.contains("`256` does not fit in `u8`")
-            && err_256.contains("type `u8` decided from first use on line 4")
-            && err_256.contains("0..=255"),
-        "got:\n{err_256}"
+        too_big.contains("got `int`") && !too_big.contains("the line that sets it"),
+        "got:\n{too_big}"
     );
 
     // Non-bare ends (`8..n`, `u8(8)..33`) are decided by the ends, not the body.

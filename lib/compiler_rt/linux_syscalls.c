@@ -49,6 +49,7 @@ __attribute__((naked)) static void denim_sys_sigreturn(void) {
 #define DENIM_NR_EXIT_GROUP   231
 #define DENIM_NR_TGKILL       234
 #define DENIM_NR_OPENAT       257
+#define DENIM_NR_PRLIMIT64    302
 #define DENIM_SA_RESTORER     0x04000000UL
 
 #elif defined(__aarch64__)
@@ -87,6 +88,7 @@ static inline intptr_t denim_syscall4(intptr_t n, intptr_t a1, intptr_t a2, intp
 #define DENIM_NR_RT_SIGACTION 134
 #define DENIM_NR_GETPID       172
 #define DENIM_NR_GETTID       178
+#define DENIM_NR_PRLIMIT64    261
 
 #else
 #error "unsupported Linux architecture for denim_sys_*"
@@ -130,6 +132,13 @@ _Noreturn void denim_sys_exit(int code) {
     (void)denim_syscall1(DENIM_NR_EXIT_GROUP, (intptr_t)code);
     for (;;) {
     }
+}
+
+/* The soft limit of the stack in bytes, all ones for no limit, 0 when it cannot be had. */
+uint64_t denim_sys_stack_limit(void) {
+    uint64_t limit[2] = {0, 0};
+    intptr_t failed = denim_syscall4(DENIM_NR_PRLIMIT64, 0, 3 /* RLIMIT_STACK */, 0, (intptr_t)limit);
+    return failed == 0 ? limit[0] : 0;
 }
 
 void denim_sys_sigpipe_ignore(void) {

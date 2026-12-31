@@ -1,0 +1,32 @@
+// expect: a folder with something in it: left
+// expect: a file: gone
+// expect: an empty folder: gone
+// expect: nothing there: left
+use std.fs
+
+struct Temp {
+    what: string
+    path: string
+
+    fn drop(mut self) {
+        fs.remove_code(self.path) or _ {
+            print("{self.what}: left")
+            return
+        }
+        print("{self.what}: gone")
+    }
+}
+
+fn hold(what: string, path: string) {
+    _ := Temp{what: what, path: path}
+}
+
+fn main() -> Result[void, fs.Error] {
+    root := fs.make_temp_dir("denim-remove-code-")?
+    fs.write("{root}/a", "x")?
+    hold("a folder with something in it", root)
+    hold("a file", "{root}/a")
+    hold("an empty folder", root)
+    hold("nothing there", root)
+    return
+}

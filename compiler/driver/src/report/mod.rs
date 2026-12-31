@@ -5,8 +5,13 @@
 
 mod arena_fix;
 mod c_ffi;
+mod check_hints;
+mod effects;
 mod ghosts;
+mod recursion;
 mod render_check;
+#[cfg(test)]
+mod wording_tests;
 
 pub(crate) use self::arena_fix::check_errors_to_syntax_errors;
 use self::ghosts::{format_kept_ghosts, kept_ghost_lines};
@@ -244,7 +249,7 @@ pub(crate) fn collect_unproved_error_diags(
     let mut loop_term_idx: BTreeMap<(usize, usize, usize), usize> = BTreeMap::new();
     for entry in entries {
         if let denim_mir::CheckFact::Assert {
-            origin: denim_mir::AssertOrigin::LoopTermination { arm_span },
+            origin: denim_mir::AssertOrigin::LoopTermination { arm_span, .. },
             ..
         } = &entry.fact
         {
@@ -494,10 +499,32 @@ fn format_runtime(counts: ProofCounts) -> String {
     )
 }
 
-pub(crate) use c_ffi::{assumed_section, c_call_diagnostics, short_calls_section, with_c_calls};
+pub(crate) use c_ffi::{assumed_facts, c_call_diagnostics, short_calls_section, with_c_calls};
+pub(crate) use effects::effects_section;
+
+/// What follows the checks in `denim report`: what the build takes on trust, from C and from
+/// std's recursion.
+pub(crate) fn assumed_section(
+    mir: &MirModule,
+    source_map: &denim_syntax::SourceMap,
+    c_sources: &[crate::c_pkg::CSource],
+) -> String {
+    let mut out = c_ffi::assumed_section(mir, source_map, c_sources);
+    out.push_str(&recursion::unproved_recursion_section(mir, source_map));
+    out
+}
 
 pub(crate) fn format_counts_with_unsafe(counts: ProofCounts, unsafe_count: usize) -> String {
     with_unsafe(format_counts(counts), unsafe_count)
+}
+
+/// The counts of the first line of `denim report`: the program's own `unsafe`, then the
+/// `unsafe` of std that it reaches.
+pub(crate) fn summary_counts(mir: &MirModule, counts: ProofCounts) -> String {
+    with_std_unsafe(
+        format_counts_with_unsafe(counts, mir.own_unsafe_sites().count()),
+        mir.reached_std_unsafe_count(),
+    )
 }
 
 /// The same facts, worded for the `proved` line of the record a progress panel leaves.
@@ -514,6 +541,14 @@ pub(crate) fn format_proved_with_unsafe(counts: ProofCounts, unsafe_count: usize
         format_runtime(counts)
     );
     with_unsafe(line, unsafe_count)
+}
+
+/// `line` with the number of `unsafe` sites of std the program reaches, when there are any.
+pub(crate) fn with_std_unsafe(line: String, count: usize) -> String {
+    match count {
+        0 => line,
+        n => format!("{line}, {n} unsafe in std"),
+    }
 }
 
 fn with_unsafe(base: String, unsafe_count: usize) -> String {
@@ -554,10 +589,7 @@ pub(crate) fn format_short_report(
     let source = source_map.combined();
     let summary_line = format!(
         "{display_name}: {}",
-        with_c_calls(
-            format_counts_with_unsafe(counts, mir.unsafe_sites.len()),
-            mir.c_bindings.calls.len(),
-        )
+        with_c_calls(summary_counts(mir, counts), mir.c_bindings.calls.len())
     );
     let c_assumed = assumed_section(mir, source_map, c_sources);
     let _ = writeln!(
@@ -571,7 +603,7 @@ pub(crate) fn format_short_report(
     );
     if unproved.is_empty()
         && hints.is_empty()
-        && mir.unsafe_sites.is_empty()
+        && mir.own_unsafe_sites().next().is_none()
         && mir.c_bindings.calls.is_empty()
         && c_assumed.is_empty()
     {
@@ -642,8 +674,9 @@ pub(crate) fn format_short_report(
             "\ndetails: denim report {detail_target}:{first_line}:{first_col}"
         );
     }
-    if !mir.unsafe_sites.is_empty() {
-        write_short_unsafe_sites(&mut out, source_map, multi_file, &mir.unsafe_sites);
+    if mir.own_unsafe_sites().next().is_some() {
+        let sites: Vec<_> = mir.own_unsafe_sites().collect();
+        write_short_unsafe_sites(&mut out, source_map, multi_file, &sites);
     }
     out.push_str(&short_calls_section(mir, source_map, multi_file));
     out.push_str(&c_assumed);
@@ -657,7 +690,7 @@ fn write_short_unsafe_sites(
     out: &mut String,
     source_map: &denim_syntax::SourceMap,
     multi_file: bool,
-    sites: &[denim_mir::MirUnsafeSite],
+    sites: &[&denim_mir::MirUnsafeSite],
 ) {
     use std::fmt::Write as _;
     let _ = writeln!(out, "\n  unsafe");

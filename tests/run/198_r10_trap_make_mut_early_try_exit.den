@@ -20,7 +20,7 @@ fn maybe_fail(fail: bool) -> Result[void, StepErr] {
 }
 
 fn shift_then_maybe_fail(mut r: ref Range, d: int, fail: bool) -> Result[void, StepErr] {
-    with mut s := r.make_mut() {
+    with mut s := r.clone_mut() {
         s.lo += d
         maybe_fail(fail)?
         s.hi += d

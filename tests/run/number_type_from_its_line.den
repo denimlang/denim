@@ -1,0 +1,24 @@
+// expect: -2147483648 2147483648
+// expect: 7 255 9
+
+fn low(v: i32) -> i32 {
+    return v
+}
+
+fn main() {
+    // Each local has the type its own line gives, whatever comes later.
+    min := i32(-2147483648)
+    mut n := 2147483647
+    n += 1
+    print("{low(min)} {n}")
+
+    mut status := 0
+    status += 7
+    mut byte := u8(0)
+    byte += 255
+    mut best := None
+    best = status + 2
+    if v := best {
+        print("{status} {byte} {v}")
+    }
+}

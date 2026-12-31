@@ -11,6 +11,9 @@
 //!   - `// error-line: <1-based line>` (line of the first diagnostic, lowest `span.start`)
 //!   - `// error-contains: <substring>` (substring expected in the rendered first diagnostic)
 //! - Set `DENIM_CORPUS=<text>` to run only corpus files whose filename contains `<text>`.
+//! - Set `DENIM_BACKEND=llvm` to also build each `tests/run` program through LLVM IR and
+//!   require the exit code and output of the C build. A program that backend does not support
+//!   fails the run.
 
 mod common;
 
@@ -271,6 +274,8 @@ struct CPair {
     c_safety_net: String,
     c_proved: String,
     shims: Vec<denim_cgen::ShimFile>,
+    /// With `DENIM_BACKEND=llvm`: the proved program as IR, or what that backend lacks for it.
+    llvm: Option<Result<denim_cgen::LlvmProgram, String>>,
     counts: denim_prove::ProofCounts,
 }
 
@@ -318,12 +323,16 @@ fn compile_to_c_pair(file_name: &str, source: &str) -> Result<CPair, String> {
     let c_safety_net = denim_cgen::emit_c(&mir_safety_net);
     denim_lower::lower_module(&mut mir, opts);
     let c_proved = denim_cgen::emit_c(&mir);
+    let llvm = std::env::var("DENIM_BACKEND")
+        .is_ok_and(|backend| backend == "llvm")
+        .then(|| denim_cgen::emit_llvm(&mir));
     // The same for both: deleting checks changes no call into C.
     let shims = denim_cgen::build_shim_files(&mir, &[]);
     Ok(CPair {
         c_safety_net,
         c_proved,
         shims,
+        llvm,
         counts,
     })
 }
@@ -471,6 +480,64 @@ fn run_single_case(
     }
 }
 
+/// Runs the proved program through both backends and requires the same behaviour.
+fn compare_llvm(
+    case: &RunCase,
+    c_source: &str,
+    program: &denim_cgen::LlvmProgram,
+    shims: &[denim_cgen::ShimFile],
+) -> Result<(), String> {
+    let (from_c, _dir_c) = run_single_case(case, "c-backend", c_source, shims)?;
+    let mut dir = common::TestDir::new("corpus", &format!("{}-llvm", case.file_name));
+    let from_llvm = compile_and_run_llvm(dir.path(), program, shims);
+    let same = from_llvm.as_ref().is_ok_and(|out| {
+        out.status.code() == from_c.status.code()
+            && out.stdout == from_c.stdout
+            && out.stderr == from_c.stderr
+    });
+    if same {
+        return Ok(());
+    }
+    dir.keep();
+    Err(format!(
+        "{}: the llvm backend differs from the C backend\nC:    {from_c:?}\nllvm: {from_llvm:?}\ntest dir kept: {}",
+        case.file_name,
+        dir.path().display()
+    ))
+}
+
+fn compile_and_run_llvm(
+    dir: &Path,
+    program: &denim_cgen::LlvmProgram,
+    shims: &[denim_cgen::ShimFile],
+) -> Result<Output, String> {
+    let c_path = dir.join("prog.c");
+    let ll_path = dir.join("prog.ll");
+    let bin_path = dir.join("prog");
+    fs::write(&c_path, &program.companion_c).map_err(|e| format!("cannot write the C: {e}"))?;
+    fs::write(&ll_path, &program.ll).map_err(|e| format!("cannot write the IR: {e}"))?;
+    let compile = Command::new("clang")
+        .args(CLANG_FLAGS)
+        // Flags for C mean nothing to the IR, which names no target.
+        .args(["-Wno-override-module", "-Wno-unused-command-line-argument"])
+        .arg(&c_path)
+        .arg(&ll_path)
+        .args(common::write_std_shims(dir, shims))
+        .arg("-o")
+        .arg(&bin_path)
+        .output()
+        .map_err(|e| format!("failed to invoke clang: {e}"))?;
+    if !compile.status.success() {
+        return Err(String::from_utf8_lossy(&compile.stderr).into_owned());
+    }
+    let mut cmd = Command::new(&bin_path);
+    if !cfg!(target_os = "macos") {
+        cmd.env("ASAN_OPTIONS", "detect_leaks=1");
+    }
+    cmd.output()
+        .map_err(|e| format!("failed to run `{}`: {e}", bin_path.display()))
+}
+
 /// Soundness gate + safety net: runs a test case with proved checks and `EntryAssume` checks kept
 /// as runtime asserts (`safety-net`) and with certified checks deleted (`prover-on`), verifying
 /// identical behavior and zero firing asserts.
@@ -479,9 +546,20 @@ fn run_soundness_gate(case: &RunCase) -> Result<denim_prove::ProofCounts, String
         c_safety_net,
         c_proved,
         shims,
+        llvm,
         counts,
     } = compile_to_c_pair(&case.file_name, &case.source)?;
     let (out_off, mut dir_off) = run_single_case(case, "safety-net", &c_safety_net, &shims)?;
+    if let Some(llvm) = llvm {
+        let program = llvm.map_err(|unsupported| {
+            format!(
+                "{}: the llvm backend does not support {unsupported}",
+                case.file_name
+            )
+        })?;
+        compare_llvm(case, &c_proved, &program, &shims)?;
+        eprintln!("llvm matches C: {}", case.file_name);
+    }
     if c_proved != c_safety_net {
         let (out_on, mut dir_on) = run_single_case(case, "prover-on", &c_proved, &shims)?;
         let mut keep_both = |msg: String| -> String {

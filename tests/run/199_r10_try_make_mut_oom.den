@@ -13,21 +13,21 @@ struct Pair {
 }
 
 fn bump(mut r: ref S) -> Result[int, _] {
-    with mut s := r.try_make_mut()? {
+    with mut s := r.try_clone_mut()? {
         s.xs[0] = 99
     }
     return r.xs[0]
 }
 
 fn bump_pair(mut p: ref Pair) -> Result[int, _] {
-    with mut s := p.try_make_mut()? {
+    with mut s := p.try_clone_mut()? {
         s.a[0] = 77
     }
     return p.a[0]
 }
 
 fn run_single() -> Result[void, _] {
-    // Enough for 1 control block + 2-int list, not enough to clone on shared `try_make_mut()`.
+    // Enough for 1 control block + 2-int list, not enough to clone on shared `try_clone_mut()`.
     lim := mem.Limit.new(96)
     with Alloc = lim.alloc() {
         mut r := ref.try_new(S{xs: [10, 20][..].try_clone()?})?
@@ -40,7 +40,7 @@ fn run_single() -> Result[void, _] {
             }
             print("shared_oom={shared_oom} orig_first={r2.xs[0]}")
         }
-        // `r2` has dropped, so `r` is unique (`strong == 1`) and `try_make_mut()` succeeds in place.
+        // `r2` has dropped, so `r` is unique (`strong == 1`) and `try_clone_mut()` succeeds in place.
         unshared_res := bump(mut r)
         unshared_ok := switch unshared_res {
             case Ok(v): v == 99

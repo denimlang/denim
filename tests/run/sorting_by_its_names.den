@@ -1,0 +1,32 @@
+// expect: 1 2 3
+// expect: 3 2 1
+// expect: b:1 a:2 c:2
+// expect: 2 1
+
+struct Row {
+    name: string
+    rank: int
+}
+
+fn main() {
+    mut xs := [..]int{3, 1, 2}
+    sort_in_place(mut xs)
+    print("{xs[0]} {xs[1]} {xs[2]}")
+    sort_in_place_by(mut xs, (a, b) => a > b)
+    print("{xs[0]} {xs[1]} {xs[2]}")
+
+    // Past 16 elements this sort allocates, and equal ranks keep their order.
+    mut rows := [..]Row{Row{name: "a", rank: 2}, Row{name: "b", rank: 1}, Row{name: "c", rank: 2}}
+    for _ in 0..20 {
+        rows.push(Row{name: "z", rank: 9})
+    }
+    sort_stable_alloc_by(mut rows, (a, b) => a.rank < b.rank)
+    print("{rows[0].name}:{rows[0].rank} {rows[1].name}:{rows[1].rank} {rows[2].name}:{rows[2].rank}")
+
+    mut r := ref Row{name: "r", rank: 1}
+    other := r.clone()
+    with mut mine := r.clone_mut() {
+        mine.rank = 2
+        print("{mine.rank} {other.rank}")
+    }
+}

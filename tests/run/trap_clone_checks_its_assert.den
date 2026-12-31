@@ -1,0 +1,17 @@
+// trap: trap_clone_checks_its_assert.den:8
+// trap-contains: assertion failed: self.n < 100
+
+struct Loud {
+    n: int
+
+    fn clone(self) -> Loud {
+        assert(self.n < 100)
+        return Loud{n: self.n}
+    }
+}
+
+fn main() {
+    xs := [..]Loud{Loud{n: 1}, Loud{n: 500}}
+    ys := xs.clone()
+    print(ys.len)
+}

@@ -2,7 +2,7 @@
 // expect: after: x
 // expect: upgrade is none
 // expect: after: 0
-// While a `make_mut()` block writes in place, a `weak` made before cannot give a reader.
+// While a `clone_mut()` block writes in place, a `weak` made before cannot give a reader.
 struct Boxed {
     text: string
 }
@@ -14,7 +14,7 @@ struct Bag {
 fn main() {
     mut r := ref Boxed{text: "hello {1 + 1} a long enough heap string".clone()}
     w := weak r
-    with mut s := r.make_mut() {
+    with mut s := r.clone_mut() {
         if r2 := w.upgrade() {
             kept := r2.text
             s.text = "x".clone()
@@ -30,7 +30,7 @@ fn main() {
 
     mut b := ref Bag{xs: [..]int{1, 2, 3}}
     wb := weak b
-    with mut s := b.make_mut() {
+    with mut s := b.clone_mut() {
         if r2 := wb.upgrade() {
             for x in r2.xs {
                 s.xs = [..]int{}

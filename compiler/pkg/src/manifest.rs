@@ -9,6 +9,7 @@
 //! Unknown sections, unknown keys, invalid package names, and unknown capabilities are refused.
 
 use crate::c_libs::{CLib, parse_c_sections};
+use crate::targets::{CPU_NAMES, OS_NAMES, Targets, WIDTH_NAME};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::fs;
@@ -72,7 +73,7 @@ pub enum OomMode {
 pub struct PackageMeta {
     pub name: String,
     pub version: String,
-    pub pin_64_bit: bool,
+    pub targets: Targets,
 }
 
 /// One entry in `[deps]` or `[test-deps]` (M4: path dependencies only).
@@ -302,11 +303,11 @@ fn parse_package_section(
             .with_code_fix(val_span, "\"0.1.0\""));
         }
     };
-    let pin_64_bit = parse_package_targets(path, source, tbl)?;
+    let targets = parse_package_targets(path, source, tbl)?;
     Ok(PackageMeta {
         name,
         version,
-        pin_64_bit,
+        targets,
     })
 }
 
@@ -314,9 +315,9 @@ fn parse_package_targets(
     path: &str,
     source: &str,
     tbl: &toml::Table,
-) -> Result<bool, ManifestError> {
+) -> Result<Targets, ManifestError> {
     let Some(val) = tbl.get("targets") else {
-        return Ok(false);
+        return Ok(Targets::default());
     };
     let hit = find_key_in_section(source, Some("package"), "targets");
     let line_span = hit.map_or((0, 0), |h| h.line_span);
@@ -331,11 +332,11 @@ fn parse_package_targets(
     };
     if items.is_empty() {
         return Err(
-            ManifestError::new(path, "`[package].targets` cannot be empty", val_span).with_hint(
-                "omit `targets` for portable 32/64-bit builds, or set `targets = [\"64-bit\"]`",
-            ),
+            ManifestError::new(path, "`[package].targets` cannot be empty", val_span)
+                .with_hint("omit `targets` to support every system and CPU"),
         );
     }
+    let mut names = Vec::with_capacity(items.len());
     for item in items {
         let Some(s) = item.as_str() else {
             return Err(ManifestError::new(
@@ -345,17 +346,26 @@ fn parse_package_targets(
             )
             .with_code_fix(val_span, "[\"64-bit\"]"));
         };
-        if s != "64-bit" {
+        if !(OS_NAMES.contains(&s) || CPU_NAMES.contains(&s) || s == WIDTH_NAME) {
             let item_span = find_quoted_str(source, line_span, s).unwrap_or(val_span);
+            let allowed: Vec<String> = OS_NAMES
+                .iter()
+                .chain(&CPU_NAMES)
+                .map(|name| format!("\"{name}\""))
+                .collect();
             return Err(ManifestError::new(
                 path,
                 format!("unsupported target `{s}` in `[package].targets`"),
                 item_span,
             )
-            .with_hint("only `targets = [\"64-bit\"]` is supported until M9"));
+            .with_hint(format!(
+                "`targets` takes {} and \"{WIDTH_NAME}\"",
+                allowed.join(", ")
+            )));
         }
+        names.push(s.to_string());
     }
-    Ok(true)
+    Ok(Targets::new(names))
 }
 
 fn is_valid_semver(s: &str) -> bool {
@@ -1019,11 +1029,11 @@ oom = "error"
     fn parses_and_validates_package_targets() {
         let portable = "[package]\nname = \"a\"\nversion = \"0.1.0\"\n";
         let m = parse_manifest("package.toml", portable).expect("portable");
-        assert!(!m.package.pin_64_bit);
+        assert!(!m.package.targets.pins_64_bit());
 
         let pinned = "[package]\nname = \"a\"\nversion = \"0.1.0\"\ntargets = [\"64-bit\"]\n";
         let m = parse_manifest("package.toml", pinned).expect("pinned 64-bit");
-        assert!(m.package.pin_64_bit);
+        assert!(m.package.targets.pins_64_bit());
 
         let empty = "[package]\nname = \"a\"\nversion = \"0.1.0\"\ntargets = []\n";
         let err = parse_manifest("package.toml", empty).unwrap_err();

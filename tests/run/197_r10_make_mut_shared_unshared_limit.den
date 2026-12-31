@@ -15,9 +15,9 @@ fn main() {
         mut r := ref S{count: 1, xs: [..]int{10, 20}}
         used_init := lim.used()
 
-        // Unshared (`strong == 1`): `make_mut()` mutates in place with zero copies/allocations.
+        // Unshared (`strong == 1`): `clone_mut()` mutates in place with zero copies/allocations.
         w := weak r
-        with mut s := r.make_mut() {
+        with mut s := r.clone_mut() {
             s.count += 1
             s.xs[0] += 5
         }
@@ -28,10 +28,10 @@ fn main() {
         }
         print("unshared_alloc={unshared_alloc} unshared_same={unshared_same}")
 
-        // Shared (`strong == 2`): `make_mut()` copies once into `r`'s own allocator (`lim`).
+        // Shared (`strong == 2`): `clone_mut()` copies once into `r`'s own allocator (`lim`).
         r2 := r.clone()
         used_before_shared := lim.used()
-        with mut s := r.make_mut() {
+        with mut s := r.clone_mut() {
             s.count = 99
             s.xs.push(30)
         }
@@ -39,11 +39,11 @@ fn main() {
         shared_same := ref.same(r, r2)
         print("shared_alloc={shared_alloc} shared_same={shared_same} orig_count={r2.count} new_count={r.count} new_len={r.xs.len}")
 
-        // Even inside another allocator block, `make_mut()` allocates in `r`'s own allocator (`lim`).
+        // Even inside another allocator block, `clone_mut()` allocates in `r`'s own allocator (`lim`).
         r3 := r.clone()
         own_before := lim.used()
         with Alloc = other_lim.alloc() {
-            with mut s := r.make_mut() {
+            with mut s := r.clone_mut() {
                 s.count = 123
             }
         }

@@ -1,5 +1,6 @@
 //! Lowering of constant initializers (`MirConstInit`) into C11 `CInit` trees.
 
+use crate::c_ast::child;
 use denim_mir::{EnumId, MirConstInit, MirType};
 use denim_sema::IntKind;
 
@@ -16,35 +17,39 @@ impl Emitter<'_> {
         CInit::StructFields(vec![
             (
                 "data".to_string(),
-                CInit::Expr(CExpr::StringLit(s.to_string())),
+                CInit::Expr(CExpr::string(s.to_string())),
             ),
             (
                 "len".to_string(),
-                CInit::Expr(CExpr::IntLit(
+                CInit::Expr(CExpr::int(
                     i128::try_from(s.len()).unwrap_or(0),
                     IntKind::Int,
                 )),
             ),
             (
                 "alloc".to_string(),
-                CInit::Expr(CExpr::Cast {
-                    ty: CType::VoidPtr,
-                    expr: Box::new(CExpr::AddrOf(Box::new(CExpr::Ident(
-                        "denim_rt_static_str_hdr".to_string(),
-                    )))),
-                }),
+                CInit::Expr(CExpr::cast(
+                    CType::VoidPtr,
+                    child(
+                        CExpr::addr_of(
+                            child(
+                                CExpr::ident("denim_rt_static_str_hdr", CType::Int(IntKind::CChar)),
+                                &mut self.tree,
+                            ),
+                            &mut self.tree,
+                        ),
+                        &mut self.tree,
+                    ),
+                )),
             ),
         ])
     }
 
     pub(super) fn lower_const_init(&mut self, init: &MirConstInit, ty: &MirType) -> CInit {
         match init {
-            MirConstInit::Int(v, k) => CInit::Expr(CExpr::IntLit(*v, *k)),
-            MirConstInit::Float(bits, fk) => CInit::Expr(CExpr::FloatLit {
-                bits: *bits,
-                kind: *fk,
-            }),
-            MirConstInit::Bool(b) => CInit::Expr(CExpr::BoolLit(*b)),
+            MirConstInit::Int(v, k) => CInit::Expr(CExpr::int(*v, *k)),
+            MirConstInit::Float(bits, fk) => CInit::Expr(CExpr::float(*bits, *fk)),
+            MirConstInit::Bool(b) => CInit::Expr(CExpr::boolean(*b)),
             MirConstInit::String(s) => self.str_lit_init(s),
             MirConstInit::Array { elem_ty, elems } => {
                 if elems.is_empty() {
@@ -82,10 +87,7 @@ impl Emitter<'_> {
             MirConstInit::OptionNone => self.lower_option_none_const_init(ty),
             MirConstInit::OptionSome(inner) => self.lower_option_some_const_init(inner, ty),
             MirConstInit::ResultOk(opt_inner) => {
-                let mut fields = vec![(
-                    "tag".to_string(),
-                    CInit::Expr(CExpr::IntLit(0, IntKind::U8)),
-                )];
+                let mut fields = vec![("tag".to_string(), CInit::Expr(CExpr::int(0, IntKind::U8)))];
                 if let Some(inner) = opt_inner {
                     let ok_ty = match ty {
                         MirType::Result { ok, .. } => ok.as_ref(),
@@ -110,10 +112,7 @@ impl Emitter<'_> {
                     _ => ty,
                 };
                 CInit::StructFields(vec![
-                    (
-                        "tag".to_string(),
-                        CInit::Expr(CExpr::IntLit(1, IntKind::U8)),
-                    ),
+                    ("tag".to_string(), CInit::Expr(CExpr::int(1, IntKind::U8))),
                     (
                         "data".to_string(),
                         CInit::StructFields(vec![(
@@ -134,46 +133,28 @@ impl Emitter<'_> {
             match self.option_layout(inner) {
                 OptionLayout::NullPtr => {
                     self.needs_stddef_h = true;
-                    return CInit::Expr(CExpr::Ident("NULL".to_string()));
+                    return CInit::Expr(CExpr::null());
                 }
                 OptionLayout::NullView => {
                     self.needs_stddef_h = true;
                     return CInit::StructFields(vec![
-                        (
-                            "data".to_string(),
-                            CInit::Expr(CExpr::Ident("NULL".to_string())),
-                        ),
-                        (
-                            "len".to_string(),
-                            CInit::Expr(CExpr::IntLit(0, IntKind::Int)),
-                        ),
+                        ("data".to_string(), CInit::Expr(CExpr::null())),
+                        ("len".to_string(), CInit::Expr(CExpr::int(0, IntKind::Int))),
                     ]);
                 }
                 OptionLayout::NullFn => {
                     self.needs_stddef_h = true;
                     return CInit::StructFields(vec![
-                        (
-                            "fn".to_string(),
-                            CInit::Expr(CExpr::Ident("NULL".to_string())),
-                        ),
-                        (
-                            "env".to_string(),
-                            CInit::Expr(CExpr::Ident("NULL".to_string())),
-                        ),
-                        (
-                            "drop".to_string(),
-                            CInit::Expr(CExpr::Ident("NULL".to_string())),
-                        ),
-                        (
-                            "clone".to_string(),
-                            CInit::Expr(CExpr::Ident("NULL".to_string())),
-                        ),
+                        ("fn".to_string(), CInit::Expr(CExpr::null())),
+                        ("env".to_string(), CInit::Expr(CExpr::null())),
+                        ("drop".to_string(), CInit::Expr(CExpr::null())),
+                        ("clone".to_string(), CInit::Expr(CExpr::null())),
                     ]);
                 }
                 OptionLayout::EnumNiche(enum_id) => {
                     return CInit::StructFields(vec![(
                         "tag".to_string(),
-                        CInit::Expr(CExpr::IntLit(0, self.enum_tag_kind_of(enum_id))),
+                        CInit::Expr(CExpr::int(0, self.enum_tag_kind_of(enum_id))),
                     )]);
                 }
                 OptionLayout::Tagged => {}
@@ -181,7 +162,7 @@ impl Emitter<'_> {
         }
         CInit::StructFields(vec![(
             "tag".to_string(),
-            CInit::Expr(CExpr::IntLit(0, IntKind::U8)),
+            CInit::Expr(CExpr::int(0, IntKind::U8)),
         )])
     }
 
@@ -196,10 +177,7 @@ impl Emitter<'_> {
                 }
                 OptionLayout::Tagged => {
                     return CInit::StructFields(vec![
-                        (
-                            "tag".to_string(),
-                            CInit::Expr(CExpr::IntLit(1, IntKind::U8)),
-                        ),
+                        ("tag".to_string(), CInit::Expr(CExpr::int(1, IntKind::U8))),
                         (
                             "data".to_string(),
                             CInit::StructFields(vec![(
@@ -215,10 +193,7 @@ impl Emitter<'_> {
             }
         }
         CInit::StructFields(vec![
-            (
-                "tag".to_string(),
-                CInit::Expr(CExpr::IntLit(1, IntKind::U8)),
-            ),
+            ("tag".to_string(), CInit::Expr(CExpr::int(1, IntKind::U8))),
             (
                 "data".to_string(),
                 CInit::StructFields(vec![(
@@ -241,7 +216,7 @@ impl Emitter<'_> {
         let tag_kind = self.enum_tag_kind_of(enum_id);
         let mut fields = vec![(
             "tag".to_string(),
-            CInit::Expr(CExpr::IntLit(
+            CInit::Expr(CExpr::int(
                 i128::try_from(variant_idx + 1).unwrap_or(1),
                 tag_kind,
             )),

@@ -1,6 +1,8 @@
 //! End-to-end runtime trap tests for overflow, bounds, division by zero, shifts, `panic`, and conversions.
 
-use super::{build_and_run_c, compile_to_c, compile_to_c_proved, without_windows_console};
+use super::{
+    build_and_run_c, compile_m3_to_c, compile_to_c, compile_to_c_proved, without_windows_console,
+};
 
 #[test]
 fn end_to_end_runtime_trap_overflow_reports_file_and_line() {
@@ -647,4 +649,78 @@ fn main() {
         stderr.contains("fallback_trap.den:2: trap: 100000 * 100000 overflows i32"),
         "unexpected trap stderr:\n{stderr}"
     );
+}
+
+/// A sanitizer makes every frame bigger, and the stack test must still come first.
+#[test]
+fn end_to_end_running_out_of_stack_traps_under_the_sanitizers() {
+    let src = "\
+fn even(n: int) -> bool {
+    if n <= 0 {
+        return true
+    }
+    return !odd(n - 1)
+}
+
+fn odd(n: int) -> bool {
+    if n <= 0 {
+        return false
+    }
+    return !even(n - 1)
+}
+
+fn main() {
+    print(\"{even(5000)}\")
+    print(\"{even(100000000)}\")
+}
+";
+    let c = compile_m3_to_c("stack.den", src, false);
+    if let Some(out) = build_and_run_c("trap-stack", &c) {
+        assert_eq!(out.status.code(), Some(70));
+        assert_eq!(String::from_utf8_lossy(&out.stdout), "true\n");
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            stderr.contains("trap: stack overflow: `") && stderr.contains("` recursed too deeply"),
+            "unexpected stderr: {stderr}"
+        );
+    }
+}
+
+#[test]
+fn end_to_end_large_frames_trap_under_the_sanitizers() {
+    let src = "\
+fn work(n: int) -> int {
+    mut a := [60000]int{}
+    a[n % 60000] = n
+    return a[n % 60000] % 7
+}
+
+fn down(n: int) -> int {
+    mut a := [30000]int{}
+    a[n % 30000] = n
+    if n == 0 {
+        return a[0]
+    }
+    return (down(n - 1) + work(n) + a[n % 30000]) % 1000
+}
+
+fn main() {
+    print(\"{down(100000000)}\")
+}
+";
+    let c = compile_m3_to_c("large_frames.den", src, false);
+    if let Some(out) = build_and_run_c("trap-stack-large", &c) {
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.code(), Some(70), "{stderr}");
+        assert!(
+            stderr.contains("trap: stack overflow: `down` recursed too deeply"),
+            "unexpected stderr: {stderr}"
+        );
+    }
+}
+
+#[test]
+fn only_recursive_functions_test_the_stack() {
+    let flat = "fn f(n: int) -> int {\n    return n\n}\nfn main() {\n    print(\"{f(1)}\")\n}\n";
+    assert!(!compile_m3_to_c("flat.den", flat, false).contains("denim_rt_stack"));
 }

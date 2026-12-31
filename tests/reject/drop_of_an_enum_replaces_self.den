@@ -1,0 +1,15 @@
+// error-line: 9
+// error-contains: an enum's `drop` cannot replace `self`
+
+enum E {
+    A(n: int)
+    B
+
+    fn drop(mut self) {
+        self = .B
+    }
+}
+
+fn main() {
+    _ := E.A(3)
+}

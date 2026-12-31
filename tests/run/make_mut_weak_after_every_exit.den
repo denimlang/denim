@@ -10,7 +10,7 @@
 // expect: weak made inside: none, after: 12
 // expect: shared: 12, old 12, new 13
 // expect: index moved: 101 200
-// However a `make_mut()` block is left, `weak` handles work again afterwards.
+// However a `clone_mut()` block is left, `weak` handles work again afterwards.
 struct N {
     x: int
 }
@@ -27,7 +27,7 @@ fn seen(w: weak N) -> string {
 }
 
 fn set(mut r: ref N, w: weak N, x: int) {
-    with mut s := r.make_mut() {
+    with mut s := r.clone_mut() {
         s.x = x
         return
     }
@@ -38,7 +38,7 @@ fn fail() -> Result[void, E] {
 }
 
 fn set_then_fail(mut r: ref N, x: int) -> Result[void, E] {
-    with mut s := r.make_mut() {
+    with mut s := r.clone_mut() {
         s.x = x
         fail()?
         s.x = 0
@@ -50,7 +50,7 @@ fn with_defers(mut r: ref N, w: weak N) {
     defer {
         print("outer defer: {seen(w)}")
     }
-    with mut s := r.make_mut() {
+    with mut s := r.clone_mut() {
         defer {
             print("defer: {seen(w)}")
         }
@@ -61,7 +61,7 @@ fn with_defers(mut r: ref N, w: weak N) {
 fn main() {
     mut r := ref N{x: 0}
     w := weak r
-    with mut s := r.make_mut() {
+    with mut s := r.clone_mut() {
         s.x = 1
         print("in: {seen(w)}")
     }
@@ -79,7 +79,7 @@ fn main() {
 
     mut inside := ""
     for _ in 0..3 {
-        with mut s := r.make_mut() {
+        with mut s := r.clone_mut() {
             s.x = 4
             inside = seen(w)
             break
@@ -88,7 +88,7 @@ fn main() {
     print("break: {inside} {seen(w)}")
 
     for i in 5..8 {
-        with mut s := r.make_mut() {
+        with mut s := r.clone_mut() {
             s.x = i
             continue
         }
@@ -101,14 +101,14 @@ fn main() {
     wo := weak other
     mut at_both := ""
     mut at_outer := ""
-    with mut s := r.make_mut() {
-        with mut t := other.make_mut() {
+    with mut s := r.clone_mut() {
+        with mut t := other.clone_mut() {
             s.x = 11
             t.x = 10
             at_both = "{seen(w)} {seen(wo)}"
         }
         at_outer = "{seen(w)} {seen(wo)}"
-        with mut t := other.make_mut() {
+        with mut t := other.clone_mut() {
             t.x = 20
         }
     }
@@ -116,7 +116,7 @@ fn main() {
 
     // Cloning and dropping `weak` handles inside the block must not free the value.
     mut made := ""
-    with mut s := r.make_mut() {
+    with mut s := r.clone_mut() {
         s.x = 12
         a := w.clone()
         made = seen(a)
@@ -126,7 +126,7 @@ fn main() {
     // A shared value is copied first; the block holds the only handle of the copy.
     keep := r.clone()
     mut during := ""
-    with mut s := r.make_mut() {
+    with mut s := r.clone_mut() {
         s.x = 13
         during = seen(w)
     }
@@ -136,7 +136,7 @@ fn main() {
     w0 := weak rs[0]
     w1 := weak rs[1]
     mut i := 0
-    with mut s := rs[i].make_mut() {
+    with mut s := rs[i].clone_mut() {
         s.x = 101
         i = 1
     }

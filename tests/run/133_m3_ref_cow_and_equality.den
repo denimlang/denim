@@ -15,22 +15,22 @@ fn main() {
     same_clone := ref.same(a, c)
     print("eq={eq} same_diff={same_diff} same_clone={same_clone}")
 
-    // Shared ref (strong == 2): `make_mut()` copies once, leaving `orig` untouched.
+    // Shared ref (strong == 2): `clone_mut()` copies once, leaving `orig` untouched.
     mut list0 := [..]int{}
     list0.push(10)
     orig := ref Boxed{x: 10, xs: own list0}
     mut shared := orig.clone()
-    with mut s := shared.make_mut() {
+    with mut s := shared.clone_mut() {
         s.x = 99
         s.xs.push(20)
     }
     cow_same := ref.same(orig, shared)
     print("cow_orig={orig.x} cow_mut={shared.x} cow_same={cow_same}")
 
-    // Unique ref (strong == 1): `make_mut()` mutates in place (no reallocation).
+    // Unique ref (strong == 1): `clone_mut()` mutates in place (no reallocation).
     mut uniq := ref Boxed{x: 100, xs: [..]int{}}
     w := weak uniq
-    with mut u := uniq.make_mut() {
+    with mut u := uniq.clone_mut() {
         u.x = 200
     }
     upgraded := w.upgrade()

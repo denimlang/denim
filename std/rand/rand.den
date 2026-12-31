@@ -19,7 +19,7 @@ fn u128_add(a: U128, b: U128) -> U128 {
 }
 
 fn mul64_wide(a: w64, b: w64) -> U128 {
-    mask := 4294967295
+    mask := w64(4294967295)
     a0 := a & mask
     a1 := a >> w64(32)
     b0 := b & mask
@@ -130,7 +130,7 @@ pub struct Pcg64 {
 // Add an unsigned offset to `base` in 30-bit chunks so every intermediate
 // addition stays within `int` on both 32-bit and 64-bit targets.
 fn add_u64_to_int(base: int, delta: u64) -> int {
-    mask30 := 1073741823
+    mask30 := u64(1073741823)
     c0_u := delta & mask30
     c1_u := (delta >> u64(30)) & mask30
     c2_u := (delta >> u64(60)) & u64(15)

@@ -4,12 +4,256 @@
 //! unchecked array indexing, or arbitrary pointer casts.
 
 use std::collections::{BTreeSet, HashMap};
+use std::ops::Index;
 
 use denim_sema::{FloatKind, IntKind};
+
+/// The nodes of a tree. A node is in one of these lists, and its parent holds its place there
+/// as a `u32`, not a `Box`. A node is in its list once and never changes, so two ids are equal
+/// exactly when their trees are, the types included, and parents may share a child.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct CTree {
+    exprs: Vec<CExpr>,
+    types: Vec<CType>,
+    inits: Vec<CInit>,
+    /// Where each node already is. Only looked up, never walked.
+    expr_places: HashMap<CExpr, ExprId>,
+    type_places: HashMap<CType, TypeId>,
+    init_places: HashMap<CInit, InitId>,
+    /// The declared type of each struct member, by the struct's name and the member's.
+    members: HashMap<(String, String), CType>,
+    /// What each declared function returns, by name.
+    returns: HashMap<String, CType>,
+    /// The type of the pointer to each function the file declares, by name.
+    pointers: HashMap<String, CType>,
+}
+
+/// The place of an expression in a [`CTree`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct ExprId(u32);
+
+/// The place of a type in a [`CTree`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct TypeId(u32);
+
+/// The place of an initializer in a [`CTree`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct InitId(u32);
+
+/// Something that goes into a [`CTree`] to be the child of another node.
+pub trait Node {
+    type Id;
+    fn add_to(self, tree: &mut CTree) -> Self::Id;
+}
+
+/// Adds `node` to `tree` and returns the id its parent keeps. The node comes first so that
+/// building it may itself use `tree`.
+pub fn child<N: Node>(node: N, tree: &mut CTree) -> N::Id {
+    node.add_to(tree)
+}
+
+fn next_id(len: usize) -> u32 {
+    u32::try_from(len).expect("fewer than 2^32 tree nodes")
+}
+
+impl Node for CExpr {
+    type Id = ExprId;
+    fn add_to(self, tree: &mut CTree) -> ExprId {
+        if let Some(&id) = tree.expr_places.get(&self) {
+            return id;
+        }
+        let id = ExprId(next_id(tree.exprs.len()));
+        tree.exprs.push(self.clone());
+        tree.expr_places.insert(self, id);
+        id
+    }
+}
+
+impl Node for CType {
+    type Id = TypeId;
+    fn add_to(self, tree: &mut CTree) -> TypeId {
+        if let Some(&id) = tree.type_places.get(&self) {
+            return id;
+        }
+        let id = TypeId(next_id(tree.types.len()));
+        tree.types.push(self.clone());
+        tree.type_places.insert(self, id);
+        id
+    }
+}
+
+impl Node for CInit {
+    type Id = InitId;
+    fn add_to(self, tree: &mut CTree) -> InitId {
+        if let Some(&id) = tree.init_places.get(&self) {
+            return id;
+        }
+        let id = InitId(next_id(tree.inits.len()));
+        tree.inits.push(self.clone());
+        tree.init_places.insert(self, id);
+        id
+    }
+}
+
+/// What member accesses need to know about the structs they reach into.
+impl CTree {
+    pub fn declare_member(&mut self, owner: &str, name: &str, ty: CType) {
+        self.members
+            .insert((owner.to_string(), name.to_string()), ty);
+    }
+
+    /// Records what a function that the file declares takes and returns.
+    pub fn declare_fn(&mut self, name: &str, params: &[(String, CType)], ret: CType) {
+        let pointer = if matches!(ret, CType::Void) && matches!(params, [(_, CType::VoidPtr)]) {
+            CType::DropFnPtr
+        } else {
+            let params = params
+                .iter()
+                .map(|(_, ty)| child(ty.clone(), self))
+                .collect();
+            let ret = child(ret.clone(), self);
+            CType::FnPtr { ret, params }
+        };
+        self.pointers.insert(name.to_string(), pointer);
+        self.declare_return(name, ret);
+    }
+
+    /// Records what a function of the runtime headers returns.
+    pub fn declare_return(&mut self, name: &str, ret: CType) {
+        self.returns.insert(name.to_string(), ret);
+    }
+
+    /// The type of the function `name` used as a value.
+    #[must_use]
+    pub fn pointer_of(&self, name: &str) -> Option<CType> {
+        self.pointers.get(name).cloned()
+    }
+
+    #[must_use]
+    pub fn return_of(&self, name: &str) -> Option<CType> {
+        self.returns.get(name).cloned()
+    }
+
+    /// The declared type of `base.name`, or of `base->name` when `via_ptr`.
+    #[must_use]
+    pub fn member_of(&self, base: ExprId, name: &str, via_ptr: bool) -> Option<CType> {
+        let mut ty = self[base].ty.clone();
+        if via_ptr {
+            ty = self.pointee(&ty)?;
+        }
+        let (CType::Named(owner) | CType::Unnamed(owner)) = ty else {
+            return None;
+        };
+        self.members.get(&(owner, name.to_string())).cloned()
+    }
+
+    /// The declared type of the member `name` of a `ty`.
+    #[must_use]
+    pub fn member_type_of(&self, ty: &CType, name: &str) -> Option<CType> {
+        let (CType::Named(owner) | CType::Unnamed(owner)) = ty else {
+            return None;
+        };
+        self.members
+            .get(&(owner.clone(), name.to_string()))
+            .cloned()
+    }
+
+    /// The place of `ty`, when some node has it as a child.
+    #[must_use]
+    pub fn find_type(&self, ty: &CType) -> Option<TypeId> {
+        self.type_places.get(ty).copied()
+    }
+
+    /// Records the members of a struct that the file declares.
+    pub fn declare_typedef(&mut self, td: &CTypedef) {
+        let name = td.name.as_str();
+        let int = CType::Int(IntKind::Int);
+        match &td.kind {
+            CTypedefKind::Struct(fields) | CTypedefKind::ForwardStruct(fields) => {
+                for (field, ty) in fields {
+                    self.declare_member(name, field, ty.clone());
+                }
+            }
+            CTypedefKind::TaggedUnion { tag_kind, variants }
+            | CTypedefKind::TaggedStruct { tag_kind, variants }
+            | CTypedefKind::ForwardTaggedUnion { tag_kind, variants } => {
+                self.declare_member(name, "tag", CType::Int(*tag_kind));
+                let data = format!("{name}.data");
+                self.declare_member(name, "data", CType::Unnamed(data.clone()));
+                for (variant, fields) in variants {
+                    let of_variant = format!("{data}.{variant}");
+                    self.declare_member(&data, variant, CType::Unnamed(of_variant.clone()));
+                    for (field, ty) in fields {
+                        self.declare_member(&of_variant, field, ty.clone());
+                    }
+                }
+            }
+            CTypedefKind::FixedArray { elem, len } => {
+                let elem = child(elem.clone(), self);
+                self.declare_member(name, "data", CType::Array { elem, len: *len });
+            }
+            CTypedefKind::View { elem } => {
+                let data = CType::Ptr(child(elem.clone(), self));
+                self.declare_member(name, "data", data);
+                self.declare_member(name, "len", int);
+            }
+            CTypedefKind::List { elem } => {
+                let data = CType::Ptr(child(elem.clone(), self));
+                self.declare_member(name, "data", data);
+                self.declare_member(name, "len", int.clone());
+                self.declare_member(name, "cap", int);
+                self.declare_member(name, "alloc", CType::VoidPtr);
+            }
+            CTypedefKind::FnStruct { params, ret } => {
+                let mut all = vec![child(CType::VoidPtr, self)];
+                for param in params {
+                    all.push(child(param.clone(), self));
+                }
+                let ret = child(ret.clone(), self);
+                self.declare_member(name, "fn", CType::FnPtr { ret, params: all });
+                self.declare_member(name, "env", CType::VoidPtr);
+                self.declare_member(name, "drop", CType::DropFnPtr);
+                let void_ptr = child(CType::VoidPtr, self);
+                let out = child(CType::Ptr(void_ptr), self);
+                let clone = CType::FnPtr {
+                    ret: child(CType::Bool, self),
+                    params: vec![void_ptr, void_ptr, out],
+                };
+                self.declare_member(name, "clone", clone);
+            }
+            CTypedefKind::EmptyMarker | CTypedefKind::ForwardEmptyMarker => {
+                self.declare_member(name, "_unused", CType::Int(IntKind::U8));
+            }
+        }
+    }
+}
+
+impl Index<ExprId> for CTree {
+    type Output = CExpr;
+    fn index(&self, id: ExprId) -> &CExpr {
+        &self.exprs[id.0 as usize]
+    }
+}
+
+impl Index<TypeId> for CTree {
+    type Output = CType;
+    fn index(&self, id: TypeId) -> &CType {
+        &self.types[id.0 as usize]
+    }
+}
+
+impl Index<InitId> for CTree {
+    type Output = CInit;
+    fn index(&self, id: InitId) -> &CInit {
+        &self.inits[id.0 as usize]
+    }
+}
 
 /// A complete C11 translation unit ready to be printed.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CFile {
+    /// The nodes that the statements, expressions and types below refer to.
+    pub tree: CTree,
     pub pin_64_bit: bool,
     pub needs_errno_h: bool,
     pub needs_stddef_h: bool,
@@ -55,6 +299,8 @@ pub struct CFile {
 /// On-demand C11 helpers for M4a built-in `std` intrinsics (emitted only when called).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum StdRuntimeHelper {
+    /// The stack test of recursive functions, `runtime/stack.h`.
+    StackCheck,
     StreamWrite,
     StreamRead,
     StreamClose,
@@ -134,12 +380,9 @@ impl CExpr {
     /// A value of type `kind` as Denim sees it. C keeps `char` for `c_char`, whose sign
     /// differs between targets, so its byte is read here and nowhere else.
     #[must_use]
-    pub fn read_int(expr: Self, kind: IntKind) -> Self {
+    pub fn read_int(expr: Self, kind: IntKind, tree: &mut CTree) -> Self {
         if kind == IntKind::CChar {
-            Self::IntCast {
-                expr: Box::new(expr),
-                to: IntKind::U8,
-            }
+            Self::int_cast(child(expr, tree), IntKind::U8)
         } else {
             expr
         }
@@ -228,7 +471,7 @@ pub struct CFn {
 }
 
 /// A C11 type.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum CType {
     Void,
     /// ISO C `int` (used for the C entry point `int main(void)`).
@@ -244,8 +487,21 @@ pub enum CType {
     /// `void (*name)(void *)` destructor callback pointer for closures.
     DropFnPtr,
     Named(String),
-    Ptr(Box<CType>),
-    ConstPtr(Box<CType>),
+    /// The unnamed struct or union of a member of a named type, such as `T.data.ok`. It is
+    /// never written out in C.
+    Unnamed(String),
+    /// The fixed array a `data` member holds. It is never written out in C.
+    Array {
+        elem: TypeId,
+        len: usize,
+    },
+    /// A function pointer member or a function's address. It is never written out in C.
+    FnPtr {
+        ret: TypeId,
+        params: Vec<TypeId>,
+    },
+    Ptr(TypeId),
+    ConstPtr(TypeId),
 }
 
 impl CType {
@@ -420,7 +676,7 @@ pub enum CFmtPart {
 }
 
 /// A C11 initializer (`expr`, `{0}`, `{ a, b }`, `{ .f = v }`, `{ { a, b } }`).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum CInit {
     Expr(CExpr),
     Zero,
@@ -429,14 +685,14 @@ pub enum CInit {
 }
 
 /// Division/remainder operators (always preceded by `CStmt::Check` in MIR).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum CDivOp {
     Div,
     Rem,
 }
 
 /// Unsigned-modular arithmetic operators (`+`, `-`, `*`) — never trigger C signed-overflow UB.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum CWrapOp {
     Add,
     Sub,
@@ -444,7 +700,7 @@ pub enum CWrapOp {
 }
 
 /// IEEE 754 floating-point binary arithmetic operators (`+`, `-`, `*`, `/`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum CFloatOp {
     Add,
     Sub,
@@ -453,14 +709,14 @@ pub enum CFloatOp {
 }
 
 /// Shift operators (preceded by `CStmt::Check` in MIR; `Shl` uses unsigned shift in C).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum CShiftOp {
     Shl,
     Shr,
 }
 
 /// Bitwise operators (`&`, `|`, `^`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum CBitOp {
     And,
     Or,
@@ -468,7 +724,7 @@ pub enum CBitOp {
 }
 
 /// Comparison operators (`==`, `!=`, `<`, `<=`, `>`, `>=`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum CCmpOp {
     Eq,
     NotEq,
@@ -478,9 +734,17 @@ pub enum CCmpOp {
     GtEq,
 }
 
-/// Safe C11 expressions. No raw signed arithmetic, unchecked shifts, or unchecked indexing exist.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum CExpr {
+/// A C11 expression and the C type of its value.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct CExpr {
+    pub kind: CExprKind,
+    pub ty: CType,
+}
+
+/// What a C11 expression is. No raw signed arithmetic, unchecked shifts, or unchecked indexing
+/// exist.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum CExprKind {
     Ident(String),
     IntLit(i128, IntKind),
     FloatLit {
@@ -489,65 +753,65 @@ pub enum CExpr {
     },
     BoolLit(bool),
     StringLit(String),
-    FloatNeg(Box<CExpr>),
+    FloatNeg(ExprId),
     FloatArith {
         op: CFloatOp,
-        lhs: Box<CExpr>,
-        rhs: Box<CExpr>,
+        lhs: ExprId,
+        rhs: ExprId,
     },
     Cmp {
         op: CCmpOp,
-        lhs: Box<CExpr>,
-        rhs: Box<CExpr>,
+        lhs: ExprId,
+        rhs: ExprId,
     },
-    LogicalAnd(Box<CExpr>, Box<CExpr>),
-    LogicalOr(Box<CExpr>, Box<CExpr>),
-    BoolNot(Box<CExpr>),
+    LogicalAnd(ExprId, ExprId),
+    LogicalOr(ExprId, ExprId),
+    BoolNot(ExprId),
     BitNot {
-        expr: Box<CExpr>,
+        expr: ExprId,
         kind: IntKind,
     },
     Bitwise {
         op: CBitOp,
-        lhs: Box<CExpr>,
-        rhs: Box<CExpr>,
+        lhs: ExprId,
+        rhs: ExprId,
         kind: IntKind,
     },
     /// Unsigned two's-complement negation (never triggers C signed-overflow UB).
     WrapNeg {
         kind: IntKind,
-        expr: Box<CExpr>,
+        expr: ExprId,
     },
     /// Unsigned two's-complement `+`, `-`, `*` (never triggers C signed-overflow UB).
     WrapArith {
         op: CWrapOp,
         kind: IntKind,
-        lhs: Box<CExpr>,
-        rhs: Box<CExpr>,
+        lhs: ExprId,
+        rhs: ExprId,
     },
     /// Unchecked division/remainder (preceded by `CStmt::Check` in MIR).
     DivRem {
         op: CDivOp,
         kind: IntKind,
-        lhs: Box<CExpr>,
-        rhs: Box<CExpr>,
+        lhs: ExprId,
+        rhs: ExprId,
     },
     /// Unchecked shift (preceded by `CStmt::Check` in MIR; `Shl` uses unsigned shift).
     Shift {
         op: CShiftOp,
         kind: IntKind,
-        lhs: Box<CExpr>,
-        rhs: Box<CExpr>,
+        lhs: ExprId,
+        rhs: ExprId,
     },
     /// Integer cast (widening or post-check narrowing).
     IntCast {
-        expr: Box<CExpr>,
+        expr: ExprId,
         to: IntKind,
     },
     /// Explicit C type cast (used for `void *` <-> typed pointers in runtime helpers).
     Cast {
         ty: CType,
-        expr: Box<CExpr>,
+        expr: ExprId,
     },
     /// `sizeof(T)` expression for safe heap allocation sizing.
     SizeOf(CType),
@@ -555,56 +819,59 @@ pub enum CExpr {
     AlignOf(CType),
     /// Raw pointer arithmetic (`ptr + offset` or `ptr - offset`).
     PtrArith {
-        ptr: Box<CExpr>,
-        offset: Box<CExpr>,
+        ptr: ExprId,
+        offset: ExprId,
         sub: bool,
     },
     /// `size_t` multiplication (preceded by `SIZE_MAX / sizeof(T)` overflow guard).
-    SizeMul(Box<CExpr>, Box<CExpr>),
+    SizeMul(ExprId, ExprId),
     /// `size_t` division (e.g. `SIZE_MAX / sizeof(T)`).
-    SizeDiv(Box<CExpr>, Box<CExpr>),
+    SizeDiv(ExprId, ExprId),
     /// Unchecked array/pointer indexing (preceded by `CStmt::Check(Bounds)` in MIR).
     Index {
-        arr: Box<CExpr>,
-        index: Box<CExpr>,
+        arr: ExprId,
+        index: ExprId,
     },
     Field {
-        base: Box<CExpr>,
+        base: ExprId,
         name: String,
         via_ptr: bool,
     },
-    AddrOf(Box<CExpr>),
-    Deref(Box<CExpr>),
+    AddrOf(ExprId),
+    Deref(ExprId),
     Call {
         callee: String,
         args: Vec<CExpr>,
     },
     /// Indirect call through a function pointer expression (`f.fn(f.env, args...)`).
     CallIndirect {
-        fn_expr: Box<CExpr>,
+        fn_expr: ExprId,
         args: Vec<CExpr>,
     },
     CompoundLit {
         ty: CType,
-        init: Box<CInit>,
+        init: InitId,
     },
     Ternary {
-        cond: Box<CExpr>,
-        then_expr: Box<CExpr>,
-        else_expr: Box<CExpr>,
+        cond: ExprId,
+        then_expr: ExprId,
+        else_expr: ExprId,
     },
+    /// A conversion that C makes by itself, so it is not written in the C. `ty` of the node is
+    /// the type converted to.
+    Implicit(ExprId),
     /// Casts a non-negative `intptr_t` length to `int` for `printf("%.*s", ...)`.
-    CastToCInt(Box<CExpr>),
+    CastToCInt(ExprId),
     /// Casts a non-negative `intptr_t` length to `size_t` for `memcmp` / allocation sizes.
-    CastToSize(Box<CExpr>),
+    CastToSize(ExprId),
     /// Computes slice view `(denim_rt_view_T){ .data = ptr ? ptr + start : &empty, .len = hi - start }`
     /// (preceded by `CStmt::Check(SliceBounds)` in MIR).
     SliceConstruct {
         view_ty: CType,
-        data_ptr: Box<CExpr>,
+        data_ptr: ExprId,
         empty_sentinel: String,
-        start: Box<CExpr>,
-        end: Box<CExpr>,
+        start: ExprId,
+        end: ExprId,
         inclusive: bool,
         is_string: bool,
     },

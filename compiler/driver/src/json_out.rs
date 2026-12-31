@@ -542,6 +542,7 @@ const fn check_kind_name(kind: CheckKind) -> &'static str {
         CheckKind::Assert => "assert",
         CheckKind::TestAssert => "test_assert",
         CheckKind::BorrowDistinct => "borrow_distinct",
+        CheckKind::StackDepth => "stack_depth",
     }
 }
 

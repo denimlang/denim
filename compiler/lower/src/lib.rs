@@ -2,8 +2,10 @@
 
 mod alloc_none_ghosts;
 mod delete_checks;
+mod drop_flags;
 mod drops;
 mod ghosts;
+mod stack_checks;
 mod target;
 
 #[cfg(test)]
@@ -52,6 +54,8 @@ pub fn insert_drops(mir: &mut MirModule) {
 /// 2. Erases `is_ghost` locals whose assertions have all been proved or erased.
 /// 3. Deletes certified checks (unless safety-net mode).
 /// 4. Strips borrow-checker-only `LoanStart` / `LoanEnd` markers.
+/// 5. Decides where each `drop` written in Denim runs, since no value records it.
+/// 6. Adds the stack test to recursive functions.
 pub fn lower_module(mir: &mut MirModule, opts: LowerOptions) {
     lower_module_inner(mir, opts, false);
 }
@@ -63,13 +67,18 @@ pub fn lower_module_safety_net(mir: &mut MirModule, opts: LowerOptions) {
 }
 
 fn lower_module_inner(mir: &mut MirModule, opts: LowerOptions, safety_net: bool) {
-    for f in &mut mir.functions {
+    let mut functions = std::mem::take(&mut mir.functions);
+    for f in &mut functions {
         if f.is_generic_template {
             continue;
         }
         lower_fn(f, opts, safety_net);
+        drop_flags::add_drop_flags(mir, f);
     }
+    mir.functions = functions;
     target::fold_target_os(mir, opts.os);
+    // After the target is folded, so that only calls this build makes are followed.
+    stack_checks::add_stack_checks(mir);
 }
 
 fn lower_fn(f: &mut MirFn, opts: LowerOptions, safety_net: bool) {

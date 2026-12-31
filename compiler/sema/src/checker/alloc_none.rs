@@ -21,8 +21,12 @@ use super::Checker;
 impl<'a> Checker<'a> {
     /// Checks every `with Alloc.none { ... }` block across user functions so allocating
     /// operations or calls to allocating functions fail at compile time.
-    /// Returns the set of `FnId`s inferred to allocate (also recorded in `package.lock`).
-    pub(super) fn check_alloc_none_blocks(&mut self, hir_fns: &[HirFn]) -> HashSet<FnId> {
+    /// Returns the functions inferred to allocate (also recorded in `package.lock`), each with
+    /// the place in it that does and what that is.
+    pub(super) fn check_alloc_none_blocks(
+        &mut self,
+        hir_fns: &[HirFn],
+    ) -> HashMap<FnId, (Span, String)> {
         let mut ghosts_by_fn: HashMap<FnId, HashSet<LocalId>> = HashMap::new();
         for f in hir_fns {
             ghosts_by_fn.insert(f.id, collect_hir_ghost_locals(f));
@@ -43,7 +47,43 @@ impl<'a> Checker<'a> {
                 }
             }
         }
-        fn_allocs.into_keys().collect()
+        fn_allocs
+    }
+
+    /// `==`, hashing and dropping run with nothing written where they do, so a user's `eq`,
+    /// `hash` or `drop` may not allocate, itself or through what it calls.
+    pub(super) fn check_methods_that_may_not_allocate(
+        &mut self,
+        hir_fns: &[HirFn],
+        allocating_fns: &HashMap<FnId, (Span, String)>,
+    ) {
+        let mut reported = HashSet::new();
+        for f in hir_fns {
+            if f.pkg.as_deref().is_some_and(|p| p.starts_with("std_")) {
+                continue;
+            }
+            let Some((site, what)) = allocating_fns.get(&f.id) else {
+                continue;
+            };
+            let sig = &self.fn_sigs[f.id.0];
+            let error = if self.is_hash_fn_sig(sig) {
+                SemaError::new("`hash` must be pure and cannot allocate", f.span)
+                    .with_fix("remove heap allocations and allocating calls from `hash`")
+            } else if self.is_eq_fn_sig(sig) {
+                SemaError::new(format!("`eq` may not allocate: {what}"), *site)
+                    .with_fix("compare the values as they are, without building new ones")
+            } else if self.is_drop_fn_sig(sig) {
+                SemaError::new(format!("`drop` may not allocate: {what}"), *site).with_fix(
+                    "make what `drop` needs when the value is built, and keep it in a field",
+                )
+            } else {
+                continue;
+            };
+            // A generic method and its instances are one method written once.
+            if reported.insert((f.span.start, f.span.end)) {
+                self.errors.push(error);
+            }
+        }
     }
 
     fn drop_alloc_desc(
@@ -96,8 +136,8 @@ impl<'a> Checker<'a> {
                     changed = true;
                     continue;
                 }
-                let by_name = std_fs_fn(f).and_then(|fs| fs.allocation);
-                if let Some(label) = by_name.or_else(|| std_by_name_allocation(f)) {
+                let (pkg, is_method) = (f.pkg.as_deref(), f.owner.is_some());
+                if let Some(label) = std_by_name_allocation(pkg, is_method, &f.name) {
                     allocs.insert(f.id, (f.span, label.to_string()));
                     changed = true;
                     continue;
@@ -251,16 +291,11 @@ impl<'a> Checker<'a> {
                 found = self.find_alloc_in_expr(child, ghosts, fn_allocs);
             }
         });
-        if found.is_none() {
-            found = match &expr.kind {
-                HirExprKind::Closure(c) => self.find_alloc_in_block(&c.body, ghosts, fn_allocs),
-                HirExprKind::Unsafe { body, .. } => {
-                    self.find_alloc_in_block(body, ghosts, fn_allocs)
-                }
-                _ => None,
-            };
-        }
-        found
+        found.or_else(|| {
+            blocks_in_expr(expr)
+                .into_iter()
+                .find_map(|body| self.find_alloc_in_block(body, ghosts, fn_allocs))
+        })
     }
 
     fn direct_alloc_desc(
@@ -664,10 +699,7 @@ impl<'a> Checker<'a> {
         for child in children {
             self.check_expr_alloc_none(child, ghosts, fn_allocs);
         }
-        if let HirExprKind::Closure(c) = &expr.kind {
-            self.check_block_alloc_none(&c.body, true, ghosts, fn_allocs);
-        }
-        if let HirExprKind::Unsafe { body, .. } = &expr.kind {
+        for body in blocks_in_expr(expr) {
             self.check_block_alloc_none(body, true, ghosts, fn_allocs);
         }
     }
@@ -678,22 +710,8 @@ impl<'a> Checker<'a> {
         ghosts: &HashSet<LocalId>,
         fn_allocs: &HashMap<FnId, (Span, String)>,
     ) {
-        if let HirExprKind::Closure(c) = &expr.kind {
-            self.check_block_alloc_none(&c.body, false, ghosts, fn_allocs);
-        }
-        if let HirExprKind::Unsafe { body, .. } = &expr.kind {
+        for body in blocks_in_expr(expr) {
             self.check_block_alloc_none(body, false, ghosts, fn_allocs);
-        }
-        if let HirExprKind::Or { fallback, .. } | HirExprKind::BindElse { fallback, .. } =
-            &expr.kind
-            && let HirOrFallback::Block { body, .. } = fallback.as_ref()
-        {
-            self.check_block_alloc_none(body, false, ghosts, fn_allocs);
-        }
-        if let HirExprKind::Switch(sw) = &expr.kind {
-            for c in &sw.cases {
-                self.check_block_alloc_none(&c.body, false, ghosts, fn_allocs);
-            }
         }
         let mut children = Vec::new();
         for_each_child_expr(expr, &mut |c| children.push(c));
@@ -841,7 +859,7 @@ fn collect_expr_local_reads(expr: &HirExpr, out: &mut HashSet<LocalId>) {
             out.insert(cap.outer_local);
         }
     }
-    if let HirExprKind::Unsafe { body, .. } = &expr.kind {
+    for body in blocks_in_expr(expr) {
         walk_block_nodes(body, &mut |node| {
             if let HirNode::Expr(e) = node
                 && let HirExprKind::Local(id) = e.kind
@@ -955,12 +973,36 @@ pub(super) fn for_each_child_expr<'a>(expr: &'a HirExpr, f: &mut dyn FnMut(&'a H
     }
 }
 
-/// Functions of `std.proc` and `std.os` that allocate through memory from C or on one system
-/// only, named so that the message says which.
-fn std_by_name_allocation(f: &HirFn) -> Option<&'static str> {
-    let pkg = f.pkg.as_deref()?;
-    let is = |p: StdPkg| pkg == p.c_prefix() && f.owner.is_none();
-    match f.name.as_str() {
+/// The statement blocks written inside `expr` itself. `for_each_child_expr` gives only the
+/// expressions, so anything that looks for what a body does needs these too.
+fn blocks_in_expr(expr: &HirExpr) -> Vec<&HirBlock> {
+    match &expr.kind {
+        HirExprKind::Closure(c) => vec![&c.body],
+        HirExprKind::Unsafe { body, .. } => vec![body],
+        HirExprKind::Or { fallback, .. } | HirExprKind::BindElse { fallback, .. } => {
+            match fallback.as_ref() {
+                HirOrFallback::Block { body, .. } => vec![body],
+                HirOrFallback::Default(_) => Vec::new(),
+            }
+        }
+        HirExprKind::Switch(sw) => sw.cases.iter().map(|c| &c.body).collect(),
+        _ => Vec::new(),
+    }
+}
+
+/// Functions of std that allocate in a way their bodies do not show: through memory from C
+/// or on one system only. Named so that the message says which.
+pub fn std_by_name_allocation(
+    pkg: Option<&str>,
+    is_method: bool,
+    name: &str,
+) -> Option<&'static str> {
+    if let Some(label) = std_fs_fn(pkg, is_method, name).and_then(|fs| fs.allocation) {
+        return Some(label);
+    }
+    let pkg = pkg?;
+    let is = |p: StdPkg| pkg == p.c_prefix() && !is_method;
+    match name {
         "run" if is(StdPkg::Proc) => Some("`proc.run` allocation"),
         "status" if is(StdPkg::Proc) => Some("`proc.status` allocation"),
         "vars" if is(StdPkg::Os) => Some("`os.vars` allocation"),
@@ -980,8 +1022,8 @@ fn builtin_method_alloc_label(method: &HirMethod) -> Option<&'static str> {
         HirMethod::ListTryReserve => Some("`.try_reserve()` allocation"),
         HirMethod::ListClone => Some("`.clone()` allocation"),
         HirMethod::ListTryClone => Some("`.try_clone()` allocation"),
-        HirMethod::RefMakeMut => Some("`.make_mut()` allocation"),
-        HirMethod::RefTryMakeMut => Some("`.try_make_mut()` allocation"),
+        HirMethod::RefMakeMut => Some("`.clone_mut()` allocation"),
+        HirMethod::RefTryMakeMut => Some("`.try_clone_mut()` allocation"),
         _ => None,
     }
 }

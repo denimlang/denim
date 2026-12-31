@@ -1,0 +1,10 @@
+---
+source: compiler/driver/src/report/wording_tests.rs
+expression: user_output(src)
+---
+test.den:9:12: cannot both read and mutate `xs` in the same call
+    9 │ _ := f(mut xs, xs)
+      │        ────── mutated here
+      │                ── also read here
+
+  hint: copy what you need into a local first, or pass two different places

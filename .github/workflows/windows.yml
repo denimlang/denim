@@ -56,20 +56,25 @@ jobs:
       - name: Smoke test
         run: python scripts/smoke_test.py (Get-Item target/release-archives/*.zip)
 
+      # The runner has Visual Studio and MinGW installed; Server Core has neither.
+      # Python is mounted in for the script alone. There is no Server Core image for arm64.
+      - name: Smoke test in Windows Server Core
+        if: ${{ matrix.host == 'windows-x86_64' }}
+        run: |
+          $python = Split-Path (Get-Command python).Source
+          $archive = (Get-Item target/release-archives/*.zip).Name
+          docker run --rm -v "${PWD}:C:\lang:ro" -v "${python}:C:\python:ro" mcr.microsoft.com/windows/servercore:ltsc2025 C:\python\python.exe C:\lang\scripts\smoke_test.py "C:\lang\target\release-archives\$archive"
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+
       - name: Build and test zlib and sqlite3 with denim cc
         run: |
-          if ("${{ matrix.host }}" -eq "windows-x86_64") {
-            python scripts/test_cc_projects.py --denim "$env:RUNNER_TEMP/unpacked/denim/denim.exe" --targets host,linux-x86_64,linux-arm64 --out-dir cross-linux-from-windows
-          } else {
-            python scripts/test_cc_projects.py --denim "$env:RUNNER_TEMP/unpacked/denim/denim.exe" --targets host
-          }
+          python scripts/test_cc_projects.py --denim "$env:RUNNER_TEMP/unpacked/denim/denim.exe" --targets host,linux-x86_64,linux-arm64,windows-x86_64,windows-arm64 --out-dir cross-from-${{ matrix.host }}
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
 
       - uses: actions/upload-artifact@v4
-        if: ${{ matrix.host == 'windows-x86_64' }}
         with:
-          name: cross-linux-from-windows
-          path: cross-linux-from-windows
+          name: cross-from-${{ matrix.host }}
+          path: cross-from-${{ matrix.host }}
 
       - name: Debug builds
         if: ${{ !cancelled() && !inputs.smoke_only }}
@@ -97,7 +102,7 @@ jobs:
           TAG: ${{ inputs.release }}
         run: gh release upload "$env:TAG" (Get-Item target/release-archives/*.zip)
 
-  run-cross-linux:
+  run-cross-from-windows:
     needs: corpus
     strategy:
       fail-fast: false
@@ -105,16 +110,25 @@ jobs:
         include:
           - { runner: ubuntu-24.04, target: linux-x86_64 }
           - { runner: ubuntu-24.04-arm, target: linux-arm64 }
+          - { runner: windows-latest, target: windows-x86_64 }
+          - { runner: windows-11-arm, target: windows-arm64 }
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
         with:
-          name: cross-linux-from-windows
-          path: cross-linux-from-windows
+          pattern: cross-from-*
+          path: cross
       - name: Run Windows-cross-built zlib and sqlite3 on ${{ matrix.target }}
         shell: bash
         run: |
-          chmod +x cross-linux-from-windows/${{ matrix.target }}/*
-          python3 scripts/test_cc_projects.py --run-dir cross-linux-from-windows/${{ matrix.target }}
+          python=python3
+          if [ "$RUNNER_OS" = Windows ]; then python=python; fi
+          found=0
+          for dir in $(find cross -type d -name '${{ matrix.target }}'); do
+            chmod +x "$dir"/*
+            "$python" scripts/test_cc_projects.py --run-dir "$dir"
+            found=1
+          done
+          test "$found" = 1

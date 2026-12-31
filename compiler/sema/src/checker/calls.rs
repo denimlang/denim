@@ -161,10 +161,10 @@ impl<'a> Checker<'a> {
     ) -> Option<HirExpr> {
         // Explicit checked/wrapping integer or float conversion: `u16(x)`, `f32(x)`, ...
         if let Some(target_k) = IntKind::from_name(&ident.name) {
-            return Some(self.check_int_conversion(target_k, args, span, expected, ctx, true));
+            return Some(self.check_int_conversion(target_k, args, span, ctx));
         }
         if let Some(target_f) = FloatKind::from_name(&ident.name) {
-            return Some(self.check_float_conversion(target_f, args, span, expected, ctx, true));
+            return Some(self.check_float_conversion(target_f, args, span, ctx));
         }
 
         let is_local =
@@ -177,10 +177,10 @@ impl<'a> Checker<'a> {
         // Prelude constructors and built-in `panic` / `print` (shadowable by locals).
         match ident.name.as_str() {
             "Ptr" if !is_local => {
-                return Some(self.check_ptr_ctor_call(false, args, span, expected, ctx));
+                return Some(self.check_ptr_ctor_call(false, args, span, ctx));
             }
             "MutPtr" if !is_local => {
-                return Some(self.check_ptr_ctor_call(true, args, span, expected, ctx));
+                return Some(self.check_ptr_ctor_call(true, args, span, ctx));
             }
             "RawPtr" if !is_local => {
                 return Some(self.check_raw_ptr_ctor_call(false, args, span, ctx));
@@ -279,6 +279,9 @@ impl<'a> Checker<'a> {
             self.report_type_called(&ident.name, ident.span, hint);
             return Some(hir_error(span));
         }
+        if self.report_renamed_std_name(&ident.name, ident.span, Some((span, args)), ctx) {
+            return Some(hir_error(span));
+        }
         self.errors.push(
             SemaError::new(format!("unknown function `{}`", ident.name), ident.span).with_fix(
                 format!(
@@ -342,25 +345,13 @@ impl<'a> Checker<'a> {
         target: IntKind,
         args: &[CallArg],
         span: Span,
-        expected: Option<&Type>,
         ctx: &mut FnContext,
-        allow_same_type_hint: bool,
     ) -> HirExpr {
-        let err_before = self.errors.len();
         let Some(arg) = self.check_single_conv_arg(target.name(), args, span, ctx) else {
             return hir_error(span);
         };
         if is_untyped_int_expr(&arg.value) {
             let lit = self.check_expr(&arg.value, Some(&Type::Int(target)), ctx);
-            if allow_same_type_hint
-                && !self.suppress_lit_conv_hint
-                && self.checking_std_pkg.is_none()
-                && self.errors.len() == err_before
-                && !lit.ty.is_error()
-                && expected.map(|t| peel_lift_target(t).peel_alias()) == Some(&Type::Int(target))
-            {
-                self.emit_same_type_conversion_hint(target.name(), &arg.value, span, ctx);
-            }
             return lit;
         }
 
@@ -408,13 +399,6 @@ impl<'a> Checker<'a> {
 
         if from == target {
             if hir_arg.ty == Type::Int(target) {
-                if allow_same_type_hint
-                    && !matches!(hir_arg.ty, Type::Alias { .. })
-                    && self.checking_std_pkg.is_none()
-                    && self.errors.len() == err_before
-                {
-                    self.emit_same_type_conversion_hint(target.name(), &arg.value, span, ctx);
-                }
                 return hir_arg;
             }
             return HirExpr {
@@ -493,11 +477,8 @@ impl<'a> Checker<'a> {
         target: FloatKind,
         args: &[CallArg],
         span: Span,
-        expected: Option<&Type>,
         ctx: &mut FnContext,
-        allow_same_type_hint: bool,
     ) -> HirExpr {
-        let err_before = self.errors.len();
         if args.len() != 1 {
             self.mark_call_args_used(args, ctx);
             self.errors.push(
@@ -533,15 +514,6 @@ impl<'a> Checker<'a> {
 
         if is_untyped_float_expr(&arg.value) {
             let lit = self.check_expr(&arg.value, Some(&Type::Float(target)), ctx);
-            if allow_same_type_hint
-                && !self.suppress_lit_conv_hint
-                && self.checking_std_pkg.is_none()
-                && self.errors.len() == err_before
-                && !lit.ty.is_error()
-                && expected.map(|t| peel_lift_target(t).peel_alias()) == Some(&Type::Float(target))
-            {
-                self.emit_same_type_conversion_hint(target.name(), &arg.value, span, ctx);
-            }
             return lit;
         }
 
@@ -553,13 +525,6 @@ impl<'a> Checker<'a> {
         if let Some(from_f) = repr.as_float() {
             if from_f == target {
                 if hir_arg.ty == Type::Float(target) {
-                    if allow_same_type_hint
-                        && !matches!(hir_arg.ty, Type::Alias { .. })
-                        && self.checking_std_pkg.is_none()
-                        && self.errors.len() == err_before
-                    {
-                        self.emit_same_type_conversion_hint(target.name(), &arg.value, span, ctx);
-                    }
                     return hir_arg;
                 }
                 return HirExpr {
@@ -644,7 +609,7 @@ impl<'a> Checker<'a> {
                 return self
                     .check_subset_conversion(type_name, target, result_ty, rule, args, span, ctx);
             }
-            let mut conv = self.check_int_conversion(target, args, span, None, ctx, false);
+            let mut conv = self.check_int_conversion(target, args, span, ctx);
             if !conv.ty.is_error() {
                 conv.ty = result_ty;
                 conv.span = span;
@@ -908,12 +873,12 @@ impl<'a> Checker<'a> {
             self.mark_call_args_used(args, ctx);
             return hir_error(span);
         };
-        let prev_suppress = self.suppress_lit_conv_hint;
+        let prev_suppress = self.suppress_variant_hint;
         if explicit_type_args.is_empty() {
-            self.suppress_lit_conv_hint = true;
+            self.suppress_variant_hint = true;
         }
         let mut hir_args = self.check_call_args(&sig.name, &subst_params, args, span, ctx);
-        self.suppress_lit_conv_hint = prev_suppress;
+        self.suppress_variant_hint = prev_suppress;
         self.mark_closures_returning_type_param(&sig.params, &mut hir_args);
         let type_args: Vec<Type> = subst.into_iter().map(|(_, t)| t).collect();
         HirExpr {
@@ -1418,6 +1383,7 @@ impl<'a> Checker<'a> {
         }
         if hir_arg.ty == target_ty {
             if allow_same_type_hint
+                && !shows_number_width(&target_ty)
                 && !Self::is_hidden_builtin_callable(target_name)
                 && !matches!(hir_arg.ty, Type::Alias { .. } | Type::Distinct(_))
                 && !matches!(target_ty, Type::Alias { .. } | Type::Distinct(_))
@@ -1809,9 +1775,6 @@ impl<'a> Checker<'a> {
             }
 
             let checked = if param.mode == ParamMode::Mut {
-                if !Self::type_expects_ptr(&param.ty) {
-                    self.emit_redundant_deref_hint(&arg.value);
-                }
                 let raw = self.check_expr(&arg.value, None, ctx);
                 let raw = if !Self::type_expects_ptr(&param.ty) && raw.ty.is_ptr() {
                     self.auto_deref_ptr(raw)
@@ -2088,9 +2051,6 @@ impl<'a> Checker<'a> {
         arg_text: &str,
         ctx: &mut FnContext,
     ) -> HirExpr {
-        if !Self::type_expects_ptr(&param.ty) && param.mode != ParamMode::Own {
-            self.emit_redundant_deref_hint(&arg.value);
-        }
         let prev_own = ctx.needs_own_on_unwrap;
         let prev_mut_span = ctx.mut_prefix_allowed_span;
         ctx.needs_own_on_unwrap = param.mode == ParamMode::Own && arg.mode != ParamMode::Own;
@@ -2514,4 +2474,16 @@ fn needs_parens_when_unwrapped(kind: &ExprKind) -> bool {
             | ExprKind::Weak(_)
             | ExprKind::Own(_)
     )
+}
+
+/// Whether the name of `ty` states how wide a number is, as `[2]u8` does. No hint asks to
+/// delete code that shows it.
+fn shows_number_width(ty: &Type) -> bool {
+    match ty {
+        Type::Int(_) | Type::Float(_) => true,
+        Type::Array { elem, .. } | Type::List(elem) | Type::View(elem) | Type::Option(elem) => {
+            shows_number_width(elem)
+        }
+        _ => false,
+    }
 }

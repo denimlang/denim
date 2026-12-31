@@ -11,7 +11,7 @@ fn set_name(mut b: Boxed, own s: string) {
 fn main() {
     mut r := ref Boxed{ name: "init" }
     text := "abcdef"
-    with mut h := r.make_mut() {
+    with mut h := r.clone_mut() {
         set_name(mut h, text[0..3])
     }
     print(r.name)

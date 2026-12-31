@@ -375,6 +375,7 @@ impl FnBuilder<'_, '_> {
             depth: self.current_scope_depth().saturating_add(1),
         });
         let cursor_scope_depth = self.defer_scopes.len();
+        self.emit_call_site_requirements(start_fn, Some(&iter_arg), &[], &[], span, hir_fn);
         self.emit(MirStmt::Call {
             dest: Some(Place::local(cur_id, mir_cursor_ty.clone())),
             callee: start_fn,
@@ -393,10 +394,12 @@ impl FnBuilder<'_, '_> {
         self.terminate(Terminator::Goto(header_bb));
 
         self.switch_to(header_bb);
+        let cursor = Operand::AddrOf(Place::local(cur_id, mir_cursor_ty));
+        self.emit_call_site_requirements(next_fn, Some(&cursor), &[], &[], span, hir_fn);
         self.emit(MirStmt::Call {
             dest: Some(Place::local(opt_id, opt_ty.clone())),
             callee: next_fn,
-            args: vec![Operand::AddrOf(Place::local(cur_id, mir_cursor_ty))],
+            args: vec![cursor],
             arg_spans: vec![span],
             span,
             line,

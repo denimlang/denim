@@ -239,7 +239,7 @@ impl FnBuilder<'_, '_> {
         let has_top_req = top_stmts
             .iter()
             .any(|s| matches!(s.kind, HirStmtKind::Assert { is_test: false, .. }));
-        if !has_top_req {
+        if !has_top_req || hir_fn.checks_its_own_requirements() {
             return;
         }
         for stmt in top_stmts {
@@ -319,9 +319,10 @@ impl FnBuilder<'_, '_> {
         let callee_hir = &self.hir_mod.functions[callee_id.0];
         let top_stmts =
             &callee_hir.body.stmts[..callee_hir.top_stmt_count.min(callee_hir.body.stmts.len())];
-        let has_top_assert = top_stmts
-            .iter()
-            .any(|s| matches!(s.kind, HirStmtKind::Assert { is_test: false, .. }));
+        let has_top_assert = !callee_hir.checks_its_own_requirements()
+            && top_stmts
+                .iter()
+                .any(|s| matches!(s.kind, HirStmtKind::Assert { is_test: false, .. }));
 
         // Bind caller argument operands to temp/existing locals for callee parameter substitution.
         let binding = self.build_callee_arg_binding(callee_hir, recv_op, arg_ops);

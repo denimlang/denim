@@ -66,6 +66,7 @@ pub fn assume_check_fact(state: &mut AbsState, fact: &CheckFact, env: &FnEnv<'_>
             }
         }
         CheckFact::Panic { .. } => false,
+        CheckFact::StackDepth { .. } => true,
     };
     if !ok {
         *state = AbsState::Bottom;

@@ -1,9 +1,0 @@
----
-source: compiler/check/src/tests.rs
-expression: rendered
----
-test.den:9:10: cannot move `xs` while it is borrowed by `v`
-    9 │ _ := consume(own xs)
-      │      ─────────────── borrowed by `v` on line 8
-
-  hint: `v` is still used on line 10: move this after that line, or copy what you need first

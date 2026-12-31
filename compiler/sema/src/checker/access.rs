@@ -58,7 +58,6 @@ impl<'a> Checker<'a> {
             return hir_error(span);
         }
 
-        self.emit_redundant_deref_hint(object);
         let hir_obj = self.check_expr(object, None, ctx);
         if hir_obj.ty.is_error() {
             return hir_error(span);
@@ -605,7 +604,7 @@ impl<'a> Checker<'a> {
     ) {
         if self.checking_std_pkg.is_some()
             || self.is_error_set_enum(eid)
-            || self.suppress_lit_conv_hint
+            || self.suppress_variant_hint
         {
             return;
         }
@@ -853,7 +852,6 @@ impl<'a> Checker<'a> {
             }
             return hir_error(span);
         }
-        self.emit_redundant_deref_hint(object);
         let hir_obj = self.check_expr(object, None, ctx);
         if hir_obj.ty.is_error() {
             return hir_error(span);

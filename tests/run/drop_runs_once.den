@@ -1,0 +1,592 @@
+// A `drop` runs once for every value, and never for one that was moved away. No mark is
+// kept in the value, so each case here reaches a `drop` by a different road.
+// expect: sizes 4 1 8 3
+// expect: drop again 1
+// expect: conditional true
+// expect: eat 1
+// expect: drop 1
+// expect: mid
+// expect: conditional false
+// expect: mid
+// expect: drop 1
+// expect: param true
+// expect: eat 2
+// expect: drop 2
+// expect: mid
+// expect: param false
+// expect: mid
+// expect: drop 3
+// expect: loop
+// expect: drop 10
+// expect: eat 11
+// expect: drop 11
+// expect: drop 12
+// expect: kept
+// expect: eat 20
+// expect: drop 20
+// expect: drop 21
+// expect: after
+// expect: drop 22
+// expect: fields true
+// expect: eat 30
+// expect: drop 30
+// expect: mid
+// expect: drop 31
+// expect: took 41
+// expect: drop 41
+// expect: drop 40
+// expect: fields false
+// expect: mid
+// expect: drop 31
+// expect: drop 30
+// expect: took 41
+// expect: drop 41
+// expect: drop 40
+// expect: deep true
+// expect: eat 50
+// expect: drop 50
+// expect: mid
+// expect: drop 52
+// expect: drop 51
+// expect: deep false
+// expect: eat 52
+// expect: drop 52
+// expect: mid
+// expect: drop 51
+// expect: drop 50
+// expect: lists
+// expect: popped 62
+// expect: drop 62
+// expect: eat 60
+// expect: drop 60
+// expect: end of lists
+// expect: drop 61
+// expect: drop 63
+// expect: options true
+// expect: got 70
+// expect: drop 70
+// expect: mid
+// expect: options false
+// expect: mid
+// expect: drop 70
+// expect: unwrap
+// expect: have 75
+// expect: drop 75
+// expect: question false
+// expect: built 81
+// expect: drop 80
+// expect: drop 81
+// expect: question true
+// expect: drop 81
+// expect: error no
+// expect: results true
+// expect: ok
+// expect: drop 80
+// expect: mid
+// expect: results false
+// expect: mid
+// expect: drop 80
+// expect: enums 0
+// expect: mid
+// expect: enums 1
+// expect: mid
+// expect: drop 91
+// expect: drop 90
+// expect: partial 0
+// expect: other
+// expect: mid
+// expect: partial 1
+// expect: x 92
+// expect: drop 92
+// expect: mid
+// expect: drop 93
+// expect: enum drop 0
+// expect: one 94
+// expect: drop 94
+// expect: mid
+// expect: drop D
+// expect: enum drop 1
+// expect: pair 96
+// expect: drop 96
+// expect: mid
+// expect: drop D
+// expect: drop 95
+// expect: enum drop 2
+// expect: empty
+// expect: mid
+// expect: drop D
+// expect: closure
+// expect: holds 97
+// expect: eat 97
+// expect: drop 97
+// expect: ref
+// expect: shares 98
+// expect: drop 98
+// expect: with
+// expect: eat 105
+// expect: drop 105
+// expect: mid
+// expect: drop 101
+// expect: early true
+// expect: eat 110
+// expect: drop 110
+// expect: drop 111
+// expect: early false
+// expect: eat 111
+// expect: drop 111
+// expect: drop 110
+// expect: defer true
+// expect: eat 120
+// expect: drop 120
+// expect: deferred
+// expect: defer false
+// expect: deferred
+// expect: drop 120
+// expect: generic true
+// expect: sunk
+// expect: drop named
+// expect: mid
+// expect: generic false
+// expect: mid
+// expect: drop named
+// expect: nested
+// expect: other
+// expect: next
+// expect: none
+// expect: next
+// expect: y 93
+// expect: drop 93
+// expect: drop 92
+// expect: next
+// expect: pops
+// expect: drop 132
+// expect: eat 131
+// expect: drop 131
+// expect: drop 130
+// expect: map
+// expect: drop 140
+// expect: drop 141
+// expect: mid
+// expect: drop 142
+// expect: relabel true
+// expect: kept
+// expect: drop label b
+// expect: mid
+// expect: relabel false
+// expect: mid
+// expect: drop label b
+
+use std.mem
+
+struct R {
+    n: int
+
+    fn drop(mut self) {
+        print("drop {self.n}")
+    }
+}
+
+struct H {
+    a: R
+    b: R
+    s: string
+}
+
+struct Deep {
+    h: H
+    c: R
+}
+
+enum E {
+    Two(x: R, y: R)
+    Other
+}
+
+enum D {
+    One(x: R)
+    Pair(x: R, y: R)
+    Empty
+
+    fn drop(mut self) {
+        print("drop D")
+    }
+}
+
+fn eat(own r: R) {
+    print("eat {r.n}")
+}
+
+fn make(n: int) -> R {
+    return R{n: n}
+}
+
+fn holder(n: int) -> H {
+    return H{a: make(n), b: make(n + 1), s: "s".clone()}
+}
+
+fn conditional(yes: bool) {
+    print("conditional {yes}")
+    r := R{n: 1}
+    if yes {
+        eat(own r)
+    }
+    print("mid")
+}
+
+fn conditional_param(yes: bool, own r: R) {
+    print("param {yes}")
+    if yes {
+        eat(own r)
+    }
+    print("mid")
+}
+
+fn in_a_loop() {
+    print("loop")
+    for i in 0..3 {
+        r := make(10 + i)
+        if i == 1 {
+            eat(own r)
+        }
+    }
+    print("kept")
+    mut k := make(20)
+    for i in 0..3 {
+        if i == 1 {
+            eat(own k)
+            k = make(21)
+        }
+    }
+    k = make(22)
+    print("after")
+}
+
+fn partial_fields(yes: bool) {
+    print("fields {yes}")
+    mut h := holder(30)
+    if yes {
+        eat(own h.a)
+    }
+    print("mid")
+    h = holder(40)
+    x := own h.b
+    print("took {x.n}")
+}
+
+fn deep_fields(yes: bool) {
+    print("deep {yes}")
+    d := Deep{h: holder(50), c: make(52)}
+    if yes {
+        eat(own d.h.a)
+    } else {
+        eat(own d.c)
+    }
+    print("mid")
+}
+
+fn lists() {
+    print("lists")
+    mut xs := [..]R{make(60), make(61), make(62)}
+    switch xs.pop() {
+        case Some(r): print("popped {r.n}")
+        case None: print("none")
+    }
+    eat(mem.replace(mut xs[0], make(63)))
+    print("end of lists")
+}
+
+fn options(yes: bool) {
+    print("options {yes}")
+    mut o := Some(make(70))
+    mut p := Option[R](None)
+    if yes {
+        p = o.take()
+    }
+    if r := p.take() {
+        print("got {r.n}")
+    }
+    print("mid")
+}
+
+fn unwrap_temp() {
+    print("unwrap")
+    r := Some(make(75)) or make(76)
+    print("have {r.n}")
+}
+
+fn fallible(fail: bool) -> Result[R, string] {
+    if fail {
+        return Err("no".clone())
+    }
+    return make(80)
+}
+
+fn half_built(fail: bool) -> Result[H, string] {
+    return H{a: make(81), b: fallible(fail)?, s: "s".clone()}
+}
+
+fn question(fail: bool) {
+    print("question {fail}")
+    switch half_built(fail) {
+        case Ok(h): print("built {h.a.n}")
+        case Err(e): print("error {e}")
+    }
+}
+
+fn take_result(own r: Result[R, string]) {
+    switch r {
+        case Ok(_): print("ok")
+        case Err(_): print("err")
+    }
+}
+
+fn results(yes: bool) {
+    print("results {yes}")
+    r := fallible(false)
+    if yes {
+        take_result(own r)
+    }
+    print("mid")
+}
+
+fn enums(k: int) {
+    print("enums {k}")
+    _ := if k == 0 then E.Other else .Two(make(90), make(91))
+    print("mid")
+}
+
+fn partial_enum(k: int) {
+    print("partial {k}")
+    switch pick(k) {
+        case .Two(x, _): print("x {x.n}")
+        case .Other: print("other")
+    }
+    print("mid")
+}
+
+fn pick(k: int) -> E {
+    if k == 0 {
+        return .Other
+    }
+    return .Two(make(92), make(93))
+}
+
+fn pick_d(k: int) -> D {
+    if k == 0 {
+        return .One(make(94))
+    }
+    if k == 1 {
+        return .Pair(make(95), make(96))
+    }
+    return .Empty
+}
+
+fn enum_with_drop(k: int) {
+    print("enum drop {k}")
+    switch pick_d(k) {
+        case .One(x): print("one {x.n}")
+        case .Pair(_, y): print("pair {y.n}")
+        case .Empty: print("empty")
+    }
+    print("mid")
+}
+
+fn closure() {
+    print("closure")
+    mut r := make(97)
+    f := () => print("holds {r.n}")
+    f()
+    eat(own r)
+}
+
+fn shared() {
+    print("ref")
+    r := ref(make(98))
+    f := own () => print("shares {r.n}")
+    f()
+}
+
+fn locked() {
+    print("with")
+    mut h := holder(100)
+    with mut r := h.a {
+        r.n += 5
+    }
+    eat(own h.a)
+    print("mid")
+}
+
+fn early(yes: bool) {
+    print("early {yes}")
+    r := make(110)
+    s := make(111)
+    if yes {
+        eat(own r)
+        return
+    }
+    eat(own s)
+}
+
+fn deferred(yes: bool) {
+    print("defer {yes}")
+    r := make(120)
+    defer print("deferred")
+    if yes {
+        eat(own r)
+    }
+}
+
+struct Small {
+    n: i32
+
+    fn drop(mut self) {
+        print("drop small {self.n}")
+    }
+}
+
+struct Byte {
+    b: u8
+
+    fn drop(mut self) {
+        print("drop byte {self.b}")
+    }
+}
+
+// Replacing `self` inside its own `drop` must not enter that `drop` again.
+struct Again {
+    n: int
+
+    fn drop(mut self) {
+        print("drop again {self.n}")
+        if self.n == 1 {
+            self = Again{n: 2}
+        }
+    }
+}
+
+fn sizes() {
+    print("sizes {size_of[Small]()} {size_of[Byte]()} {size_of[R]()} {size_of[[3]Byte]()}")
+}
+
+fn replaced_self() {
+    _ := Again{n: 1}
+}
+
+struct Named[T] {
+    value: T
+
+    fn drop(mut self) {
+        print("drop named")
+    }
+}
+
+fn generic_move[T](yes: bool, own x: Named[T]) {
+    print("generic {yes}")
+    if yes {
+        sink(own x)
+    }
+    print("mid")
+}
+
+fn sink[T](own x: Named[T]) {
+    print("sunk")
+}
+
+fn nested_in_a_loop() {
+    print("nested")
+    for i in 0..3 {
+        o := if i == 1 then None else Some(pick(i))
+        switch own o {
+            case Some(.Two(_, y)): print("y {y.n}")
+            case Some(.Other): print("other")
+            case None: print("none")
+        }
+        print("next")
+    }
+}
+
+fn popped_in_a_loop() {
+    print("pops")
+    mut xs := [..]R{make(130), make(131), make(132)}
+    for x := xs.pop() {
+        if x.n == 131 {
+            eat(own x)
+        }
+    }
+}
+
+fn kept_in_a_map() {
+    print("map")
+    mut m := Map[int, R].new()
+    m.set(1, make(140))
+    m.set(2, make(141))
+    m.set(1, make(142))
+    _ := m.remove(2)
+    print("mid")
+}
+
+struct Label {
+    s: string
+
+    fn drop(mut self) {
+        print("drop label {self.s}")
+    }
+}
+
+fn keep(own n: Label) {
+    print("kept")
+}
+
+// The field is written over first, so the compiler follows it on its own from then on.
+fn relabelled(yes: bool) {
+    print("relabel {yes}")
+    mut n := Label{s: "a".clone()}
+    n.s = "b".clone()
+    if yes {
+        keep(own n)
+    }
+    print("mid")
+}
+
+fn main() {
+    sizes()
+    replaced_self()
+    conditional(true)
+    conditional(false)
+    conditional_param(true, make(2))
+    conditional_param(false, make(3))
+    in_a_loop()
+    partial_fields(true)
+    partial_fields(false)
+    deep_fields(true)
+    deep_fields(false)
+    lists()
+    options(true)
+    options(false)
+    unwrap_temp()
+    question(false)
+    question(true)
+    results(true)
+    results(false)
+    enums(0)
+    enums(1)
+    partial_enum(0)
+    partial_enum(1)
+    enum_with_drop(0)
+    enum_with_drop(1)
+    enum_with_drop(2)
+    closure()
+    shared()
+    locked()
+    early(true)
+    early(false)
+    deferred(true)
+    deferred(false)
+    generic_move(true, Named[int]{value: 1})
+    generic_move(false, Named[int]{value: 2})
+    nested_in_a_loop()
+    popped_in_a_loop()
+    kept_in_a_map()
+    relabelled(true)
+    relabelled(false)
+}

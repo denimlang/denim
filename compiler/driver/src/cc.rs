@@ -217,6 +217,10 @@ fn inspect_flags(args: &[String]) -> (bool, Option<String>) {
             i += 2;
             continue;
         }
+        // A program's `main` may come out of a library, as in `-o app -L. -lapp`.
+        if arg.starts_with("-l") {
+            has_input = true;
+        }
         if takes_separate_value(arg) {
             i += 2;
             continue;
@@ -353,6 +357,8 @@ mod tests {
             vec!["-x", "c", "-", "-o", "app"],
             vec!["-v", "a.c", "-o", "app"],
             vec!["-MMD", "-MF", "a.d", "a.c", "-o", "app"],
+            vec!["-o", "app", "-L.", "-lapp"],
+            vec!["-o", "app", "-L", ".", "-l", "app"],
         ] {
             let parsed = parse_cc_args(&os(&args)).expect("parse");
             assert!(parsed.will_link, "expected link for {args:?}");

@@ -3,6 +3,6 @@
 struct S { x: int }
 fn main() {
     mut r := ref S{ x: 1 }
-    mut s := r.make_mut()
+    mut s := r.clone_mut()
     s.x = 2
 }

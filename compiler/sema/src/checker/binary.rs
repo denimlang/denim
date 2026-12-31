@@ -25,8 +25,6 @@ impl<'a> Checker<'a> {
         expected: Option<&Type>,
         ctx: &mut FnContext,
     ) -> HirExpr {
-        self.emit_redundant_deref_hint(lhs);
-        self.emit_redundant_deref_hint(rhs);
         let expected = expected.map(peel_lift_target);
         match op {
             BinaryOp::And | BinaryOp::Or => self.check_logical_binary(op, lhs, rhs, span, ctx),

@@ -115,7 +115,7 @@ fn main() {
     got := direct() or None
     if g := got { print("{g.len()}") }
 
-    n := 3
+    n := u8(3)
     mut later := Map.new()
     later.set(n, n + 1)
     takes(n)

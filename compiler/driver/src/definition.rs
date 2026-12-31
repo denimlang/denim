@@ -3,12 +3,13 @@
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
-use denim_sema::hir::{HirExpr, HirExprKind, HirModule};
-use denim_sema::hir_walk::{walk_block_exprs, walk_expr};
-use denim_sema::{StdPkg, StdValueIntrinsic};
+use denim_sema::StdPkg;
 use denim_syntax::Span;
 use denim_syntax::render::byte_pos_to_line_col;
 
+use crate::cursor::{
+    ExprAt, check_target, exact_cursor_offset, find_entry_start, innermost_expr_at,
+};
 use crate::json_out::push_json_str;
 use crate::package_file::{find_package_use, package_file};
 use crate::target::{LoadedTarget, load_target, load_target_with_stdin};
@@ -52,20 +53,7 @@ fn resolve_definition(
     };
     let cursor_offset = find_entry_start(&target) + local_off;
 
-    let oom_error = target
-        .manifest
-        .as_ref()
-        .is_some_and(|m| m.checks.oom == denim_pkg::OomMode::Error);
-    let checked = denim_sema::check_workspace_with_options(
-        target.source_map.combined(),
-        &target.packages,
-        denim_sema::WorkspaceOptions {
-            oom_error,
-            is_test_build: false,
-            std_offsets: target.std_offsets.clone(),
-            std_sources: Vec::new(),
-        },
-    );
+    let checked = check_target(&target);
 
     if let Some((_, def_span)) = lookup_def_entry(&checked.definitions, cursor_offset) {
         // A package name leads to the top of its `<pkg>.den`, or to the `use` line without one.
@@ -74,7 +62,11 @@ fn resolve_definition(
             .map(|entry| Span::new(entry.start, entry.start));
         return span_to_definition_loc(&target, path, package_start.unwrap_or(def_span));
     }
-    if let Some((_, intr)) = find_std_value_intrinsic_at_cursor(&checked.module, cursor_offset) {
+    if let Some(ExprAt {
+        intrinsic: Some(intr),
+        ..
+    }) = innermost_expr_at(&checked.module, cursor_offset)
+    {
         let file = resolve_std_source_file(intr.pkg)?;
         return Some(DefinitionLoc {
             file,
@@ -85,73 +77,6 @@ fn resolve_definition(
         });
     }
     None
-}
-
-pub(crate) fn find_std_value_intrinsic_at_cursor(
-    hir: &HirModule,
-    cursor_offset: usize,
-) -> Option<(Span, &'static StdValueIntrinsic)> {
-    let mut best: Option<(Span, Option<&'static StdValueIntrinsic>)> = None;
-    let mut consider = |expr: &HirExpr| {
-        if !expr.ty.is_error() && expr.span.start <= cursor_offset && cursor_offset < expr.span.end
-        {
-            let len = expr.span.end - expr.span.start;
-            let replace = match best {
-                None => true,
-                Some((prev_span, _)) => len <= prev_span.end - prev_span.start,
-            };
-            if replace {
-                let intr = match &expr.kind {
-                    HirExprKind::StdIntrinsic { kind, .. } => StdValueIntrinsic::from_kind(*kind),
-                    _ => None,
-                };
-                best = Some((expr.span, intr));
-            }
-        }
-    };
-    for f in &hir.functions {
-        if f.body.span.start <= cursor_offset && cursor_offset < f.body.span.end {
-            walk_block_exprs(&f.body, &mut consider);
-        }
-    }
-    for c in &hir.consts {
-        if c.value.span.start <= cursor_offset && cursor_offset < c.value.span.end {
-            walk_expr(&c.value, &mut consider);
-        }
-    }
-    for g in &hir.globals {
-        if g.value.span.start <= cursor_offset && cursor_offset < g.value.span.end {
-            walk_expr(&g.value, &mut consider);
-        }
-    }
-    best.and_then(|(span, intr)| intr.map(|i| (span, i)))
-}
-
-pub(crate) fn exact_cursor_offset(source: &str, line_1: usize, col_1: usize) -> Option<usize> {
-    if line_1 == 0 || col_1 == 0 {
-        return None;
-    }
-    let mut offset = 0usize;
-    for (idx, part) in source.split('\n').enumerate() {
-        let line_text = part.strip_suffix('\r').unwrap_or(part);
-        if idx + 1 == line_1 {
-            let col_0 = col_1 - 1;
-            return (col_0 < line_text.len()).then_some(offset + col_0);
-        }
-        offset += part.len() + 1;
-    }
-    None
-}
-
-pub(crate) fn find_entry_start(target: &LoadedTarget) -> usize {
-    if let Some(label) = &target.target_file_label {
-        for entry in target.source_map.entries() {
-            if &entry.name == label {
-                return entry.start;
-            }
-        }
-    }
-    0
 }
 
 pub(crate) fn lookup_def_entry(

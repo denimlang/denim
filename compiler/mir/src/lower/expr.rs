@@ -253,7 +253,9 @@ impl FnBuilder<'_, '_> {
         self.check_hover_probe(expr.span);
         let prev_span = self.current_span;
         self.current_span = expr.span;
-        self.lower_expr_into_inner(expr, dest, hir_fn);
+        if !self.skip_unlisted(expr.span) {
+            self.lower_expr_into_inner(expr, dest, hir_fn);
+        }
         self.current_span = prev_span;
     }
 

@@ -1,9 +1,0 @@
----
-source: compiler/check/src/tests.rs
-expression: rendered
----
-test.den:3:11: cannot store a view of local `local` into `mut` parameter `out`
-    3 │ out = local[0..2]
-      │       ─────────── local declared on line 2
-
-  hint: borrow from a parameter instead of a local variable

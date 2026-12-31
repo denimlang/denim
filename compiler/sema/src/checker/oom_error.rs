@@ -14,7 +14,6 @@ use crate::hir::{
     HirBlock, HirExpr, HirExprKind, HirFn, HirForKind, HirMethod, HirOrFallback, HirStmt,
     HirStmtKind,
 };
-use crate::std_lib::StdPkg;
 use crate::types::{FnId, LocalId, Type, TypeOwner};
 
 use super::alloc_none::{collect_hir_ghost_locals, for_each_child_expr};
@@ -78,9 +77,7 @@ impl<'a> Checker<'a> {
         for _ in 0..=hir_fns.len() {
             let mut changed = false;
             for f in hir_fns {
-                // `os.cwd`, `os.vars` and `fs.temp_dir` are results of the system, which
-                // `oom = "error"` has always let through.
-                if stopping.contains(&f.id) || is_system_result(f) {
+                if stopping.contains(&f.id) {
                     continue;
                 }
                 let own_drop_stops = f.owner.is_some_and(|o| {
@@ -699,8 +696,8 @@ impl<'a> Checker<'a> {
                 ))
             }
             HirMethod::RefMakeMut => Some((
-                "`.make_mut()` stops on out-of-memory (`[checks] oom = \"error\"`)",
-                "use `.try_make_mut()?` instead",
+                "`.clone_mut()` stops on out-of-memory (`[checks] oom = \"error\"`)",
+                "use `.try_clone_mut()?` instead",
             )),
             _ => None,
         }
@@ -1004,10 +1001,4 @@ fn parts_oom_error(
         }
     }
     None
-}
-
-fn is_system_result(f: &HirFn) -> bool {
-    let os = f.pkg.as_deref() == Some(StdPkg::Os.c_prefix());
-    let fs = f.pkg.as_deref() == Some(StdPkg::Fs.c_prefix());
-    (os && matches!(f.name.as_str(), "cwd" | "vars")) || (fs && f.name == "temp_dir")
 }

@@ -450,7 +450,8 @@ def main():
     zlib_tar = download_pinned("zlib", args.cache_dir)
     sqlite_zip = download_pinned("sqlite", args.cache_dir)
     host = host_target()
-    targets = [host if t == "host" else t for t in args.targets.split(",") if t]
+    # `host` and its own name are one target, built once, without `--target`.
+    targets = list(dict.fromkeys(host if t == "host" else t for t in args.targets.split(",") if t))
 
     with tempfile.TemporaryDirectory(prefix="denim-cc-projects-") as scratch:
         root = Path(scratch).resolve()

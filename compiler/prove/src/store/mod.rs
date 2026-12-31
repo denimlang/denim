@@ -8,6 +8,7 @@ pub mod key;
 #[cfg(test)]
 mod tests;
 
+use std::collections::HashSet;
 use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -37,12 +38,18 @@ pub struct ProofStoreStats {
 }
 
 /// Per-user, size-capped certificate store keyed by body + contracts + callee summaries + prover version.
+///
+/// One handle serves one run. [`trim`](Self::trim) ends it, and never removes what the run
+/// loaded or saved, since the next run of the same program needs exactly that: a program whose
+/// proofs are larger than the cap leaves the store holding its proofs and nothing else.
 #[derive(Debug, Clone)]
 pub struct ProofStore {
     dir: Option<PathBuf>,
     max_bytes: u64,
     prover_version: String,
     stats: ProofStoreStats,
+    /// The entry files this run loaded or saved.
+    used: HashSet<PathBuf>,
 }
 
 impl ProofStore {
@@ -61,6 +68,7 @@ impl ProofStore {
             max_bytes,
             prover_version,
             stats: ProofStoreStats::default(),
+            used: HashSet::new(),
         }
     }
 
@@ -73,6 +81,7 @@ impl ProofStore {
             max_bytes,
             prover_version: prover_version.into(),
             stats: ProofStoreStats::default(),
+            used: HashSet::new(),
         }
     }
 
@@ -84,6 +93,7 @@ impl ProofStore {
             max_bytes: 0,
             prover_version: PROVER_VERSION.to_string(),
             stats: ProofStoreStats::default(),
+            used: HashSet::new(),
         }
     }
 
@@ -126,10 +136,12 @@ impl ProofStore {
         };
         touch_mtime(&path);
         self.stats.hits += 1;
+        self.used.insert(path);
         Some(certs)
     }
 
-    /// Atomically writes `certs` under `key` and enforces `max_bytes` by evicting oldest entries.
+    /// Atomically writes `certs` under `key`. The store may stay over `max_bytes` until
+    /// [`trim`](Self::trim).
     pub fn save(&mut self, key: &str, certs: &[LinearFnCert]) {
         let Some(dir) = self.dir.as_deref() else {
             return;
@@ -153,7 +165,18 @@ impl ProofStore {
             return;
         }
         self.stats.writes += 1;
-        self.stats.evictions += enforce_size_cap(dir, self.max_bytes, &dst);
+        self.used.insert(dst);
+    }
+
+    /// Removes the oldest entries this run did not use until the store is within `max_bytes`.
+    /// A run that wrote nothing leaves the store as it found it.
+    pub fn trim(&mut self) {
+        let Some(dir) = self.dir.as_deref() else {
+            return;
+        };
+        if self.stats.writes > 0 {
+            self.stats.evictions += enforce_size_cap(dir, self.max_bytes, &self.used);
+        }
     }
 }
 
@@ -163,8 +186,8 @@ fn touch_mtime(path: &Path) {
     }
 }
 
-fn enforce_size_cap(dir: &Path, max_bytes: u64, keep: &Path) -> usize {
-    // Every save would read the whole folder for nothing.
+fn enforce_size_cap(dir: &Path, max_bytes: u64, keep: &HashSet<PathBuf>) -> usize {
+    // Every run that writes would read the whole folder for nothing.
     if max_bytes == u64::MAX {
         return 0;
     }
@@ -196,14 +219,14 @@ fn enforce_size_cap(dir: &Path, max_bytes: u64, keep: &Path) -> usize {
     if total <= max_bytes {
         return 0;
     }
-    // Evict oldest `.cert` files first (tie-broken by path), never deleting `keep`.
+    // Evict oldest `.cert` files first (tie-broken by path), never deleting one in `keep`.
     files.sort_by(|a, b| a.2.cmp(&b.2).then_with(|| a.0.cmp(&b.0)));
     let mut evicted = 0;
     for (path, size, _) in files {
         if total <= max_bytes {
             break;
         }
-        if path == keep {
+        if keep.contains(&path) {
             continue;
         }
         if fs::remove_file(&path).is_ok() {

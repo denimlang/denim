@@ -30,9 +30,10 @@ impl FnBuilder<'_, '_> {
             .params
             .iter()
             .any(|p| p.rule.is_some() || p.elem_rule.is_some());
-        let has_top_assert = top_stmts
-            .iter()
-            .any(|s| matches!(s.kind, HirStmtKind::Assert { is_test: false, .. }));
+        let has_top_assert = !hir.checks_its_own_requirements()
+            && top_stmts
+                .iter()
+                .any(|s| matches!(s.kind, HirStmtKind::Assert { is_test: false, .. }));
         has_param_rule || has_top_assert
     }
 

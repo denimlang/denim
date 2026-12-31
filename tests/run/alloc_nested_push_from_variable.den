@@ -139,7 +139,7 @@ fn forms() {
     shared := ref(mk(6))
     watched := weak(shared)
     mut back := watched.upgrade() or { return }
-    with mut d := back.make_mut() {
+    with mut d := back.clone_mut() {
         d.push("own copy {7}")
         print(d.at(1))
     }

@@ -10,6 +10,7 @@
 pub mod c_libs;
 pub mod lockfile;
 pub mod manifest;
+pub mod targets;
 
 pub use c_libs::CLib;
 pub use lockfile::{
@@ -20,3 +21,4 @@ pub use manifest::{
     AllowCap, ChecksConfig, DepSpec, Manifest, ManifestError, OomMode, PackageMeta, PkgNameError,
     UnprovedMode, check_pkg_name, find_quoted_str, format_dep_line, parse_manifest, read_manifest,
 };
+pub use targets::Targets;

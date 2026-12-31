@@ -26,6 +26,7 @@ pub(crate) fn fn_can_infer_reqs(func: &MirFn, entry_fn: Option<FnId>) -> bool {
         && !func.is_test
         && !func.is_closure
         && !func.is_global_init
+        && !func.checks_its_own_requirements()
         && (func.rule_check_struct.is_some()
             || (!func.is_generic_template && func.instantiated_from.is_none()))
         && !func.name.starts_with("__req_wrap_")

@@ -1283,6 +1283,7 @@ impl<'a> KeyBuilder<'a> {
             CheckKind::Assert => 6,
             CheckKind::TestAssert => 7,
             CheckKind::BorrowDistinct => 8,
+            CheckKind::StackDepth => 9,
         };
         self.h.write_u8(tag);
     }
@@ -1352,6 +1353,10 @@ impl<'a> KeyBuilder<'a> {
                 self.hash_int_kind(*to);
             }
             CheckFact::Panic { .. } => self.h.write_u8(9),
+            CheckFact::StackDepth { below } => {
+                self.h.write_u8(12);
+                self.h.write_i128(i128::from(*below));
+            }
             CheckFact::Assert {
                 cond,
                 is_test,

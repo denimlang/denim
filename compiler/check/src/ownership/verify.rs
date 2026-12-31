@@ -1,5 +1,6 @@
 //! Checks each statement for uses after a move, conflicts with loans, and moves out of borrowed places.
 
+use crate::CheckFix;
 use std::collections::{HashMap, HashSet};
 
 use denim_mir::{
@@ -806,6 +807,7 @@ fn check_fact_uses(ctx: &mut VerifyCtx<'_>, fact: &CheckFact, pos: Pos, span: Sp
             check_operand_use(ctx, end, pos, span, line);
             check_operand_use(ctx, len, pos, span, line);
         }
+        CheckFact::StackDepth { .. } => {}
         CheckFact::Panic { parts } => {
             for p in parts {
                 if let MirPrintPart::Value { operand, .. } = p {
@@ -862,7 +864,7 @@ fn check_move_place(ctx: &mut VerifyCtx<'_>, p: &Place, pos: Pos, span: Span, li
                     ),
                     span,
                 )
-                .with_fix("call `.clone()` instead"),
+                .with_check_fix(CheckFix::CloneInstead),
             );
             return;
         }
@@ -872,33 +874,22 @@ fn check_move_place(ctx: &mut VerifyCtx<'_>, p: &Place, pos: Pos, span: Span, li
     match p.base {
         PlaceBase::Deref(id) => {
             let loc = &ctx.func.locals[id.0];
-            let (msg, fix) = if loc.is_temp {
-                (
-                    "cannot move out of a borrowed `mut` reference".to_string(),
-                    "call `.clone()`, `.take()`, or `mem.replace(...)` instead".to_string(),
-                )
+            let msg = if loc.is_temp {
+                "cannot move out of a borrowed `mut` reference".to_string()
             } else {
-                (
-                    format!("cannot move out of borrowed `mut` reference `{}`", loc.name),
-                    format!(
-                        "call `{}.clone()`, `.take()`, or `mem.replace(...)` instead",
-                        loc.name
-                    ),
-                )
+                format!("cannot move out of borrowed `mut` reference `{}`", loc.name)
             };
             push_unique(
                 ctx.errors,
                 ctx.reported,
                 line,
                 format!("move_deref_{}", id.0),
-                CheckError::new(msg, span).with_fix(fix).with_check_fix(
-                    crate::CheckFix::TakeOrReplace {
-                        has_take: matches!(
-                            p.ty,
-                            MirType::List { .. } | MirType::String | MirType::Option(_)
-                        ),
-                    },
-                ),
+                CheckError::new(msg, span).with_check_fix(CheckFix::TakeOrReplace {
+                    has_take: matches!(
+                        p.ty,
+                        MirType::List { .. } | MirType::String | MirType::Option(_)
+                    ),
+                }),
             );
         }
         PlaceBase::Local(id) => {
@@ -908,13 +899,12 @@ fn check_move_place(ctx: &mut VerifyCtx<'_>, p: &Place, pos: Pos, span: Span, li
             } else {
                 format!("cannot move out of a field or element of `{}`", loc.name)
             };
-            let mut err =
-                CheckError::new(msg, span).with_fix("call `.clone()` or `.pop()` instead");
+            let mut err = CheckError::new(msg, span).with_check_fix(CheckFix::CloneOrPop);
             if p.projections
                 .iter()
                 .any(|proj| matches!(proj, Projection::Index { .. }))
             {
-                err = err.with_check_fix(crate::CheckFix::BorrowIndexElem);
+                err = err.with_check_fix(CheckFix::BorrowIndexElem);
             }
             push_unique(
                 ctx.errors,
@@ -931,7 +921,7 @@ fn check_move_place(ctx: &mut VerifyCtx<'_>, p: &Place, pos: Pos, span: Span, li
                 line,
                 format!("move_global_{}", gid.0),
                 CheckError::new("cannot move out of a top-level global", span)
-                    .with_fix("use `.get()`, `.load()`, or `.replace(...)`"),
+                    .with_check_fix(CheckFix::CellMethods),
             );
         }
     }
@@ -985,16 +975,13 @@ fn check_move_local(
     }
     if loc.is_param && loc.mode != ParamMode::Own {
         let fix = if ctx.func.name == "format" && loc.name == "self" {
-            if loc.ty == MirType::String {
-                String::from("remove `own` to take a read-only view, or call `self.clone()`")
-            } else {
-                String::from("call `self.clone()` instead")
+            CheckFix::CloneSelfInFormat {
+                is_string: loc.ty == MirType::String,
             }
         } else {
-            format!(
-                "mark the parameter `own {}` or call `{}.clone()`",
-                loc.name, loc.name
-            )
+            CheckFix::OwnParamOrClone {
+                name: loc.name.clone(),
+            }
         };
         push_unique(
             ctx.errors,
@@ -1006,7 +993,7 @@ fn check_move_local(
                 span,
             )
             .with_secondary(loc.decl_span, "parameter is borrowed (not `own`) here")
-            .with_fix(fix),
+            .with_check_fix(fix),
         );
         return;
     }
@@ -1021,7 +1008,9 @@ fn check_move_local(
                 span,
             )
             .with_secondary(loc.decl_span, "borrowed here")
-            .with_fix(format!("call `{}.clone()` instead", loc.name)),
+            .with_check_fix(CheckFix::CloneLocal {
+                name: loc.name.clone(),
+            }),
         );
         return;
     }
@@ -1048,7 +1037,9 @@ fn check_move_local(
                 span,
             )
             .with_secondary(loc.decl_span, "read here")
-            .with_fix(format!("call `{}.clone()` instead", loc.name)),
+            .with_check_fix(CheckFix::CloneLocal {
+                name: loc.name.clone(),
+            }),
         );
         return;
     }

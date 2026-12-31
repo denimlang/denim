@@ -57,7 +57,7 @@ pub(super) enum ScopeCleanup {
     PromiseDefer(HirBlock),
     /// Checks dirty `mut` struct parameters/captures on function exit.
     MutParamInvariants,
-    /// Ends `with mut s := r.make_mut()` on every non-trap exit: checks a dirty ruled struct,
+    /// Ends `with mut s := r.clone_mut()` on every non-trap exit: checks a dirty ruled struct,
     /// then lets `weak` handles upgrade again.
     WithMakeMutExit {
         local: MirLocalId,
@@ -956,16 +956,18 @@ impl<'a, 'b> FnBuilder<'a, 'b> {
         });
         self.emit_top_req_entry_assumes(hir_fn);
         let top_n = hir_fn.top_stmt_count.min(hir_fn.body.stmts.len());
-        let has_top_req = hir_fn.body.stmts[..top_n]
-            .iter()
-            .any(|s| matches!(s.kind, HirStmtKind::Assert { is_test: false, .. }));
+        let asks_callers = !hir_fn.checks_its_own_requirements();
+        let has_top_req = asks_callers
+            && hir_fn.body.stmts[..top_n]
+                .iter()
+                .any(|s| matches!(s.kind, HirStmtKind::Assert { is_test: false, .. }));
         for (idx, stmt) in hir_fn.body.stmts.iter().enumerate() {
             if self.terminated {
                 break;
             }
             if idx < top_n {
                 match &stmt.kind {
-                    HirStmtKind::Assert { is_test: false, .. } => {
+                    HirStmtKind::Assert { is_test: false, .. } if asks_callers => {
                         // Already checked at every call site and assumed at entry.
                         continue;
                     }
@@ -988,7 +990,23 @@ impl<'a, 'b> FnBuilder<'a, 'b> {
         self.pop_and_run_scope(hir_fn);
     }
 
+    /// Whether `span` is code that no listed system reaches. An empty endless loop takes
+    /// its place: it holds nothing to prove, control never leaves it, and no build keeps it.
+    pub(super) fn skip_unlisted(&mut self, span: Span) -> bool {
+        let unlisted = self.hir_mod.unlisted_code.contains(&span);
+        if unlisted {
+            let endless = self.new_block();
+            self.terminate(Terminator::Goto(endless));
+            self.switch_to(endless);
+            self.terminate(Terminator::Goto(endless));
+        }
+        unlisted
+    }
+
     pub(super) fn lower_block(&mut self, block: &HirBlock, hir_fn: &HirFn) {
+        if self.skip_unlisted(block.span) {
+            return;
+        }
         self.defer_scopes.push(DeferScope {
             cleanups: Vec::new(),
             depth: self.current_scope_depth().saturating_add(1),

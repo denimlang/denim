@@ -66,6 +66,9 @@ Resolves names, checks types and rules, monomorphizes generics, loads standard l
 - Contracts and rules (`src/checker/contracts.rs`, `src/checker/const_eval.rs`, `src/checker/purity.rs`): checks range types, struct asserts, and compile-time constants.
 - Generics (`src/checker/generics.rs`, `src/checker/mono.rs`): checks concepts, infers type arguments, and produces monomorphized concrete definitions.
 - Capabilities and allocation policies (`src/checker/authority.rs`, `src/checker/alloc_none.rs`, `src/checker/oom_error.rs`): infers which OS capabilities (`fs:read`, `fs:write`, `net`, `proc`, `vars`, `random`) a package uses and checks manifest `allow` lists.
+- Types from later lines (`src/checker/first_use.rs`): `None` and `Map.new()` take theirs from their first use. A number local takes its type from its own line; where a body fails only for that, the earlier rule is run on the side to name the type to write, which `denim fix` does.
+- Methods that may not allocate (`src/checker/alloc_none.rs`): a user's `eq`, `hash` and `drop`, through everything they call.
+- Names std has given up (`src/checker/renamed.rs`): each with its `denim fix` rewrite.
 - Standard library integration (`src/std_lib.rs`, `src/checker/std_pkgs.rs`): embeds `std/` sources and type-checks internal `__rt_*` runtime intrinsics. See [std.md](std.md).
 
 ### 3. `compiler/mir` (`denim-mir`)
@@ -75,6 +78,7 @@ Lowers typed HIR into Mid-level IR (MIR): a control-flow graph of basic blocks, 
 - Explicit safety checks: every runtime check (bounds, integer overflow, division by zero, contract assert, panic, termination) is emitted as a standalone `MirStmt::Check` placed right before the operation it guards.
 - Lowering (`src/lower/`): translates expressions, loops, switch patterns, closures, and contract checks (`src/lower/contracts/`).
 - Backend boundary: MIR intentionally contains zero C-specific details so another backend (such as LLVM IR) can consume the same MIR later.
+- Effects (`src/effects/`): what each function allocates, touches and may trap on, hidden calls included, for `denim report --effects`. It builds on the calls the termination check follows (`src/lower/recursion/calls.rs`), may list too much but never too little, and decides nothing about the program.
 
 - Exposed locals (`src/exposure.rs`): finds the locals whose address was given out as a raw pointer. `prove` and `certify` both forget them after every statement that can run other code. `certify` relies on it, so it is reviewed like the trusted core.
 
@@ -114,7 +118,7 @@ Prepares MIR for code generation once checking and proof certification finish.
 Lowers MIR to a safe C11 syntax tree (`src/c_ast.rs`) and pretty-prints strict ISO C11 (`src/print/`).
 
 - Emission (`src/emit/`): lowers types, statements, expressions, closures, clones, equality, formatting, lists, ARC/locks, and `std` intrinsics. Runs local liveness pruning (`src/emit/liveness.rs`) so generated C has no unused locals or labels.
-- On-demand runtime helpers (`src/print/runtime_*.rs`): emits only the C helpers a program actually uses (allocators, formatting, OS/IO/FS wrappers, and vendored Ryu/Wuffs float conversion).
+- On-demand runtime helpers: plain C functions in `runtime/*.h` (allocators, formatting, OS/IO/FS wrappers, and vendored Ryu/Wuffs float conversion), in parts marked `#ifdef DENIM_USE_<NAME>`. `src/print/runtime_*.rs` picks the parts a program uses, so only those are emitted. The tidy test `tidy_c_runtime` compiles every part as strict C11.
 - Strict C namespaces avoid collisions:
   - `denim_rt_` for runtime helpers and internal containers
   - `denim_fn_` for user functions and length-prefixed methods
@@ -135,6 +139,7 @@ Handles multi-file packages and dependencies:
 
 The user-facing `denim` executable:
 
+- `denim review` (`src/review.rs`): the list of `unsafe` code, facts assumed about C and authority grants.
 - Command dispatch and CLI help (`src/main.rs`, `src/help.rs`, `src/target.rs`, `src/pkg_cmds.rs`, `src/lock.rs`).
 - Which C compiler and tools run: `DENIM_CC`, the toolchain beside `denim`, or `clang` on `PATH` (`src/toolchain.rs`).
 - Build/run cache (`src/run_cache.rs`), test runner (`src/test_runner.rs`), and trap symbolization (`src/trap.rs`).

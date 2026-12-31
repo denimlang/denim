@@ -113,6 +113,7 @@ To benchmark the ports against C, see `scripts/bench_ports.py` in [tools.md](too
 `tidy.rs` enforces repo-wide health checks automatically as part of `cargo test`:
 
 - `tidy_cargo_fmt_check` - checks `cargo fmt --all -- --check`
+- `tidy_c_runtime` - compiles the C runtime (`compiler/cgen/runtime/*.h`) with clang `-std=c11 -Wall -Wextra -Werror -pedantic`
 - `tidy_denim_fmt_check` - checks `denim fmt --check` on `std/`, `tests/run/`, `tests/ports/`, and `tests/packages/`
 - `tidy_no_pending_snapshots` - fails if leftover `insta` `.pending-snap` or `.snap.new` files exist
 - `tidy_no_compiled_binaries` - fails if stray ELF/Mach-O/PE binaries were left in the repo outside `target/`

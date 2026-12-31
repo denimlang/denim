@@ -1,0 +1,25 @@
+// expect: true
+// expect: false
+// expect: done 2 b
+// expect: done 1 a
+
+struct Ticket {
+    id: int
+    name: string
+
+    fn eq(self, other: Ticket) -> bool {
+        return self.id == other.id && self.name == other.name
+    }
+
+    // Writing to the output is I/O, which a `drop` may do.
+    fn drop(mut self) {
+        print("done {self.id} {self.name}")
+    }
+}
+
+fn main() {
+    a := Ticket{id: 1, name: "a".clone()}
+    b := Ticket{id: 2, name: "b".clone()}
+    print("{a == a}")
+    print("{a == b}")
+}

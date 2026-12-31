@@ -6,25 +6,30 @@ use std::path::Path;
 
 use denim_prove::{PlaceBaseKey, PlaceKey};
 use denim_sema::hir::{
-    HirClosure, HirEnum, HirEnumVariant, HirExpr, HirExprKind, HirField, HirFn, HirLocal,
-    HirModule, HirParam, HirStruct,
+    HirClosure, HirEnum, HirEnumVariant, HirExprKind, HirField, HirFn, HirLocal, HirModule,
+    HirParam, HirStruct,
 };
-use denim_sema::hir_walk::{walk_block_exprs, walk_expr};
-use denim_sema::{FnId, LocalId, ParamMode, StdPkg, Type, TypeOwner, Visibility};
+use denim_sema::hir_walk::walk_block_exprs;
+use denim_sema::{FnId, LocalId, StdPkg, Type, TypeOwner, Visibility};
 use denim_syntax::ast::{
     ConstDecl, EnumDecl, EnumVariant, FnDecl, GlobalDecl, Item, Param, SourceFile, StructDecl,
-    StructField, TypeDecl, TypeExpr, TypeKind, UseDecl,
+    StructField, TypeDecl, TypeExpr, UseDecl,
 };
 use denim_syntax::render::byte_pos_to_line_col;
 use denim_syntax::{SourceMap, Span, TokenKind};
 
-use crate::definition::{
-    exact_cursor_offset, find_entry_start, find_std_value_intrinsic_at_cursor, lookup_def_entry,
+use crate::cursor::{
+    ExprAt, check_target, exact_cursor_offset, find_entry_start, innermost_expr_at,
 };
+use crate::definition::lookup_def_entry;
 use crate::json_out::push_json_str;
 use crate::package_file::{find_package_use, package_doc, package_file};
 use crate::report::collect_hover_known_facts;
 use crate::target::{LoadedTarget, load_target, load_target_with_stdin};
+use crate::type_names::{
+    TypeNames, fn_decl_sig, hir_fn_sig, package_display_name, param_mode_prefix, root_pkg_prefix,
+    type_expr_text,
+};
 use crate::verbose::{StageLog, measure};
 
 struct HoverRange {
@@ -70,12 +75,6 @@ enum HoverFactsTarget {
     },
 }
 
-struct TypeNames {
-    structs: Vec<String>,
-    enums: Vec<String>,
-    distincts: Vec<String>,
-}
-
 struct HoverTypeCtx<'a> {
     target: &'a LoadedTarget,
     combined: &'a str,
@@ -101,87 +100,26 @@ impl HoverTypeCtx<'_> {
         self.format_type_expr(ty, decl_pkg, &decl_uses)
     }
 
+    /// A declared type, with each name written as the hovered file would write it.
     fn format_type_expr(
         &self,
         ty: &TypeExpr,
         decl_pkg: Option<&str>,
         decl_uses: &HashMap<String, String>,
     ) -> String {
-        match &ty.kind {
-            TypeKind::Named(ident) => {
-                if is_builtin_type_name(&ident.name) {
-                    ident.name.clone()
-                } else if let Some(alias) = self.alias_for_pkg(decl_pkg) {
-                    format!("{alias}.{}", ident.name)
-                } else {
-                    ident.name.clone()
-                }
-            }
-            TypeKind::Qualified(qt) => {
-                if let Some(target_pkg) = decl_uses.get(&qt.pkg.name) {
-                    if let Some(alias) = self.alias_for_pkg(Some(target_pkg.as_str())) {
-                        format!("{alias}.{}", qt.name.name)
-                    } else {
-                        qt.name.name.clone()
-                    }
-                } else {
-                    format!("{}.{}", qt.pkg.name, qt.name.name)
-                }
-            }
-            TypeKind::Generic(g) => {
-                let args: Vec<String> = g
-                    .args
-                    .iter()
-                    .map(|a| self.format_type_expr(a, decl_pkg, decl_uses))
-                    .collect();
-                format!("{}[{}]", g.name.name, args.join(", "))
-            }
-            TypeKind::Array { len, elem } => format!(
-                "[{}]{}",
-                collapse_ws(slice_span(self.combined, len.span)),
-                self.format_type_expr(elem, decl_pkg, decl_uses)
-            ),
-            TypeKind::View { elem } => {
-                format!("[]{}", self.format_type_expr(elem, decl_pkg, decl_uses))
-            }
-            TypeKind::List { elem } => {
-                format!("[..]{}", self.format_type_expr(elem, decl_pkg, decl_uses))
-            }
-            TypeKind::Ref { inner } => {
-                format!("ref {}", self.format_type_expr(inner, decl_pkg, decl_uses))
-            }
-            TypeKind::Weak { inner } => {
-                format!("weak {}", self.format_type_expr(inner, decl_pkg, decl_uses))
-            }
-            TypeKind::Fn(f) => {
-                let kw = if f.is_mut { "mut fn" } else { "fn" };
-                let params: Vec<String> = f
-                    .params
-                    .iter()
-                    .map(|p| {
-                        let mode = param_mode_prefix(p.mode, false);
-                        format!(
-                            "{mode}{}",
-                            self.format_type_expr(&p.ty, decl_pkg, decl_uses)
-                        )
-                    })
-                    .collect();
-                if let Some(ret) = &f.return_type {
-                    format!(
-                        "{kw}({}) -> {}",
-                        params.join(", "),
-                        self.format_type_expr(ret, decl_pkg, decl_uses)
-                    )
-                } else {
-                    format!("{kw}({})", params.join(", "))
-                }
-            }
-            TypeKind::Ruled { base, rule } => format!(
-                "{} {}",
-                self.format_type_expr(base, decl_pkg, decl_uses),
-                collapse_ws(slice_span(self.combined, rule.span))
-            ),
-        }
+        type_expr_text(ty, self.combined, &|written_pkg, name| match written_pkg {
+            None => match self.alias_for_pkg(decl_pkg) {
+                Some(alias) if !is_builtin_type_name(name) => format!("{alias}.{name}"),
+                _ => name.to_string(),
+            },
+            Some(written) => match decl_uses.get(written) {
+                Some(pkg) => match self.alias_for_pkg(Some(pkg)) {
+                    Some(alias) => format!("{alias}.{name}"),
+                    None => name.to_string(),
+                },
+                None => format!("{written}.{name}"),
+            },
+        })
     }
 }
 
@@ -269,22 +207,7 @@ fn resolve_hover(
     let file_entry = target.source_map.file_for_offset(entry_start);
     let file_src = target.source_map.slice_entry(file_entry);
 
-    let oom_error = target
-        .manifest
-        .as_ref()
-        .is_some_and(|m| m.checks.oom == denim_pkg::OomMode::Error);
-    let (checked, check_dur) = measure(|| {
-        denim_sema::check_workspace_with_options(
-            target.source_map.combined(),
-            &target.packages,
-            denim_sema::WorkspaceOptions {
-                oom_error,
-                is_test_build: false,
-                std_offsets: target.std_offsets.clone(),
-                std_sources: Vec::new(),
-            },
-        )
-    });
+    let (checked, check_dur) = measure(|| check_target(&target));
     let user_fns = checked
         .module
         .functions
@@ -377,8 +300,11 @@ fn resolve_hover_item(
         return Some(info);
     }
 
-    if let Some((expr_span, intr)) =
-        find_std_value_intrinsic_at_cursor(&checked.module, cursor_offset)
+    if let Some(ExprAt {
+        span: expr_span,
+        intrinsic: Some(intr),
+        ..
+    }) = innermost_expr_at(&checked.module, cursor_offset)
     {
         let tok_span = Span::new(entry_start + tok.span.start, entry_start + tok.span.end);
         let range_span = match &tok.kind {
@@ -438,15 +364,6 @@ fn is_null_hover_token(kind: &TokenKind) -> bool {
     )
 }
 
-fn root_pkg_prefix(target: &LoadedTarget) -> Option<String> {
-    target
-        .packages
-        .iter()
-        .find(|p| p.is_root)
-        .and_then(|p| p.name.as_deref())
-        .map(denim_sema::sanitize_pkg_c_prefix)
-}
-
 fn build_type_names(
     target: &LoadedTarget,
     hir: &HirModule,
@@ -458,23 +375,7 @@ fn build_type_names(
             Some(alias) => format!("{alias}.{name}"),
             None => name.to_string(),
         };
-    TypeNames {
-        structs: hir
-            .structs
-            .iter()
-            .map(|s| qualify(s.pkg.as_deref(), &s.name))
-            .collect(),
-        enums: hir
-            .enums
-            .iter()
-            .map(|e| qualify(e.pkg.as_deref(), &e.name))
-            .collect(),
-        distincts: hir
-            .distincts
-            .iter()
-            .map(|d| qualify(d.pkg.as_deref(), &d.name))
-            .collect(),
-    }
+    TypeNames::new(hir, qualify)
 }
 
 fn collect_hovered_file_aliases(
@@ -579,6 +480,7 @@ fn alias_for_pkg(
     None
 }
 
+/// The package to name beside a hover, when it is not the hovered file's own.
 fn external_pkg_name(
     target: &LoadedTarget,
     file_pkg: Option<&str>,
@@ -587,20 +489,7 @@ fn external_pkg_name(
     if item_pkg == file_pkg {
         return None;
     }
-    let raw = item_pkg?;
-    if let Some(std_sub) = raw.strip_prefix("std_")
-        && StdPkg::from_name(std_sub).is_some()
-    {
-        return Some(format!("std.{std_sub}"));
-    }
-    for pkg in &target.packages {
-        if let Some(name) = pkg.name.as_deref()
-            && denim_sema::sanitize_pkg_c_prefix(name) == raw
-        {
-            return Some(name.to_string());
-        }
-    }
-    None
+    package_display_name(target, item_pkg)
 }
 
 fn is_builtin_type_name(name: &str) -> bool {
@@ -683,7 +572,7 @@ fn hover_self(
         TypeOwner::BuiltinInt(k) => Type::Int(k),
     };
     let mode = param_mode_prefix(recv.mode, recv.mutable);
-    let ty_str = owner_ty.display(&names.structs, &names.enums, &names.distincts);
+    let ty_str = names.show(&owner_ty);
     Some((
         HoverInfo {
             code: format!("{mode}self: {ty_str}"),
@@ -836,13 +725,7 @@ fn hover_const(
         .ty
         .as_ref()
         .map(|t| tctx.format_ast_type(t, c.pkg.as_deref(), Some(ast_file)))
-        .unwrap_or_else(|| {
-            c.ty.display(
-                &tctx.names.structs,
-                &tctx.names.enums,
-                &tctx.names.distincts,
-            )
-        });
+        .unwrap_or_else(|| tctx.names.show(&c.ty));
     HoverInfo {
         code: format!("const {}: {ty_str}", c.name),
         doc: doc_comment_at_span(&tctx.target.source_map, ast_c.span.start),
@@ -860,15 +743,7 @@ fn hover_global(
     range: HoverRange,
 ) -> HoverInfo {
     HoverInfo {
-        code: format!(
-            "mut {}: {}",
-            g.name,
-            g.ty.display(
-                &tctx.names.structs,
-                &tctx.names.enums,
-                &tctx.names.distincts
-            )
-        ),
+        code: format!("mut {}: {}", g.name, tctx.names.show(&g.ty)),
         doc: doc_comment_at_span(&tctx.target.source_map, ast_g.span.start),
         package: external_pkg_name(tctx.target, tctx.file_pkg, g.pkg.as_deref()),
         facts: Vec::new(),
@@ -978,42 +853,13 @@ fn hover_instantiated_fn(
     ast_fn: &FnDecl,
     range: HoverRange,
 ) -> HoverInfo {
-    let mut parts = Vec::new();
-    if let Some(recv) = f.receiver {
-        parts.push(match recv.mode {
-            ParamMode::Read => "self".to_string(),
-            ParamMode::Mut => "mut self".to_string(),
-            ParamMode::Own => "own self".to_string(),
-        });
-    }
-    for p in &f.params {
-        let mode = param_mode_prefix(p.mode, false);
-        let ty_s = p.ty.display(
-            &tctx.names.structs,
-            &tctx.names.enums,
-            &tctx.names.distincts,
-        );
-        parts.push(format!("{mode}{}: {ty_s}", p.name));
-    }
     let owner_prefix = f
         .owner
         .map(|o| format!("{}.", owner_bare_name(hir, o)))
         .unwrap_or_default();
     let vis = if f.vis == Visibility::Pub { "pub " } else { "" };
-    let code = if matches!(f.return_type.peel_alias(), Type::Void) {
-        format!("{vis}fn {owner_prefix}{}({})", f.name, parts.join(", "))
-    } else {
-        let ret_s = f.return_type.display(
-            &tctx.names.structs,
-            &tctx.names.enums,
-            &tctx.names.distincts,
-        );
-        format!(
-            "{vis}fn {owner_prefix}{}({}) -> {ret_s}",
-            f.name,
-            parts.join(", ")
-        )
-    };
+    let name = format!("{owner_prefix}{}", f.name);
+    let code = format!("{vis}{}", hir_fn_sig(f, &name, &|ty| tctx.names.show(ty)));
     HoverInfo {
         code,
         doc: doc_comment_at_span(&tctx.target.source_map, ast_fn.span.start),
@@ -1067,13 +913,7 @@ fn hover_struct(
             let ty_str = ast_hit
                 .and_then(|(af_file, d)| d.fields.get(i).map(|af| (af_file, af)))
                 .map(|(af_file, af)| tctx.format_ast_type(&af.ty, s.pkg.as_deref(), Some(af_file)))
-                .unwrap_or_else(|| {
-                    f.ty.display(
-                        &tctx.names.structs,
-                        &tctx.names.enums,
-                        &tctx.names.distincts,
-                    )
-                });
+                .unwrap_or_else(|| tctx.names.show(&f.ty));
             format!("    {vis}{}: {ty_str}", f.name)
         })
         .collect();
@@ -1105,13 +945,7 @@ fn hover_field(
         .and_then(|(af_file, d)| d.fields.get(idx).map(|f| (af_file, f)));
     let ty_str = ast_hit
         .map(|(af_file, af)| tctx.format_ast_type(&af.ty, s.pkg.as_deref(), Some(af_file)))
-        .unwrap_or_else(|| {
-            field.ty.display(
-                &tctx.names.structs,
-                &tctx.names.enums,
-                &tctx.names.distincts,
-            )
-        });
+        .unwrap_or_else(|| tctx.names.show(&field.ty));
     let doc_off = ast_hit.map_or(field.span.start, |(_, af)| af.span.start);
     HoverInfo {
         code: format!("{}.{}: {ty_str}", s.name, field.name),
@@ -1197,13 +1031,7 @@ fn format_variant_body(
             let ty_str = ast_v
                 .and_then(|(af_file, av)| av.fields.get(i).map(|af| (af_file, af)))
                 .map(|(af_file, af)| tctx.format_ast_type(&af.ty, decl_pkg, Some(af_file)))
-                .unwrap_or_else(|| {
-                    f.ty.display(
-                        &tctx.names.structs,
-                        &tctx.names.enums,
-                        &tctx.names.distincts,
-                    )
-                });
+                .unwrap_or_else(|| tctx.names.show(&f.ty));
             format!("{}: {ty_str}", f.name)
         })
         .collect();
@@ -1286,9 +1114,9 @@ pub(crate) fn file_binding_types(target: &LoadedTarget, hir: &HirModule) -> Vec<
                 && l.span.end <= entry.end
                 && !l.ty.is_error()
             {
-                types.entry((l.span.start, l.span.end)).or_insert_with(|| {
-                    l.ty.display(&names.structs, &names.enums, &names.distincts)
-                });
+                types
+                    .entry((l.span.start, l.span.end))
+                    .or_insert_with(|| names.show(&l.ty));
             }
         }
     };
@@ -1335,19 +1163,9 @@ fn find_in_params_and_locals(
                         let ap: &Param = d.params.get(idx)?;
                         Some(tctx.format_ast_type(&ap.ty, pkg, Some(af_file)))
                     })
-                    .unwrap_or_else(|| {
-                        p.ty.display(
-                            &tctx.names.structs,
-                            &tctx.names.enums,
-                            &tctx.names.distincts,
-                        )
-                    })
+                    .unwrap_or_else(|| tctx.names.show(&p.ty))
             } else {
-                p.ty.display(
-                    &tctx.names.structs,
-                    &tctx.names.enums,
-                    &tctx.names.distincts,
-                )
+                tctx.names.show(&p.ty)
             };
             return Some((
                 format!("{mode}{}: {ty_str}", p.name),
@@ -1359,11 +1177,7 @@ fn find_in_params_and_locals(
     for l in locals {
         if l.span.start < l.span.end && span_encloses(l.span, def_span) {
             let mode = param_mode_prefix(l.mode, l.mutable);
-            let ty_str = l.ty.display(
-                &tctx.names.structs,
-                &tctx.names.enums,
-                &tctx.names.distincts,
-            );
+            let ty_str = tctx.names.show(&l.ty);
             return Some((format!("{mode}{}: {ty_str}", l.name), l.id, l.name.clone()));
         }
     }
@@ -1539,37 +1353,9 @@ fn hover_innermost_expr(
     entry_start: usize,
     cursor_offset: usize,
 ) -> Option<HoverInfo> {
-    let mut best: Option<(Span, Type)> = None;
-    let mut consider = |expr: &HirExpr| {
-        if !expr.ty.is_error() && span_contains(expr.span, cursor_offset) {
-            let len = expr.span.end - expr.span.start;
-            let replace = match &best {
-                None => true,
-                Some((prev_span, _)) => len <= prev_span.end - prev_span.start,
-            };
-            if replace {
-                best = Some((expr.span, expr.ty.clone()));
-            }
-        }
-    };
-    for f in &hir.functions {
-        if span_contains(f.body.span, cursor_offset) {
-            walk_block_exprs(&f.body, &mut consider);
-        }
-    }
-    for c in &hir.consts {
-        if span_contains(c.value.span, cursor_offset) {
-            walk_expr(&c.value, &mut consider);
-        }
-    }
-    for g in &hir.globals {
-        if span_contains(g.value.span, cursor_offset) {
-            walk_expr(&g.value, &mut consider);
-        }
-    }
-    let (span, ty) = best?;
+    let ExprAt { span, ty, .. } = innermost_expr_at(hir, cursor_offset)?;
     Some(HoverInfo {
-        code: ty.display(&names.structs, &names.enums, &names.distincts),
+        code: names.show(&ty),
         doc: None,
         package: None,
         facts: Vec::new(),
@@ -1754,62 +1540,13 @@ fn format_fn_decl_sig(
     decl_file: &SourceFile,
 ) -> String {
     let decl_uses = collect_decl_uses(tctx.target, decl_file, decl_pkg);
-    let mut parts = Vec::new();
-    if let Some(recv) = decl.receiver {
-        parts.push(match recv.mode {
-            ParamMode::Read => "self".to_string(),
-            ParamMode::Mut => "mut self".to_string(),
-            ParamMode::Own => "own self".to_string(),
-        });
-    }
-    for p in &decl.params {
-        let mode = param_mode_prefix(p.mode, p.mutable);
-        let ty_src = tctx.format_type_expr(&p.ty, decl_pkg, &decl_uses);
-        parts.push(format!("{mode}{}: {ty_src}", p.name.name));
-    }
     let fn_name = match owner_name {
         Some(owner) => format!("{owner}.{}", decl.name.name),
         None => decl.name.name.clone(),
     };
-    let unsafety = if decl.is_unsafe { "unsafe " } else { "" };
-    if let Some(ret) = &decl.return_type {
-        let ret_src = tctx.format_type_expr(ret, decl_pkg, &decl_uses);
-        format!("{unsafety}fn {fn_name}({}) -> {ret_src}", parts.join(", "))
-    } else {
-        format!("{unsafety}fn {fn_name}({})", parts.join(", "))
-    }
-}
-
-fn param_mode_prefix(mode: ParamMode, mutable: bool) -> &'static str {
-    match mode {
-        ParamMode::Own => "own ",
-        ParamMode::Mut => "mut ",
-        ParamMode::Read if mutable => "mut ",
-        ParamMode::Read => "",
-    }
-}
-
-fn slice_span(source: &str, span: Span) -> &str {
-    let start = span.start.min(source.len());
-    let end = span.end.min(source.len()).max(start);
-    &source[start..end]
-}
-
-fn collapse_ws(s: &str) -> String {
-    let mut out = String::with_capacity(s.len());
-    let mut prev_space = false;
-    for ch in s.trim().chars() {
-        if ch.is_whitespace() {
-            if !prev_space {
-                out.push(' ');
-                prev_space = true;
-            }
-        } else {
-            out.push(ch);
-            prev_space = false;
-        }
-    }
-    out
+    fn_decl_sig(decl, &fn_name, &|ty| {
+        tctx.format_type_expr(ty, decl_pkg, &decl_uses)
+    })
 }
 
 fn span_contains(span: Span, off: usize) -> bool {

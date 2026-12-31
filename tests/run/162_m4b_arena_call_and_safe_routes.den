@@ -89,7 +89,7 @@ fn main() {
         bump()
         mut inner_r := ref Counter{x: 1}
         alias_r := inner_r.clone()
-        with mut s := inner_r.make_mut() {
+        with mut s := inner_r.clone_mut() {
             s.x = 2
         }
         _ := alias_r

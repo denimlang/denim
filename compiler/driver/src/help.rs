@@ -8,8 +8,8 @@ use denim_syntax::ansi;
 
 /// All built top-level commands recognised by `denim`.
 pub(crate) const KNOWN_COMMANDS: &[&str] = &[
-    "new", "run", "build", "test", "cc", "check", "report", "fix", "fmt", "update", "help",
-    "version",
+    "new", "run", "build", "test", "cc", "check", "report", "review", "fix", "fmt", "update",
+    "help", "version",
 ];
 
 /// Returns `true` when `NO_COLOR` is set to a non-empty value (`spec/messages.md`).
@@ -51,6 +51,12 @@ pub(crate) fn format_overview(color: bool) -> String {
         &mut out,
         "report",
         "show the checks that still run at runtime",
+        color,
+    );
+    write_cmd_row(
+        &mut out,
+        "review",
+        "list what to read before trusting",
         color,
     );
     write_cmd_row(
@@ -149,6 +155,10 @@ fn command_help_page(cmd: &str) -> Option<HelpPage> {
                     "build in debug mode with -O0 and UBSan traps (default)",
                 ),
                 ("--release", "build in release mode with -O2"),
+                (
+                    "--backend=llvm",
+                    "with --debug: compile through LLVM IR, not C",
+                ),
                 ("--short", "print compact one-line diagnostics"),
                 ("-q, --quiet", "print errors only"),
                 ("-v, --verbose", "print each compiler stage to stderr"),
@@ -168,6 +178,10 @@ fn command_help_page(cmd: &str) -> Option<HelpPage> {
                     "build for linux or windows, x86_64 or arm64",
                 ),
                 ("--emit-c <path>", "also write the emitted C file to <path>"),
+                (
+                    "--backend=llvm",
+                    "with --debug: compile through LLVM IR, not C",
+                ),
                 ("--short", "print compact one-line diagnostics"),
                 ("-q, --quiet", "print errors only"),
                 ("-v, --verbose", "print each compiler stage to stderr"),
@@ -184,6 +198,10 @@ fn command_help_page(cmd: &str) -> Option<HelpPage> {
                     "build in debug mode with -O0 and UBSan traps (default)",
                 ),
                 ("--release", "build in release mode with -O2"),
+                (
+                    "--backend=llvm",
+                    "with --debug: compile through LLVM IR, not C",
+                ),
                 ("--short", "print compact one-line diagnostics"),
                 ("-q, --quiet", "print errors only"),
                 ("-v, --verbose", "print each compiler stage to stderr"),
@@ -223,11 +241,24 @@ fn command_help_page(cmd: &str) -> Option<HelpPage> {
             summary: "Show the checks that still run at runtime.",
             usage: &["denim report [flags] [path[:line:col]]"],
             flags: &[
+                (
+                    "--effects",
+                    "list what each function allocates, touches, may trap on",
+                ),
                 ("--short", "print one summary line per check"),
                 ("-v, --verbose", "print each compiler stage to stderr"),
                 ("--profile", "print time per compiler stage to stderr"),
             ],
             example: "denim report --short",
+        },
+        "review" => HelpPage {
+            summary: "List unsafe code, facts assumed about C and authority grants.",
+            usage: &["denim review [flags] [path]"],
+            flags: &[
+                ("-v, --verbose", "print each compiler stage to stderr"),
+                ("--profile", "print time per compiler stage to stderr"),
+            ],
+            example: "denim review",
         },
         "fix" => HelpPage {
             summary: "Apply fixes that have one safe answer.",

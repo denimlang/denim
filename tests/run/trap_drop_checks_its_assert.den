@@ -1,0 +1,16 @@
+// trap: trap_drop_checks_its_assert.den:8
+// trap-contains: assertion failed: self.n < 100
+
+struct Loud {
+    n: int
+
+    fn drop(mut self) {
+        assert(self.n < 100)
+        print("dropped")
+    }
+}
+
+fn main() {
+    x := Loud{n: 500}
+    print(x.n)
+}

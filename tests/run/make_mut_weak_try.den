@@ -1,7 +1,7 @@
 // expect: failed: upgrade 10, shared true
 // expect: copied: in 10, new 99, old 10
 // expect: in place: in none, after 99
-// A failed `try_make_mut()` leaves the `ref` as it was; a successful one hides it from `weak`
+// A failed `try_clone_mut()` leaves the `ref` as it was; a successful one hides it from `weak`
 // handles for the block only.
 use std.mem
 
@@ -17,7 +17,7 @@ fn seen(w: weak S) -> string {
 }
 
 fn bump(mut r: ref S, w: weak S, mut inside: string) -> Result[void, _] {
-    with mut s := r.try_make_mut()? {
+    with mut s := r.try_clone_mut()? {
         s.xs[0] = 99
         inside = seen(w)
     }

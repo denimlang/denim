@@ -8,7 +8,7 @@ use denim_sema::hir::{HirModule, HirStmt, HirStmtKind};
 use denim_sema::hir_walk::{HirNode, walk_block_nodes};
 use denim_syntax::{Span, TokenKind};
 
-use crate::definition::find_entry_start;
+use crate::cursor::find_entry_start;
 use crate::lock::LockMode;
 use crate::target::{LoadedTarget, load_target_with_stdin};
 use crate::verbose::StageLog;

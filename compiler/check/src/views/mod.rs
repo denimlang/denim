@@ -403,7 +403,7 @@ fn check_clone_in_no_weak(
             "cannot copy a value holding `weak` into another allocator".to_string(),
             span,
         )
-        .with_fix("upgrade or drop `weak` handles instead of copying them into another allocator"),
+        .with_check_fix(CheckFix::DropWeakHandles),
     );
 }
 
@@ -426,7 +426,7 @@ fn check_clone_in_no_resource(
                 "cannot copy a value holding a resource into another allocator".to_string(),
                 span,
             )
-            .with_fix("use `.clone()` instead of `.clone_in(...)` so the shared `ref` handle is not duplicated"),
+            .with_check_fix(CheckFix::CloneNotCloneIn),
         );
         return;
     }
@@ -442,7 +442,7 @@ fn check_clone_in_no_resource(
             "cannot copy a value holding a function into another allocator when a closure captures a resource".to_string(),
             span,
         )
-        .with_fix("use `.clone()` instead of `.clone_in(...)` so the shared `ref` handle is not duplicated"),
+        .with_check_fix(CheckFix::CloneNotCloneIn),
     );
 }
 
@@ -729,7 +729,7 @@ fn check_struct_lit_rule2(
                     format!("cannot store a borrowing closure in struct `{sname}`"),
                     span,
                 )
-                .with_fix("write `own (...) => ...` so the closure owns its captures"),
+                .with_check_fix(CheckFix::OwnClosureOwnsCaptures),
             );
         } else if field.enters_type_param && borrows_for_type_param(ctx, op) {
             report_borrow_into_type_param(ctx, span, line);
@@ -752,8 +752,11 @@ fn check_own_closure_captures(ctx: &mut ViewCheckCtx<'_>, captures: &[MirCapture
                 ctx.reported,
                 line,
                 format!("own_closure_view_{cname}"),
-                CheckError::new(format!("`own` closure cannot capture view `{cname}`"), cap.span)
-                    .with_fix("remove `own` to make a borrowing closure, or copy the data into an owned `[..]T`"),
+                CheckError::new(
+                    format!("`own` closure cannot capture view `{cname}`"),
+                    cap.span,
+                )
+                .with_check_fix(CheckFix::BorrowingClosureOrCopy),
             );
         } else if cap_orig.is_view {
             push_unique(
@@ -762,7 +765,7 @@ fn check_own_closure_captures(ctx: &mut ViewCheckCtx<'_>, captures: &[MirCapture
                 line,
                 "own_closure_borrowing_closure".to_string(),
                 CheckError::new("`own` closure cannot capture a borrowing closure", cap.span)
-                    .with_fix("make the captured closure `own (...) => ...` as well"),
+                    .with_check_fix(CheckFix::OwnCapturedClosure),
             );
         }
     }
@@ -806,7 +809,6 @@ pub(super) fn report_borrow_into_type_param(ctx: &mut ViewCheckCtx<'_>, span: Sp
         line,
         "borrow_into_type_param".to_string(),
         CheckError::new("a value entering a type parameter cannot borrow", span)
-            .with_fix("add `.clone()` so the value owns its data")
             .with_check_fix(CheckFix::BorrowIntoTypeParam),
     );
 }
@@ -889,9 +891,8 @@ fn report_scope_escape(
             ctx.reported,
             line,
             "scope_escape_unknown".to_string(),
-            CheckError::new("value cannot outlive the scope it borrows from", span).with_fix(
-                "copy it with `.clone_in(mem.heap)` or declare the destination in the inner scope",
-            ),
+            CheckError::new("value cannot outlive the scope it borrows from", span)
+                .with_check_fix(CheckFix::CopyOrDeclareInner),
         ),
     }
 }
@@ -1020,7 +1021,7 @@ fn report_return_borrow_escape(
             line,
             "return_borrowing_closure".to_string(),
             CheckError::new("cannot return a borrowing closure", span)
-                .with_fix("write `own (...) => ...` to move its captures"),
+                .with_check_fix(CheckFix::OwnClosureMovesCaptures),
         );
     } else if src.is_param {
         let mut err = CheckError::new(
@@ -1070,13 +1071,13 @@ fn report_lock_borrow_escape(
     let src = &ctx.func.locals[src_id.0];
     let mut err = if is_fn {
         CheckError::new("cannot store a borrowing closure in `Lock`", span)
-            .with_fix("write `own (...) => ...` to move its captures")
+            .with_check_fix(CheckFix::OwnClosureMovesCaptures)
     } else {
         CheckError::new(
             format!("cannot store a value borrowing {src_desc} in `Lock`"),
             span,
         )
-        .with_fix("copy it with `.clone_in(mem.heap)` before storing in `Lock`")
+        .with_check_fix(CheckFix::CloneBeforeLock)
     };
     if !src.is_temp && src.decl_span.end > src.decl_span.start {
         let sec_label = if src.is_param {
@@ -1114,7 +1115,7 @@ fn report_place_borrow_escape(
                 format!("cannot store a borrowing closure into `mut` parameter `{param_name}`"),
                 span,
             )
-            .with_fix("write `own (...) => ...` to move its captures")
+            .with_check_fix(CheckFix::OwnClosureMovesCaptures)
         } else if src.is_param {
             CheckError::new(
                 format!(
@@ -1128,7 +1129,7 @@ fn report_place_borrow_escape(
                 format!("cannot store a view of {src_desc} into `mut` parameter `{param_name}`"),
                 span,
             )
-            .with_fix("borrow from a parameter instead of a local variable")
+            .with_check_fix(CheckFix::BorrowFromParam)
         };
         if !is_fn && !src.is_temp && src.decl_span.end > src.decl_span.start {
             let sec_label = if src.is_param {
@@ -1157,18 +1158,17 @@ fn report_place_borrow_escape(
                 ),
                 span,
             )
-            .with_fix(format!(
-                "write `own (...) => ...` to move its captures, or declare `{}` in the outer scope",
-                src.name
-            ))
+            .with_check_fix(CheckFix::OwnClosureOrDeclareOuter {
+ name: src.name.clone(),
+ })
         } else if src.is_temp {
             CheckError::new(
                 format!("{dest_name} cannot hold a view of a temporary value"),
                 span,
             )
-            .with_fix(format!(
-                "bind the value to a variable before {dest_name} so it outlives {dest_name}"
-            ))
+            .with_check_fix(CheckFix::BindTemporaryFirst {
+                dest_name: dest_name.clone(),
+            })
         } else {
             CheckError::new(
                 format!(
@@ -1177,14 +1177,11 @@ fn report_place_borrow_escape(
                 ),
                 span,
             )
-            .with_fix(format!(
-                "`{}` is dropped before {dest_name}; declare `{}` before {dest_name}",
-                src.name, src.name
-            ))
             .with_check_fix(CheckFix::InnerLocalBorrow {
                 fn_id: ctx.func.id,
                 src_id,
                 dest_id: rid,
+                dest_name: dest_name.clone(),
             })
         };
         if !src.is_temp && src.decl_span.end > src.decl_span.start {
@@ -1208,20 +1205,17 @@ fn push_view_slot_error(
     span: Span,
     line: u32,
 ) {
-    let (msg, hint) = if is_fn {
-        (
-            closure_msg,
-            "write `own (...) => ...` so the closure owns its captures",
-        )
+    let (msg, fix) = if is_fn {
+        (closure_msg, CheckFix::OwnClosureOwnsCaptures)
     } else {
-        (view_msg, "store an owned `[..]T` instead of a view")
+        (view_msg, CheckFix::StoreOwnedList)
     };
     push_unique(
         ctx.errors,
         ctx.reported,
         line,
         key.to_string(),
-        CheckError::new(msg, span).with_fix(hint),
+        CheckError::new(msg, span).with_check_fix(fix),
     );
 }
 
@@ -1397,9 +1391,7 @@ fn check_stmt_lent_slots(ctx: &mut ViewCheckCtx<'_>, stmt: &MirStmt, line: u32) 
                     "an `Alloc` from `x.alloc()` cannot be stored in a list or `ref`",
                     span,
                 )
-                .with_fix(
-                    "make the value with `mem.current()` inside a `with Alloc = x.alloc()` block",
-                ),
+                .with_check_fix(CheckFix::MakeWithCurrentAlloc),
             );
         }
     }

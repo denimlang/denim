@@ -481,7 +481,7 @@ use std.os
 pub struct Win { pub n: int in 0..=3 }
 fn main() {
     mut r := ref Win{ n: 1 }
-    with mut s := r.make_mut() {
+    with mut s := r.clone_mut() {
         s.n = os.args().len * 5
     }
     print(\"{r.n}\")

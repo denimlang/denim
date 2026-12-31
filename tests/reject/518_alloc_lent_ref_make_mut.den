@@ -22,7 +22,7 @@ fn mk() -> H {
 fn main() {
     arena := mem.Arena.new(64)
     mut r := ref(mk())
-    with mut x := r.make_mut() {
+    with mut x := r.clone_mut() {
         x.a = arena.alloc()
     }
     print(r.n)

@@ -6,7 +6,7 @@ fn main() -> int {
     mut r := ref S{ xs: [..]int{1, 2, 3} }
     r2 := r.clone()
     with Alloc = mem.none {
-        with mut s := r.make_mut() {
+        with mut s := r.clone_mut() {
             for mut x in s.xs { x += 1 }
         }
     }

@@ -1,0 +1,273 @@
+/* Float bit math and conversions. */
+#ifdef DENIM_USE_FLOAT_BITS
+
+#if defined(__GNUC__) || defined(__clang__)
+#define DENIM_RT_MAYBE_UNUSED __attribute__((unused))
+#else
+#define DENIM_RT_MAYBE_UNUSED
+#endif
+
+DENIM_RT_MAYBE_UNUSED static inline uint64_t denim_rt_f64_to_bits(double x) {
+    uint64_t u = 0;
+    memcpy(&u, &x, sizeof(u));
+    return u;
+}
+
+DENIM_RT_MAYBE_UNUSED static inline double denim_rt_f64_from_bits(uint64_t u) {
+    double x = 0.0;
+    memcpy(&x, &u, sizeof(x));
+    return x;
+}
+
+DENIM_RT_MAYBE_UNUSED static inline uint32_t denim_rt_f32_to_bits(float x) {
+    uint32_t u = 0;
+    memcpy(&u, &x, sizeof(u));
+    return u;
+}
+
+DENIM_RT_MAYBE_UNUSED static inline float denim_rt_f32_from_bits(uint32_t u) {
+    float x = 0.0f;
+    memcpy(&x, &u, sizeof(x));
+    return x;
+}
+#endif
+#ifdef DENIM_USE_FLOAT_MATH
+
+DENIM_RT_MAYBE_UNUSED static inline double denim_rt_f64_abs(double x) {
+    return denim_rt_f64_from_bits(denim_rt_f64_to_bits(x) & 0x7FFFFFFFFFFFFFFFULL);
+}
+
+DENIM_RT_MAYBE_UNUSED static inline float denim_rt_f32_abs(float x) {
+    return denim_rt_f32_from_bits(denim_rt_f32_to_bits(x) & 0x7FFFFFFFU);
+}
+
+DENIM_RT_MAYBE_UNUSED static inline bool denim_rt_f64_is_nan(double x) {
+    return x != x;
+}
+
+DENIM_RT_MAYBE_UNUSED static inline bool denim_rt_f32_is_nan(float x) {
+    return x != x;
+}
+
+DENIM_RT_MAYBE_UNUSED static inline bool denim_rt_f64_is_finite(double x) {
+    return (denim_rt_f64_to_bits(x) & 0x7FF0000000000000ULL) != 0x7FF0000000000000ULL;
+}
+
+DENIM_RT_MAYBE_UNUSED static inline bool denim_rt_f32_is_finite(float x) {
+    return (denim_rt_f32_to_bits(x) & 0x7F800000U) != 0x7F800000U;
+}
+
+DENIM_RT_MAYBE_UNUSED static inline uint64_t denim_rt_f64_total_key(double x) {
+    uint64_t u = denim_rt_f64_to_bits(x);
+    if ((u & 0x7FFFFFFFFFFFFFFFULL) > 0x7FF0000000000000ULL) {
+        return 0xFFFFFFFFFFFFFFFFULL;
+    }
+    return ((u >> 63) != 0ULL) ? ~u : (u ^ (1ULL << 63));
+}
+
+DENIM_RT_MAYBE_UNUSED static inline bool denim_rt_f64_total_lt(double a, double b) {
+    return denim_rt_f64_total_key(a) < denim_rt_f64_total_key(b);
+}
+
+DENIM_RT_MAYBE_UNUSED static inline uint32_t denim_rt_f32_total_key(float x) {
+    uint32_t u = denim_rt_f32_to_bits(x);
+    if ((u & 0x7FFFFFFFU) > 0x7F800000U) {
+        return 0xFFFFFFFFU;
+    }
+    return ((u >> 31) != 0U) ? ~u : (u ^ (1U << 31));
+}
+
+DENIM_RT_MAYBE_UNUSED static inline bool denim_rt_f32_total_lt(float a, float b) {
+    return denim_rt_f32_total_key(a) < denim_rt_f32_total_key(b);
+}
+
+DENIM_RT_MAYBE_UNUSED static inline double denim_rt_f64_sqrt(double x) {
+    return __builtin_sqrt(x);
+}
+
+DENIM_RT_MAYBE_UNUSED static inline float denim_rt_f32_sqrt(float x) {
+    return __builtin_sqrtf(x);
+}
+
+DENIM_RT_MAYBE_UNUSED static inline double denim_rt_f64_trunc(double x) {
+    uint64_t u = denim_rt_f64_to_bits(x);
+    int exp = (int)((u >> 52) & 0x7FFU) - 1023;
+    if (exp >= 52) { return x; }
+    if (exp < 0) { return denim_rt_f64_from_bits(u & (1ULL << 63)); }
+    uint64_t mask = (1ULL << (52 - exp)) - 1ULL;
+    return denim_rt_f64_from_bits(u & ~mask);
+}
+
+DENIM_RT_MAYBE_UNUSED static inline float denim_rt_f32_trunc(float x) {
+    uint32_t u = denim_rt_f32_to_bits(x);
+    int exp = (int)((u >> 23) & 0xFFU) - 127;
+    if (exp >= 23) { return x; }
+    if (exp < 0) { return denim_rt_f32_from_bits(u & (1U << 31)); }
+    uint32_t mask = (1U << (23 - exp)) - 1U;
+    return denim_rt_f32_from_bits(u & ~mask);
+}
+
+DENIM_RT_MAYBE_UNUSED static inline double denim_rt_f64_floor(double x) {
+    uint64_t u = denim_rt_f64_to_bits(x);
+    int exp = (int)((u >> 52) & 0x7FFU) - 1023;
+    if (exp >= 52) { return x; }
+    if (exp < 0) {
+        if ((u & 0x7FFFFFFFFFFFFFFFULL) == 0ULL) { return x; }
+        return ((u >> 63) != 0ULL) ? -1.0 : 0.0;
+    }
+    uint64_t mask = (1ULL << (52 - exp)) - 1ULL;
+    if ((u & mask) == 0ULL) { return x; }
+    u &= ~mask;
+    if ((u >> 63) != 0ULL) { u += (1ULL << (52 - exp)); }
+    return denim_rt_f64_from_bits(u);
+}
+
+DENIM_RT_MAYBE_UNUSED static inline float denim_rt_f32_floor(float x) {
+    uint32_t u = denim_rt_f32_to_bits(x);
+    int exp = (int)((u >> 23) & 0xFFU) - 127;
+    if (exp >= 23) { return x; }
+    if (exp < 0) {
+        if ((u & 0x7FFFFFFFU) == 0U) { return x; }
+        return ((u >> 31) != 0U) ? -1.0f : 0.0f;
+    }
+    uint32_t mask = (1U << (23 - exp)) - 1U;
+    if ((u & mask) == 0U) { return x; }
+    u &= ~mask;
+    if ((u >> 31) != 0U) { u += (1U << (23 - exp)); }
+    return denim_rt_f32_from_bits(u);
+}
+
+DENIM_RT_MAYBE_UNUSED static inline double denim_rt_f64_ceil(double x) {
+    uint64_t u = denim_rt_f64_to_bits(x);
+    int exp = (int)((u >> 52) & 0x7FFU) - 1023;
+    if (exp >= 52) { return x; }
+    if (exp < 0) {
+        if ((u & 0x7FFFFFFFFFFFFFFFULL) == 0ULL) { return x; }
+        return ((u >> 63) != 0ULL) ? denim_rt_f64_from_bits(1ULL << 63) : 1.0;
+    }
+    uint64_t mask = (1ULL << (52 - exp)) - 1ULL;
+    if ((u & mask) == 0ULL) { return x; }
+    u &= ~mask;
+    if ((u >> 63) == 0ULL) { u += (1ULL << (52 - exp)); }
+    return denim_rt_f64_from_bits(u);
+}
+
+DENIM_RT_MAYBE_UNUSED static inline float denim_rt_f32_ceil(float x) {
+    uint32_t u = denim_rt_f32_to_bits(x);
+    int exp = (int)((u >> 23) & 0xFFU) - 127;
+    if (exp >= 23) { return x; }
+    if (exp < 0) {
+        if ((u & 0x7FFFFFFFU) == 0U) { return x; }
+        return ((u >> 31) != 0U) ? denim_rt_f32_from_bits(1U << 31) : 1.0f;
+    }
+    uint32_t mask = (1U << (23 - exp)) - 1U;
+    if ((u & mask) == 0U) { return x; }
+    u &= ~mask;
+    if ((u >> 31) == 0U) { u += (1U << (23 - exp)); }
+    return denim_rt_f32_from_bits(u);
+}
+
+DENIM_RT_MAYBE_UNUSED static inline double denim_rt_f64_round(double x) {
+    uint64_t u = denim_rt_f64_to_bits(x);
+    uint64_t sign = u & (1ULL << 63);
+    int exp = (int)((u >> 52) & 0x7FFU) - 1023;
+    if (exp >= 52) { return x; }
+    if (exp < -1) { return denim_rt_f64_from_bits(sign); }
+    if (exp == -1) { return denim_rt_f64_from_bits(sign | 0x3FF0000000000000ULL); }
+    uint64_t half_bit = 1ULL << (51 - exp);
+    uint64_t frac_mask = (1ULL << (52 - exp)) - 1ULL;
+    u = (u + half_bit) & ~frac_mask;
+    return denim_rt_f64_from_bits(u);
+}
+
+DENIM_RT_MAYBE_UNUSED static inline float denim_rt_f32_round(float x) {
+    uint32_t u = denim_rt_f32_to_bits(x);
+    uint32_t sign = u & (1U << 31);
+    int exp = (int)((u >> 23) & 0xFFU) - 127;
+    if (exp >= 23) { return x; }
+    if (exp < -1) { return denim_rt_f32_from_bits(sign); }
+    if (exp == -1) { return denim_rt_f32_from_bits(sign | 0x3F800000U); }
+    uint32_t half_bit = 1U << (22 - exp);
+    uint32_t frac_mask = (1U << (23 - exp)) - 1U;
+    u = (u + half_bit) & ~frac_mask;
+    return denim_rt_f32_from_bits(u);
+}
+
+DENIM_RT_MAYBE_UNUSED static inline float denim_rt_f64_to_f32(double x) {
+    uint64_t u = denim_rt_f64_to_bits(x);
+    if ((u & 0x7FF0000000000000ULL) == 0x7FF0000000000000ULL) {
+        if ((u & 0x000FFFFFFFFFFFFFULL) != 0ULL) {
+            return denim_rt_f32_from_bits(0x7FC00000U);
+        }
+        return denim_rt_f32_from_bits((uint32_t)((u >> 32) & 0x80000000U) | 0x7F800000U);
+    }
+    if (x >= 0x1.ffffffp+127) { return denim_rt_f32_from_bits(0x7F800000U); }
+    if (x <= -0x1.ffffffp+127) { return denim_rt_f32_from_bits(0xFF800000U); }
+    return (float)x;
+}
+
+DENIM_RT_MAYBE_UNUSED static inline bool denim_rt_f64_in_int_range(double x, uint8_t tag) {
+    double t = denim_rt_f64_trunc(x);
+    switch (tag) {
+        case 0:
+#if INTPTR_MAX == INT64_MAX
+            return -0x1p+63 <= t && t < 0x1p+63;
+#else
+            return -0x1p+31 <= t && t < 0x1p+31;
+#endif
+        case 1: return -0x1p+7 <= t && t < 0x1p+7;
+        case 2: return -0x1p+15 <= t && t < 0x1p+15;
+        case 3: return -0x1p+31 <= t && t < 0x1p+31;
+        case 4: return -0x1p+63 <= t && t < 0x1p+63;
+        case 5: case 9: return 0.0 <= t && t < 0x1p+8;
+        case 6: case 10: return 0.0 <= t && t < 0x1p+16;
+        case 7: case 11: return 0.0 <= t && t < 0x1p+32;
+        case 8: case 12: return 0.0 <= t && t < 0x1p+64;
+        default: return false;
+    }
+}
+
+DENIM_RT_MAYBE_UNUSED static inline bool denim_rt_f32_in_int_range(float x, uint8_t tag) {
+    float t = denim_rt_f32_trunc(x);
+    switch (tag) {
+        case 0:
+#if INTPTR_MAX == INT64_MAX
+            return -0x1p+63f <= t && t < 0x1p+63f;
+#else
+            return -0x1p+31f <= t && t < 0x1p+31f;
+#endif
+        case 1: return -0x1p+7f <= t && t < 0x1p+7f;
+        case 2: return -0x1p+15f <= t && t < 0x1p+15f;
+        case 3: return -0x1p+31f <= t && t < 0x1p+31f;
+        case 4: return -0x1p+63f <= t && t < 0x1p+63f;
+        case 5: case 9: return 0.0f <= t && t < 0x1p+8f;
+        case 6: case 10: return 0.0f <= t && t < 0x1p+16f;
+        case 7: case 11: return 0.0f <= t && t < 0x1p+32f;
+        case 8: case 12: return 0.0f <= t && t < 0x1p+64f;
+        default: return false;
+    }
+}
+#endif
+#ifdef DENIM_USE_UMUL128
+
+static inline uint64_t denim_rt_umul128(uint64_t a, uint64_t b, uint64_t *hi_out) {
+    uint32_t a_lo = (uint32_t)a;
+    uint32_t a_hi = (uint32_t)(a >> 32);
+    uint32_t b_lo = (uint32_t)b;
+    uint32_t b_hi = (uint32_t)(b >> 32);
+    uint64_t b00 = (uint64_t)a_lo * b_lo;
+    uint64_t b01 = (uint64_t)a_lo * b_hi;
+    uint64_t b10 = (uint64_t)a_hi * b_lo;
+    uint64_t b11 = (uint64_t)a_hi * b_hi;
+    uint32_t b00_lo = (uint32_t)b00;
+    uint32_t b00_hi = (uint32_t)(b00 >> 32);
+    uint64_t mid1 = b10 + b00_hi;
+    uint32_t mid1_lo = (uint32_t)mid1;
+    uint32_t mid1_hi = (uint32_t)(mid1 >> 32);
+    uint64_t mid2 = b01 + mid1_lo;
+    uint32_t mid2_lo = (uint32_t)mid2;
+    uint32_t mid2_hi = (uint32_t)(mid2 >> 32);
+    *hi_out = b11 + mid1_hi + mid2_hi;
+    return ((uint64_t)mid2_lo << 32) | b00_lo;
+}
+#endif

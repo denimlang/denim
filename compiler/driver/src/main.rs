@@ -5,6 +5,7 @@ mod c_build;
 mod c_pkg;
 mod cc;
 mod complete;
+mod cursor;
 mod definition;
 mod guard_action;
 mod help;
@@ -13,16 +14,19 @@ mod json_out;
 mod lock;
 mod package_file;
 mod panel;
+mod partial_check;
 mod pkg_cmds;
 mod platform;
 mod profile;
 mod report;
+mod review;
 mod rt_cache;
 mod run_cache;
 mod target;
 mod test_runner;
 mod toolchain;
 mod trap;
+mod type_names;
 mod verbose;
 
 use crate::platform::Platform;
@@ -82,6 +86,7 @@ fn main() -> ExitCode {
         "update" => pkg_cmds::cmd_update(&args),
         "check" => cmd_check(&args),
         "report" => cmd_report(&args),
+        "review" => review::cmd_review(&args),
         "fmt" => cmd_fmt(&args),
         "fix" => cmd_fix(&args),
         other => {
@@ -223,6 +228,12 @@ pub(crate) fn run_check_pipeline(
     }
     if !target.parse_errors.is_empty() {
         let mut errors = target.parse_errors.clone();
+        errors.extend(partial_check::errors_in_the_rest(
+            target,
+            enforce_unproved,
+            is_test_build,
+            stages,
+        ));
         errors.sort_by_key(|e| (e.span.start, e.span.end));
         return Ok(CheckOutcome {
             errors,
@@ -508,6 +519,8 @@ pub(crate) fn safety_net_enabled() -> bool {
 
 struct CompiledC {
     c_source: String,
+    /// With `--backend=llvm`, the IR beside `c_source`, which is then its companion.
+    ll_source: Option<String>,
     counts: ProofCounts,
     unsafe_count: usize,
     c_call_count: usize,
@@ -516,13 +529,22 @@ struct CompiledC {
     lower_dur: std::time::Duration,
 }
 
+pub(crate) fn llvm_unsupported(target: &LoadedTarget, unsupported: &str) -> String {
+    format!(
+        "{}: the llvm backend does not support {unsupported} yet\n  hint: leave out `--backend=llvm`\n",
+        target.display_name
+    )
+}
+
 fn compile_target_to_c(
     target: &LoadedTarget,
     platform: Platform,
+    backend: Backend,
     short_mode: bool,
     quiet: bool,
     stages: &mut verbose::StageLog,
 ) -> Result<CompiledC, String> {
+    target::check_platform_listed(target, platform, short_mode)?;
     let (mut proved, hints) =
         check_and_prove_target_with_hints(target, short_mode, true, true, quiet, stages)?;
     if proved.mir.entry_fn.is_none() {
@@ -536,18 +558,25 @@ fn compile_target_to_c(
         os: platform.os(),
     };
     panel::compiling();
-    let (c_source, lower_dur) = verbose::measure(|| {
+    let (emitted, lower_dur) = verbose::measure(|| {
         if safety_net_enabled() {
             denim_lower::lower_module_safety_net(&mut proved.mir, opts);
         } else {
             denim_lower::lower_module(&mut proved.mir, opts);
         }
-        denim_cgen::emit_c(&proved.mir)
+        match backend {
+            Backend::C => Ok((denim_cgen::emit_c(&proved.mir), None)),
+            Backend::Llvm => denim_cgen::emit_llvm(&proved.mir)
+                .map(|program| (program.companion_c, Some(program.ll))),
+        }
     });
+    let (c_source, ll_source) =
+        emitted.map_err(|unsupported| llvm_unsupported(target, &unsupported))?;
     Ok(CompiledC {
         c_source,
+        ll_source,
         counts: proved.counts,
-        unsafe_count: proved.mir.unsafe_sites.len(),
+        unsafe_count: proved.mir.own_unsafe_sites().count(),
         c_call_count: proved.mir.c_bindings.calls.len(),
         native: c_build::plan(&proved.mir, target),
         hints,
@@ -601,6 +630,7 @@ struct OptionalFileArgs<'a> {
     profile: bool,
     quiet: bool,
     mode: BuildMode,
+    backend: Backend,
 }
 
 fn parse_optional_file_args<'a>(
@@ -616,8 +646,10 @@ fn parse_optional_file_args<'a>(
     let mut quiet = false;
     let mut mode_opt: Option<BuildMode> = None;
     let mut file_arg: Option<&'a str> = None;
+    let mut backend = Backend::C;
     for arg in args {
         match arg.as_str() {
+            "--backend=llvm" if default_mode.is_some() => backend = Backend::Llvm,
             "--short" => short_mode = true,
             "-v" | "--verbose" => verbose = true,
             "--profile" => profile = true,
@@ -652,13 +684,18 @@ fn parse_optional_file_args<'a>(
         }
     }
     reject_quiet_with_output(cmd, help_cmd, quiet, verbose, profile)?;
+    let mode = mode_opt.or(default_mode).unwrap_or(BuildMode::Debug);
+    if backend == Backend::Llvm {
+        check_llvm_flags(cmd, help_cmd, Some(mode), Platform::Host, false)?;
+    }
     Ok(OptionalFileArgs {
+        backend,
         quiet,
         raw_path: file_arg,
         short_mode,
         verbose,
         profile,
-        mode: mode_opt.or(default_mode).unwrap_or(BuildMode::Debug),
+        mode,
     })
 }
 
@@ -1025,7 +1062,7 @@ fn cmd_check(args: &[String]) -> ExitCode {
         "checked {}: {}",
         target.display_name,
         report::with_c_calls(
-            report::format_counts_with_unsafe(proved.counts, proved.mir.unsafe_sites.len()),
+            report::format_counts_with_unsafe(proved.counts, proved.mir.own_unsafe_sites().count()),
             proved.mir.c_bindings.calls.len(),
         )
     );
@@ -1034,7 +1071,7 @@ fn cmd_check(args: &[String]) -> ExitCode {
         &closing,
         (
             proved.counts,
-            proved.mir.unsafe_sites.len(),
+            proved.mir.own_unsafe_sites().count(),
             proved.mir.c_bindings.calls.len(),
         ),
         parsed.quiet,
@@ -1225,7 +1262,9 @@ fn cmd_report(args: &[String]) -> ExitCode {
         help::print_command_help("report");
         return ExitCode::SUCCESS;
     }
-    let parsed = match parse_optional_file_args("denim report", "report", args, None, None) {
+    let show_effects = args.iter().any(|a| a == "--effects");
+    let args: Vec<String> = args.iter().filter(|a| *a != "--effects").cloned().collect();
+    let parsed = match parse_optional_file_args("denim report", "report", &args, None, None) {
         Ok(v) => v,
         Err(code) => return code,
     };
@@ -1233,6 +1272,11 @@ fn cmd_report(args: &[String]) -> ExitCode {
         Ok(v) => v,
         Err(code) => return code,
     };
+    if show_effects && (parsed.short_mode || resolved.filter_loc.is_some()) {
+        eprintln!("denim report: `--effects` takes no `--short` and no line number");
+        eprintln!("see: denim report --help");
+        return ExitCode::from(2);
+    }
     let (loaded, read_dur) = verbose::measure(|| load_target(&resolved.path, parsed.short_mode));
     let target = match loaded {
         Ok(t) => t,
@@ -1270,6 +1314,10 @@ fn cmd_report(args: &[String]) -> ExitCode {
     let proved = outcome
         .proved
         .expect("check pipeline with no errors always produces a proved module");
+    if show_effects {
+        emit_effects_report(&target, &proved, &mut stages, parsed.verbose);
+        return ExitCode::SUCCESS;
+    }
     let (unproved, collect_dur) = verbose::measure(|| collect_unproved_entries(&target, &proved));
 
     if let Some(loc) = resolved.filter_loc {
@@ -1315,6 +1363,34 @@ fn cmd_report(args: &[String]) -> ExitCode {
     ExitCode::SUCCESS
 }
 
+fn emit_effects_report(
+    target: &LoadedTarget,
+    proved: &ProvedModule,
+    stages: &mut verbose::StageLog,
+    verbose: bool,
+) {
+    let summary_line = format!(
+        "{}: {}",
+        target.display_name,
+        report::with_c_calls(
+            report::summary_counts(&proved.mir, proved.counts),
+            proved.mir.c_bindings.calls.len(),
+        )
+    );
+    let std_start = target.std_offsets.iter().map(|(_, at)| *at).min();
+    let body = report::effects_section(
+        &proved.mir,
+        &target.source_map,
+        std_start.unwrap_or(usize::MAX),
+    );
+    stages.print_before_closing();
+    println!(
+        "{}",
+        verbose::format_closing_line_stdout(&summary_line, verbose, help::stdout_color())
+    );
+    print!("{body}");
+}
+
 fn collect_unproved_entries<'a>(
     target: &LoadedTarget,
     proved: &'a ProvedModule,
@@ -1353,8 +1429,7 @@ fn emit_full_report(
         diags.extend(
             proved
                 .mir
-                .unsafe_sites
-                .iter()
+                .own_unsafe_sites()
                 .map(report::unsafe_site_to_diagnostic),
         );
         diags.extend(report::c_call_diagnostics(&proved.mir));
@@ -1362,7 +1437,7 @@ fn emit_full_report(
             "{}: {}",
             target.display_name,
             report::with_c_calls(
-                report::format_counts_with_unsafe(proved.counts, proved.mir.unsafe_sites.len()),
+                report::summary_counts(&proved.mir, proved.counts),
                 proved.mir.c_bindings.calls.len(),
             )
         );
@@ -1402,6 +1477,7 @@ struct BuildArgs<'a> {
     src_arg: Option<&'a str>,
     out_arg: Option<PathBuf>,
     emit_c_arg: Option<PathBuf>,
+    backend: Backend,
 }
 
 fn parse_build_args<'a>(args: &'a [String]) -> Result<BuildArgs<'a>, ExitCode> {
@@ -1414,9 +1490,14 @@ fn parse_build_args<'a>(args: &'a [String]) -> Result<BuildArgs<'a>, ExitCode> {
     let mut out_arg: Option<PathBuf> = None;
     let mut emit_c_arg: Option<PathBuf> = None;
     let mut platform = Platform::Host;
+    let mut backend = Backend::C;
     let mut i = 0;
     while i < args.len() {
         match args[i].as_str() {
+            "--backend=llvm" => {
+                backend = Backend::Llvm;
+                i += 1;
+            }
             "--short" => {
                 short_mode = true;
                 i += 1;
@@ -1482,7 +1563,17 @@ fn parse_build_args<'a>(args: &'a [String]) -> Result<BuildArgs<'a>, ExitCode> {
         }
     }
     reject_quiet_with_output("denim build", "build", quiet, verbose, profile)?;
+    if backend == Backend::Llvm {
+        check_llvm_flags(
+            "denim build",
+            "build",
+            mode_opt,
+            platform,
+            emit_c_arg.is_some(),
+        )?;
+    }
     Ok(BuildArgs {
+        backend,
         quiet,
         short_mode,
         verbose,
@@ -1493,6 +1584,27 @@ fn parse_build_args<'a>(args: &'a [String]) -> Result<BuildArgs<'a>, ExitCode> {
         emit_c_arg,
         platform,
     })
+}
+
+/// The LLVM backend is for debug builds on a 64-bit host so far, and writes no C to export.
+pub(crate) fn check_llvm_flags(
+    cmd: &str,
+    help_cmd: &str,
+    mode: Option<BuildMode>,
+    platform: Platform,
+    emit_c: bool,
+) -> Result<(), ExitCode> {
+    let reason = if mode != Some(BuildMode::Debug) {
+        "needs `--debug`"
+    } else if platform != Platform::Host || cfg!(not(target_pointer_width = "64")) {
+        "builds only for a 64-bit machine it runs on"
+    } else if emit_c {
+        "cannot be used with `--emit-c`"
+    } else {
+        return Ok(());
+    };
+    eprintln!("{cmd}: `--backend=llvm` {reason}\n\n  hint: run `denim help {help_cmd}`");
+    Err(ExitCode::from(2))
 }
 
 fn parse_target_flag(value: Option<&String>) -> Result<Platform, ExitCode> {
@@ -1547,6 +1659,7 @@ fn cmd_build(args: &[String]) -> ExitCode {
     let compiled = match compile_target_to_c(
         &target,
         parsed.platform,
+        parsed.backend,
         parsed.short_mode,
         parsed.quiet,
         &mut stages,
@@ -1612,7 +1725,7 @@ fn cmd_build(args: &[String]) -> ExitCode {
     }
     stages.record_wrote(&build_paths.c_path, compiled.lower_dur + write_dur);
     let tools = Toolchain::find();
-    let link = match c_build::compile(
+    let mut link = match c_build::compile(
         &tools,
         "denim build",
         parsed.mode,
@@ -1627,6 +1740,20 @@ fn cmd_build(args: &[String]) -> ExitCode {
             return code;
         }
     };
+    if let Some(ref ll) = compiled.ll_source
+        && let Err(code) = c_build::compile_ll(
+            &tools,
+            "denim build",
+            parsed.mode,
+            parsed.platform,
+            &build_paths.c_path,
+            ll,
+            &mut link,
+        )
+    {
+        stages.print_only();
+        return code;
+    }
     let files = CFiles {
         c: &build_paths.c_path,
         obj: &build_paths.obj_path,
@@ -1733,6 +1860,9 @@ fn cmd_run(args: &[std::ffi::OsString]) -> ExitCode {
     if safety_net_enabled() {
         cache_fp.push_str("-safety-net");
     }
+    if parsed.backend == Backend::Llvm {
+        cache_fp.push_str("-llvm");
+    }
     let cache = match run_cache::RunCacheEntry::for_source(
         &path,
         &target.display_name,
@@ -1758,6 +1888,7 @@ fn cmd_run(args: &[std::ffi::OsString]) -> ExitCode {
         let compiled = match compile_target_to_c(
             &target,
             Platform::Host,
+            parsed.backend,
             parsed.short_mode,
             parsed.quiet,
             &mut stages,
@@ -2029,7 +2160,7 @@ fn build_into_run_cache(
         return Err(ExitCode::from(1));
     }
     stages.record_wrote(&c_path, compiled.lower_dur + write_dur);
-    let link = c_build::compile(
+    let mut link = c_build::compile(
         tools,
         "denim run",
         mode,
@@ -2038,6 +2169,17 @@ fn build_into_run_cache(
         &compiled.native,
         target,
     )?;
+    if let Some(ref ll) = compiled.ll_source {
+        c_build::compile_ll(
+            tools,
+            "denim run",
+            mode,
+            Platform::Host,
+            &c_path,
+            ll,
+            &mut link,
+        )?;
+    }
     let files = CFiles {
         c: &c_path,
         obj: &obj_path,
@@ -2598,6 +2740,14 @@ fn apply_non_overlapping_fixes(
         updated.replace_range(sp.start..sp.end, &code);
     }
     (updated, applied_lines)
+}
+
+/// Which of the two printers writes the program.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Backend {
+    C,
+    /// `--backend=llvm`, on `build`, `run` and `test`.
+    Llvm,
 }
 
 /// Build mode for `denim build` (default `Release`), `denim run` (default `Debug`),

@@ -1,5 +1,8 @@
 //! Lowering of MIR statements, runtime checks, places, and operands to C11 AST.
 
+use crate::c_ast::CTree;
+use crate::c_ast::child;
+use crate::print::expr_text;
 use std::collections::HashSet;
 
 use denim_mir::{
@@ -8,7 +11,10 @@ use denim_mir::{
 };
 use denim_sema::IntKind;
 
-use crate::c_ast::{CCheck, CExpr, CFmtPart, CInit, CStmt, CType, CWrapOp, RuntimeHelper};
+use crate::c_ast::{
+    CCheck, CExpr, CExprKind, CFmtPart, CInit, CStmt, CType, CWrapOp, RuntimeHelper,
+    StdRuntimeHelper,
+};
 
 use super::liveness::{
     place_indexes_zero_array, rvalue_has_side_effect, rvalue_indexes_zero_array,
@@ -60,16 +66,17 @@ impl Emitter<'_> {
                     _ => return false,
                 };
                 self.helpers.insert(helper);
-                CExpr::Call {
-                    callee: format!("{prefix}_{}", kind.name()),
-                    args: vec![
+                CExpr::call(
+                    format!("{prefix}_{}", kind.name()),
+                    vec![
                         self.emit_operand(f, lhs),
                         self.emit_operand(f, rhs),
-                        CExpr::StringLit(self.cur_file.clone()),
-                        CExpr::IntLit(i128::from(cur_line), IntKind::I32),
-                        CExpr::IntLit(i128::from(*check_id), IntKind::I32),
+                        CExpr::string(self.cur_file.clone()),
+                        CExpr::int(i128::from(cur_line), IntKind::I32),
+                        CExpr::int(i128::from(*check_id), IntKind::I32),
                     ],
-                }
+                    CType::Int(*kind),
+                )
             }
             (
                 CheckFact::NegNoOverflow { kind, operand },
@@ -80,15 +87,16 @@ impl Emitter<'_> {
                 },
             ) if operand == op2 && *ty == MirType::Int(*kind) => {
                 self.helpers.insert(RuntimeHelper::CheckNeg(*kind));
-                CExpr::Call {
-                    callee: format!("denim_rt_check_neg_{}", kind.name()),
-                    args: vec![
+                CExpr::call(
+                    format!("denim_rt_check_neg_{}", kind.name()),
+                    vec![
                         self.emit_operand(f, operand),
-                        CExpr::StringLit(self.cur_file.clone()),
-                        CExpr::IntLit(i128::from(cur_line), IntKind::I32),
-                        CExpr::IntLit(i128::from(*check_id), IntKind::I32),
+                        CExpr::string(self.cur_file.clone()),
+                        CExpr::int(i128::from(cur_line), IntKind::I32),
+                        CExpr::int(i128::from(*check_id), IntKind::I32),
                     ],
-                }
+                    CType::Int(*kind),
+                )
             }
             _ => return false,
         };
@@ -109,8 +117,8 @@ impl Emitter<'_> {
     ) {
         if self.cur_is_test_fn && matches!(rvalue, Rvalue::ResultErr(_)) {
             out.push(CStmt::Assign {
-                lhs: CExpr::Ident("denim_rt_test_err_offset".to_string()),
-                rhs: CExpr::IntLit(i128::try_from(span.start).unwrap_or(0), IntKind::U64),
+                lhs: CExpr::ident("denim_rt_test_err_offset", CType::Int(IntKind::U64)),
+                rhs: CExpr::int(i128::try_from(span.start).unwrap_or(0), IntKind::U64),
             });
         }
     }
@@ -158,21 +166,25 @@ impl Emitter<'_> {
                 let helper = self.ensure_swap_helper(ty);
                 let a_expr = self.emit_place(f, a);
                 let b_expr = self.emit_place(f, b);
-                out.push(CStmt::Expr(CExpr::Call {
-                    callee: helper,
-                    args: vec![
-                        CExpr::AddrOf(Box::new(a_expr)),
-                        CExpr::AddrOf(Box::new(b_expr)),
+                out.push(CStmt::Expr(CExpr::call_in(
+                    helper,
+                    vec![
+                        CExpr::addr_of(child(a_expr, &mut self.tree), &mut self.tree),
+                        CExpr::addr_of(child(b_expr, &mut self.tree), &mut self.tree),
                     ],
-                }));
+                    &self.tree,
+                )));
             }
             MirStmt::AtomicStore { place, value, .. } => {
                 let p_expr = self.emit_place(f, place);
                 let v_expr = self.emit_operand(f, value);
-                out.push(CStmt::Assign {
-                    lhs: field_access(p_expr, "val"),
-                    rhs: v_expr,
-                });
+                let val = field_access(p_expr, "val", &mut self.tree);
+                out.push(CStmt::Expr(self.atomic_op(
+                    "__atomic_store_n",
+                    val,
+                    vec![v_expr],
+                    CType::Void,
+                )));
             }
             MirStmt::LockSet {
                 place,
@@ -183,10 +195,14 @@ impl Emitter<'_> {
                 let helper = self.ensure_lock_set_helper(inner_ty);
                 let p_expr = self.emit_place(f, place);
                 let v_expr = self.emit_operand(f, value);
-                out.push(CStmt::Expr(CExpr::Call {
-                    callee: helper,
-                    args: vec![CExpr::AddrOf(Box::new(p_expr)), v_expr],
-                }));
+                out.push(CStmt::Expr(CExpr::call_in(
+                    helper,
+                    vec![
+                        CExpr::addr_of(child(p_expr, &mut self.tree), &mut self.tree),
+                        v_expr,
+                    ],
+                    &self.tree,
+                )));
             }
             MirStmt::Drop { place, ty } => {
                 if !self.mir.needs_drop(ty) {
@@ -194,10 +210,14 @@ impl Emitter<'_> {
                 }
                 let drop_fn = self.ensure_drop_helper(ty);
                 let p_expr = self.emit_place(f, place);
-                out.push(CStmt::Expr(CExpr::Call {
-                    callee: drop_fn,
-                    args: vec![CExpr::AddrOf(Box::new(p_expr))],
-                }));
+                out.push(CStmt::Expr(CExpr::call_in(
+                    drop_fn,
+                    vec![CExpr::addr_of(
+                        child(p_expr, &mut self.tree),
+                        &mut self.tree,
+                    )],
+                    &self.tree,
+                )));
             }
             MirStmt::RefMakeMutEnd { value } => self.emit_ref_make_mut_end(f, value, out),
             MirStmt::LoanStart { .. }
@@ -222,7 +242,7 @@ impl Emitter<'_> {
                 let p_expr = self.emit_operand(f, ptr);
                 let v_expr = self.emit_operand(f, value);
                 out.push(CStmt::Assign {
-                    lhs: CExpr::Deref(Box::new(p_expr)),
+                    lhs: CExpr::deref(child(p_expr, &mut self.tree), &self.tree),
                     rhs: v_expr,
                 });
             }
@@ -243,10 +263,10 @@ impl Emitter<'_> {
         if !self.cur_extra_locals.iter().any(|(n, _)| n == &save_name) {
             self.cur_extra_locals.push((save_name.clone(), cap_ty));
         }
-        let slot_expr = field_access(CExpr::Ident("denim_rt_ctx".to_string()), kind.field_name());
+        let slot_expr = field_access(self.var("denim_rt_ctx"), kind.field_name(), &mut self.tree);
         let val_expr = self.emit_operand(f, value);
         out.push(CStmt::Assign {
-            lhs: CExpr::Ident(save_name),
+            lhs: self.var(save_name),
             rhs: slot_expr.clone(),
         });
         out.push(CStmt::Assign {
@@ -258,10 +278,10 @@ impl Emitter<'_> {
     fn emit_context_pop(&mut self, kind: denim_mir::CapKind, slot_id: u32, out: &mut Vec<CStmt>) {
         self.mark_cap_context_needed();
         let save_name = format!("denim_ctx_save_{slot_id}");
-        let slot_expr = field_access(CExpr::Ident("denim_rt_ctx".to_string()), kind.field_name());
+        let slot_expr = field_access(self.var("denim_rt_ctx"), kind.field_name(), &mut self.tree);
         out.push(CStmt::Assign {
             lhs: slot_expr,
-            rhs: CExpr::Ident(save_name),
+            rhs: self.var(save_name),
         });
     }
 
@@ -340,12 +360,12 @@ impl Emitter<'_> {
             return;
         }
         let rhs = self.emit_rvalue(f, rvalue, &place.ty, effective_line);
-        if lhs == rhs {
+        if expr_text(&self.tree, &lhs) == expr_text(&self.tree, &rhs) {
             // `x = x` does nothing, and clang rejects it under `-Wself-assign`.
-            out.push(CStmt::Expr(CExpr::Cast {
-                ty: CType::Void,
-                expr: Box::new(rhs),
-            }));
+            out.push(CStmt::Expr(CExpr::cast(
+                CType::Void,
+                child(rhs, &mut self.tree),
+            )));
             return;
         }
         out.push(CStmt::Assign { lhs, rhs });
@@ -379,14 +399,15 @@ impl Emitter<'_> {
             return;
         }
         let helper = self.ensure_list_alloc_helper(elem_ty);
-        let alloc_call = CExpr::Call {
-            callee: helper,
-            args: vec![
-                CExpr::IntLit(i128::try_from(elems.len()).unwrap_or(0), IntKind::Int),
-                CExpr::StringLit(self.cur_file.clone()),
-                CExpr::IntLit(i128::from(line), IntKind::I32),
+        let alloc_call = CExpr::call_in(
+            helper,
+            vec![
+                CExpr::int(i128::try_from(elems.len()).unwrap_or(0), IntKind::Int),
+                CExpr::string(self.cur_file.clone()),
+                CExpr::int(i128::from(line), IntKind::I32),
             ],
-        };
+            &self.tree,
+        );
 
         let direct_local = dest.filter(|p| {
             p.projections.is_empty()
@@ -402,7 +423,7 @@ impl Emitter<'_> {
             });
             let tmp_name = format!("denim_ll_{}", self.cur_extra_locals.len());
             self.cur_extra_locals.push((tmp_name.clone(), list_c_ty));
-            (CExpr::Ident(tmp_name), dest)
+            (self.var(tmp_name), dest)
         };
 
         out.push(CStmt::Assign {
@@ -412,10 +433,17 @@ impl Emitter<'_> {
         for (i, elem) in elems.iter().enumerate() {
             let val = self.emit_operand(f, elem);
             out.push(CStmt::Assign {
-                lhs: CExpr::Index {
-                    arr: Box::new(field_access(target_expr.clone(), "data")),
-                    index: Box::new(CExpr::IntLit(i128::try_from(i).unwrap_or(0), IntKind::Int)),
-                },
+                lhs: CExpr::index(
+                    child(
+                        field_access(target_expr.clone(), "data", &mut self.tree),
+                        &mut self.tree,
+                    ),
+                    child(
+                        CExpr::int(i128::try_from(i).unwrap_or(0), IntKind::Int),
+                        &mut self.tree,
+                    ),
+                    &self.tree,
+                ),
                 rhs: val,
             });
         }
@@ -457,38 +485,75 @@ impl Emitter<'_> {
             })
             .collect();
         out.push(CStmt::Assign {
-            lhs: CExpr::Ident(cenv_name.clone()),
-            rhs: CExpr::CompoundLit {
-                ty: env_ty,
-                init: Box::new(CInit::StructFields(cap_fields)),
-            },
+            lhs: self.var(cenv_name.clone()),
+            rhs: CExpr::compound(
+                env_ty,
+                child(CInit::StructFields(cap_fields), &mut self.tree),
+            ),
         });
         out.push(CStmt::Assign {
             lhs,
-            rhs: CExpr::CompoundLit {
-                ty: c_fn_ty,
-                init: Box::new(CInit::StructFields(vec![
-                    (
-                        "fn".to_string(),
-                        CInit::Expr(CExpr::Ident(self.fn_c_names[fn_id.0].clone())),
-                    ),
-                    (
-                        "env".to_string(),
-                        CInit::Expr(CExpr::Cast {
-                            ty: CType::VoidPtr,
-                            expr: Box::new(CExpr::AddrOf(Box::new(CExpr::Ident(cenv_name)))),
-                        }),
-                    ),
-                    (
-                        "drop".to_string(),
-                        CInit::Expr(CExpr::Ident("NULL".to_string())),
-                    ),
-                    (
-                        "clone".to_string(),
-                        CInit::Expr(CExpr::Ident("NULL".to_string())),
-                    ),
-                ])),
-            },
+            rhs: CExpr::compound(
+                c_fn_ty,
+                child(
+                    CInit::StructFields(vec![
+                        (
+                            "fn".to_string(),
+                            CInit::Expr(CExpr::fn_value(
+                                self.fn_c_names[fn_id.0].clone(),
+                                &self.tree,
+                            )),
+                        ),
+                        (
+                            "env".to_string(),
+                            CInit::Expr(CExpr::cast(
+                                CType::VoidPtr,
+                                child(
+                                    CExpr::addr_of(
+                                        child(self.var(cenv_name), &mut self.tree),
+                                        &mut self.tree,
+                                    ),
+                                    &mut self.tree,
+                                ),
+                            )),
+                        ),
+                        ("drop".to_string(), CInit::Expr(CExpr::null())),
+                        ("clone".to_string(), CInit::Expr(CExpr::null())),
+                    ]),
+                    &mut self.tree,
+                ),
+            ),
+        });
+    }
+
+    /// The entry test of a recursive function, see `CheckKind::StackDepth`.
+    fn emit_stack_check(&mut self, f: &MirFn, below: u64, line: u32, out: &mut Vec<CStmt>) {
+        self.needs_trap = true;
+        self.needs_stdio_h = true;
+        self.needs_stdlib_h = true;
+        self.std_helpers.insert(StdRuntimeHelper::StackCheck);
+        let name = if f.is_closure {
+            "a closure".to_string()
+        } else {
+            let mir = self.mir;
+            let name = f.display_name_with_distincts(&mir.structs, &mir.enums, &mir.distincts);
+            format!("`{name}`")
+        };
+        let trap = CStmt::Trap {
+            file: self.cur_file.clone(),
+            line,
+            use_call_loc: false,
+            check_id: 0,
+            message: format!("stack overflow: {name} recursed too deeply"),
+        };
+        out.push(CStmt::If {
+            cond: CExpr::call(
+                "denim_rt_stack_low",
+                vec![CExpr::int(i128::from(below), IntKind::U64)],
+                CType::Bool,
+            ),
+            then_body: vec![trap],
+            else_body: Vec::new(),
         });
     }
 
@@ -537,10 +602,14 @@ impl Emitter<'_> {
             };
             let cond_c = self.emit_operand(f, cond);
             out.push(CStmt::If {
-                cond: CExpr::BoolNot(Box::new(cond_c)),
+                cond: CExpr::not(child(cond_c, &mut self.tree)),
                 then_body: vec![trap_stmt],
                 else_body: Vec::new(),
             });
+            return;
+        }
+        if let CheckFact::StackDepth { below } = fact {
+            self.emit_stack_check(f, *below, line, out);
             return;
         }
         if let CheckFact::Panic { parts } = fact {
@@ -622,17 +691,20 @@ impl Emitter<'_> {
                 );
                 c_args.push(self.emit_const_ptr_call_arg(f, &param_ty, is_borrow_ptr, a, out));
             } else {
-                c_args.push(self.emit_operand(f, a));
+                let param = &self.mir.functions[callee.0];
+                let param_ty = param.params.get(i).map(|p| param.locals[p.0].ty.clone());
+                let mut arg = self.emit_operand(f, a);
+                if let Some(param_ty) = param_ty {
+                    arg = self.literal_as(arg, &param_ty);
+                }
+                c_args.push(arg);
             }
         }
         if self.mir.functions[callee.0].is_rule_check_fn() {
-            c_args.push(CExpr::StringLit(self.cur_file.clone()));
-            c_args.push(CExpr::IntLit(i128::from(cur_line), IntKind::I32));
+            c_args.push(CExpr::string(self.cur_file.clone()));
+            c_args.push(CExpr::int(i128::from(cur_line), IntKind::I32));
         }
-        let call = CExpr::Call {
-            callee: self.fn_c_names[callee.0].clone(),
-            args: c_args,
-        };
+        let call = CExpr::call_in(self.fn_c_names[callee.0].clone(), c_args, &self.tree);
         self.emit_call_result(f, dest, call, live_locals, out);
     }
 
@@ -657,8 +729,8 @@ impl Emitter<'_> {
             _ => None,
         };
         let callee_c = self.emit_operand(f, callee);
-        let fn_ptr = field_access(callee_c.clone(), "fn");
-        let env_ptr = field_access(callee_c, "env");
+        let fn_ptr = field_access(callee_c.clone(), "fn", &mut self.tree);
+        let env_ptr = field_access(callee_c, "env", &mut self.tree);
         let mut c_args = Vec::with_capacity(args.len() + 1);
         c_args.push(env_ptr);
         for (i, a) in args.iter().enumerate() {
@@ -671,10 +743,7 @@ impl Emitter<'_> {
                 c_args.push(self.emit_operand(f, a));
             }
         }
-        let call = CExpr::CallIndirect {
-            fn_expr: Box::new(fn_ptr),
-            args: c_args,
-        };
+        let call = CExpr::call_indirect(child(fn_ptr, &mut self.tree), c_args, &self.tree);
         self.emit_call_result(f, dest, call, live_locals, out);
     }
 
@@ -707,15 +776,16 @@ impl Emitter<'_> {
                 let helper = self.ensure_list_push_helper(elem_ty);
                 let p_expr = self.emit_place(f, place);
                 let v_expr = self.emit_operand(f, value);
-                out.push(CStmt::Expr(CExpr::Call {
-                    callee: helper,
-                    args: vec![
-                        CExpr::AddrOf(Box::new(p_expr)),
+                out.push(CStmt::Expr(CExpr::call_in(
+                    helper,
+                    vec![
+                        CExpr::addr_of(child(p_expr, &mut self.tree), &mut self.tree),
                         v_expr,
-                        CExpr::StringLit(self.cur_file.clone()),
-                        CExpr::IntLit(i128::from(cur_line), IntKind::I32),
+                        CExpr::string(self.cur_file.clone()),
+                        CExpr::int(i128::from(cur_line), IntKind::I32),
                     ],
-                }));
+                    &self.tree,
+                )));
             }
             MirStmt::ListInsert {
                 place,
@@ -728,24 +798,29 @@ impl Emitter<'_> {
                 let p_expr = self.emit_place(f, place);
                 let i_expr = self.emit_operand(f, index);
                 let v_expr = self.emit_operand(f, value);
-                out.push(CStmt::Expr(CExpr::Call {
-                    callee: helper,
-                    args: vec![
-                        CExpr::AddrOf(Box::new(p_expr)),
+                out.push(CStmt::Expr(CExpr::call_in(
+                    helper,
+                    vec![
+                        CExpr::addr_of(child(p_expr, &mut self.tree), &mut self.tree),
                         i_expr,
                         v_expr,
-                        CExpr::StringLit(self.cur_file.clone()),
-                        CExpr::IntLit(i128::from(cur_line), IntKind::I32),
+                        CExpr::string(self.cur_file.clone()),
+                        CExpr::int(i128::from(cur_line), IntKind::I32),
                     ],
-                }));
+                    &self.tree,
+                )));
             }
             MirStmt::ListClear { place, elem_ty, .. } => {
                 let helper = self.ensure_list_clear_helper(elem_ty);
                 let p_expr = self.emit_place(f, place);
-                out.push(CStmt::Expr(CExpr::Call {
-                    callee: helper,
-                    args: vec![CExpr::AddrOf(Box::new(p_expr))],
-                }));
+                out.push(CStmt::Expr(CExpr::call_in(
+                    helper,
+                    vec![CExpr::addr_of(
+                        child(p_expr, &mut self.tree),
+                        &mut self.tree,
+                    )],
+                    &self.tree,
+                )));
             }
             MirStmt::ListTruncate {
                 place,
@@ -756,15 +831,16 @@ impl Emitter<'_> {
                 let helper = self.ensure_list_truncate_helper(elem_ty);
                 let p_expr = self.emit_place(f, place);
                 let len_expr = self.emit_operand(f, new_len);
-                out.push(CStmt::Expr(CExpr::Call {
-                    callee: helper,
-                    args: vec![
-                        CExpr::AddrOf(Box::new(p_expr)),
+                out.push(CStmt::Expr(CExpr::call_in(
+                    helper,
+                    vec![
+                        CExpr::addr_of(child(p_expr, &mut self.tree), &mut self.tree),
                         len_expr,
-                        CExpr::StringLit(self.cur_file.clone()),
-                        CExpr::IntLit(i128::from(cur_line), IntKind::I32),
+                        CExpr::string(self.cur_file.clone()),
+                        CExpr::int(i128::from(cur_line), IntKind::I32),
                     ],
-                }));
+                    &self.tree,
+                )));
             }
             MirStmt::ListReserve {
                 place,
@@ -775,15 +851,16 @@ impl Emitter<'_> {
                 let helper = self.ensure_list_reserve_helper(elem_ty);
                 let p_expr = self.emit_place(f, place);
                 let cap_expr = self.emit_operand(f, cap);
-                out.push(CStmt::Expr(CExpr::Call {
-                    callee: helper,
-                    args: vec![
-                        CExpr::AddrOf(Box::new(p_expr)),
+                out.push(CStmt::Expr(CExpr::call_in(
+                    helper,
+                    vec![
+                        CExpr::addr_of(child(p_expr, &mut self.tree), &mut self.tree),
                         cap_expr,
-                        CExpr::StringLit(self.cur_file.clone()),
-                        CExpr::IntLit(i128::from(cur_line), IntKind::I32),
+                        CExpr::string(self.cur_file.clone()),
+                        CExpr::int(i128::from(cur_line), IntKind::I32),
                     ],
-                }));
+                    &self.tree,
+                )));
             }
             _ => unreachable!("only list statements dispatched here"),
         }
@@ -809,34 +886,35 @@ impl Emitter<'_> {
                     match ty {
                         MirType::Int(k) => {
                             self.needs_inttypes_h = true;
-                            push_int_fmt_part(*k, expr, &mut fmt_parts, &mut args);
+                            push_int_fmt_part(*k, expr, &mut fmt_parts, &mut args, &mut self.tree);
                         }
                         MirType::Bool => {
                             fmt_parts.push(CFmtPart::Literal("%s".to_string()));
-                            args.push(CExpr::Ternary {
-                                cond: Box::new(expr),
-                                then_expr: Box::new(CExpr::StringLit("true".to_string())),
-                                else_expr: Box::new(CExpr::StringLit("false".to_string())),
-                            });
+                            args.push(CExpr::ternary(
+                                child(expr, &mut self.tree),
+                                child(CExpr::string("true".to_string()), &mut self.tree),
+                                child(CExpr::string("false".to_string()), &mut self.tree),
+                                &self.tree,
+                            ));
                         }
                         MirType::String => {
                             fmt_parts.push(CFmtPart::Literal("%.*s".to_string()));
                             if let Operand::ConstString(lit) = operand {
-                                args.push(CExpr::CastToCInt(Box::new(CExpr::IntLit(
-                                    i128::try_from(lit.len()).unwrap_or(0),
-                                    IntKind::Int,
-                                ))));
-                                args.push(CExpr::StringLit(lit.clone()));
+                                args.push(CExpr::cast_to_c_int(child(
+                                    CExpr::int(
+                                        i128::try_from(lit.len()).unwrap_or(0),
+                                        IntKind::Int,
+                                    ),
+                                    &mut self.tree,
+                                )));
+                                args.push(CExpr::string(lit.clone()));
                             } else {
                                 let data_fn = self.ensure_str_data_helper();
-                                args.push(CExpr::CastToCInt(Box::new(field_access(
-                                    expr.clone(),
-                                    "len",
-                                ))));
-                                args.push(CExpr::Call {
-                                    callee: data_fn,
-                                    args: vec![expr],
-                                });
+                                args.push(CExpr::cast_to_c_int(child(
+                                    field_access(expr.clone(), "len", &mut self.tree),
+                                    &mut self.tree,
+                                )));
+                                args.push(CExpr::call_in(data_fn, vec![expr], &self.tree));
                             }
                         }
                         _ => {}
@@ -940,7 +1018,9 @@ impl Emitter<'_> {
             | CheckFact::DisjointRanges { .. } => {
                 self.emit_bounds_or_conv_check(f, line, fact, file)
             }
-            CheckFact::Panic { .. } => unreachable!("Panic handled directly in emit_stmt"),
+            CheckFact::Panic { .. } | CheckFact::StackDepth { .. } => {
+                unreachable!("handled directly in emit_stmt")
+            }
         }
     }
 
@@ -983,7 +1063,7 @@ impl Emitter<'_> {
                     to: *to,
                 });
                 CCheck::ConvRange {
-                    expr: CExpr::read_int(self.emit_operand(f, value), *from),
+                    expr: CExpr::read_int(self.emit_operand(f, value), *from, &mut self.tree),
                     from: *from,
                     to: *to,
                     file,
@@ -1022,15 +1102,16 @@ impl Emitter<'_> {
         }
     }
 
-    pub(super) fn emit_local_base(&self, f: &MirFn, id: MirLocalId) -> CExpr {
+    pub(super) fn emit_local_base(&mut self, f: &MirFn, id: MirLocalId) -> CExpr {
         if let Some(&cap_idx) = self.cur_captures.get(&id) {
-            return CExpr::Field {
-                base: Box::new(CExpr::Ident("denim_e".to_string())),
-                name: format!("cap_{cap_idx}"),
-                via_ptr: true,
-            };
+            return CExpr::field(
+                child(self.var("denim_e"), &mut self.tree),
+                format!("cap_{cap_idx}"),
+                true,
+                &mut self.tree,
+            );
         }
-        CExpr::Ident(local_c_name(&f.locals[id.0]))
+        self.var(local_c_name(&f.locals[id.0]))
     }
 
     fn emit_const_ptr_call_arg(
@@ -1062,12 +1143,14 @@ impl Emitter<'_> {
                             .any(|p| matches!(p, Projection::RefDeref { .. })));
                 if safe_direct {
                     let p_expr = self.emit_place(f, place);
-                    return CExpr::AddrOf(Box::new(p_expr));
+                    return CExpr::addr_of(child(p_expr, &mut self.tree), &mut self.tree);
                 }
             }
             Operand::ConstRef(cid) => {
-                self.referenced_consts.insert(*cid);
-                return CExpr::AddrOf(Box::new(CExpr::Ident(self.const_c_names[cid.0].clone())));
+                return CExpr::addr_of(
+                    child(self.const_value(*cid), &mut self.tree),
+                    &mut self.tree,
+                );
             }
             _ => {}
         }
@@ -1078,10 +1161,10 @@ impl Emitter<'_> {
         self.cur_extra_locals.push((tmp_name.clone(), c_ty));
         let val_expr = self.emit_operand(f, op);
         out.push(CStmt::Assign {
-            lhs: CExpr::Ident(tmp_name.clone()),
+            lhs: self.var(tmp_name.clone()),
             rhs: val_expr,
         });
-        CExpr::AddrOf(Box::new(CExpr::Ident(tmp_name)))
+        CExpr::addr_of(child(self.var(tmp_name), &mut self.tree), &mut self.tree)
     }
 
     pub(super) fn emit_place(&mut self, f: &MirFn, place: &Place) -> CExpr {
@@ -1089,12 +1172,11 @@ impl Emitter<'_> {
         let mut cur = match place.base {
             PlaceBase::Local(id) => {
                 if let Some(&cid) = self.cur_const_aliases.get(&id) {
-                    self.referenced_consts.insert(cid);
-                    CExpr::Ident(self.const_c_names[cid.0].clone())
+                    self.const_value(cid)
                 } else {
                     let base = self.emit_local_base(f, id);
                     if self.cur_const_ptr_params.contains(&id) {
-                        CExpr::Deref(Box::new(base))
+                        CExpr::deref(child(base, &mut self.tree), &self.tree)
                     } else {
                         base
                     }
@@ -1103,18 +1185,21 @@ impl Emitter<'_> {
             PlaceBase::Deref(id) => {
                 if let Some(local_name) = self.cur_local_views.get(&id).cloned() {
                     self.cur_used_local_containers.insert(local_name.clone());
-                    CExpr::Ident(local_name)
+                    self.var(local_name)
                 } else if let Some(Projection::Field { field_idx, .. }) = place.projections.first()
                     && let Some(local_name) = self.cur_local_fields.get(&(id, *field_idx)).cloned()
                 {
                     self.cur_used_local_containers.insert(local_name.clone());
                     proj_start = 1;
-                    CExpr::Ident(local_name)
+                    self.var(local_name)
                 } else {
-                    CExpr::Deref(Box::new(self.emit_local_base(f, id)))
+                    CExpr::deref(
+                        child(self.emit_local_base(f, id), &mut self.tree),
+                        &self.tree,
+                    )
                 }
             }
-            PlaceBase::Global(gid) => CExpr::Ident(self.global_c_names[gid.0].clone()),
+            PlaceBase::Global(gid) => self.var(self.global_c_names[gid.0].clone()),
         };
 
         for proj in &place.projections[proj_start..] {
@@ -1128,7 +1213,7 @@ impl Emitter<'_> {
                         "f_{}",
                         self.mir.structs[struct_id.0].fields[*field_idx].name
                     );
-                    cur = field_access(cur, &fname);
+                    cur = field_access(cur, &fname, &mut self.tree);
                 }
                 Projection::Index {
                     index, container, ..
@@ -1138,27 +1223,40 @@ impl Emitter<'_> {
                         IndexContainer::FixedArray(_)
                         | IndexContainer::View
                         | IndexContainer::List
-                        | IndexContainer::String => field_access(cur, "data"),
+                        | IndexContainer::String => field_access(cur, "data", &mut self.tree),
                     };
-                    cur = CExpr::Index {
-                        arr: Box::new(data_expr),
-                        index: Box::new(idx_c),
-                    };
+                    cur = CExpr::index(
+                        child(data_expr, &mut self.tree),
+                        child(idx_c, &mut self.tree),
+                        &self.tree,
+                    );
                 }
                 Projection::RefDeref { .. } => {
-                    cur = CExpr::Field {
-                        base: Box::new(cur),
-                        name: "val".to_string(),
-                        via_ptr: true,
-                    };
+                    cur = CExpr::field(
+                        child(cur, &mut self.tree),
+                        "val".to_string(),
+                        true,
+                        &mut self.tree,
+                    );
                 }
                 Projection::PtrDeref { .. } => {
-                    cur = CExpr::Deref(Box::new(cur));
+                    cur = CExpr::deref(child(cur, &mut self.tree), &self.tree);
                 }
             }
         }
 
         cur
+    }
+
+    /// MIR writes some literals of a `distinct` or narrower integer type as `int`; C converts
+    /// them to `ty` where they are used.
+    pub(super) fn literal_as(&mut self, expr: CExpr, ty: &MirType) -> CExpr {
+        match (&expr.kind, ty) {
+            (CExprKind::IntLit(..), MirType::Int(kind)) => {
+                CExpr::converted(expr, CType::Int(*kind), &mut self.tree)
+            }
+            _ => expr,
+        }
     }
 
     pub(super) fn emit_operand(&mut self, f: &MirFn, op: &Operand) -> CExpr {
@@ -1168,30 +1266,32 @@ impl Emitter<'_> {
                 let p_expr = self.emit_place(f, place);
                 if self.mir.needs_drop(&place.ty) {
                     let move_fn = self.ensure_move_helper(&place.ty);
-                    CExpr::Call {
-                        callee: move_fn,
-                        args: vec![CExpr::AddrOf(Box::new(p_expr))],
-                    }
+                    CExpr::call_in(
+                        move_fn,
+                        vec![CExpr::addr_of(
+                            child(p_expr, &mut self.tree),
+                            &mut self.tree,
+                        )],
+                        &self.tree,
+                    )
                 } else {
                     p_expr
                 }
             }
-            Operand::ConstInt(v, k) => CExpr::IntLit(*v, *k),
-            Operand::ConstIntLimit { is_max, .. } => {
-                CExpr::Ident(if *is_max { "INTPTR_MAX" } else { "INTPTR_MIN" }.to_string())
-            }
-            Operand::ConstBool(b) => CExpr::BoolLit(*b),
+            Operand::ConstInt(v, k) => CExpr::int(*v, *k),
+            Operand::ConstIntLimit { is_max, .. } => CExpr::ident(
+                if *is_max { "INTPTR_MAX" } else { "INTPTR_MIN" },
+                CType::Int(IntKind::Int),
+            ),
+            Operand::ConstBool(b) => CExpr::boolean(*b),
             Operand::ConstString(s) => {
                 let init = self.str_lit_init(s);
-                CExpr::CompoundLit {
-                    ty: CType::Named("denim_rt_str".to_string()),
-                    init: Box::new(init),
-                }
+                CExpr::compound(
+                    CType::Named("denim_rt_str".to_string()),
+                    child(init, &mut self.tree),
+                )
             }
-            Operand::ConstRef(cid) => {
-                self.referenced_consts.insert(*cid);
-                CExpr::Ident(self.const_c_names[cid.0].clone())
-            }
+            Operand::ConstRef(cid) => self.const_value(*cid),
             Operand::AddrOf(place) => {
                 if place.projections.is_empty()
                     && let PlaceBase::Deref(id) = place.base
@@ -1200,42 +1300,36 @@ impl Emitter<'_> {
                     return self.emit_local_base(f, id);
                 }
                 let p = self.emit_place(f, place);
-                CExpr::AddrOf(Box::new(p))
+                CExpr::addr_of(child(p, &mut self.tree), &mut self.tree)
             }
             Operand::FnRef(fid) => {
                 let fn_ty = self.fn_type_of_mir_fn(*fid);
                 let c_fn_ty = self.lower_type(&fn_ty);
                 let thunk_name = self.ensure_fn_thunk(*fid);
                 self.needs_stddef_h = true;
-                CExpr::CompoundLit {
-                    ty: c_fn_ty,
-                    init: Box::new(CInit::StructFields(vec![
-                        ("fn".to_string(), CInit::Expr(CExpr::Ident(thunk_name))),
-                        (
-                            "env".to_string(),
-                            CInit::Expr(CExpr::Ident("NULL".to_string())),
-                        ),
-                        (
-                            "drop".to_string(),
-                            CInit::Expr(CExpr::Ident("NULL".to_string())),
-                        ),
-                        (
-                            "clone".to_string(),
-                            CInit::Expr(CExpr::Ident("NULL".to_string())),
-                        ),
-                    ])),
-                }
+                CExpr::compound(
+                    c_fn_ty,
+                    child(
+                        CInit::StructFields(vec![
+                            (
+                                "fn".to_string(),
+                                CInit::Expr(CExpr::fn_value(thunk_name, &self.tree)),
+                            ),
+                            ("env".to_string(), CInit::Expr(CExpr::null())),
+                            ("drop".to_string(), CInit::Expr(CExpr::null())),
+                            ("clone".to_string(), CInit::Expr(CExpr::null())),
+                        ]),
+                        &mut self.tree,
+                    ),
+                )
             }
         }
     }
 }
 
-fn cast_int_lit(expr: CExpr, to: IntKind) -> CExpr {
-    if matches!(expr, CExpr::IntLit(_, _)) {
-        CExpr::IntCast {
-            expr: Box::new(expr),
-            to,
-        }
+fn cast_int_lit(expr: CExpr, to: IntKind, tree: &mut CTree) -> CExpr {
+    if matches!(expr.kind, CExprKind::IntLit(_, _)) {
+        CExpr::int_cast(child(expr, tree), to)
     } else {
         expr
     }
@@ -1246,6 +1340,7 @@ fn push_int_fmt_part(
     expr: CExpr,
     fmt_parts: &mut Vec<CFmtPart>,
     args: &mut Vec<CExpr>,
+    tree: &mut CTree,
 ) {
     // The C types differ in size between targets, so they print through 64 bits.
     if k.is_c_type() {
@@ -1256,53 +1351,47 @@ fn push_int_fmt_part(
         };
         fmt_parts.push(CFmtPart::Literal("%".to_string()));
         fmt_parts.push(CFmtPart::Macro(macro_name));
-        args.push(CExpr::IntCast {
-            expr: Box::new(CExpr::read_int(expr, k)),
+        args.push(CExpr::int_cast(
+            child(CExpr::read_int(expr, k, tree), tree),
             to,
-        });
+        ));
         return;
     }
     match k {
         IntKind::I8 | IntKind::I16 => {
             fmt_parts.push(CFmtPart::Literal("%".to_string()));
             fmt_parts.push(CFmtPart::Macro("PRId32"));
-            args.push(CExpr::IntCast {
-                expr: Box::new(expr),
-                to: IntKind::I32,
-            });
+            args.push(CExpr::int_cast(child(expr, tree), IntKind::I32));
         }
         IntKind::I32 => {
             fmt_parts.push(CFmtPart::Literal("%".to_string()));
             fmt_parts.push(CFmtPart::Macro("PRId32"));
-            args.push(cast_int_lit(expr, IntKind::I32));
+            args.push(cast_int_lit(expr, IntKind::I32, tree));
         }
         IntKind::Int => {
             fmt_parts.push(CFmtPart::Literal("%".to_string()));
             fmt_parts.push(CFmtPart::Macro("PRIdPTR"));
-            args.push(cast_int_lit(expr, IntKind::Int));
+            args.push(cast_int_lit(expr, IntKind::Int, tree));
         }
         IntKind::I64 => {
             fmt_parts.push(CFmtPart::Literal("%".to_string()));
             fmt_parts.push(CFmtPart::Macro("PRId64"));
-            args.push(cast_int_lit(expr, IntKind::I64));
+            args.push(cast_int_lit(expr, IntKind::I64, tree));
         }
         IntKind::U8 | IntKind::U16 | IntKind::W8 | IntKind::W16 => {
             fmt_parts.push(CFmtPart::Literal("%".to_string()));
             fmt_parts.push(CFmtPart::Macro("PRIu32"));
-            args.push(CExpr::IntCast {
-                expr: Box::new(expr),
-                to: IntKind::U32,
-            });
+            args.push(CExpr::int_cast(child(expr, tree), IntKind::U32));
         }
         IntKind::U32 | IntKind::W32 => {
             fmt_parts.push(CFmtPart::Literal("%".to_string()));
             fmt_parts.push(CFmtPart::Macro("PRIu32"));
-            args.push(cast_int_lit(expr, IntKind::U32));
+            args.push(cast_int_lit(expr, IntKind::U32, tree));
         }
         IntKind::U64 | IntKind::W64 => {
             fmt_parts.push(CFmtPart::Literal("%".to_string()));
             fmt_parts.push(CFmtPart::Macro("PRIu64"));
-            args.push(cast_int_lit(expr, IntKind::U64));
+            args.push(cast_int_lit(expr, IntKind::U64, tree));
         }
         IntKind::CChar | IntKind::CLong | IntKind::CULong | IntKind::CSize | IntKind::CSSize => {
             unreachable!("C types are handled above")

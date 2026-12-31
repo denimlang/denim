@@ -8,6 +8,7 @@ use crate::hir::{HirCallArg, HirExpr, HirExprKind, HirField, HirMethod, HirStrin
 use crate::types::{FloatKind, FnId, IntKind, Type, TypeOwner};
 
 use super::Checker;
+use super::builtin_methods::is_sort_or_search_name;
 use super::context::{FnContext, ParamSig};
 use super::expr::hir_error;
 
@@ -47,7 +48,6 @@ impl<'a> Checker<'a> {
             return static_res;
         }
 
-        self.emit_redundant_deref_hint(receiver);
         let hir_recv = self.check_expr(receiver, None, ctx);
         if hir_recv.ty.is_error() {
             self.mark_call_args_used(args, ctx);
@@ -108,19 +108,7 @@ impl<'a> Checker<'a> {
             Type::View(elem) if method.name == "swap" => {
                 self.check_list_mut_method(hir_recv, *elem, method, args, span, ctx)
             }
-            Type::View(_) | Type::Array { .. }
-                if matches!(
-                    method.name.as_str(),
-                    "sort"
-                        | "sort_by"
-                        | "try_sort"
-                        | "try_sort_by"
-                        | "sort_unstable"
-                        | "sort_unstable_by"
-                        | "binary_search"
-                        | "lower_bound"
-                ) =>
-            {
+            Type::View(_) | Type::Array { .. } if is_sort_or_search_name(&method.name) => {
                 self.report_sort_search_method_rewrite(&hir_recv, method, args, span, ctx)
             }
             Type::Option(_) => self.check_option_method_call(hir_recv, method, args, span, ctx),
@@ -1298,12 +1286,12 @@ impl<'a> Checker<'a> {
             self.mark_call_args_used(args, ctx);
             return hir_error(span);
         };
-        let prev_suppress = self.suppress_lit_conv_hint;
+        let prev_suppress = self.suppress_variant_hint;
         if explicit.is_empty() {
-            self.suppress_lit_conv_hint = true;
+            self.suppress_variant_hint = true;
         }
         let mut hir_args = self.check_call_args(&sig.name, &subst_params, args, span, ctx);
-        self.suppress_lit_conv_hint = prev_suppress;
+        self.suppress_variant_hint = prev_suppress;
         self.mark_closures_returning_type_param(&sig.params, &mut hir_args);
         let type_args: Vec<Type> = subst.into_iter().map(|(_, t)| t).collect();
         HirExpr {
@@ -1398,9 +1386,9 @@ impl<'a> Checker<'a> {
                     self.mark_call_args_used(args, ctx);
                     return hir_error(span);
                 };
-                let prev_suppress = self.suppress_lit_conv_hint;
+                let prev_suppress = self.suppress_variant_hint;
                 if explicit.is_empty() {
-                    self.suppress_lit_conv_hint = true;
+                    self.suppress_variant_hint = true;
                 }
                 let err_before = self.errors.len();
                 let mut hir_args = self.check_writer_interp_arg(
@@ -1421,7 +1409,7 @@ impl<'a> Checker<'a> {
                     args,
                     ctx,
                 );
-                self.suppress_lit_conv_hint = prev_suppress;
+                self.suppress_variant_hint = prev_suppress;
                 self.mark_closures_returning_type_param(&sig.params, &mut hir_args);
                 let type_args: Vec<Type> = subst.into_iter().map(|(_, t)| t).collect();
                 return HirExpr {

@@ -4,7 +4,7 @@ use std::fmt::Write as _;
 
 use denim_sema::{FloatKind, IntKind};
 
-use crate::c_ast::{CFn, CFnProto, CGlobal, CType, CTypedef, CTypedefKind};
+use crate::c_ast::{CFn, CFnProto, CGlobal, CTree, CType, CTypedef, CTypedefKind};
 
 use super::expr::print_init;
 use super::stmt::{ColdTrapSink, print_stmt};
@@ -43,7 +43,7 @@ pub(super) fn c_unsigned_for(k: IntKind) -> &'static str {
     }
 }
 
-pub(super) fn c_type_suffix(k: IntKind) -> &'static str {
+pub(crate) fn c_type_suffix(k: IntKind) -> &'static str {
     match k {
         IntKind::Int => "int",
         IntKind::I8 => "i8",
@@ -64,7 +64,7 @@ pub(super) fn c_type_suffix(k: IntKind) -> &'static str {
     }
 }
 
-pub(super) fn print_type(out: &mut String, ty: &CType) {
+pub(super) fn print_type(out: &mut String, tree: &CTree, ty: &CType) {
     match ty {
         CType::Void => out.push_str("void"),
         CType::CInt => out.push_str("int"),
@@ -79,20 +79,23 @@ pub(super) fn print_type(out: &mut String, ty: &CType) {
         CType::VoidPtr => out.push_str("void *"),
         CType::DropFnPtr => out.push_str("void (*)(void *)"),
         CType::Named(name) => out.push_str(name),
+        CType::Unnamed(_) | CType::Array { .. } | CType::FnPtr { .. } => {
+            unreachable!("only the type of an expression, never written in C: {ty:?}")
+        }
         CType::Ptr(inner) => {
-            print_type(out, inner);
-            if !ends_with_ptr(inner) {
+            print_type(out, tree, &tree[*inner]);
+            if !ends_with_ptr(&tree[*inner]) {
                 out.push(' ');
             }
             out.push('*');
         }
         CType::ConstPtr(inner) => {
-            if ends_with_ptr(inner) {
-                print_type(out, inner);
+            if ends_with_ptr(&tree[*inner]) {
+                print_type(out, tree, &tree[*inner]);
                 out.push_str(" const *");
             } else {
                 out.push_str("const ");
-                print_type(out, inner);
+                print_type(out, tree, &tree[*inner]);
                 out.push_str(" *");
             }
         }
@@ -110,12 +113,12 @@ pub(super) fn ends_with_ptr(ty: &CType) -> bool {
     )
 }
 
-pub(super) fn print_decl(out: &mut String, name: &str, ty: &CType) {
+pub(super) fn print_decl(out: &mut String, tree: &CTree, name: &str, ty: &CType) {
     if matches!(ty, CType::DropFnPtr) {
         let _ = write!(out, "void (*{name})(void *)");
         return;
     }
-    print_type(out, ty);
+    print_type(out, tree, ty);
     if !ends_with_ptr(ty) {
         out.push(' ');
     }
@@ -136,19 +139,26 @@ pub(super) fn print_zero_init(out: &mut String, ty: &CType) {
         | CType::ConstPtr(_) => {
             out.push_str("NULL");
         }
-        CType::Named(_) => out.push_str("{0}"),
+        CType::Named(_) | CType::Unnamed(_) | CType::Array { .. } | CType::FnPtr { .. } => {
+            out.push_str("{0}");
+        }
     }
 }
 
-fn print_struct_fields(out: &mut String, fields: &[(String, CType)]) {
+fn print_struct_fields(out: &mut String, tree: &CTree, fields: &[(String, CType)]) {
     for (fname, fty) in fields {
         out.push_str("    ");
-        print_decl(out, fname, fty);
+        print_decl(out, tree, fname, fty);
         out.push_str(";\n");
     }
 }
 
-fn print_tagged_body(out: &mut String, keyword: &str, variants: &[(String, Vec<(String, CType)>)]) {
+fn print_tagged_body(
+    out: &mut String,
+    tree: &CTree,
+    keyword: &str,
+    variants: &[(String, Vec<(String, CType)>)],
+) {
     if variants.is_empty() {
         return;
     }
@@ -156,7 +166,7 @@ fn print_tagged_body(out: &mut String, keyword: &str, variants: &[(String, Vec<(
     for (vname, fields) in variants {
         out.push_str("        struct { ");
         for (fname, fty) in fields {
-            print_decl(out, fname, fty);
+            print_decl(out, tree, fname, fty);
             out.push_str("; ");
         }
         let _ = writeln!(out, "}} {vname};");
@@ -164,7 +174,7 @@ fn print_tagged_body(out: &mut String, keyword: &str, variants: &[(String, Vec<(
     out.push_str("    } data;\n");
 }
 
-pub(super) fn print_typedef(out: &mut String, td: &CTypedef) {
+pub(super) fn print_typedef(out: &mut String, tree: &CTree, td: &CTypedef) {
     match &td.kind {
         CTypedefKind::EmptyMarker => {
             let _ = writeln!(out, "typedef struct {{ uint8_t _unused; }} {};", td.name);
@@ -177,7 +187,7 @@ pub(super) fn print_typedef(out: &mut String, td: &CTypedef) {
                 let _ = writeln!(out, "typedef struct {{ uint8_t _empty; }} {};", td.name);
             } else {
                 out.push_str("typedef struct { ");
-                print_type(out, elem);
+                print_type(out, tree, elem);
                 if !ends_with_ptr(elem) {
                     out.push(' ');
                 }
@@ -186,7 +196,7 @@ pub(super) fn print_typedef(out: &mut String, td: &CTypedef) {
         }
         CTypedefKind::View { elem } => {
             out.push_str("typedef struct { ");
-            print_type(out, elem);
+            print_type(out, tree, elem);
             if !ends_with_ptr(elem) {
                 out.push(' ');
             }
@@ -194,7 +204,7 @@ pub(super) fn print_typedef(out: &mut String, td: &CTypedef) {
         }
         CTypedefKind::List { elem } => {
             out.push_str("typedef struct { ");
-            print_type(out, elem);
+            print_type(out, tree, elem);
             if !ends_with_ptr(elem) {
                 out.push(' ');
             }
@@ -206,14 +216,14 @@ pub(super) fn print_typedef(out: &mut String, td: &CTypedef) {
         }
         CTypedefKind::FnStruct { params, ret } => {
             out.push_str("typedef struct { ");
-            print_type(out, ret);
+            print_type(out, tree, ret);
             if !ends_with_ptr(ret) {
                 out.push(' ');
             }
             out.push_str("(*fn)(void *");
             for pty in params {
                 out.push_str(", ");
-                print_type(out, pty);
+                print_type(out, tree, pty);
             }
             let _ = writeln!(
                 out,
@@ -223,22 +233,22 @@ pub(super) fn print_typedef(out: &mut String, td: &CTypedef) {
         }
         CTypedefKind::Struct(fields) => {
             out.push_str("typedef struct {\n");
-            print_struct_fields(out, fields);
+            print_struct_fields(out, tree, fields);
             let _ = writeln!(out, "}} {};", td.name);
         }
         CTypedefKind::ForwardStruct(fields) => {
             let _ = writeln!(out, "struct {} {{", td.name);
-            print_struct_fields(out, fields);
+            print_struct_fields(out, tree, fields);
             out.push_str("};\n");
         }
         CTypedefKind::TaggedUnion { tag_kind, variants } => {
             let _ = writeln!(out, "typedef struct {{\n    {} tag;", c_int_type(*tag_kind));
-            print_tagged_body(out, "union", variants);
+            print_tagged_body(out, tree, "union", variants);
             let _ = writeln!(out, "}} {};", td.name);
         }
         CTypedefKind::TaggedStruct { tag_kind, variants } => {
             let _ = writeln!(out, "typedef struct {{\n    {} tag;", c_int_type(*tag_kind));
-            print_tagged_body(out, "struct", variants);
+            print_tagged_body(out, tree, "struct", variants);
             let _ = writeln!(out, "}} {};", td.name);
         }
         CTypedefKind::ForwardTaggedUnion { tag_kind, variants } => {
@@ -248,33 +258,33 @@ pub(super) fn print_typedef(out: &mut String, td: &CTypedef) {
                 td.name,
                 c_int_type(*tag_kind)
             );
-            print_tagged_body(out, "union", variants);
+            print_tagged_body(out, tree, "union", variants);
             out.push_str("};\n");
         }
     }
 }
 
-pub(super) fn print_global(out: &mut String, g: &CGlobal) {
+pub(super) fn print_global(out: &mut String, tree: &CTree, g: &CGlobal) {
     if matches!(g.ty, CType::ConstCharPtr) {
         out.push_str("static const char *const ");
         out.push_str(&g.name);
     } else {
         out.push_str("static const ");
-        print_decl(out, &g.name, &g.ty);
+        print_decl(out, tree, &g.name, &g.ty);
     }
     out.push_str(" = ");
-    print_init(out, &g.init);
+    print_init(out, tree, &g.init);
     out.push_str(";\n");
 }
 
-pub(super) fn print_proto(out: &mut String, p: &CFnProto) {
+pub(super) fn print_proto(out: &mut String, tree: &CTree, p: &CFnProto) {
     if p.is_static {
         out.push_str("static ");
     }
     if p.is_inline {
         out.push_str("inline ");
     }
-    print_type(out, &p.ret);
+    print_type(out, tree, &p.ret);
     if !ends_with_ptr(&p.ret) {
         out.push(' ');
     }
@@ -287,15 +297,16 @@ pub(super) fn print_proto(out: &mut String, p: &CFnProto) {
             if i > 0 {
                 out.push_str(", ");
             }
-            print_decl(out, pname, pty);
+            print_decl(out, tree, pname, pty);
         }
     }
     out.push(')');
 }
 
-pub(super) fn print_fn(out: &mut String, func: &CFn, traps: &mut ColdTrapSink) {
+pub(super) fn print_fn(out: &mut String, tree: &CTree, func: &CFn, traps: &mut ColdTrapSink) {
     print_proto(
         out,
+        tree,
         &CFnProto {
             is_static: func.is_static,
             is_inline: func.is_inline,
@@ -311,13 +322,13 @@ pub(super) fn print_fn(out: &mut String, func: &CFn, traps: &mut ColdTrapSink) {
     }
     for (lname, lty) in &func.locals {
         out.push_str("    ");
-        print_decl(out, lname, lty);
+        print_decl(out, tree, lname, lty);
         out.push_str(" = ");
         print_zero_init(out, lty);
         out.push_str(";\n");
     }
     for stmt in &func.body {
-        print_stmt(out, stmt, 4, traps);
+        print_stmt(out, tree, stmt, 4, traps);
     }
 
     out.push_str("}\n");

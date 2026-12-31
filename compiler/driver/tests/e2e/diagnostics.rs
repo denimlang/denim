@@ -438,8 +438,8 @@ fn same_type_conversion_hint_and_denim_fix() {
         &file,
         "\
 fn main() {
-    x := 5
-    y := int(x)
+    x := \"five\"
+    y := string(x)
     _ := y
 }
 ",
@@ -456,9 +456,9 @@ fn main() {
     assert!(
         stderr.contains(
             "\
-c.den:3:10: hint: `x` already has type `int`
-    3 │ y := int(x)
-      │      ──────
+c.den:3:10: hint: `x` already has type `string`
+    3 │ y := string(x)
+      │      ─────────
   fix │ y := x"
         ),
         "unexpected same-type conversion hint:\n{stderr}"
@@ -473,8 +473,47 @@ c.den:3:10: hint: `x` already has type `int`
     let updated = fs::read_to_string(&file).expect("read fixed c.den");
     assert!(
         updated.contains("    y := x\n"),
-        "expected `denim fix` to unwrap `int(x)`, got:\n{updated}"
+        "expected `denim fix` to unwrap `string(x)`, got:\n{updated}"
     );
+}
+
+/// A hint never asks to delete code that shows cost, ownership or number width. `denim fix`
+/// used to remove the `i32()` below, which made `n` an `int`.
+#[test]
+fn denim_fix_keeps_code_that_shows_width_or_a_pointer() {
+    let dir = temp_dir("fix_keeps_width");
+    let file = dir.join("a.den");
+    let src = "\
+struct View {
+    c: Ptr[int]
+}
+
+fn main() {
+    mut n := i32(2147483600)
+    n += 1
+    x := 5
+    y := int(x) + int(n)
+    v := View{c: Ptr(x)}
+    z := *v.c + 1
+    print(\"{n} {y} {z}\")
+}
+";
+    fs::write(&file, src).expect("write a.den");
+    for command in ["check", "fix"] {
+        let out = crate::common::denim_cmd()
+            .current_dir(&dir)
+            .args([command, "a.den"])
+            .output()
+            .expect("denim a.den");
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(!err.contains("hint:"), "{err}");
+    }
+    assert_eq!(fs::read_to_string(&file).expect("read a.den"), src);
 }
 
 #[test]
@@ -735,7 +774,7 @@ fn main() {
         "struct P { x: int }\nfn bump(mut p: P) { p.x += 1 }\nfn main() {\n    mut a := ref P{ x: 1 }\n    bump(mut a)\n}\n",
     );
     assert!(
-        i13.contains("with mut s := a.make_mut() { bump(mut s) }"),
+        i13.contains("with mut s := a.clone_mut() { bump(mut s) }"),
         "{i13}"
     );
 
@@ -1115,7 +1154,7 @@ fn first_use_generic_sort_by_and_deciding_conv_hints() {
         }
         i += 1
     }
-    sort_by(mut o, (a, b) => a < b)
+    sort_stable_alloc_by(mut o, (a, b) => a < b)
     return o
 }
 
@@ -1124,7 +1163,7 @@ fn from_range() -> [..]int {
     for i in 0..3 {
         o.push(i)
     }
-    sort_by(mut o, (a, b) => a < b)
+    sort_stable_alloc_by(mut o, (a, b) => a < b)
     return o
 }
 
@@ -1153,7 +1192,7 @@ fn main() {
     let undecided_err = check_err_in(
         &dir,
         "undecided_list.den",
-        "fn f() {\n    mut o := list()\n    mut i := 0\n    o.push(i)\n    _ := o.len\n}\nfn main() { f() }\n",
+        "fn f() {\n    mut o := list()\n    o.push(0)\n    _ := o.len\n}\nfn main() { f() }\n",
     );
     assert!(
         undecided_err.contains("`list()` is no longer built in")
@@ -1164,7 +1203,7 @@ fn main() {
     let no_hint_list = dir.join("no_hint_list.den");
     fs::write(
         &no_hint_list,
-        "fn f() {\n    mut o := [..]int{}\n    mut i := 0\n    o.push(i)\n    sort_by(mut o, (a, b) => a < b)\n    _ := o.len\n}\nfn main() { f() }\n",
+        "fn f() {\n    mut o := [..]int{}\n    mut i := 0\n    o.push(i)\n    sort_stable_alloc_by(mut o, (a, b) => a < b)\n    _ := o.len\n}\nfn main() { f() }\n",
     )
     .unwrap();
     let no_hint_out = crate::common::denim_cmd()
@@ -1177,29 +1216,20 @@ fn main() {
         "must not emit bogus `write list()` hint:\n{no_hint_err}"
     );
 
-    // 3. No bogus `already has type` hint on a conversion that decides a pending local (`w64(10)`),
-    //    and no bogus `w64(...) is not needed` hint on `mut acc := w64(0); acc = acc * 10 + w64(b - '0')`.
+    // 3. No hint on the `w64(...)` conversions of an accumulator, which show its width.
     let conv_file = dir.join("acc_w64_hints.den");
     fs::write(
         &conv_file,
-        r#"fn decided_by_w64_ten(b: u8) -> u64 {
-    mut acc := 0
+        r#"fn explicit_w64_zero(b: u8) -> u64 {
+    mut acc := w64(0)
     if b >= '0' {
         acc = w64(10) * acc + w64(b - '0')
     }
     return u64(acc)
 }
 
-fn explicit_w64_zero(b: u8) -> u64 {
-    mut acc := w64(0)
-    if b >= '0' {
-        acc = acc * 10 + w64(b - '0')
-    }
-    return u64(acc)
-}
-
 fn main() {
-    print("{decided_by_w64_ten('5')} {explicit_w64_zero('5')}")
+    print("{explicit_w64_zero('5')}")
 }
 "#,
     )
@@ -1210,10 +1240,8 @@ fn main() {
         .unwrap();
     let conv_err = String::from_utf8_lossy(&conv_out.stderr);
     assert!(
-        conv_out.status.success()
-            && !conv_err.contains("already has type")
-            && !conv_err.contains("is not needed here"),
-        "must not emit broken conversion hints on deciding/explicit w64 accumulators:\n{conv_err}"
+        conv_out.status.success() && !conv_err.contains("hint:"),
+        "must not emit conversion hints on explicit w64 accumulators:\n{conv_err}"
     );
 }
 
@@ -1252,7 +1280,7 @@ fn conversion_that_types_a_literal_is_not_redundant() {
         .output()
         .unwrap();
     let err = String::from_utf8_lossy(&real.stderr);
-    assert!(err.contains("`a` already has type `[2]u8`"), "{err}");
+    assert!(real.status.success() && !err.contains("hint:"), "{err}");
 }
 
 #[test]
@@ -1445,5 +1473,89 @@ fn own_on_what_for_iterates_is_one_error_with_a_hint_that_builds() {
         let out = check_err_in(&dir, file, source);
         assert!(out.contains(message) && out.contains("1 error\n"), "{out}");
         assert!(!out.contains("move the elements out"), "{out}");
+    }
+}
+
+/// Runs `check --short` on `source` and returns the messages as `line:column: message`.
+fn short_errors(name: &str, source: &str) -> Vec<String> {
+    let dir = temp_dir(name);
+    fs::write(dir.join("main.den"), source).expect("write main.den");
+    let out = crate::common::denim_cmd()
+        .current_dir(dir.path())
+        .args(["check", "--short", "main.den"])
+        .output()
+        .expect("denim check");
+    assert!(!out.status.success(), "expected failure for:\n{source}");
+    String::from_utf8_lossy(&out.stderr)
+        .lines()
+        .filter_map(|line| line.strip_prefix("main.den:"))
+        .map(ToString::to_string)
+        .collect()
+}
+
+#[test]
+fn a_syntax_error_leaves_the_other_functions_checked() {
+    let other = "fn t() -> int {\n    return \"s\"\n}\n";
+    let index = "fn at(xs: []int) -> int {\n    xs[0] = 1\n    return 0\n}\n";
+    let errors = short_errors(
+        "syntax-others",
+        &format!("fn a() {{\n    x := foo(\n}}\n{other}{index}fn main() {{\n    a()\n}}\n"),
+    );
+    assert_eq!(errors.len(), 3, "{errors:?}");
+    assert!(
+        errors[0].starts_with("3:1: expected an expression"),
+        "{errors:?}"
+    );
+    assert!(errors[1].starts_with("5:12: expected `int`"), "{errors:?}");
+    assert!(errors[2].starts_with("8:"), "{errors:?}");
+
+    // A declaration left open is the one blamed for the error on the next one.
+    let errors = short_errors(
+        "syntax-open",
+        &format!("fn a() {{\n    x := 1\n\n{other}fn main() {{\n    a()\n}}\n"),
+    );
+    assert_eq!(errors.len(), 2, "{errors:?}");
+    assert!(errors[1].starts_with("5:12: expected `int`"), "{errors:?}");
+}
+
+/// Each of these uses something that the syntax error makes unreadable, directly or
+/// through another function, so the only other error left is the one in `t`.
+#[test]
+fn errors_that_follow_from_a_syntax_error_are_left_out() {
+    let other = "fn t() -> int {\n    return \"s\"\n}\n";
+    let cases = [
+        // The error set of `g` comes from the body of `f`, and `h` switches on it.
+        "enum E {\n    A\n    B\n}\nfn f() -> Result[int, _] {\n    x := (\n    return Err(E.A)\n}\nfn g() -> Result[int, _] {\n    v := f()?\n    return Ok(v)\n}\nfn h() {\n    switch g() {\n    case Ok(v):\n        print(\"{v}\")\n    case Err(E.A):\n        print(\"a\")\n    }\n}\nfn main() {\n    h()\n}\n",
+        "struct P {\n    x int int\n}\nfn make() -> P {\n    return P{x: 1}\n}\nfn main() {\n    p := make()\n    print(\"{p.x}\")\n}\n",
+        "const N = = 3\nfn main() {\n    print(\"{N + 1}\")\n}\n",
+        "fn name() -> string {\n    return (\n}\nfn main() {\n    print(\"{name()}\")\n}\n",
+    ];
+    for (i, case) in cases.iter().enumerate() {
+        let source = format!("{other}const KEPT = 1\n{case}");
+        let errors = short_errors("syntax-follow-on", &source);
+        let type_errors: Vec<&String> = errors
+            .iter()
+            .filter(|e| e.starts_with("2:12: expected `int`"))
+            .collect();
+        assert_eq!(type_errors.len(), 1, "case {i}: {errors:?}");
+        assert_eq!(errors.len(), 2, "case {i}: {errors:?}");
+    }
+}
+
+/// When the syntax error is where a declaration gets its name, the name may be misread,
+/// so nothing else is reported.
+#[test]
+fn a_syntax_error_in_a_header_leaves_only_the_syntax_errors() {
+    let other = "fn t() -> int {\n    return \"s\"\n}\n";
+    let cases = [
+        "use std..fs\nfn a(f: Fs) {\n    x := fs.read(\"a\", mut f)\n}\n",
+        "fnn helper() -> int {\n    return 1\n}\nfn b() -> int {\n    return helper()\n}\n",
+        "strcut Foo {\n    n: int\n}\nfn b(f: Foo) -> int {\n    return f.n\n}\n",
+        "fn pass,_through(n: int) -> int {\n    return n\n}\nfn b() -> int {\n    return pass_through(1)\n}\n",
+    ];
+    for (i, case) in cases.iter().enumerate() {
+        let source = format!("{other}{case}fn main() {{\n}}\n");
+        let errors = short_errors("syntax-header", &source);
+        assert_eq!(errors.len(), 1, "case {i}: {errors:?}");
     }
 }

@@ -1,5 +1,6 @@
 //! Slice ranges: whether two parts of one container overlap, are disjoint, or need a runtime check.
 
+use crate::CheckFix;
 use std::collections::HashMap;
 
 use denim_mir::{
@@ -497,7 +498,7 @@ fn check_slice_pair_overlap(
                     format!("cannot borrow overlapping slices of `{name}` while mutating"),
                     span,
                 )
-                .with_fix("use non-overlapping ranges"),
+                .with_check_fix(CheckFix::DisjointRanges),
             );
         }
         RangeOverlap::Dynamic(pair) => {

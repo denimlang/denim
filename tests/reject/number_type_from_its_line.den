@@ -1,0 +1,13 @@
+// error-line: 11
+// error-contains: `status` is `int` from the line that sets it, but is used as `i32`
+// error-contains: mut status := i32(0)
+
+fn set(mut status: i32) {
+    status = 1
+}
+
+fn main() {
+    mut status := 0
+    set(mut status)
+    print("{status}")
+}

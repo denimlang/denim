@@ -274,6 +274,9 @@ impl FnBuilder<'_, '_> {
     /// Lowers a block in loop-tail position so a trailing `if`/`switch` emits the termination check
     /// on each falling-through arm before any join (identical to `continue`).
     pub(super) fn lower_loop_tail_block(&mut self, block: &HirBlock, hir_fn: &HirFn) {
+        if self.skip_unlisted(block.span) {
+            return;
+        }
         self.defer_scopes.push(super::DeferScope {
             cleanups: Vec::new(),
             depth: self.current_scope_depth().saturating_add(1),
@@ -526,6 +529,7 @@ impl FnBuilder<'_, '_> {
                 is_test: false,
                 origin: AssertOrigin::LoopTermination {
                     arm_span: self.term_arm_span,
+                    recursive_call: false,
                 },
                 walks_list: false,
             },

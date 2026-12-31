@@ -138,7 +138,7 @@ pub(super) struct FnContext {
     pub(super) reported_implicit_return: bool,
     /// Active struct when type-checking struct field rules or struct `assert(...)` invariants.
     pub(super) struct_field_scope: Option<StructId>,
-    /// Span of the outermost `make_mut()` / `try_make_mut()` call allowed as a `with mut` target.
+    /// Span of the outermost `clone_mut()` / `try_clone_mut()` call allowed as a `with mut` target.
     pub(super) allowing_make_mut_span: Option<Span>,
     /// True while directly inside a non-`mem.heap` `with Alloc = a` block.
     pub(super) in_scoped_alloc: bool,
@@ -159,23 +159,32 @@ pub(super) struct FnContext {
     pub(super) pending_locals: HashMap<LocalId, super::first_use::PendingLocal>,
     /// Pre-decided local types carried across first-use inference passes (keyed by decl name span).
     pub(super) predecided_locals: HashMap<Span, (Type, Span)>,
+    /// `None`: a number local takes its type from its own line. `Some` applies the rule of
+    /// earlier releases, where a later use decided it, to every number local but the ones set
+    /// at these spans. It only finds the type to write in the fix of an error.
+    pub(super) numbers_from_use: Option<HashSet<Span>>,
     /// Source spans of expressions that decided a pending local's type on an earlier pass
     /// (suppresses redundant same-type conversion hints on those deciding conversions).
     pub(super) decider_spans: Vec<Span>,
-    /// Values `T(1)` of declarations to read as the bare `1`, to try whether the `T` is needed.
-    pub(super) bare_decls: HashSet<Span>,
     /// Locals whose type was decided from their first use (for mismatch secondary spans).
     pub(super) decided_from_use: HashMap<LocalId, (Type, Span)>,
     /// Locals set from a call such as `Map.new()`, with the call that waits for its type arguments.
     pub(super) locals_from_undecided_calls: HashMap<LocalId, Span>,
     /// Uses of `decided_from_use` locals: `(use_span, decided_ty, decide_span)`.
     pub(super) decided_local_uses: Vec<(Span, Type, Span)>,
-    /// Locals initialized with explicit `[..]T{}` or `T(lit)` tracked for redundant-type hints.
-    pub(super) redundant_decl_candidates:
-        HashMap<LocalId, super::first_use::RedundantDeclCandidate>,
 }
 
 impl FnContext {
+    /// Whether a later use decides the type of `pending`: `None` always, a number only
+    /// under `numbers_from_use`.
+    pub(super) fn takes_type_from_use(&self, pending: &super::first_use::PendingLocal) -> bool {
+        !pending.kind.is_number()
+            || self
+                .numbers_from_use
+                .as_ref()
+                .is_some_and(|own_line| !own_line.contains(&pending.decl_span))
+    }
+
     pub(super) fn new(
         owner: Option<TypeOwner>,
         receiver: Option<Receiver>,
@@ -214,12 +223,11 @@ impl FnContext {
             mut_prefix_allowed_span: None,
             pending_locals: HashMap::new(),
             predecided_locals: HashMap::new(),
+            numbers_from_use: None,
             decider_spans: Vec::new(),
-            bare_decls: HashSet::new(),
             decided_from_use: HashMap::new(),
             locals_from_undecided_calls: HashMap::new(),
             decided_local_uses: Vec::new(),
-            redundant_decl_candidates: HashMap::new(),
         }
     }
 

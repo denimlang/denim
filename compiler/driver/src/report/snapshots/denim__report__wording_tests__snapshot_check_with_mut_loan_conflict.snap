@@ -1,0 +1,9 @@
+---
+source: compiler/driver/src/report/wording_tests.rs
+expression: user_output(src)
+---
+test.den:5:14: cannot read `a` while it is mutably borrowed by `x`
+    5 │ _ := a[0]
+      │      ──── borrowed by `x` on line 3
+
+  hint: use `x` inside the `with mut` block, or move this after the block

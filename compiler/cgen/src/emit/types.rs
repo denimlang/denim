@@ -1,5 +1,6 @@
 //! Type lowering, mangling, and typedef registration for C11 codegen.
 
+use crate::c_ast::child;
 use denim_mir::{EnumId, MirFnParamType, MirType, ParamMode};
 use denim_sema::{FnId, IntKind, StructId};
 
@@ -63,21 +64,19 @@ impl Emitter<'_> {
         self.declared_types.insert(name.clone());
         self.ensure_forward_decl(&name);
         let fields_mir = self.mir.structs[sid.0].fields.clone();
-        let has_user_drop = self.has_user_drop_struct(sid);
-        let mut fields = Vec::with_capacity(fields_mir.len() + usize::from(has_user_drop));
+        let mut fields = Vec::with_capacity(fields_mir.len());
         for f in &fields_mir {
             let c_ty = self.lower_type(&f.ty);
             fields.push((format!("f_{}", f.name), c_ty));
-        }
-        if has_user_drop {
-            fields.push(("_denim_live".to_string(), CType::Bool));
         }
         let kind = if fields.is_empty() {
             CTypedefKind::ForwardEmptyMarker
         } else {
             CTypedefKind::ForwardStruct(fields)
         };
-        self.typedefs.push(CTypedef { name, kind });
+        let td = CTypedef { name, kind };
+        self.tree.declare_typedef(&td);
+        self.typedefs.push(td);
     }
 
     pub(super) fn ensure_enum_declared(&mut self, eid: EnumId) {
@@ -101,13 +100,15 @@ impl Emitter<'_> {
             union_members.push((format!("v_{v_idx}"), fields));
         }
         let tag_kind = enum_tag_kind(variants_mir.len());
-        self.typedefs.push(CTypedef {
+        let td = CTypedef {
             name,
             kind: CTypedefKind::ForwardTaggedUnion {
                 tag_kind,
                 variants: union_members,
             },
-        });
+        };
+        self.tree.declare_typedef(&td);
+        self.typedefs.push(td);
     }
 
     pub(super) fn enum_tag_kind_of(&self, eid: EnumId) -> IntKind {
@@ -140,6 +141,14 @@ impl Emitter<'_> {
         name
     }
 
+    /// The sentinel `name`, an object of the element type it stands in for.
+    pub(super) fn sentinel(&self, name: String) -> CExpr {
+        let ty = self.empty_sentinels.iter().find(|(n, _)| *n == name);
+        let ty = ty.map(|(_, ty)| ty.clone());
+        let ty = ty.unwrap_or_else(|| panic!("`{name}` was never declared"));
+        CExpr::ident(name, ty)
+    }
+
     pub(super) fn emit_option_some_expr(&mut self, opt_ty: &MirType, val_c: CExpr) -> CExpr {
         let MirType::Option(inner) = opt_ty else {
             unreachable!("expected Option type");
@@ -151,22 +160,25 @@ impl Emitter<'_> {
             | OptionLayout::EnumNiche(_) => val_c,
             OptionLayout::Tagged => {
                 let c_ty = self.lower_type(opt_ty);
-                CExpr::CompoundLit {
-                    ty: c_ty,
-                    init: Box::new(CInit::StructFields(vec![
-                        (
-                            "tag".to_string(),
-                            CInit::Expr(CExpr::IntLit(1, IntKind::U8)),
-                        ),
-                        (
-                            "data".to_string(),
-                            CInit::StructFields(vec![(
-                                "some".to_string(),
-                                CInit::StructFields(vec![("f_0".to_string(), CInit::Expr(val_c))]),
-                            )]),
-                        ),
-                    ])),
-                }
+                CExpr::compound(
+                    c_ty,
+                    child(
+                        CInit::StructFields(vec![
+                            ("tag".to_string(), CInit::Expr(CExpr::int(1, IntKind::U8))),
+                            (
+                                "data".to_string(),
+                                CInit::StructFields(vec![(
+                                    "some".to_string(),
+                                    CInit::StructFields(vec![(
+                                        "f_0".to_string(),
+                                        CInit::Expr(val_c),
+                                    )]),
+                                )]),
+                            ),
+                        ]),
+                        &mut self.tree,
+                    ),
+                )
             }
         }
     }
@@ -179,76 +191,72 @@ impl Emitter<'_> {
         match self.option_layout(inner) {
             OptionLayout::NullPtr => {
                 self.needs_stddef_h = true;
-                CExpr::Ident("NULL".to_string())
+                CExpr::null()
             }
             OptionLayout::NullView => {
                 self.needs_stddef_h = true;
-                CExpr::CompoundLit {
-                    ty: c_ty,
-                    init: Box::new(CInit::StructFields(vec![
-                        (
-                            "data".to_string(),
-                            CInit::Expr(CExpr::Ident("NULL".to_string())),
-                        ),
-                        (
-                            "len".to_string(),
-                            CInit::Expr(CExpr::IntLit(0, IntKind::Int)),
-                        ),
-                    ])),
-                }
+                CExpr::compound(
+                    c_ty,
+                    child(
+                        CInit::StructFields(vec![
+                            ("data".to_string(), CInit::Expr(CExpr::null())),
+                            ("len".to_string(), CInit::Expr(CExpr::int(0, IntKind::Int))),
+                        ]),
+                        &mut self.tree,
+                    ),
+                )
             }
             OptionLayout::NullFn => {
                 self.needs_stddef_h = true;
-                CExpr::CompoundLit {
-                    ty: c_ty,
-                    init: Box::new(CInit::StructFields(vec![
-                        (
-                            "fn".to_string(),
-                            CInit::Expr(CExpr::Ident("NULL".to_string())),
-                        ),
-                        (
-                            "env".to_string(),
-                            CInit::Expr(CExpr::Ident("NULL".to_string())),
-                        ),
-                        (
-                            "drop".to_string(),
-                            CInit::Expr(CExpr::Ident("NULL".to_string())),
-                        ),
-                        (
-                            "clone".to_string(),
-                            CInit::Expr(CExpr::Ident("NULL".to_string())),
-                        ),
-                    ])),
-                }
+                CExpr::compound(
+                    c_ty,
+                    child(
+                        CInit::StructFields(vec![
+                            ("fn".to_string(), CInit::Expr(CExpr::null())),
+                            ("env".to_string(), CInit::Expr(CExpr::null())),
+                            ("drop".to_string(), CInit::Expr(CExpr::null())),
+                            ("clone".to_string(), CInit::Expr(CExpr::null())),
+                        ]),
+                        &mut self.tree,
+                    ),
+                )
             }
-            OptionLayout::EnumNiche(enum_id) => CExpr::CompoundLit {
-                ty: c_ty,
-                init: Box::new(CInit::StructFields(vec![(
-                    "tag".to_string(),
-                    CInit::Expr(CExpr::IntLit(0, self.enum_tag_kind_of(enum_id))),
-                )])),
-            },
-            OptionLayout::Tagged => CExpr::CompoundLit {
-                ty: c_ty,
-                init: Box::new(CInit::StructFields(vec![(
-                    "tag".to_string(),
-                    CInit::Expr(CExpr::IntLit(0, IntKind::U8)),
-                )])),
-            },
+            OptionLayout::EnumNiche(enum_id) => CExpr::compound(
+                c_ty,
+                child(
+                    CInit::StructFields(vec![(
+                        "tag".to_string(),
+                        CInit::Expr(CExpr::int(0, self.enum_tag_kind_of(enum_id))),
+                    )]),
+                    &mut self.tree,
+                ),
+            ),
+            OptionLayout::Tagged => CExpr::compound(
+                c_ty,
+                child(
+                    CInit::StructFields(vec![(
+                        "tag".to_string(),
+                        CInit::Expr(CExpr::int(0, IntKind::U8)),
+                    )]),
+                    &mut self.tree,
+                ),
+            ),
         }
     }
 
     pub(super) fn ensure_str_type(&mut self) {
         self.needs_stddef_h = true;
         if self.declared_types.insert("denim_rt_str".to_string()) {
-            self.typedefs.push(CTypedef {
+            let td = CTypedef {
                 name: "denim_rt_str".to_string(),
                 kind: CTypedefKind::Struct(vec![
                     ("data".to_string(), CType::ConstCharPtr),
                     ("len".to_string(), CType::Int(IntKind::Int)),
                     ("alloc".to_string(), CType::VoidPtr),
                 ]),
-            });
+            };
+            self.tree.declare_typedef(&td);
+            self.typedefs.push(td);
         }
     }
 
@@ -257,7 +265,7 @@ impl Emitter<'_> {
         if self.declared_rc_types.insert(rc_name.clone()) {
             self.ensure_forward_decl(&rc_name);
             let inner_c = self.lower_type(inner);
-            self.rc_typedefs.push(CTypedef {
+            let td = CTypedef {
                 name: rc_name.clone(),
                 // `val` comes first, so a pointer to it converts back to the block
                 // (`emit_ref_make_mut_end`).
@@ -267,7 +275,9 @@ impl Emitter<'_> {
                     ("weak".to_string(), CType::Int(IntKind::I64)),
                     ("alloc".to_string(), CType::VoidPtr),
                 ]),
-            });
+            };
+            self.tree.declare_typedef(&td);
+            self.rc_typedefs.push(td);
         }
         rc_name
     }
@@ -286,14 +296,16 @@ impl Emitter<'_> {
                 let c_ty = if is_own {
                     self.lower_type(ty)
                 } else {
-                    CType::Ptr(Box::new(self.lower_type(ty)))
+                    CType::Ptr(child(self.lower_type(ty), &mut self.tree))
                 };
                 fields.push((format!("cap_{i}"), c_ty));
             }
-            self.typedefs.push(CTypedef {
+            let td = CTypedef {
                 name: env_name.clone(),
                 kind: CTypedefKind::Struct(fields),
-            });
+            };
+            self.tree.declare_typedef(&td);
+            self.typedefs.push(td);
         }
         env_name
     }
@@ -354,6 +366,17 @@ impl Emitter<'_> {
         }
     }
 
+    /// The C type of `ty` for a name that only refers to something declared elsewhere. The
+    /// typedefs keep the order in which declarations first need them.
+    pub(super) fn type_without_declaring(&mut self, ty: &MirType) -> CType {
+        let before = self.typedefs.len();
+        let c_ty = self.lower_type(ty);
+        for td in self.typedefs.split_off(before) {
+            self.declared_types.remove(&td.name);
+        }
+        c_ty
+    }
+
     pub(super) fn lower_type(&mut self, ty: &MirType) -> CType {
         match ty {
             MirType::Void => CType::Void,
@@ -399,7 +422,7 @@ impl Emitter<'_> {
             }
             MirType::Ref { inner } | MirType::Weak { inner } => {
                 let rc_name = self.ensure_rc_block(inner);
-                CType::Ptr(Box::new(CType::Named(rc_name)))
+                CType::Ptr(child(CType::Named(rc_name), &mut self.tree))
             }
             MirType::Atomic { inner } | MirType::Lock { inner } => {
                 let inner_c = self.lower_type(inner);
@@ -410,9 +433,11 @@ impl Emitter<'_> {
             }
             MirType::Fn { params, ret, .. } => self.lower_fn_type(ty, params, ret),
             MirType::Ptr(inner) | MirType::ViewPtr { inner, .. } | MirType::RawMutPtr(inner) => {
-                CType::Ptr(Box::new(self.lower_type(inner)))
+                CType::Ptr(child(self.lower_type(inner), &mut self.tree))
             }
-            MirType::RawPtr(inner) => CType::ConstPtr(Box::new(self.lower_type(inner))),
+            MirType::RawPtr(inner) => {
+                CType::ConstPtr(child(self.lower_type(inner), &mut self.tree))
+            }
             MirType::Cap(kind) => {
                 self.mark_cap_context_needed();
                 CType::Named(format!("denim_rt_cap_{}", kind.name()))
@@ -424,10 +449,12 @@ impl Emitter<'_> {
     fn ensure_named_typedef(&mut self, ty: &MirType, kind: CTypedefKind) -> CType {
         let name = format!("denim_rt_{}", self.type_mangle(ty));
         if self.declared_types.insert(name.clone()) {
-            self.typedefs.push(CTypedef {
+            let td = CTypedef {
                 name: name.clone(),
                 kind,
-            });
+            };
+            self.tree.declare_typedef(&td);
+            self.typedefs.push(td);
         }
         CType::Named(name)
     }
@@ -485,11 +512,11 @@ impl Emitter<'_> {
     }
 
     /// The C pointer a read-only parameter passes as: `const`, unless a cell inside may change.
-    pub(super) fn read_ptr(&self, ty: &MirType, c_ty: CType) -> CType {
+    pub(super) fn read_ptr(&mut self, ty: &MirType, c_ty: CType) -> CType {
         if self.mir.holds_cell(ty) {
-            CType::Ptr(Box::new(c_ty))
+            CType::Ptr(child(c_ty, &mut self.tree))
         } else {
-            CType::ConstPtr(Box::new(c_ty))
+            CType::ConstPtr(child(c_ty, &mut self.tree))
         }
     }
 
@@ -498,7 +525,7 @@ impl Emitter<'_> {
         for p in params {
             let base = self.lower_type(&p.ty);
             let p_c = if p.mode == ParamMode::Mut {
-                CType::Ptr(Box::new(base))
+                CType::Ptr(child(base, &mut self.tree))
             } else if super::opt::param_passes_by_borrow_ptr(self.mir, p.mode, &p.ty, ret) {
                 self.read_ptr(&p.ty, base)
             } else {

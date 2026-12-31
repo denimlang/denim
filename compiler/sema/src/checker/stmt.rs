@@ -230,14 +230,6 @@ impl<'a> Checker<'a> {
             self.check_local_decl_name(name, "a local", allow_unwrap, ctx)
         };
 
-        let value = if ctx.bare_decls.contains(&value.span)
-            && let ExprKind::Call { args, .. } = &super::first_use::strip_parens(value).kind
-            && let [literal] = args.as_slice()
-        {
-            &literal.value
-        } else {
-            value
-        };
         let predecided = if name.name != "_" {
             ctx.predecided_locals.get(&name.span).cloned()
         } else {
@@ -303,7 +295,7 @@ impl<'a> Checker<'a> {
             && !self.expr_is_writable_view_source(&hir_val, ctx)
         {
             let fix = if let Some(ref_text) = self.hir_expr_ref_deref_target(&hir_val) {
-                format!("use `with mut s := {ref_text}.make_mut() {{ ... }}`")
+                format!("use `with mut s := {ref_text}.clone_mut() {{ ... }}`")
             } else {
                 format!(
                     "declare `{}` without `mut`, or slice a `mut` variable",
@@ -344,11 +336,6 @@ impl<'a> Checker<'a> {
 
         let (inferred_elem_rule, elem_rule_inferred) =
             self.binding_elem_rule_from_init(&hir_val, &ty, mutable, ctx);
-        let redundant_cand = if predecided.is_none() && pending_kind.is_none() && name.name != "_" {
-            self.detect_redundant_decl_candidate(value, &ty, inferred_elem_rule.is_some())
-        } else {
-            None
-        };
         let local = ctx.declare_with_origin(
             name.name.clone(),
             mutable,
@@ -376,8 +363,6 @@ impl<'a> Checker<'a> {
                     decider_span: None,
                 },
             );
-        } else if let Some(cand) = redundant_cand {
-            ctx.redundant_decl_candidates.insert(local, cand);
         }
         if !mutable && is_owning_place {
             ctx.read_locals.insert(local);
@@ -770,9 +755,6 @@ impl<'a> Checker<'a> {
         value: &Expr,
         ctx: &mut FnContext,
     ) -> HirExpr {
-        if !Self::type_expects_ptr(target_ty) {
-            self.emit_redundant_deref_hint(value);
-        }
         let v = self.check_expr(value, Some(target_ty), ctx);
         if value_mut && !Self::type_expects_mut_ptr(target_ty) && !target_ty.is_error() {
             self.errors.push(
@@ -802,7 +784,7 @@ impl<'a> Checker<'a> {
         };
         if target_wants_writable_view && !self.expr_is_writable_view_source(&coerced, ctx) {
             let fix = if let Some(ref_text) = self.hir_expr_ref_deref_target(&coerced) {
-                format!("use `with mut s := {ref_text}.make_mut() {{ ... }}`")
+                format!("use `with mut s := {ref_text}.clone_mut() {{ ... }}`")
             } else {
                 "assign a slice of a `mut` buffer, or use a read-only binding".to_string()
             };
@@ -932,7 +914,7 @@ impl<'a> Checker<'a> {
         ctx: &mut FnContext,
     ) -> HirStmtKind {
         let prev_allow = ctx.allowing_make_mut_span;
-        ctx.allowing_make_mut_span = allowed_make_mut_span(w.mutable, &w.value);
+        ctx.allowing_make_mut_span = allowed_clone_mut_span(w.mutable, &w.value);
         let hir_val = self.check_expr(&w.value, None, ctx);
         ctx.allowing_make_mut_span = prev_allow;
         let is_make_mut = is_make_mut_hir(&hir_val);
@@ -1405,9 +1387,6 @@ impl<'a> Checker<'a> {
                 )),
             );
             return HirStmtKind::Return(Some(hir_error(expr.span)));
-        }
-        if !Self::type_expects_ptr(expected_ret) {
-            self.emit_redundant_deref_hint(expr);
         }
         let hir_e = if let Some(ptr_coerced) =
             self.try_coerce_into_ptr(hir_e.clone(), expected_ret, false, ctx)
@@ -1948,41 +1927,7 @@ impl<'a> Checker<'a> {
             None
         };
         let hint = predecided.as_ref().and_then(|(ty, _)| ty.as_int());
-        let err_before = self.errors.len();
         let (hir_start, hir_end, elem_ty) = self.check_int_pair(start_e, end_e, hint, "range", ctx);
-        if let Some((decided_ty, decide_span)) = &predecided
-            && self.errors.len() > err_before
-        {
-            let ty_name = self.type_name(decided_ty);
-            let end_lit = super::first_use::strip_parens(end_e);
-            let inclusive_fix = if !inclusive
-                && !hir_start.ty.is_error()
-                && let Some(k) = decided_ty.as_int()
-                && let ExprKind::IntLit(v) = end_lit.kind
-                && u128::try_from(k.max_value())
-                    .ok()
-                    .is_some_and(|max| v == max + 1)
-            {
-                let start_src = self.slice(start_e.span).trim();
-                Some(format!("{start_src}..={}", k.max_value()))
-            } else {
-                None
-            };
-            for err in &mut self.errors[err_before..] {
-                if let Some(ref repl) = inclusive_fix
-                    && err.span == end_lit.span
-                {
-                    *err = err
-                        .clone()
-                        .with_code_fix(iter_span, repl.clone())
-                        .with_fix(format!("write `{repl}` for an inclusive range"));
-                }
-                *err = err.clone().with_secondary(
-                    *decide_span,
-                    format!("type `{ty_name}` decided from first use here"),
-                );
-            }
-        }
         if let (Some(lo), Some(hi)) = (
             self.eval_hir_const_int(&hir_start),
             self.eval_hir_const_int(&hir_end),
@@ -2399,7 +2344,7 @@ fn if_expr_wants_expected(ie: &IfExpr) -> bool {
         || expr_wants_expected_hint(&ie.else_expr)
 }
 
-fn allowed_make_mut_span(mutable: bool, expr: &Expr) -> Option<Span> {
+fn allowed_clone_mut_span(mutable: bool, expr: &Expr) -> Option<Span> {
     if !mutable {
         return None;
     }
@@ -2408,14 +2353,18 @@ fn allowed_make_mut_span(mutable: bool, expr: &Expr) -> Option<Span> {
         cur = inner;
     }
     match &cur.kind {
-        ExprKind::MethodCall { method, .. } if method.name == "make_mut" => Some(cur.span),
+        ExprKind::MethodCall { method, .. }
+            if matches!(method.name.as_str(), "clone_mut" | "make_mut") =>
+        {
+            Some(cur.span)
+        }
         ExprKind::Try(inner) => {
             let mut inner_cur = inner.as_ref();
             while let ExprKind::Group(g) = &inner_cur.kind {
                 inner_cur = g;
             }
             if let ExprKind::MethodCall { method, .. } = &inner_cur.kind
-                && method.name == "try_make_mut"
+                && matches!(method.name.as_str(), "try_clone_mut" | "try_make_mut")
             {
                 Some(inner_cur.span)
             } else {

@@ -1,7 +1,9 @@
 //! C11 emission: builds a safe C syntax tree and prints it.
 
 pub mod c_ast;
+mod c_expr;
 pub mod emit;
+mod llvm;
 pub mod print;
 
 use denim_mir::MirModule;
@@ -9,8 +11,9 @@ use denim_mir::MirModule;
 pub use c_ast::CFile;
 pub use emit::{
     SHIM_RESULT_DROPPED, SHIM_VOID_POINTER, SHIM_WRONG_RESULT, ShimFile, ShimHeaders, build_c_file,
-    build_shim_files,
+    build_shim_files, fn_c_names, is_fn_symbol, without_fn_prefix,
 };
+pub use llvm::LlvmProgram;
 pub use print::print_c_file;
 
 /// Exit status used by `denim_rt_trap` for every trap, `panic`, and plain out-of-memory stop.
@@ -23,6 +26,15 @@ pub fn emit_c(mir: &MirModule) -> String {
     let mut c = print_c_file(&c_file);
     append_c_hash(&mut c);
     c
+}
+
+/// Emits textual LLVM IR and its companion C file from a lowered `MirModule`, for the machine
+/// the compiler runs on.
+///
+/// # Errors
+/// Names the construct when the program uses one the LLVM backend does not handle.
+pub fn emit_llvm(mir: &MirModule) -> Result<LlvmProgram, String> {
+    llvm::lower_c_file(build_c_file(mir))
 }
 
 /// Appends a deterministic hash of the emitted C with external linkage so the linker keeps it and

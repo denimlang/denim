@@ -347,22 +347,8 @@ fn main() {
     assert!(fix_out.status.success(), "fix failed: {fix_out:?}");
 
     let fixed = fs::read_to_string(&file).expect("read fixed");
-    assert!(
-        fixed.contains("return MutPtr(x)"),
-        "return MutPtr should remain valid: {fixed}"
-    );
-    assert!(
-        fixed.contains("bx.p = MutPtr(b)"),
-        "assign RHS MutPtr should remain valid: {fixed}"
-    );
-    assert!(
-        fixed.contains("Box{p: mut a}"),
-        "struct field MutPtr should fix to mut a: {fixed}"
-    );
-    assert!(
-        fixed.contains("take(mut a)"),
-        "call arg MutPtr should fix to mut a: {fixed}"
-    );
+    // `MutPtr(...)` shows what is lent, so no hint asks to delete it, wherever it stands.
+    assert_eq!(fixed, src);
 
     let run_out = denim_cmd()
         .env("DENIM_STRICT_CERTIFY", "1")

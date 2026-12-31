@@ -1796,7 +1796,7 @@ fn main() {
     let first = dir.join("first.den");
     fs::write(
         &first,
-        "fn main() {\n    mut xs := [..]int{3, 1, 2}\n    sort(mut xs)\n}\n",
+        "fn main() {\n    mut xs := [..]int{3, 1, 2}\n    sort_stable_alloc_by(mut xs, (a, b) => a < b)\n}\n",
     )
     .unwrap();
     let store = dir.join("proofs");

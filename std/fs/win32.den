@@ -38,12 +38,8 @@ fn windows_error(code: c_ulong, path: string) -> Error {
     return windows_io_error(code, path)
 }
 
-// A number too large for an `int` everywhere is left out; the system's own are far smaller.
 fn windows_io_error(code: c_ulong, path: string) -> Error {
-    if code > 2147483647 {
-        return uncoded(path)
-    }
-    return .Io(err_path(path), os.Code(int(code)))
+    return .Io(err_path(path), windows_code(code))
 }
 
 fn windows_fail(path: string) -> Error {
@@ -332,8 +328,8 @@ fn windows_folder_attribute(attributes: u32) -> bool {
     return u32(w32(attributes) & w32(16)) == 16
 }
 
-fn windows_remove(path: string) -> Result[void, Error] {
-    name := wide([]u8(path), []u8("")) or { return Err(uncoded(path)) }
+fn windows_remove(path: string) -> Result[void, os.Code] {
+    name := wide([]u8(path), []u8("")) or { return Err(os.Code(0)) }
     if unsafe { DeleteFileW(w_ptr(name)) } != 0 {
         return
     }
@@ -342,11 +338,31 @@ fn windows_remove(path: string) -> Result[void, Error] {
     if code == 5 {
         if attributes := windows_attributes(name) {
             if windows_folder_attribute(attributes) {
-                return windows_done(unsafe { RemoveDirectoryW(w_ptr(name)) }, path)
+                if unsafe { RemoveDirectoryW(w_ptr(name)) } != 0 {
+                    return
+                }
+                return Err(windows_code(unsafe { GetLastError() }))
             }
         }
     }
-    return Err(windows_error(code, path))
+    return Err(windows_code(code))
+}
+
+// 0 for a number too large for an `int` everywhere; the system's own are far smaller.
+fn windows_code(code: c_ulong) -> os.Code {
+    if code > 2147483647 {
+        return os.Code(0)
+    }
+    return os.Code(int(code))
+}
+
+// The `Error` for a number `windows_code` made.
+fn windows_coded(code: os.Code, path: string) -> Error {
+    number := int(code)
+    if number < 0 || number > 2147483647 {
+        return uncoded(path)
+    }
+    return windows_error(c_ulong(number), path)
 }
 
 fn windows_rename(from: string, to: string) -> Result[void, Error] {

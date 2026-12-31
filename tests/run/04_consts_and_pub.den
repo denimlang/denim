@@ -12,7 +12,7 @@ pub struct Pair {
 }
 
 pub fn sum_table(xs: []u8) -> int {
-    mut s := 0
+    mut s := u8(0)
     for x in xs {
         s += x
     }

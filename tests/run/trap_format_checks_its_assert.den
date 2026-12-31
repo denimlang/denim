@@ -1,0 +1,17 @@
+// trap: trap_format_checks_its_assert.den:9
+// trap-contains: assertion failed: self.n < 100
+use std.fmt
+
+struct Loud: fmt.Format {
+    n: int
+
+    fn format(self, mut w: fmt.Writer) {
+        assert(self.n < 100)
+        w.write("loud")
+    }
+}
+
+fn main() {
+    x := Loud{n: 500}
+    print("{x}")
+}

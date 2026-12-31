@@ -1,5 +1,6 @@
 //! Refuses a value that would hold a view of text or elements it owns, and text freed while a view of it is used.
 
+use crate::CheckFix;
 use std::collections::HashSet;
 
 use denim_mir::{
@@ -180,10 +181,8 @@ impl TextFlow<'_> {
                         errors.push((
                             format!("self_view_{holder}"),
                             CheckError::new(own_view_message(&holder, &viewed), span)
-                                .with_fix(if holds_text(self.mir, &write.place.ty) {
-                                    "store a copy: call `.clone()` on the value"
-                                } else {
-                                    "store positions in place of the view, or a `[..]T` with a copy of the elements"
+                                .with_check_fix(CheckFix::StoreOwnText {
+                                    holds_text: holds_text(self.mir, &write.place.ty),
                                 }),
                         ));
                     }
@@ -599,7 +598,7 @@ impl TextFlow<'_> {
                             };
                             let err = CheckError::new(message, span)
                                 .with_secondary(at, label)
-                                .with_fix("take a copy there: call `.clone()` on the view");
+                                .with_check_fix(CheckFix::CloneViewThere);
                             errors.push((format!("self_view_call_{name}"), err));
                         }
                     }
@@ -626,7 +625,7 @@ impl TextFlow<'_> {
                 span,
             )
             .with_secondary(at, format!("a view of `{name}` outlives its text here"))
-            .with_fix("take a copy there: call `.clone()` on the view");
+            .with_check_fix(CheckFix::CloneViewThere);
             errors.push((format!("self_view_fn_{}_{name}", fn_id.0), err));
         }
     }
@@ -637,7 +636,7 @@ fn changed_while_viewed(name: &str, span: Span) -> CheckError {
         format!("`{name}` is changed here while a view of it is still used in this statement"),
         span,
     )
-    .with_fix("make the change in a statement of its own, before or after this one")
+    .with_check_fix(CheckFix::SeparateStatement)
 }
 
 fn own_view_message(holder: &str, viewed: &str) -> String {

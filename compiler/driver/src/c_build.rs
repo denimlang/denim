@@ -315,6 +315,51 @@ pub(crate) fn compile(
     Ok(link)
 }
 
+/// Compiles the IR of `--backend=llvm` into an object for the link, next to its companion C.
+pub(crate) fn compile_ll(
+    tools: &Toolchain,
+    cmd_name: &str,
+    mode: BuildMode,
+    platform: Platform,
+    c_path: &Path,
+    ll: &str,
+    link: &mut NativeLink,
+) -> Result<(), ExitCode> {
+    let path = c_path.with_extension("ll");
+    if let Err(e) = fs::write(&path, ll) {
+        panel::stop();
+        eprintln!("{cmd_name}: cannot write `{}`: {e}", path.display());
+        return Err(ExitCode::from(1));
+    }
+    let object = c_path.with_extension("ll.o");
+    let mut args = crate::toolchain_args(
+        tools,
+        cmd_name,
+        mode,
+        platform,
+        Step::CompileC { frameworks: false },
+    )?;
+    args.push(mode.opt_flag().to_string());
+    // The IR names no target, so clang gives it this machine's.
+    args.push("-Wno-override-module".to_string());
+    args.extend([
+        "-c".to_string(),
+        path.display().to_string(),
+        "-o".to_string(),
+        object.display().to_string(),
+    ]);
+    let (cmd, out, dur) = run_clang(tools, cmd_name, &args)?;
+    if !out.status.success() {
+        panel::stop();
+        eprint!("{}", String::from_utf8_lossy(&out.stderr));
+        eprintln!("{cmd_name}: internal error: clang rejected the LLVM IR");
+        return Err(ExitCode::from(1));
+    }
+    link.commands.push((cmd, dur));
+    link.objects.push(object);
+    Ok(())
+}
+
 /// Where a shim finds its package's own headers, and what it links with.
 fn shim_needs<'a>(target: &'a LoadedTarget, pkg: &str) -> Option<(Option<&'a Path>, Vec<&'a str>)> {
     if let Some(lib) = StdCLib::from_name(pkg) {

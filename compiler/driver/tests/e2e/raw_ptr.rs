@@ -551,7 +551,7 @@ fn main() {
     mut ys := [..]int{3, 1, 2}
     p := unsafe { RawMutPtr[int](RawMutPtr(i).addr()) }
     i = 2
-    sort_by(mut ys, (a, b) => {
+    sort_stable_alloc_by(mut ys, (a, b) => {
         unsafe { p.write(1000000) }
         return a < b
     })

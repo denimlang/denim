@@ -363,9 +363,6 @@ impl<'a> Checker<'a> {
         for elem in elems {
             let is_own = matches!(&elem.kind, ExprKind::Own(_));
             let arg_text = self.slice(elem.span).trim().to_string();
-            if !Self::type_expects_ptr(&elem_ty) && !is_own {
-                self.emit_redundant_deref_hint(elem);
-            }
             let prev_own = ctx.needs_own_on_unwrap;
             ctx.needs_own_on_unwrap = !is_own;
             let raw = match (&elem.kind, row_ty) {
@@ -950,9 +947,6 @@ impl<'a> Checker<'a> {
             };
 
             self.record_def(f_init.name.span, fdef.span);
-            if !Self::type_expects_ptr(&fdef.ty) {
-                self.emit_redundant_deref_hint(&f_init.value);
-            }
             let prev_mut_span = ctx.mut_prefix_allowed_span;
             ctx.mut_prefix_allowed_span = Some(f_init.value.span);
             let val = self.check_expr(&f_init.value, Some(&fdef.ty), ctx);

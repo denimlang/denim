@@ -4,13 +4,15 @@ use std::fmt::Write as _;
 
 use denim_sema::{FloatKind, IntKind};
 
-use crate::c_ast::{CBitOp, CCmpOp, CDivOp, CExpr, CFloatOp, CInit, CShiftOp, CType, CWrapOp};
+use crate::c_ast::{
+    CBitOp, CCmpOp, CDivOp, CExpr, CExprKind, CFloatOp, CInit, CShiftOp, CTree, CType, CWrapOp,
+};
 
 use super::decl::{c_int_type, c_unsigned_for, print_type};
 
-pub(super) fn print_init(out: &mut String, init: &CInit) {
+pub(super) fn print_init(out: &mut String, tree: &CTree, init: &CInit) {
     match init {
-        CInit::Expr(e) => print_expr(out, e),
+        CInit::Expr(e) => print_expr(out, tree, e),
         CInit::Zero => out.push_str("{0}"),
         CInit::StructFields(fields) => {
             out.push_str("{ ");
@@ -19,7 +21,7 @@ pub(super) fn print_init(out: &mut String, init: &CInit) {
                     out.push_str(", ");
                 }
                 let _ = write!(out, ".{fname} = ");
-                print_init(out, finit);
+                print_init(out, tree, finit);
             }
             out.push_str(" }");
         }
@@ -29,127 +31,150 @@ pub(super) fn print_init(out: &mut String, init: &CInit) {
                 if i > 0 {
                     out.push_str(", ");
                 }
-                print_init(out, elem);
+                print_init(out, tree, elem);
             }
             out.push_str(" }");
         }
     }
 }
 
-pub(super) fn print_expr(out: &mut String, expr: &CExpr) {
-    match expr {
-        CExpr::Ident(name) => out.push_str(name),
-        CExpr::IntLit(val, k) => print_int_lit(out, *val, *k),
-        CExpr::FloatLit { bits, kind } => print_float_lit(out, *bits, *kind),
-        CExpr::BoolLit(b) => out.push_str(if *b { "true" } else { "false" }),
-        CExpr::StringLit(s) => print_c_string(out, s),
-        CExpr::Cmp { op, lhs, rhs } => {
+pub(super) fn print_expr(out: &mut String, tree: &CTree, expr: &CExpr) {
+    match &expr.kind {
+        CExprKind::Ident(name) => out.push_str(name),
+        CExprKind::Implicit(inner) => print_expr(out, tree, &tree[*inner]),
+        CExprKind::IntLit(val, k) => print_int_lit(out, *val, *k),
+        CExprKind::FloatLit { bits, kind } => print_float_lit(out, *bits, *kind),
+        CExprKind::BoolLit(b) => out.push_str(if *b { "true" } else { "false" }),
+        CExprKind::StringLit(s) => print_c_string(out, s),
+        CExprKind::Cmp { op, lhs, rhs } => {
             out.push('(');
-            print_cmp_inner(out, *op, lhs, rhs);
+            print_cmp_inner(out, tree, *op, &tree[*lhs], &tree[*rhs]);
             out.push(')');
         }
-        CExpr::LogicalAnd(lhs, rhs) => print_paren_infix(out, lhs, " && ", rhs),
-        CExpr::LogicalOr(lhs, rhs) => print_paren_infix(out, lhs, " || ", rhs),
-        CExpr::BoolNot(inner) => print_wrapped(out, "(!", inner, ")"),
-        CExpr::BitNot { expr: inner, kind } => {
+        CExprKind::LogicalAnd(lhs, rhs) => {
+            print_paren_infix(out, tree, &tree[*lhs], " && ", &tree[*rhs])
+        }
+        CExprKind::LogicalOr(lhs, rhs) => {
+            print_paren_infix(out, tree, &tree[*lhs], " || ", &tree[*rhs])
+        }
+        CExprKind::BoolNot(inner) => print_wrapped(out, tree, "(!", &tree[*inner], ")"),
+        CExprKind::BitNot { expr: inner, kind } => {
             let ty = c_int_type(*kind);
             let _ = write!(out, "({ty})(~(");
-            print_expr(out, inner);
+            print_expr(out, tree, &tree[*inner]);
             out.push_str("))");
         }
-        CExpr::FloatNeg(inner) => print_wrapped(out, "(-", inner, ")"),
-        CExpr::FloatArith { op, lhs, rhs } => print_float_arith(out, *op, lhs, rhs),
-        CExpr::Bitwise { .. }
-        | CExpr::WrapNeg { .. }
-        | CExpr::WrapArith { .. }
-        | CExpr::DivRem { .. }
-        | CExpr::Shift { .. } => print_int_op_expr(out, expr),
-        CExpr::IntCast { expr: inner, to } => {
+        CExprKind::FloatNeg(inner) => print_wrapped(out, tree, "(-", &tree[*inner], ")"),
+        CExprKind::FloatArith { op, lhs, rhs } => {
+            print_float_arith(out, tree, *op, &tree[*lhs], &tree[*rhs])
+        }
+        CExprKind::Bitwise { .. }
+        | CExprKind::WrapNeg { .. }
+        | CExprKind::WrapArith { .. }
+        | CExprKind::DivRem { .. }
+        | CExprKind::Shift { .. } => print_int_op_expr(out, tree, expr),
+        CExprKind::IntCast { expr: inner, to } => {
             let _ = write!(out, "({})(", c_int_type(*to));
-            print_expr(out, inner);
+            print_expr(out, tree, &tree[*inner]);
             out.push(')');
         }
-        CExpr::Cast { ty, expr: inner } => {
+        CExprKind::Cast { ty, expr: inner } => {
             out.push('(');
-            print_type(out, ty);
+            print_type(out, tree, ty);
             out.push_str(")(");
-            print_expr(out, inner);
+            print_expr(out, tree, &tree[*inner]);
             out.push(')');
         }
-        CExpr::SizeOf(ty) => {
+        CExprKind::SizeOf(ty) => {
             out.push_str("sizeof(");
-            print_type(out, ty);
+            print_type(out, tree, ty);
             out.push(')');
         }
-        CExpr::AlignOf(ty) => {
+        CExprKind::AlignOf(ty) => {
             out.push_str("_Alignof(");
-            print_type(out, ty);
+            print_type(out, tree, ty);
             out.push(')');
         }
-        CExpr::PtrArith { ptr, offset, sub } => {
-            print_paren_infix(out, ptr, if *sub { " - " } else { " + " }, offset);
+        CExprKind::PtrArith { ptr, offset, sub } => {
+            print_paren_infix(
+                out,
+                tree,
+                &tree[*ptr],
+                if *sub { " - " } else { " + " },
+                &tree[*offset],
+            );
         }
-        CExpr::SizeMul(lhs, rhs) => print_paren_infix(out, lhs, " * ", rhs),
-        CExpr::SizeDiv(lhs, rhs) => print_paren_infix(out, lhs, " / ", rhs),
-        CExpr::Index { arr, index } => {
-            print_expr(out, arr);
+        CExprKind::SizeMul(lhs, rhs) => {
+            print_paren_infix(out, tree, &tree[*lhs], " * ", &tree[*rhs])
+        }
+        CExprKind::SizeDiv(lhs, rhs) => {
+            print_paren_infix(out, tree, &tree[*lhs], " / ", &tree[*rhs])
+        }
+        CExprKind::Index { arr, index } => {
+            print_expr(out, tree, &tree[*arr]);
             out.push('[');
-            print_expr(out, index);
+            print_expr(out, tree, &tree[*index]);
             out.push(']');
         }
-        CExpr::Field {
+        CExprKind::Field {
             base,
             name,
             via_ptr,
         } => {
             // A cast binds more loosely than `->` and `.`.
-            if matches!(**base, CExpr::Cast { .. }) {
-                print_wrapped(out, "(", base, ")");
+            if matches!(tree[*base].kind, CExprKind::Cast { .. }) {
+                print_wrapped(out, tree, "(", &tree[*base], ")");
             } else {
-                print_expr(out, base);
+                print_expr(out, tree, &tree[*base]);
             }
             out.push_str(if *via_ptr { "->" } else { "." });
             out.push_str(name);
         }
-        CExpr::AddrOf(inner) => print_wrapped(out, "(&", inner, ")"),
-        CExpr::Deref(inner) => print_wrapped(out, "(*", inner, ")"),
-        CExpr::Call { callee, args } => {
+        CExprKind::AddrOf(inner) => print_wrapped(out, tree, "(&", &tree[*inner], ")"),
+        CExprKind::Deref(inner) => print_wrapped(out, tree, "(*", &tree[*inner], ")"),
+        CExprKind::Call { callee, args } => {
             out.push_str(callee);
-            print_call_args(out, args);
+            print_call_args(out, tree, args);
         }
-        CExpr::CallIndirect { fn_expr, args } => {
-            print_expr(out, fn_expr);
-            print_call_args(out, args);
+        CExprKind::CallIndirect { fn_expr, args } => {
+            print_expr(out, tree, &tree[*fn_expr]);
+            print_call_args(out, tree, args);
         }
-        CExpr::CompoundLit { ty, init } => {
+        CExprKind::CompoundLit { ty, init } => {
             out.push('(');
-            print_type(out, ty);
+            print_type(out, tree, ty);
             out.push(')');
-            print_init(out, init);
+            print_init(out, tree, &tree[*init]);
         }
-        CExpr::Ternary {
+        CExprKind::Ternary {
             cond,
             then_expr,
             else_expr,
-        } => print_ternary(out, cond, then_expr, else_expr),
-        CExpr::CastToCInt(inner) => print_wrapped(out, "(int)(", inner, ")"),
-        CExpr::CastToSize(inner) => print_wrapped(out, "(size_t)(", inner, ")"),
-        CExpr::SliceConstruct { .. } => print_slice_construct_expr(out, expr),
+        } => print_ternary(
+            out,
+            tree,
+            &tree[*cond],
+            &tree[*then_expr],
+            &tree[*else_expr],
+        ),
+        CExprKind::CastToCInt(inner) => print_wrapped(out, tree, "(int)(", &tree[*inner], ")"),
+        CExprKind::CastToSize(inner) => print_wrapped(out, tree, "(size_t)(", &tree[*inner], ")"),
+        CExprKind::SliceConstruct { .. } => print_slice_construct_expr(out, tree, expr),
     }
 }
 
-fn print_float_arith(out: &mut String, op: CFloatOp, lhs: &CExpr, rhs: &CExpr) {
+fn print_float_arith(out: &mut String, tree: &CTree, op: CFloatOp, lhs: &CExpr, rhs: &CExpr) {
     let sym = match op {
         CFloatOp::Add => " + ",
         CFloatOp::Sub => " - ",
         CFloatOp::Mul => " * ",
         CFloatOp::Div => " / ",
     };
-    print_paren_infix(out, lhs, sym, rhs);
+    print_paren_infix(out, tree, lhs, sym, rhs);
 }
 
-fn print_slice_construct_expr(out: &mut String, expr: &CExpr) {
-    let CExpr::SliceConstruct {
+fn print_slice_construct_expr(out: &mut String, tree: &CTree, expr: &CExpr) {
+    let CExprKind::SliceConstruct {
         view_ty,
         data_ptr,
         empty_sentinel,
@@ -157,60 +182,67 @@ fn print_slice_construct_expr(out: &mut String, expr: &CExpr) {
         end,
         inclusive,
         is_string,
-    } = expr
+    } = &expr.kind
     else {
         unreachable!();
     };
     print_slice_construct(
         out,
+        tree,
         view_ty,
-        data_ptr,
+        &tree[*data_ptr],
         empty_sentinel,
-        start,
-        end,
+        &tree[*start],
+        &tree[*end],
         *inclusive,
         *is_string,
     );
 }
 
-fn print_ternary(out: &mut String, cond: &CExpr, then_expr: &CExpr, else_expr: &CExpr) {
+fn print_ternary(
+    out: &mut String,
+    tree: &CTree,
+    cond: &CExpr,
+    then_expr: &CExpr,
+    else_expr: &CExpr,
+) {
     out.push('(');
-    print_expr(out, cond);
+    print_expr(out, tree, cond);
     out.push_str(" ? ");
-    print_expr(out, then_expr);
+    print_expr(out, tree, then_expr);
     out.push_str(" : ");
-    print_expr(out, else_expr);
+    print_expr(out, tree, else_expr);
     out.push(')');
 }
 
-fn print_paren_infix(out: &mut String, lhs: &CExpr, op: &str, rhs: &CExpr) {
+fn print_paren_infix(out: &mut String, tree: &CTree, lhs: &CExpr, op: &str, rhs: &CExpr) {
     out.push('(');
-    print_expr(out, lhs);
+    print_expr(out, tree, lhs);
     out.push_str(op);
-    print_expr(out, rhs);
+    print_expr(out, tree, rhs);
     out.push(')');
 }
 
-fn print_wrapped(out: &mut String, prefix: &str, inner: &CExpr, suffix: &str) {
+fn print_wrapped(out: &mut String, tree: &CTree, prefix: &str, inner: &CExpr, suffix: &str) {
     out.push_str(prefix);
-    print_expr(out, inner);
+    print_expr(out, tree, inner);
     out.push_str(suffix);
 }
 
-fn print_call_args(out: &mut String, args: &[CExpr]) {
+fn print_call_args(out: &mut String, tree: &CTree, args: &[CExpr]) {
     out.push('(');
     for (i, a) in args.iter().enumerate() {
         if i > 0 {
             out.push_str(", ");
         }
-        print_expr(out, a);
+        print_expr(out, tree, a);
     }
     out.push(')');
 }
 
-fn print_int_op_expr(out: &mut String, expr: &CExpr) {
-    match expr {
-        CExpr::Bitwise { op, lhs, rhs, kind } => {
+fn print_int_op_expr(out: &mut String, tree: &CTree, expr: &CExpr) {
+    match &expr.kind {
+        CExprKind::Bitwise { op, lhs, rhs, kind } => {
             let op_s = match op {
                 CBitOp::And => "&",
                 CBitOp::Or => "|",
@@ -218,12 +250,12 @@ fn print_int_op_expr(out: &mut String, expr: &CExpr) {
             };
             let ty = c_int_type(*kind);
             let _ = write!(out, "({ty})(");
-            print_expr(out, lhs);
+            print_expr(out, tree, &tree[*lhs]);
             let _ = write!(out, " {op_s} ");
-            print_expr(out, rhs);
+            print_expr(out, tree, &tree[*rhs]);
             out.push(')');
         }
-        CExpr::WrapNeg { kind, expr: inner } => {
+        CExprKind::WrapNeg { kind, expr: inner } => {
             let dst = c_int_type(*kind);
             let uty = c_unsigned_for(*kind);
             let promo = if kind.bit_width() < 32 {
@@ -232,10 +264,10 @@ fn print_int_op_expr(out: &mut String, expr: &CExpr) {
                 uty
             };
             let _ = write!(out, "({dst})(({promo})0 - ");
-            print_unsigned_promo(out, inner, *kind);
+            print_unsigned_promo(out, tree, &tree[*inner], *kind);
             out.push(')');
         }
-        CExpr::WrapArith { op, kind, lhs, rhs } => {
+        CExprKind::WrapArith { op, kind, lhs, rhs } => {
             let op_s = match op {
                 CWrapOp::Add => "+",
                 CWrapOp::Sub => "-",
@@ -243,17 +275,17 @@ fn print_int_op_expr(out: &mut String, expr: &CExpr) {
             };
             let dst = c_int_type(*kind);
             let _ = write!(out, "({dst})(");
-            print_unsigned_promo(out, lhs, *kind);
+            print_unsigned_promo(out, tree, &tree[*lhs], *kind);
             let _ = write!(out, " {op_s} ");
-            print_unsigned_promo(out, rhs, *kind);
+            print_unsigned_promo(out, tree, &tree[*rhs], *kind);
             out.push(')');
         }
-        CExpr::DivRem { op, kind, lhs, rhs } => {
+        CExprKind::DivRem { op, kind, lhs, rhs } => {
             if *op == CDivOp::Rem && kind.is_signed() {
                 let _ = write!(out, "denim_rt_rem_{}(", kind.name());
-                print_expr(out, lhs);
+                print_expr(out, tree, &tree[*lhs]);
                 out.push_str(", ");
-                print_expr(out, rhs);
+                print_expr(out, tree, &tree[*rhs]);
                 out.push(')');
                 return;
             }
@@ -263,26 +295,26 @@ fn print_int_op_expr(out: &mut String, expr: &CExpr) {
             };
             let dst = c_int_type(*kind);
             let _ = write!(out, "({dst})(");
-            print_expr(out, lhs);
+            print_expr(out, tree, &tree[*lhs]);
             let _ = write!(out, " {op_s} ");
-            print_expr(out, rhs);
+            print_expr(out, tree, &tree[*rhs]);
             out.push(')');
         }
-        CExpr::Shift { op, kind, lhs, rhs } => {
+        CExprKind::Shift { op, kind, lhs, rhs } => {
             let dst = c_int_type(*kind);
             match op {
                 CShiftOp::Shl => {
                     let _ = write!(out, "({dst})(");
-                    print_unsigned_promo(out, lhs, *kind);
+                    print_unsigned_promo(out, tree, &tree[*lhs], *kind);
                     out.push_str(" << (unsigned)");
-                    print_expr(out, rhs);
+                    print_expr(out, tree, &tree[*rhs]);
                     out.push(')');
                 }
                 CShiftOp::Shr => {
                     let _ = write!(out, "({dst})(");
-                    print_expr(out, lhs);
+                    print_expr(out, tree, &tree[*lhs]);
                     out.push_str(" >> (unsigned)");
-                    print_expr(out, rhs);
+                    print_expr(out, tree, &tree[*rhs]);
                     out.push(')');
                 }
             }
@@ -294,6 +326,7 @@ fn print_int_op_expr(out: &mut String, expr: &CExpr) {
 #[allow(clippy::too_many_arguments)]
 fn print_slice_construct(
     out: &mut String,
+    tree: &CTree,
     view_ty: &CType,
     data_ptr: &CExpr,
     empty_sentinel: &str,
@@ -303,37 +336,37 @@ fn print_slice_construct(
     is_string: bool,
 ) {
     out.push('(');
-    print_type(out, view_ty);
+    print_type(out, tree, view_ty);
     if is_string {
         out.push_str("){ .data = ((");
-        print_expr(out, data_ptr);
+        print_expr(out, tree, data_ptr);
         out.push_str(") != NULL ? (");
-        print_expr(out, data_ptr);
+        print_expr(out, tree, data_ptr);
         out.push_str(") + (");
-        print_expr(out, start);
+        print_expr(out, tree, start);
         out.push_str(") : \"\"), .len = ");
-    } else if matches!(data_ptr, CExpr::Ident(name) if name == "NULL") {
+    } else if matches!(&data_ptr.kind, CExprKind::Ident(name) if name == "NULL") {
         let _ = write!(out, "){{ .data = &{empty_sentinel}, .len = ");
     } else {
         out.push_str("){ .data = ((");
-        print_expr(out, data_ptr);
+        print_expr(out, tree, data_ptr);
         out.push_str(") != NULL ? (");
-        print_expr(out, data_ptr);
+        print_expr(out, tree, data_ptr);
         out.push_str(") + (");
-        print_expr(out, start);
+        print_expr(out, tree, start);
         let _ = write!(out, ") : &{empty_sentinel}), .len = ");
     }
     if inclusive {
         out.push_str("((");
-        print_expr(out, end);
+        print_expr(out, tree, end);
         out.push_str(") - (");
-        print_expr(out, start);
+        print_expr(out, tree, start);
         out.push_str(")) + 1");
     } else {
         out.push('(');
-        print_expr(out, end);
+        print_expr(out, tree, end);
         out.push_str(") - (");
-        print_expr(out, start);
+        print_expr(out, tree, start);
         out.push(')');
     }
     if is_string {
@@ -483,7 +516,13 @@ pub(super) fn escape_c_str_body(out: &mut String, s: &str) {
     }
 }
 
-pub(super) fn print_cmp_inner(out: &mut String, op: CCmpOp, lhs: &CExpr, rhs: &CExpr) {
+pub(super) fn print_cmp_inner(
+    out: &mut String,
+    tree: &CTree,
+    op: CCmpOp,
+    lhs: &CExpr,
+    rhs: &CExpr,
+) {
     let op_s = match op {
         CCmpOp::Eq => "==",
         CCmpOp::NotEq => "!=",
@@ -492,12 +531,12 @@ pub(super) fn print_cmp_inner(out: &mut String, op: CCmpOp, lhs: &CExpr, rhs: &C
         CCmpOp::Gt => ">",
         CCmpOp::GtEq => ">=",
     };
-    print_expr(out, lhs);
+    print_expr(out, tree, lhs);
     let _ = write!(out, " {op_s} ");
-    print_expr(out, rhs);
+    print_expr(out, tree, rhs);
 }
 
-fn print_unsigned_promo(out: &mut String, expr: &CExpr, kind: IntKind) {
+fn print_unsigned_promo(out: &mut String, tree: &CTree, expr: &CExpr, kind: IntKind) {
     let uty = c_unsigned_for(kind);
     if kind.bit_width() < 32 {
         if kind.is_signed() {
@@ -508,5 +547,5 @@ fn print_unsigned_promo(out: &mut String, expr: &CExpr, kind: IntKind) {
     } else if kind.is_signed() {
         let _ = write!(out, "({uty})");
     }
-    print_expr(out, expr);
+    print_expr(out, tree, expr);
 }

@@ -13,7 +13,7 @@ use std::collections::HashMap;
 use std::path::Path;
 use std::process::Command;
 
-use denim_mir::{CheckKind, MirFn, MirModule, TypeOwner};
+use denim_mir::{CheckKind, MirModule};
 use denim_prove::CheckReportEntry;
 
 use crate::ProvedModule;
@@ -437,8 +437,7 @@ fn build_fn_index(target: &LoadedTarget, mir: Option<&MirModule>) -> HashMap<Str
         .map(|t| (t.fn_id, t.name.as_str()))
         .collect();
 
-    for f in &mir.functions {
-        let c_name = c_fn_name(mir, f);
+    for (f, c_name) in mir.functions.iter().zip(denim_cgen::fn_c_names(mir)) {
         let (file_name, decl_line) = mir.resolve_loc(f.span, f.decl_line, f.span);
         let file = file_name.to_string();
         let dep_pkg = f.pkg.as_deref().filter(|p| root_pkg != Some(*p));
@@ -471,65 +470,10 @@ fn build_fn_index(target: &LoadedTarget, mir: Option<&MirModule>) -> HashMap<Str
     map
 }
 
-fn c_fn_name(mir: &MirModule, f: &MirFn) -> String {
-    let pkg_pfx = f
-        .pkg
-        .as_deref()
-        .map_or_else(String::new, |p| format!("{p}_"));
-    match f.owner {
-        Some(TypeOwner::Struct(sid)) => {
-            let tname = &mir.structs[sid.0].name;
-            format!(
-                "denim_fn_{pkg_pfx}{}{tname}_{}{}",
-                tname.len(),
-                f.name.len(),
-                f.name
-            )
-        }
-        Some(TypeOwner::Enum(eid)) => {
-            let tname = &mir.enums[eid.0].name;
-            format!(
-                "denim_fn_{pkg_pfx}{}{tname}_{}{}",
-                tname.len(),
-                f.name.len(),
-                f.name
-            )
-        }
-        Some(TypeOwner::Distinct(did)) => {
-            let tname = &mir.distincts[did.0].name;
-            format!(
-                "denim_fn_{pkg_pfx}{}{tname}_{}{}",
-                tname.len(),
-                f.name.len(),
-                f.name
-            )
-        }
-        Some(TypeOwner::BuiltinAlloc) => {
-            format!("denim_fn_{pkg_pfx}5Alloc_{}{}", f.name.len(), f.name)
-        }
-        Some(TypeOwner::BuiltinString) => {
-            format!("denim_fn_{pkg_pfx}6string_{}{}", f.name.len(), f.name)
-        }
-        Some(TypeOwner::BuiltinBytes) => {
-            format!("denim_fn_{pkg_pfx}5bytes_{}{}", f.name.len(), f.name)
-        }
-        Some(TypeOwner::BuiltinInt(k)) => {
-            let tname = k.name();
-            format!(
-                "denim_fn_{pkg_pfx}{}{tname}_{}{}",
-                tname.len(),
-                f.name.len(),
-                f.name
-            )
-        }
-        None => format!("denim_fn_{pkg_pfx}{}", f.name),
-    }
-}
-
 fn resolve_denim_frames(raw: &[RawFrame], fn_index: &HashMap<String, FnMeta>) -> Vec<DisplayFrame> {
     let mut out: Vec<DisplayFrame> = Vec::new();
     for rf in raw {
-        if !rf.c_symbol.starts_with("denim_fn_") {
+        if !denim_cgen::is_fn_symbol(&rf.c_symbol) {
             continue;
         }
         let (denim_name, file, pkg, pkg_version) = if let Some(meta) = fn_index.get(&rf.c_symbol) {
@@ -540,11 +484,7 @@ fn resolve_denim_frames(raw: &[RawFrame], fn_index: &HashMap<String, FnMeta>) ->
                 meta.pkg_version.clone(),
             )
         } else {
-            let name = rf
-                .c_symbol
-                .strip_prefix("denim_fn_")
-                .unwrap_or(&rf.c_symbol)
-                .to_string();
+            let name = denim_cgen::without_fn_prefix(&rf.c_symbol).to_string();
             let file = rf.file.clone().unwrap_or_default();
             (name, file, None, None)
         };
@@ -620,6 +560,10 @@ fn append_known_missing(
     trap_check_id: Option<usize>,
     dep_pkg_label: Option<&str>,
 ) {
+    // The stack test is not a check the prover saw, so nothing is known about it.
+    if trap_msg.starts_with("stack overflow:") {
+        return;
+    }
     let exact = trap_check_id.and_then(|id| proved.summary.entries.get(id - 1));
     let Some(entry) = exact.or_else(|| find_trapping_entry(proved, trap_file, trap_line, trap_msg))
     else {

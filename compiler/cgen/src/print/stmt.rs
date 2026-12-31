@@ -4,7 +4,7 @@ use std::fmt::Write as _;
 
 use denim_sema::IntKind;
 
-use crate::c_ast::{CCheck, CExpr, CFmtPart, CStmt, CWrapOp};
+use crate::c_ast::{CCheck, CExpr, CExprKind, CFmtPart, CStmt, CTree, CWrapOp};
 
 use super::decl::{c_int_type, c_type_suffix, print_decl};
 use super::expr::{escape_c_str_body, print_c_string, print_cmp_inner, print_expr, print_init};
@@ -57,46 +57,54 @@ fn push_indent(out: &mut String, indent: usize) {
     }
 }
 
-fn print_cond_expr(out: &mut String, cond: &CExpr) {
-    match cond {
-        CExpr::Cmp { op, lhs, rhs } => print_cmp_inner(out, *op, lhs, rhs),
-        CExpr::LogicalAnd(lhs, rhs) => {
-            print_expr(out, lhs);
+fn print_cond_expr(out: &mut String, tree: &CTree, cond: &CExpr) {
+    match &cond.kind {
+        CExprKind::Cmp { op, lhs, rhs } => {
+            print_cmp_inner(out, tree, *op, &tree[*lhs], &tree[*rhs])
+        }
+        CExprKind::LogicalAnd(lhs, rhs) => {
+            print_expr(out, tree, &tree[*lhs]);
             out.push_str(" && ");
-            print_expr(out, rhs);
+            print_expr(out, tree, &tree[*rhs]);
         }
-        CExpr::LogicalOr(lhs, rhs) => {
-            print_expr(out, lhs);
+        CExprKind::LogicalOr(lhs, rhs) => {
+            print_expr(out, tree, &tree[*lhs]);
             out.push_str(" || ");
-            print_expr(out, rhs);
+            print_expr(out, tree, &tree[*rhs]);
         }
-        _ => print_expr(out, cond),
+        _ => print_expr(out, tree, cond),
     }
 }
 
-pub(super) fn print_stmt(out: &mut String, stmt: &CStmt, indent: usize, traps: &mut ColdTrapSink) {
+pub(super) fn print_stmt(
+    out: &mut String,
+    tree: &CTree,
+    stmt: &CStmt,
+    indent: usize,
+    traps: &mut ColdTrapSink,
+) {
     match stmt {
         CStmt::Label(label) => {
             let _ = writeln!(out, "{label}:");
         }
         CStmt::Assign { lhs, rhs } => {
             push_indent(out, indent);
-            print_expr(out, lhs);
+            print_expr(out, tree, lhs);
             out.push_str(" = ");
-            if !try_print_fused_checked_call(out, rhs, traps) {
-                print_expr(out, rhs);
+            if !try_print_fused_checked_call(out, tree, rhs, traps) {
+                print_expr(out, tree, rhs);
             }
             out.push_str(";\n");
         }
         CStmt::Check(check, check_id) => {
             push_indent(out, indent);
-            print_check(out, check, *check_id, traps);
+            print_check(out, tree, check, *check_id, traps);
             out.push_str(";\n");
         }
         CStmt::Expr(expr) => {
             push_indent(out, indent);
-            if !try_print_fused_checked_call(out, expr, traps) {
-                print_expr(out, expr);
+            if !try_print_fused_checked_call(out, tree, expr, traps) {
+                print_expr(out, tree, expr);
             }
             out.push_str(";\n");
         }
@@ -111,7 +119,7 @@ pub(super) fn print_stmt(out: &mut String, stmt: &CStmt, indent: usize, traps: &
         } => {
             push_indent(out, indent);
             out.push_str("if (");
-            print_cond_expr(out, cond);
+            print_cond_expr(out, tree, cond);
             let _ = writeln!(
                 out,
                 ") {{ goto {then_label}; }} else {{ goto {else_label}; }}"
@@ -121,8 +129,8 @@ pub(super) fn print_stmt(out: &mut String, stmt: &CStmt, indent: usize, traps: &
             cond,
             then_body,
             else_body,
-        } => print_if_stmt(out, cond, then_body, else_body, indent, traps),
-        CStmt::While { cond, body } => print_while_stmt(out, cond, body, indent, traps),
+        } => print_if_stmt(out, tree, cond, then_body, else_body, indent, traps),
+        CStmt::While { cond, body } => print_while_stmt(out, tree, cond, body, indent, traps),
         CStmt::Return(None) => {
             push_indent(out, indent);
             out.push_str("return;\n");
@@ -130,11 +138,11 @@ pub(super) fn print_stmt(out: &mut String, stmt: &CStmt, indent: usize, traps: &
         CStmt::Return(Some(expr)) => {
             push_indent(out, indent);
             out.push_str("return ");
-            print_expr(out, expr);
+            print_expr(out, tree, expr);
             out.push_str(";\n");
         }
         CStmt::FprintfStderr { fmt_parts, args } => {
-            print_fmt_call(out, "denim_rt_eprintf(", fmt_parts, args, indent);
+            print_fmt_call(out, tree, "denim_rt_eprintf(", fmt_parts, args, indent);
         }
         CStmt::Trap {
             file,
@@ -161,6 +169,7 @@ pub(super) fn print_stmt(out: &mut String, stmt: &CStmt, indent: usize, traps: &
             args,
         } => print_trap_fmt_stmt(
             out,
+            tree,
             file,
             *line,
             *use_call_loc,
@@ -171,9 +180,9 @@ pub(super) fn print_stmt(out: &mut String, stmt: &CStmt, indent: usize, traps: &
         ),
         CStmt::VarDecl { name, ty, init } => {
             push_indent(out, indent);
-            print_decl(out, name, ty);
+            print_decl(out, tree, name, ty);
             out.push_str(" = ");
-            print_init(out, init);
+            print_init(out, tree, init);
             out.push_str(";\n");
         }
         CStmt::LineDirective { file, line } => print_line_directive(out, file, *line),
@@ -181,7 +190,7 @@ pub(super) fn print_stmt(out: &mut String, stmt: &CStmt, indent: usize, traps: &
         CStmt::Assume(cond) => {
             push_indent(out, indent);
             out.push_str("DENIM_ASSUME(");
-            print_cond_expr(out, cond);
+            print_cond_expr(out, tree, cond);
             out.push_str(");\n");
         }
     }
@@ -189,8 +198,13 @@ pub(super) fn print_stmt(out: &mut String, stmt: &CStmt, indent: usize, traps: &
 
 /// Outlines `(file, line, check_id)` of a fused `denim_rt_check_{add,sub,mul,neg}_*` call
 /// emitted by `try_emit_fused_checked_arith` into a per-site cold trap wrapper.
-fn try_print_fused_checked_call(out: &mut String, expr: &CExpr, traps: &mut ColdTrapSink) -> bool {
-    let CExpr::Call { callee, args } = expr else {
+fn try_print_fused_checked_call(
+    out: &mut String,
+    tree: &CTree,
+    expr: &CExpr,
+    traps: &mut ColdTrapSink,
+) -> bool {
+    let CExprKind::Call { callee, args } = &expr.kind else {
         return false;
     };
     let Some(rest) = callee.strip_prefix("denim_rt_check_") else {
@@ -215,9 +229,11 @@ fn try_print_fused_checked_call(out: &mut String, expr: &CExpr, traps: &mut Cold
         return false;
     }
     let val_count = if is_neg { 1 } else { 2 };
-    let (CExpr::StringLit(file), CExpr::IntLit(line, _), CExpr::IntLit(check_id, _)) =
-        (&args[val_count], &args[val_count + 1], &args[val_count + 2])
-    else {
+    let (CExprKind::StringLit(file), CExprKind::IntLit(line, _), CExprKind::IntLit(check_id, _)) = (
+        &args[val_count].kind,
+        &args[val_count + 1].kind,
+        &args[val_count + 2].kind,
+    ) else {
         return false;
     };
     let mut call_body = String::new();
@@ -232,10 +248,10 @@ fn try_print_fused_checked_call(out: &mut String, expr: &CExpr, traps: &mut Cold
     let site = traps.emit_site(&params, &call_body);
 
     let _ = write!(out, "{callee}(");
-    print_expr(out, &args[0]);
+    print_expr(out, tree, &args[0]);
     if !is_neg {
         out.push_str(", ");
-        print_expr(out, &args[1]);
+        print_expr(out, tree, &args[1]);
     }
     let _ = write!(out, ", {site})");
     true
@@ -254,6 +270,7 @@ fn print_leak_check_exit(out: &mut String) {
 
 fn print_fmt_call(
     out: &mut String,
+    tree: &CTree,
     prefix: &str,
     fmt_parts: &[CFmtPart],
     args: &[CExpr],
@@ -264,7 +281,7 @@ fn print_fmt_call(
     print_fmt_parts(out, fmt_parts);
     for arg in args {
         out.push_str(", ");
-        print_expr(out, arg);
+        print_expr(out, tree, arg);
     }
     out.push_str(");\n");
 }
@@ -283,6 +300,7 @@ fn is_trap_only_body(body: &[CStmt]) -> bool {
 
 fn print_if_stmt(
     out: &mut String,
+    tree: &CTree,
     cond: &CExpr,
     then_body: &[CStmt],
     else_body: &[CStmt],
@@ -293,15 +311,15 @@ fn print_if_stmt(
     let unlikely = else_body.is_empty() && is_trap_only_body(then_body);
     if unlikely {
         out.push_str("if (DENIM_UNLIKELY(");
-        print_cond_expr(out, cond);
+        print_cond_expr(out, tree, cond);
         out.push_str(")) {\n");
     } else {
         out.push_str("if (");
-        print_cond_expr(out, cond);
+        print_cond_expr(out, tree, cond);
         out.push_str(") {\n");
     }
     for s in then_body {
-        print_stmt(out, s, indent + 4, traps);
+        print_stmt(out, tree, s, indent + 4, traps);
     }
     push_indent(out, indent);
     if else_body.is_empty() {
@@ -309,7 +327,7 @@ fn print_if_stmt(
     } else {
         out.push_str("} else {\n");
         for s in else_body {
-            print_stmt(out, s, indent + 4, traps);
+            print_stmt(out, tree, s, indent + 4, traps);
         }
         push_indent(out, indent);
         out.push_str("}\n");
@@ -318,6 +336,7 @@ fn print_if_stmt(
 
 fn print_while_stmt(
     out: &mut String,
+    tree: &CTree,
     cond: &CExpr,
     body: &[CStmt],
     indent: usize,
@@ -325,10 +344,10 @@ fn print_while_stmt(
 ) {
     push_indent(out, indent);
     out.push_str("while (");
-    print_cond_expr(out, cond);
+    print_cond_expr(out, tree, cond);
     out.push_str(") {\n");
     for s in body {
-        print_stmt(out, s, indent + 4, traps);
+        print_stmt(out, tree, s, indent + 4, traps);
     }
     push_indent(out, indent);
     out.push_str("}\n");
@@ -367,6 +386,7 @@ fn print_trap_stmt(
 #[allow(clippy::too_many_arguments)]
 fn print_trap_fmt_stmt(
     out: &mut String,
+    tree: &CTree,
     file: &str,
     line: u32,
     use_call_loc: bool,
@@ -386,7 +406,7 @@ fn print_trap_fmt_stmt(
     print_fmt_parts(out, fmt_parts);
     for arg in args {
         out.push_str(", ");
-        print_expr(out, arg);
+        print_expr(out, tree, arg);
     }
     out.push_str(");\n");
 }
@@ -437,17 +457,17 @@ fn print_fmt_parts(out: &mut String, parts: &[CFmtPart]) {
     }
 }
 
-fn print_shift_count_arg(out: &mut String, expr: &CExpr, unsigned64: bool) {
+fn print_shift_count_arg(out: &mut String, tree: &CTree, expr: &CExpr, unsigned64: bool) {
     if unsigned64 {
         // Clamp large uint64_t shift counts to 64 so passing as int64_t never wraps negative.
         out.push_str("((");
-        print_expr(out, expr);
+        print_expr(out, tree, expr);
         out.push_str(") > 64ULL ? (int64_t)64 : (int64_t)(");
-        print_expr(out, expr);
+        print_expr(out, tree, expr);
         out.push_str("))");
     } else {
         out.push_str("(int64_t)(");
-        print_expr(out, expr);
+        print_expr(out, tree, expr);
         out.push(')');
     }
 }
@@ -472,7 +492,13 @@ fn emit_fail_site(
     traps.emit_site(params, &body)
 }
 
-fn print_check(out: &mut String, check: &CCheck, check_id: u32, traps: &mut ColdTrapSink) {
+fn print_check(
+    out: &mut String,
+    tree: &CTree,
+    check: &CCheck,
+    check_id: u32,
+    traps: &mut ColdTrapSink,
+) {
     match check {
         CCheck::ArithOverflow {
             op,
@@ -499,9 +525,9 @@ fn print_check(out: &mut String, check: &CCheck, check_id: u32, traps: &mut Cold
                 check_id,
             );
             let _ = write!(out, "{prefix}_{suf}(");
-            print_expr(out, lhs);
+            print_expr(out, tree, lhs);
             out.push_str(", ");
-            print_expr(out, rhs);
+            print_expr(out, tree, rhs);
             let _ = write!(out, ", {site})");
         }
         CCheck::NegOverflow {
@@ -522,7 +548,7 @@ fn print_check(out: &mut String, check: &CCheck, check_id: u32, traps: &mut Cold
                 check_id,
             );
             let _ = write!(out, "denim_rt_check_neg_{suf}(");
-            print_expr(out, expr);
+            print_expr(out, tree, expr);
             let _ = write!(out, ", {site})");
         }
         CCheck::DivZero {
@@ -548,7 +574,7 @@ fn print_check(out: &mut String, check: &CCheck, check_id: u32, traps: &mut Cold
                 check_id,
             );
             let _ = write!(out, "{prefix}_{suf}(");
-            print_expr(out, divisor);
+            print_expr(out, tree, divisor);
             let _ = write!(out, ", {site})");
         }
         CCheck::DivOverflow {
@@ -570,25 +596,26 @@ fn print_check(out: &mut String, check: &CCheck, check_id: u32, traps: &mut Cold
                 check_id,
             );
             let _ = write!(out, "denim_rt_check_div_overflow_{suf}(");
-            print_expr(out, lhs);
+            print_expr(out, tree, lhs);
             out.push_str(", ");
-            print_expr(out, rhs);
+            print_expr(out, tree, rhs);
             let _ = write!(out, ", {site})");
         }
         CCheck::ShiftRange { .. } | CCheck::ShlOverflow { .. } | CCheck::ConvRange { .. } => {
-            print_shift_or_conv_check(out, check, check_id, traps)
+            print_shift_or_conv_check(out, tree, check, check_id, traps)
         }
         CCheck::Bounds { .. }
         | CCheck::SliceBounds { .. }
         | CCheck::Assert { .. }
         | CCheck::BorrowDistinct { .. } => {
-            print_bounds_or_assert_check(out, check, check_id, traps)
+            print_bounds_or_assert_check(out, tree, check, check_id, traps)
         }
     }
 }
 
 fn print_bounds_or_assert_check(
     out: &mut String,
+    tree: &CTree,
     check: &CCheck,
     check_id: u32,
     traps: &mut ColdTrapSink,
@@ -610,9 +637,9 @@ fn print_bounds_or_assert_check(
                 check_id,
             );
             out.push_str("denim_rt_check_bounds(");
-            print_expr(out, index);
+            print_expr(out, tree, index);
             out.push_str(", ");
-            print_expr(out, len);
+            print_expr(out, tree, len);
             let _ = write!(out, ", {site})");
         }
         CCheck::SliceBounds {
@@ -634,11 +661,11 @@ fn print_bounds_or_assert_check(
                 check_id,
             );
             out.push_str("denim_rt_check_slice(");
-            print_expr(out, start);
+            print_expr(out, tree, start);
             out.push_str(", ");
-            print_expr(out, end);
+            print_expr(out, tree, end);
             out.push_str(", ");
-            print_expr(out, len);
+            print_expr(out, tree, len);
             let _ = write!(out, ", {inc_flag}, {site})");
         }
         CCheck::Assert { cond, file, line } => {
@@ -652,7 +679,7 @@ fn print_bounds_or_assert_check(
                 check_id,
             );
             out.push_str("denim_rt_check_assert(");
-            print_expr(out, cond);
+            print_expr(out, tree, cond);
             let _ = write!(out, ", {site})");
         }
         CCheck::BorrowDistinct {
@@ -677,13 +704,13 @@ fn print_bounds_or_assert_check(
                 check_id,
             );
             out.push_str("denim_rt_check_borrow_distinct(");
-            print_expr(out, a_lo);
+            print_expr(out, tree, a_lo);
             out.push_str(", ");
-            print_expr(out, a_hi);
+            print_expr(out, tree, a_hi);
             let _ = write!(out, ", {ai}, ");
-            print_expr(out, b_lo);
+            print_expr(out, tree, b_lo);
             out.push_str(", ");
-            print_expr(out, b_hi);
+            print_expr(out, tree, b_hi);
             let _ = write!(out, ", {bi}, {site})");
         }
         _ => unreachable!("only bounds/assert/borrow checks dispatched here"),
@@ -692,6 +719,7 @@ fn print_bounds_or_assert_check(
 
 fn print_shift_or_conv_check(
     out: &mut String,
+    tree: &CTree,
     check: &CCheck,
     check_id: u32,
     traps: &mut ColdTrapSink,
@@ -715,7 +743,7 @@ fn print_shift_or_conv_check(
                 check_id,
             );
             let _ = write!(out, "denim_rt_check_shift_range_{suf}(");
-            print_shift_count_arg(out, shift, *shift_unsigned64);
+            print_shift_count_arg(out, tree, shift, *shift_unsigned64);
             let _ = write!(out, ", {site})");
         }
         CCheck::ShlOverflow {
@@ -738,9 +766,9 @@ fn print_shift_or_conv_check(
                 check_id,
             );
             let _ = write!(out, "denim_rt_check_shl_overflow_{suf}(");
-            print_expr(out, lhs);
+            print_expr(out, tree, lhs);
             out.push_str(", ");
-            print_shift_count_arg(out, rhs, *rhs_unsigned64);
+            print_shift_count_arg(out, tree, rhs, *rhs_unsigned64);
             let _ = write!(out, ", {site})");
         }
         CCheck::ConvRange {
@@ -763,7 +791,7 @@ fn print_shift_or_conv_check(
                 check_id,
             );
             let _ = write!(out, "denim_rt_check_conv_{from_s}_{to_s}(");
-            print_expr(out, expr);
+            print_expr(out, tree, expr);
             let _ = write!(out, ", {site})");
         }
         _ => unreachable!("only shift/conv checks dispatched here"),

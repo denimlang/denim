@@ -53,6 +53,23 @@ impl Platform {
         }
     }
 
+    /// The system as `targets` in `package.toml` names it.
+    pub(crate) fn os_name(self) -> &'static str {
+        match self.os() {
+            TargetOs::Windows => "windows",
+            TargetOs::MacOs => "macos",
+            TargetOs::Linux => "linux",
+        }
+    }
+
+    /// The CPU as `targets` in `package.toml` names it.
+    pub(crate) fn cpu_name(self) -> &'static str {
+        match self.arch() {
+            "aarch64" => "arm64",
+            other => other,
+        }
+    }
+
     /// The CPU as a clang triple spells it.
     pub(crate) fn arch(self) -> &'static str {
         match self {

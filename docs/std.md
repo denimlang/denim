@@ -44,7 +44,7 @@ Most standard library code is plain Denim (for example `std/path/path.den`, `std
 - Intrinsic names start with `__rt_` (for example `__rt_fs_dir_next` in `std/fs/fs.den`, for simulated disks, or `__rt_int_checked_add` in `std/math/math.den`).
 - Only `std/` packages may call `__rt_*` intrinsics; user code cannot call them directly.
 - Each intrinsic is type-checked in `compiler/sema/src/checker/std_pkgs.rs` (using `StdIntrinsic` in `compiler/sema/src/types.rs`).
-- Code generation maps each intrinsic to C11 in `compiler/cgen/src/emit/std_rt.rs`, backed by runtime C helpers in `compiler/cgen/src/print/runtime_*.rs`.
+- Code generation maps each intrinsic to C11 in `compiler/cgen/src/emit/std_rt.rs`, backed by runtime C helpers in `compiler/cgen/runtime/*.h`.
 
 ## OS calls through facts files
 
@@ -90,7 +90,7 @@ The standard library is held to the strictest proof bar. The test `tidy_std_unpr
 ### Adding a new `__rt_*` intrinsic or a new `std` package
 
 1. If adding a new package, create `std/<pkg>/<pkg>.den` and register it in `StdPkg` inside `compiler/sema/src/std_lib.rs`.
-2. If adding an intrinsic, add a `StdIntrinsic` variant in `compiler/sema/src/types.rs`, type-check it in `compiler/sema/src/checker/std_pkgs.rs`, map any gated capability in `compiler/sema/src/checker/authority.rs`, and emit its C11 implementation in `compiler/cgen/src/emit/std_rt.rs` (plus `compiler/cgen/src/print/runtime_*.rs` if it needs C helper code).
+2. If adding an intrinsic, add a `StdIntrinsic` variant in `compiler/sema/src/types.rs`, type-check it in `compiler/sema/src/checker/std_pkgs.rs`, map any gated capability in `compiler/sema/src/checker/authority.rs`, and emit its C11 implementation in `compiler/cgen/src/emit/std_rt.rs` (plus a part in `compiler/cgen/runtime/*.h`, picked in `compiler/cgen/src/print/runtime_*.rs`, if it needs C helper code).
 3. Run the full test suite.
 
 ## Related docs

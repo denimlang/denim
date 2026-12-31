@@ -755,6 +755,7 @@ fn check_std_unit(
             name: None,
             is_root: true,
             int_width: denim_sema::IntWidth::Portable32Or64,
+            listed_os: denim_sema::ListedOs::ALL,
             allowed: denim_sema::AllowedCaps::all(),
             dep_alias: None,
             dep_path: None,
@@ -1343,4 +1344,112 @@ pub enum Demo {
         rem_err.contains("frozen_variants.txt") && rem_err.contains("Demo::Tuple"),
         "expected shrink-list error for removed variant, got:\n{rem_err}"
     );
+}
+
+/// The C runtime headers, in the order a program gets their parts.
+const RUNTIME_HEADERS: &[&str] = &[
+    "win_console.h",
+    "base.h",
+    "preamble.h",
+    "trap.h",
+    "stack.h",
+    "alloc.h",
+    "cap.h",
+    "mem.h",
+    "std.h",
+    "float.h",
+    "ryu.h",
+    "wuffs.h",
+    "fmt.h",
+];
+
+/// What the runtime expects the generated C to declare before `mem.h`.
+const RUNTIME_STUBS: &str = "\
+typedef struct { const char *data; intptr_t len; void *alloc; } denim_rt_str;
+typedef struct denim_rt_user_alloc_header denim_rt_user_alloc_header;
+typedef struct { uint8_t *(*fn)(void *, uint8_t *, intptr_t, intptr_t); void *env; } denim_rt_stub_alloc_fn;
+typedef struct { uint8_t *(*fn)(void *, uint8_t *, uint8_t *, intptr_t, intptr_t, intptr_t); void *env; } denim_rt_stub_resize_fn;
+typedef struct { void (*fn)(void *, uint8_t *, uint8_t *, intptr_t, intptr_t); void *env; } denim_rt_stub_free_fn;
+struct denim_rt_user_alloc_header {
+    const denim_rt_alloc_vtable *f_vt;
+    bool f_busy;
+    denim_rt_stub_alloc_fn f_alloc_fn;
+    denim_rt_stub_resize_fn f_resize_fn;
+    denim_rt_stub_free_fn f_free_fn;
+};
+";
+
+/// Every part of the C runtime compiles as strict C11. Parts that are alternatives of each
+/// other cannot be in one translation unit, so there are two, and each leaves one set out.
+#[test]
+fn tidy_c_runtime() {
+    if !common::clang_runs() {
+        eprintln!("skipping tidy_c_runtime: clang not found");
+        return;
+    }
+    let dir = workspace_root().join("compiler/cgen/runtime");
+    let mut names: Vec<String> = Vec::new();
+    for header in RUNTIME_HEADERS {
+        let text = fs::read_to_string(dir.join(header)).expect("read runtime header");
+        for line in text.lines() {
+            if let Some(name) = line.trim().strip_prefix("#ifdef DENIM_USE_") {
+                names.push(name.to_string());
+            }
+        }
+    }
+    let count = fs::read_dir(&dir).expect("runtime folder").count();
+    assert_eq!(count, RUNTIME_HEADERS.len(), "add new headers to the list");
+
+    let mut unit = String::from("#include <stdarg.h>\n#include <stdbool.h>\n");
+    unit.push_str("#include <stddef.h>\n#include <stdint.h>\n");
+    for header in RUNTIME_HEADERS {
+        if *header == "mem.h" {
+            unit.push_str(RUNTIME_STUBS);
+        }
+        unit.push_str(&format!("#include \"{header}\"\n"));
+    }
+    let tmp = common::temp_dir("tidy_c_runtime");
+    let tmp = tmp.path();
+    let source = tmp.join("runtime.c");
+    fs::write(&source, unit).expect("write the translation unit");
+
+    let first = [
+        "STATIC_STR_HDR_ONLY",
+        "CUR_ALLOC_HEAP",
+        "ALLOC_FROM_NOTHING",
+    ];
+    let second = [
+        "STATIC_STR",
+        "CUR_ALLOC_CTX",
+        "ALLOC_FROM",
+        "SIM_STREAM",
+        "OOM_TRAPS",
+    ];
+    for left_out in [&first[..], &second[..]] {
+        for platform in ["-DDENIM_CHECK_LEAKS", "-DDENIM_LINUX_SYSCALLS"] {
+            let out = Command::new("clang")
+                .args(["-std=c11", "-Wall", "-Wextra", "-Werror", "-pedantic"])
+                // Here no program calls them. The corpus compiles the parts a program does
+                // get with this warning on.
+                .arg("-Wno-unused-function")
+                .args(["-c", "-o"])
+                .arg(tmp.join("runtime.o"))
+                .arg(format!("-I{}", dir.display()))
+                .arg(platform)
+                .args(
+                    names
+                        .iter()
+                        .filter(|n| !left_out.contains(&n.as_str()))
+                        .map(|n| format!("-DDENIM_USE_{n}")),
+                )
+                .arg(&source)
+                .output()
+                .expect("run clang");
+            assert!(
+                out.status.success(),
+                "tidy failed: the C runtime does not compile cleanly ({platform}):\n{}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+        }
+    }
 }

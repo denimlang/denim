@@ -1,5 +1,6 @@
 //! Works out which places each local borrows, and adds the loans that views and calls imply.
 
+use crate::CheckFix;
 use std::collections::{BTreeSet, HashMap, HashSet};
 
 use denim_mir::{
@@ -1890,7 +1891,7 @@ fn check_call_move_conflicts(
                 format!("`{name}` is moved and also used in this {used_in}"),
                 move_span,
             )
-            .with_fix(format!("call `{name}.clone()` before moving `{name}`"));
+            .with_check_fix(CheckFix::CloneBeforeMove { name: name.clone() });
             push_unique(
                 ctx.errors,
                 ctx.reported,
@@ -2064,7 +2065,7 @@ pub(super) fn check_pair_conflict(ctx: &mut VerifyCtx<'_>, a: &Access, b: &Acces
                 };
             let mut err = CheckError::new(msg, primary.span)
                 .with_label(primary_label)
-                .with_fix("copy what you need into a local first, or pass two different places");
+                .with_check_fix(CheckFix::CopyFirst);
             if secondary.span != primary.span {
                 err = err.with_secondary(secondary.span, secondary_label);
             }
@@ -2084,7 +2085,7 @@ pub(super) fn check_pair_conflict(ctx: &mut VerifyCtx<'_>, a: &Access, b: &Acces
                     a.span,
                 )
                 .with_label("first use of this index")
-                .with_fix("pass two different indices");
+                .with_check_fix(CheckFix::DifferentIndices);
                 if b.span != a.span {
                     err = err.with_secondary(b.span, "same index used here");
                 }
@@ -2141,7 +2142,7 @@ fn report_borrowed_by_argument(ctx: &mut VerifyCtx<'_>, a: &Access, b: &Access, 
     };
     let mut err = CheckError::new(msg, first.span)
         .with_label(first_label)
-        .with_fix("copy what you need into a local first, or pass two different places");
+        .with_check_fix(CheckFix::CopyFirst);
     if second.span != first.span {
         err = err.with_secondary(second.span, second_label);
     }
@@ -2183,7 +2184,7 @@ fn check_ranged_pair_conflict(ctx: &mut VerifyCtx<'_>, a: &Access, b: &Access) -
                 a.span,
             )
             .with_label("first slice here")
-            .with_fix("use non-overlapping ranges");
+            .with_check_fix(CheckFix::DisjointRanges);
             if b.span != a.span {
                 err = err.with_secondary(b.span, "overlapping slice here");
             }

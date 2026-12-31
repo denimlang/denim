@@ -23,7 +23,7 @@ fn call_via_fn_val(f: fn(Big) -> int, b: Big) -> int {
 
 fn read_ref_while_mutating_clone(b: Big, mut r2: ref Big) -> int {
     before := b.xs[0]
-    with mut s := r2.make_mut() {
+    with mut s := r2.clone_mut() {
         s.xs[0] = 999
     }
     after := b.xs[0]
@@ -45,7 +45,7 @@ fn main() {
     print("{call_via_fn_val(sum_edge, local)}")
 
     mut r1 := ref Big{xs: [32]int{}}
-    with mut s := r1.make_mut() {
+    with mut s := r1.clone_mut() {
         s.xs[0] = 50
     }
     mut r2 := r1.clone()

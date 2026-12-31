@@ -14,8 +14,11 @@ mod loops;
 mod loops_term;
 mod methods;
 mod places;
+pub(crate) mod recursion;
 mod stmt;
 mod switch;
+
+pub use recursion::{stack_needs, unproved_std_recursion};
 
 use std::collections::HashMap;
 
@@ -36,7 +39,8 @@ use self::consts::lower_const;
 /// Options controlling MIR lowering.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct LowerOptions {
-    /// Emit linear back-edge termination checks on `for cond` / `for {}` loops.
+    /// Emit linear back-edge termination checks on `for cond` / `for {}` loops, and the same
+    /// checks on recursive calls outside std.
     /// Enabled only under `[checks] unproved = "error"` so default builds never trap `for {}` loops.
     pub check_termination: bool,
     /// Also emit termination checks on `std` loops (used when checking `std` itself under `unproved = "error"`).
@@ -326,6 +330,9 @@ pub fn lower_with_options(
         c_bindings: lower_c_bindings(hir),
         exposure: crate::MirExposure::default(),
     };
+    if options.check_termination {
+        recursion::add_recursion_checks(&mut module);
+    }
     module.exposure = crate::exposure::analyze(&module);
     module
 }
@@ -367,6 +374,7 @@ fn lower_unsafe_sites(hir: &HirModule, line_index: &LineIndex) -> Vec<MirUnsafeS
             pkg: s.pkg.clone(),
             span: s.span,
             line: line_index.line_of(s.span.start),
+            is_std: s.is_std,
         })
         .collect()
 }

@@ -305,7 +305,7 @@ pub enum Rvalue {
         place: Place,
         inner_ty: MirType,
     },
-    /// Exclusive mutable borrow of `ref T`, cloning into `r`'s allocator if shared (`with mut s := r.make_mut()`).
+    /// Exclusive mutable borrow of `ref T`, cloning into `r`'s allocator if shared (`with mut s := r.clone_mut()`).
     /// No `weak` handle of it can be upgraded until `MirStmt::RefMakeMutEnd`.
     RefMakeMut {
         place: Place,
@@ -686,6 +686,9 @@ pub enum CheckKind {
     TestAssert,
     /// Two simultaneous indexed accesses to the same container with a writer require `i != j`.
     BorrowDistinct,
+    /// The stack still has room, tested on entry to a recursive function. Added after the
+    /// checks are proved, so that it is never deleted.
+    StackDepth,
 }
 
 /// Origin of an `Assert` check in MIR.
@@ -716,12 +719,18 @@ pub enum AssertOrigin {
     /// Top `assert(...)` in a loop body (loop invariant).
     LoopInvariant { header_bb: BlockId },
     /// Synthesized loop termination check under `unproved = "error"`.
-    LoopTermination { arm_span: Option<Span> },
+    LoopTermination {
+        arm_span: Option<Span>,
+        recursive_call: bool,
+    },
 }
 
 /// Structured safety fact that a `MirStmt::Check` requires to hold.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CheckFact {
+    /// The frame just entered lies within the stack, with `below` bytes free under it beyond
+    /// the runtime's reserve, see `CheckKind::StackDepth`.
+    StackDepth { below: u64 },
     /// `lhs <op> rhs` fits in `kind` (for non-wrapping `+`, `-`, `*`).
     ArithNoOverflow {
         op: BinaryOp,
@@ -849,7 +858,7 @@ impl CheckFact {
             Self::NegNoOverflow { operand, .. } => vec![operand],
             Self::ShiftInRange { shift, .. } => vec![shift],
             Self::InIntRange { value, .. } => vec![value],
-            Self::Panic { .. } => Vec::new(),
+            Self::Panic { .. } | Self::StackDepth { .. } => Vec::new(),
             Self::Assert { cond, .. } => vec![cond],
         }
     }
@@ -1010,13 +1019,15 @@ pub enum MirStmt {
     },
     /// Marks the end of a scoped loan.
     LoanEnd(u32),
-    /// Ends the `make_mut()` block whose value pointer is `value`: the `ref` it came from
+    /// Ends the `clone_mut()` block whose value pointer is `value`: the `ref` it came from
     /// can be upgraded from its `weak` handles again.
     RefMakeMutEnd { value: Operand },
     /// Marks the exact LIFO end-of-lifetime point for a local (interleaved with `defer`).
     /// `denim-lower` converts this into `MirStmt::Drop` for owning types.
     LiveEnd { local: MirLocalId },
-    /// Destructor inserted by `denim-lower` (runs idempotent null-safe cleanup + zeroes slot).
+    /// Destructor inserted by `denim-lower`: frees what the slot owns and zeroes it. Zero bits
+    /// own nothing, but a `drop` written in Denim would still run on them, so lowering leaves
+    /// such a `Drop` only where the slot holds a value.
     Drop { place: Place, ty: MirType },
     /// Saves the current context slot for `kind` into `slot_id` and installs `value`.
     ContextPush {

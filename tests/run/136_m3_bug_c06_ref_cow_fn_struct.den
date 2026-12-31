@@ -10,7 +10,7 @@ fn main() {
     xs.push(42)
     r1 := ref Runner{id: 1, cb: own () => xs[0]}
     mut r2 := r1.clone()
-    with mut s := r2.make_mut() {
+    with mut s := r2.clone_mut() {
         s.id = 2
     }
     print("{r1.id} {(r1.cb)()}")

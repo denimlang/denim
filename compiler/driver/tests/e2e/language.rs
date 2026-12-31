@@ -2968,13 +2968,13 @@ fn takes_i64(v: i64) -> bool {
 fn main() {
     mut passes := 0
     mut sum := 0
-    for i in 0..=255 {
+    for i in u8(0)..=255 {
         sum += int(id_u8(i))
         passes += 1
     }
 
     mut ws_count := 0
-    for i in 8..33 {
+    for i in u8(8)..33 {
         if id_u8(i) >= 8 {
             ws_count += 1
         }
@@ -4309,19 +4309,19 @@ struct Tracked {
 }
 
 fn try_bump_copy(mut r: ref CopyBump) -> Result[int, AllocError] {
-    with mut g := r.try_make_mut()? {
+    with mut g := r.try_clone_mut()? {
         return g.v
     }
 }
 
 fn try_bump_dual(mut r: ref CopyDual) -> Result[int, AllocError] {
-    with mut g := r.try_make_mut()? {
+    with mut g := r.try_clone_mut()? {
         return g.v
     }
 }
 
 fn try_tracked_gen(mut r: ref Tracked) -> Result[int, AllocError] {
-    with mut g := r.try_make_mut()? {
+    with mut g := r.try_clone_mut()? {
         return g.gen
     }
 }
@@ -4331,7 +4331,7 @@ fn main() {
     cb1 := ref(CopyBump{ v: 5 })
     mut cb2 := cb1.clone()
     mut cb3 := cb1.clone()
-    with mut g := cb2.make_mut() {
+    with mut g := cb2.clone_mut() {
         g.v += 100
     }
     cb3_v := try_bump_copy(mut cb3) or -1
@@ -4339,7 +4339,7 @@ fn main() {
     cd1 := ref(CopyDual{ v: 5 })
     mut cd2 := cd1.clone()
     mut cd3 := cd1.clone()
-    with mut g := cd2.make_mut() {
+    with mut g := cd2.clone_mut() {
         g.v += 100
     }
     cd3_v := try_bump_dual(mut cd3) or -1
@@ -4352,7 +4352,7 @@ fn main() {
         r1 := ref(Tracked{ gen: 1, xs: [..]int{10, 20, 30} })
         mut r2 := r1.clone()
         mut r3 := r1.clone()
-        with mut g := r2.make_mut() {
+        with mut g := r2.clone_mut() {
             arena_g1 = g.gen
         }
         arena_g2 = try_tracked_gen(mut r3) or -1
@@ -4366,7 +4366,7 @@ fn main() {
         r1 := ref(Tracked{ gen: 2, xs: [..]int{1, 2, 3, 4} })
         mut r2 := r1.clone()
         before := lim.used()
-        with mut g := r2.make_mut() {
+        with mut g := r2.clone_mut() {
             lim_gen = g.gen
         }
         after := lim.used()

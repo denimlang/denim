@@ -176,6 +176,7 @@ pub fn check_goal(bank: &FactBank, fact: &CheckFact, mir: &MirModule) -> Option<
             Some(Goal::All(vec![Affine::constant(1).le(&b)?]))
         }
         CheckFact::Panic { .. } => Some(Goal::Dead),
+        CheckFact::StackDepth { .. } => None,
     }
 }
 

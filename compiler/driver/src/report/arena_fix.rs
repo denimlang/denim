@@ -9,6 +9,8 @@ use denim_check::{CheckError, CheckFix, CopyViewSite};
 use denim_mir::{FnId, MirLocalId, MirModule, MirType};
 use denim_syntax::{Fix, FixTarget, Span, SyntaxError};
 
+use super::check_hints;
+
 /// Converts `CheckError`s to `SyntaxError`s, expanding any structured `CheckFix`
 /// into a source-level code fix or hint and merging repeated coerced local-list
 /// returns in the same function into a single diagnostic.
@@ -22,8 +24,9 @@ pub(crate) fn check_errors_to_syntax_errors(
     for err in errors {
         let (diag, coerced_ret_span) = check_error_to_syntax_error(source, mir, err);
         if let (Some(CheckFix::ReturnLocalView { fn_id, local_id }), Some(ret_span)) =
-            (err.check_fix, coerced_ret_span)
+            (&err.check_fix, coerced_ret_span)
         {
+            let (fn_id, local_id) = (*fn_id, *local_id);
             if let Some(&idx) = coerced_returns.get(&(fn_id, local_id, ret_span)) {
                 out[idx].secondary.extend(diag.secondary);
                 continue;
@@ -76,13 +79,13 @@ fn check_error_to_syntax_error(
     err: &CheckError,
 ) -> (SyntaxError, Option<Span>) {
     let mut diag = err.to_syntax_error();
-    let Some(kind) = err.check_fix else {
+    let Some(kind) = err.check_fix.clone() else {
         return (diag, None);
     };
     let mut coerced_ret_span = None;
     match kind {
         CheckFix::ArenaCloneExpr | CheckFix::ArenaReturnExpr | CheckFix::ArenaPushArg => {
-            if let Some((fspan, repl)) = build_arena_fix(source, err.span, kind) {
+            if let Some((fspan, repl)) = build_arena_fix(source, err.span, &kind) {
                 diag.fix = Some(Fix {
                     target: FixTarget::SameLine(fspan),
                     code: repl,
@@ -161,7 +164,12 @@ fn check_error_to_syntax_error(
             fn_id,
             src_id,
             dest_id,
+            dest_name,
         } => {
+            let src = &mir.functions[fn_id.0].locals[src_id.0].name;
+            diag.hint = Some(format!(
+                "`{src}` is dropped before {dest_name}; declare `{src}` before {dest_name}"
+            ));
             apply_inner_local_borrow_hint(source, mir, fn_id, src_id, dest_id, &mut diag);
         }
         CheckFix::CopyViewEscape {
@@ -198,56 +206,12 @@ fn check_error_to_syntax_error(
                 diag.hint = Some("add `.clone()` so the value owns its data".to_string());
             }
         }
-        other => {
-            if let Some(hint) = static_check_fix_hint(other) {
-                diag.hint = Some(hint.to_string());
-            }
-        }
+        other => diag.hint = check_hints::hint_for(&other),
     }
     (diag, coerced_ret_span)
 }
 
-fn static_check_fix_hint(kind: CheckFix) -> Option<&'static str> {
-    Some(match kind {
-        CheckFix::ArenaCallMut => {
-            "this call may store an arena allocation into the `mut` argument; copy values out with `.clone_in(mem.heap)`"
-        }
-        CheckFix::ArenaMixedValues { .. } => {
-            "make the container and everything put in it inside this block, not copied or moved in from outside"
-        }
-        CheckFix::ArenaCallClosure => {
-            "this `mut` closure may store an arena allocation into an outer captured variable; copy values out with `.clone_in(mem.heap)`"
-        }
-        CheckFix::ArenaCallLock => {
-            "this call may store an arena allocation in a `Lock`; copy values out with `.clone_in(mem.heap)`"
-        }
-        CheckFix::ArenaOpaqueFnCall => {
-            "this stored function value may store an arena allocation into an outer variable or `Lock`; move the call outside the arena block or copy values out with `.clone_in(mem.heap)`"
-        }
-        CheckFix::CalleeArenaCallback => {
-            "the callback runs inside the callee's arena; copy values out with `.clone_in(mem.heap)` before storing them"
-        }
-        CheckFix::CalleeLocalCallback => {
-            "the callback receives a value that dies when the callee returns; copy the data out instead of storing it"
-        }
-        CheckFix::OwnParamViewReturn => "return the list itself or a copy",
-        CheckFix::OwnParamViewStore => {
-            "borrow from a non-`own` parameter, or copy the elements out with `.clone()`"
-        }
-        CheckFix::NestedElemRule => {
-            "store one row at a time, `to[i] = from[i]` in a loop, or write the rows out as `[[a, b], [c, d]]`"
-        }
-        CheckFix::ViewInOwnedSlot => {
-            "copy the view with `.clone()` before storing it in a `ref`, `Lock`, or other owned slot"
-        }
-        CheckFix::ViewInOwnedSlotParam => {
-            "copy the view with `.clone()` before passing it to this function"
-        }
-        _ => return None,
-    })
-}
-
-fn build_arena_fix(source: &str, span: Span, kind: CheckFix) -> Option<(Span, String)> {
+fn build_arena_fix(source: &str, span: Span, kind: &CheckFix) -> Option<(Span, String)> {
     match kind {
         CheckFix::ArenaCloneExpr => clone_fix(source, span),
         CheckFix::ArenaReturnExpr => return_clone_fix(source, span),
@@ -255,28 +219,7 @@ fn build_arena_fix(source: &str, span: Span, kind: CheckFix) -> Option<(Span, St
             let (lp, rp) = (r.find('(')?, r.rfind(')')?);
             clone_inner_arg_fix(source, span.start, r, lp, rp, true)
         }),
-        CheckFix::ArenaCallMut
-        | CheckFix::ArenaNoClone
-        | CheckFix::ArenaMixedValues { .. }
-        | CheckFix::ArenaCallClosure
-        | CheckFix::ArenaCallLock
-        | CheckFix::ArenaOpaqueFnCall
-        | CheckFix::CalleeArenaCallback
-        | CheckFix::CalleeLocalCallback
-        | CheckFix::OwnParamViewReturn
-        | CheckFix::OwnParamViewStore
-        | CheckFix::ReturnLocalView { .. }
-        | CheckFix::ViewInOwnedSlot
-        | CheckFix::ViewInOwnedSlotParam
-        | CheckFix::BorrowIntoTypeParam
-        | CheckFix::BorrowIndexElem
-        | CheckFix::NestedElemRule
-        | CheckFix::TakeOrReplace { .. }
-        | CheckFix::CellCopy { .. }
-        | CheckFix::HolderDrops { .. }
-        | CheckFix::InnerLocalBorrow { .. }
-        | CheckFix::CopyViewEscape { .. }
-        | CheckFix::StringReadNeedsOwn { .. } => None,
+        _ => None,
     }
 }
 

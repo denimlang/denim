@@ -1675,7 +1675,7 @@ fn desc_int(a: int, b: int) -> bool {
 
 fn sort_view_unstable(mut xs: []int) {
     with Alloc = mem.none {
-        sort_unstable(mut xs)
+        sort_in_place(mut xs)
     }
 }
 
@@ -1686,7 +1686,7 @@ fn main() {
     for i in 0..40 {
         items.push(Entry{ key: (39 - i) % 7, ord: i, tag: "s-{i}" })
     }
-    sort_by(mut items, (a, b) => a.key < b.key)
+    sort_stable_alloc_by(mut items, (a, b) => a.key < b.key)
     for i in 1..items.len {
         assert(items[i - 1].key <= items[i].key)
         if items[i - 1].key == items[i].key {
@@ -1696,13 +1696,13 @@ fn main() {
 
     // 2. Default stable sort on ints and strings, including empty and 1-elem lists.
     mut empty := [..]int{}
-    sort(mut empty)
+    sort_stable_alloc_by(mut empty, (left, right) => left < right)
     mut single := [..]int{42}
-    sort(mut single)
+    sort_stable_alloc_by(mut single, (left, right) => left < right)
     assert(single[0] == 42)
 
     mut words := [..]string{"pear".clone(), "apple".clone(), "orange".clone(), "apricot".clone()}
-    sort(mut words)
+    sort_stable_alloc_by(mut words, (left, right) => left < right)
     assert(words[0] == "apple")
     assert(words[1] == "apricot")
     assert(words[2] == "orange")
@@ -1715,7 +1715,7 @@ fn main() {
         big.push(int(rng.range(0, 1000)))
     }
     with Alloc = mem.none {
-        sort_unstable(mut big)
+        sort_in_place(mut big)
     }
     for i in 1..big.len {
         assert(big[i - 1] <= big[i])
@@ -1723,7 +1723,7 @@ fn main() {
 
     // Named function comparator + mutable view sorting.
     mut desc := [..]int{3, 1, 4, 1, 5, 9, 2, 6}
-    sort_unstable_by(mut desc, desc_int)
+    sort_in_place_by(mut desc, desc_int)
     assert(desc[0] == 9 && desc[desc.len - 1] == 1)
     sort_view_unstable(mut desc)
     assert(desc[0] == 1 && desc[desc.len - 1] == 9)
@@ -1733,7 +1733,7 @@ fn main() {
     inf64 := 1.0 / 0.0
     neg_zero64 := -0.0
     mut fs := [..]f64{nan64, 1.0, 0.0, -inf64, neg_zero64, -1.0, inf64}
-    sort_by(mut fs, (a, b) => a.total_lt(b))
+    sort_stable_alloc_by(mut fs, (a, b) => a.total_lt(b))
     assert(fs[0] == -inf64)
     assert(fs[1] == -1.0)
     assert(fs[2] == 0.0 && (1.0 / fs[2]) < 0.0)
@@ -1745,7 +1745,7 @@ fn main() {
     nan32 := f32(0.0) / f32(0.0)
     mut f32s := [..]f32{nan32, f32(0.0), f32(-0.0), f32(-2.0)}
     with Alloc = mem.none {
-        sort_unstable_by(mut f32s, (a, b) => a.total_lt(b))
+        sort_in_place_by(mut f32s, (a, b) => a.total_lt(b))
     }
     assert(f32s[0] == f32(-2.0))
     assert((f32(1.0) / f32s[1]) < f32(0.0))
@@ -1784,10 +1784,10 @@ fn run_inconsistent() -> Result[void, AllocError] {
         d.try_push("dd".try_clone()?)?
     }
     // Always-true and always-false comparators must stay in bounds and preserve every owner.
-    try_sort_by(mut a, (_x, _y) => true)?
-    try_sort_by(mut b, (_x, _y) => false)?
-    sort_unstable_by(mut c, (_x, _y) => true)
-    sort_unstable_by(mut d, (_x, _y) => false)
+    try_sort_stable_alloc_by(mut a, (_x, _y) => true)?
+    try_sort_stable_alloc_by(mut b, (_x, _y) => false)?
+    sort_in_place_by(mut c, (_x, _y) => true)
+    sort_in_place_by(mut d, (_x, _y) => false)
     assert(a.len == 50 && b.len == 50 && c.len == 50 && d.len == 50)
     for s in a { assert(s == "aa") }
     for s in b { assert(s == "bb") }
@@ -1875,8 +1875,8 @@ fn sort_and_first(mut xs: [..]int) -> int {
     if xs.len == 0 {
         return -1
     }
-    sort(mut xs)
-    sort_unstable(mut xs)
+    sort_stable_alloc_by(mut xs, (left, right) => left < right)
+    sort_in_place(mut xs)
     return xs[0]
 }
 
@@ -1934,7 +1934,7 @@ fn main() {
     assert_check_fails(
         &dir,
         "sort_float_not_ordered",
-        "fn main() {\n    mut xs := [..]f64{1.0, 2.0}\n    sort(mut xs)\n}\n",
+        "fn main() {\n    mut xs := [..]f64{1.0, 2.0}\n    sort_in_place(mut xs)\n}\n",
         "Ordered",
         false,
     );
@@ -1948,28 +1948,28 @@ fn main() {
     assert_check_fails(
         &dir,
         "sort_readonly_view",
-        "fn bad(xs: []int) {\n    sort(mut xs)\n}\nfn main() {\n    bad([..]int{1, 2})\n}\n",
+        "fn bad(xs: []int) {\n    sort_in_place(mut xs)\n}\nfn main() {\n    bad([..]int{1, 2})\n}\n",
         "mut",
         false,
     );
     assert_check_fails(
         &dir,
         "sort_under_mem_none",
-        "use std.mem\nfn main() {\n    mut xs := [..]int{3, 1, 2}\n    with Alloc = mem.none {\n        sort(mut xs)\n    }\n}\n",
+        "use std.mem\nfn main() {\n    mut xs := [..]int{3, 1, 2}\n    with Alloc = mem.none {\n        sort_stable_alloc_by(mut xs, (a, b) => a < b)\n    }\n}\n",
         "mem.none",
         false,
     );
     assert_check_fails(
         &dir,
         "sort_by_mut_fn",
-        "fn main() {\n    mut xs := [..]int{3, 1, 2}\n    mut count := 0\n    sort_by(mut xs, mut (a, b) => {\n        count += 1\n        return a < b\n    })\n}\n",
+        "fn main() {\n    mut xs := [..]int{3, 1, 2}\n    mut count := 0\n    sort_stable_alloc_by(mut xs, mut (a, b) => {\n        count += 1\n        return a < b\n    })\n}\n",
         "mut fn",
         false,
     );
     assert_check_fails(
         &dir,
         "sort_by_borrows_receiver",
-        "fn main() {\n    mut xs := [..]int{3, 1, 2}\n    sort_by(mut xs, (a, b) => a < xs[0])\n}\n",
+        "fn main() {\n    mut xs := [..]int{3, 1, 2}\n    sort_stable_alloc_by(mut xs, (a, b) => a < xs[0])\n}\n",
         "borrow",
         false,
     );
@@ -1983,7 +1983,7 @@ fn main() {
     .unwrap();
     fs::write(
         oom_bad.join("src/main.den"),
-        "fn main() {\n    mut xs := [..]int{3, 1, 2}\n    sort(mut xs)\n}\n",
+        "fn main() {\n    mut xs := [..]int{3, 1, 2}\n    sort_stable_alloc_by(mut xs, (a, b) => a < b)\n}\n",
     )
     .unwrap();
     let chk = denim_cmd()
@@ -1994,8 +1994,8 @@ fn main() {
     assert!(!chk.status.success(), "sort under oom = error must fail");
     let stderr = String::from_utf8_lossy(&chk.stderr);
     assert!(
-        stderr.contains("try_sort"),
-        "expected try_sort fix under oom = error:\n{stderr}"
+        stderr.contains("try_sort_stable_alloc_by"),
+        "expected try_sort_stable_alloc_by fix under oom = error:\n{stderr}"
     );
 }
 
@@ -3791,6 +3791,8 @@ fn map_seed_differs_between_runs_and_stays_out_of_reports() {
         .expect("denim report");
     let report = String::from_utf8_lossy(&report.stderr).into_owned()
         + &String::from_utf8_lossy(&report.stdout);
+    // std's `unsafe` is counted on the first line and listed nowhere.
+    let report = crate::review::without_std_unsafe(&report);
     for noise in ["std/core", "random", "unsafe", "into C", "assumed"] {
         assert!(!report.contains(noise), "`{noise}` in report:\n{report}");
     }

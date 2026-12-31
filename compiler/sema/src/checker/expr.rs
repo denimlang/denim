@@ -248,7 +248,6 @@ impl<'a> Checker<'a> {
                 StringPart::Literal(s) => hir_parts.push(HirStringPart::Literal(s.clone())),
                 StringPart::Expr { expr: inner, spec } => {
                     self.interp_part_spans.insert(inner.span);
-                    self.emit_redundant_deref_hint(inner);
                     let hir_e = self.check_expr(inner, None, ctx);
                     let hir_e = self.auto_deref_ptr(hir_e);
                     let mut format_fn = None;
@@ -275,7 +274,6 @@ impl<'a> Checker<'a> {
                 }
                 StringPart::DebugExpr { expr: inner, text } => {
                     self.interp_part_spans.insert(inner.span);
-                    self.emit_redundant_deref_hint(inner);
                     let hir_e = self.check_expr(inner, None, ctx);
                     let hir_e = self.auto_deref_ptr(hir_e);
                     if !hir_e.ty.is_error() && !hir_e.ty.is_never() && hir_e.ty == Type::Void {
@@ -465,7 +463,6 @@ impl<'a> Checker<'a> {
 
         let hir_inner = match op {
             UnaryOp::Neg | UnaryOp::BitNot => {
-                self.emit_redundant_deref_hint(inner);
                 // `~2` stays an integer, so that the error names the missing float conversion.
                 let inner_expected = expected
                     .map(peel_lift_target)
@@ -474,7 +471,6 @@ impl<'a> Checker<'a> {
                 self.auto_deref_ptr(e)
             }
             UnaryOp::Not => {
-                self.emit_redundant_deref_hint(inner);
                 let e = self.check_expr(inner, Some(&Type::Bool), ctx);
                 self.auto_deref_ptr(e)
             }
@@ -1233,6 +1229,9 @@ impl<'a> Checker<'a> {
 
         if let Some(name) = layout_builtin_name(&ident.name) {
             self.report_layout_builtin_misuse(name, ident.span, None, ctx);
+            return hir_error(ident.span);
+        }
+        if self.report_renamed_std_name(&ident.name, ident.span, None, ctx) {
             return hir_error(ident.span);
         }
         self.errors.push(

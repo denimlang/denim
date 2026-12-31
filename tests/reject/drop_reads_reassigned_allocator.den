@@ -8,7 +8,7 @@ struct Holder {
 
     fn drop(mut self) {
         with Alloc = self.al {
-            xs := [..]int{1, 2, 3}
+            xs := [1, 2, 3]
             print(xs.len)
         }
     }

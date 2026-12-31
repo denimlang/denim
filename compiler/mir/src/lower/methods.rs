@@ -527,6 +527,7 @@ impl FnBuilder<'_, '_> {
                 let inner_ty = atomic_inner_ty(&place.ty);
                 let delta = self.lower_expr_operand(&args[0].value, hir_fn);
                 if !self.terminated {
+                    self.emit_atomic_add_check(&place, &inner_ty, &delta);
                     self.emit_assign(
                         dest,
                         Rvalue::AtomicAdd {
@@ -614,6 +615,35 @@ impl FnBuilder<'_, '_> {
                 rhs: Operand::ConstInt(expected, IntKind::I32),
                 operand_ty: i32_ty,
                 result_ty: MirType::Bool,
+            },
+        );
+    }
+
+    /// The value may change between this read and the add, so the add tests its own sum as
+    /// well. This is what the prover and the reports see: that the sum may not fit.
+    fn emit_atomic_add_check(&mut self, atomic: &Place, inner_ty: &MirType, delta: &Operand) {
+        let MirType::Int(kind) = *inner_ty else {
+            return;
+        };
+        if kind.is_wrapping() {
+            return;
+        }
+        let now = Place::local(self.alloc_temp(inner_ty.clone()), inner_ty.clone());
+        self.emit_assign(
+            now.clone(),
+            Rvalue::AtomicLoad {
+                place: atomic.clone(),
+                inner_ty: inner_ty.clone(),
+            },
+        );
+        self.emit_check(
+            CheckKind::Overflow,
+            self.current_span,
+            CheckFact::ArithNoOverflow {
+                op: BinaryOp::Add,
+                kind,
+                lhs: Operand::Copy(now),
+                rhs: delta.clone(),
             },
         );
     }

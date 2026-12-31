@@ -46,6 +46,24 @@ pub fn walk_block_nodes(block: &HirBlock, visit: &mut impl FnMut(HirNode<'_>)) {
     }
 }
 
+/// Visits what `block` runs itself: as `walk_block_nodes`, but not the bodies of closures, whose
+/// locals are numbered apart. The closures themselves are visited.
+pub fn walk_own_nodes(block: &HirBlock, visit: &mut impl FnMut(HirNode<'_>)) {
+    let mut skip = 0usize;
+    walk_block_nodes(block, &mut |node| {
+        if skip > 0 {
+            skip -= 1;
+            return;
+        }
+        if let HirNode::Expr(expr) = node
+            && let HirExprKind::Closure(c) = &expr.kind
+        {
+            walk_block_nodes(&c.body, &mut |_| skip += 1);
+        }
+        visit(node);
+    });
+}
+
 /// Visits `expr` and every nested `HirStmt` and `HirExpr` inside it in pre-order.
 pub fn walk_expr_nodes(expr: &HirExpr, visit: &mut impl FnMut(HirNode<'_>)) {
     visit(HirNode::Expr(expr));

@@ -1,0 +1,15 @@
+// error-line: 8
+// error-contains: `drop` may not allocate: what this function value does is not known here
+
+struct A {
+    f: fn(int) -> string
+
+    fn drop(mut self) {
+        s := self.f(3)
+        print(s)
+    }
+}
+
+fn main() {
+    _ := A{f: n => "made {n}"}
+}

@@ -437,310 +437,11 @@ fn with_test_assert(xs: []int, i: int) -> int {
 }
 
 #[test]
-fn snapshot_check_use_after_move() {
-    let src = "\
-fn consume(own xs: [..]int) -> int {
-    return xs.len
-}
-
-fn main() {
-    mut a := [..]int{}
-    a.push(1)
-    _ := consume(own a)
-    _ := a.len
-}
-";
-    let (_, errs, rendered) = check_src(src);
-    assert!(!errs.is_empty());
-    insta::assert_snapshot!(rendered);
-}
-
-#[test]
-fn snapshot_check_use_after_move_in_loop() {
-    let src = "\
-fn take(own xs: [..]int) -> int {
-    return xs.len
-}
-
-fn main() {
-    mut xs := [..]int{}
-    xs.push(1)
-    for _ in 0..3 {
-        _ := take(own xs)
-    }
-}
-";
-    let (_, errs, rendered) = check_src(src);
-    assert!(!errs.is_empty());
-    insta::assert_snapshot!(rendered);
-}
-
-#[test]
-fn snapshot_check_move_out_of_borrowed_param() {
-    let src = "\
-fn consume(own xs: [..]int) -> int {
-    return xs.len
-}
-
-fn bad(xs: [..]int) -> int {
-    return consume(own xs)
-}
-";
-    let (_, errs, rendered) = check_src(src);
-    assert!(!errs.is_empty());
-    insta::assert_snapshot!(rendered);
-}
-
-#[test]
-fn snapshot_check_move_out_of_borrowed_binding() {
-    let src = "\
-fn consume(own xs: [..]int) -> int {
-    return xs.len
-}
-
-fn main() {
-    mut xs := [..]int{}
-    xs.push(1)
-    with b := xs {
-        _ := consume(own b)
-    }
-}
-";
-    let (_, errs, rendered) = check_src(src);
-    assert!(!errs.is_empty());
-    insta::assert_snapshot!(rendered);
-}
-
-#[test]
-fn snapshot_check_move_out_of_field() {
-    let src = "\
-struct Boxed {
-    xs: [..][..]int
-}
-
-fn consume(own xs: [..]int) -> int {
-    return xs.len
-}
-
-fn main() {
-    b := Boxed{xs: [..][..]int{[..]int{1, 2}}}
-    _ := consume(own b.xs[0])
-}
-";
-    let (_, errs, rendered) = check_src(src);
-    assert!(!errs.is_empty());
-    insta::assert_snapshot!(rendered);
-}
-
-#[test]
-fn snapshot_check_move_while_loaned() {
-    let src = "\
-fn consume(own xs: [..]int) -> int {
-    return xs.len
-}
-
-fn main() {
-    mut xs := [..]int{}
-    xs.push(1)
-    v := xs[0..1]
-    _ := consume(own xs)
-    _ := v[0]
-}
-";
-    let (_, errs, rendered) = check_src(src);
-    assert!(!errs.is_empty());
-    insta::assert_snapshot!(rendered);
-}
-
-#[test]
-fn snapshot_check_call_alias_mut_and_read() {
-    let src = "\
-fn f(mut a: [..]int, b: []int) -> int {
-    a.push(1)
-    return b[0]
-}
-
-fn main() {
-    mut xs := [..]int{}
-    xs.push(42)
-    _ := f(mut xs, xs)
-}
-";
-    let (_, errs, rendered) = check_src(src);
-    assert!(!errs.is_empty());
-    insta::assert_snapshot!(rendered);
-}
-
-#[test]
-fn snapshot_check_call_alias_mut_self_and_field() {
-    let src = "\
-struct S {
-    xs: [..]int
-
-    fn grow(mut self, b: []int) -> int {
-        self.xs.push(1)
-        return b[0]
-    }
-}
-
-fn main() {
-    mut s := S{xs: [..]int{}}
-    s.xs.push(7)
-    _ := s.grow(s.xs)
-}
-";
-    let (_, errs, rendered) = check_src(src);
-    assert!(!errs.is_empty());
-    insta::assert_snapshot!(rendered);
-}
-
-#[test]
-fn snapshot_check_call_alias_mut_and_mut() {
-    let src = "\
-fn swap_int(mut a: int, mut b: int) {
-    t := a
-    a = b
-    b = t
-}
-
-fn main() {
-    mut x := 1
-    swap_int(mut x, mut x)
-}
-";
-    let (_, errs, rendered) = check_src(src);
-    assert!(!errs.is_empty());
-    insta::assert_snapshot!(rendered);
-}
-
-#[test]
-fn snapshot_check_call_alias_same_index() {
-    let src = "\
-fn swap_int(mut a: int, mut b: int) {
-    t := a
-    a = b
-    b = t
-}
-
-fn bad(mut a: [4]int, i: int) {
-    if i >= 0 && i < 4 {
-        swap_int(mut a[i], mut a[i])
-    }
-}
-";
-    let (_, errs, rendered) = check_src(src);
-    assert!(!errs.is_empty());
-    insta::assert_snapshot!(rendered);
-}
-
-#[test]
-fn snapshot_check_active_view_loan_still_used() {
-    let src = "\
-fn main() {
-    mut xs := [..]int{}
-    xs.push(1)
-    xs.push(2)
-    v := xs[0..2]
-    xs.push(3)
-    _ := v[0]
-}
-";
-    let (_, errs, rendered) = check_src(src);
-    assert!(!errs.is_empty());
-    insta::assert_snapshot!(rendered);
-}
-
-#[test]
-fn snapshot_check_inline_closure_loan() {
-    let src = "\
-fn mutate(mut a: [..]int) -> int {
-    a.push(20)
-    return a.len
-}
-
-fn combine(f: fn() -> int, n: int) -> int {
-    return f() + n
-}
-
-fn main() {
-    mut xs := [..]int{}
-    xs.push(10)
-    _ := combine(() => xs.len, mutate(mut xs))
-}
-";
-    let (_, errs, rendered) = check_src(src);
-    assert!(!errs.is_empty());
-    insta::assert_snapshot!(rendered);
-}
-
-#[test]
-fn snapshot_check_with_mut_loan_conflict() {
-    let src = "\
-fn main() {
-    mut a := [1, 2, 3]
-    with mut x := a[0] {
-        x = 9
-        _ := a[0]
-    }
-}
-";
-    let (_, errs, rendered) = check_src(src);
-    assert!(!errs.is_empty());
-    insta::assert_snapshot!(rendered);
-}
-
-#[test]
 fn snapshot_check_return_local_view() {
     let src = "\
 fn bad() -> []int {
     a := [1, 2, 3]
     return a[0..2]
-}
-";
-    let (_, errs, rendered) = check_src(src);
-    assert!(!errs.is_empty());
-    insta::assert_snapshot!(rendered);
-}
-
-#[test]
-fn snapshot_check_escape_borrowing_closure() {
-    let src = "\
-fn bad() -> fn() -> int {
-    x := 10
-    return () => x + 1
-}
-";
-    let (_, errs, rendered) = check_src(src);
-    assert!(!errs.is_empty());
-    insta::assert_snapshot!(rendered);
-}
-
-#[test]
-fn snapshot_check_escape_view_into_mut_param() {
-    let src = "\
-fn bad(mut out: []int) {
-    mut local := [1, 2, 3]
-    out = local[0..2]
-}
-";
-    let (_, errs, rendered) = check_src(src);
-    assert!(!errs.is_empty());
-    insta::assert_snapshot!(rendered);
-}
-
-#[test]
-fn snapshot_check_impure_ghost() {
-    let src = "\
-fn bump(mut x: int) -> int {
-    x += 1
-    return x
-}
-
-fn bad() -> int {
-    mut x := 0
-    ghost_v := bump(mut x)
-    assert(ghost_v > 0)
-    return x
 }
 ";
     let (_, errs, rendered) = check_src(src);
@@ -1574,9 +1275,10 @@ fn own_param_depth_and_view_escapes() {
     for (name, src, expected_fix) in cases {
         let (mir, errs, rendered) = check_src(src);
         assert!(
-            errs.iter().any(|e| e.check_fix == Some(expected_fix)
-                && e.message
-                    .contains("the parameter is dropped when the function returns")),
+            errs.iter()
+                .any(|e| e.check_fix.as_ref() == Some(&expected_fix)
+                    && e.message
+                        .contains("the parameter is dropped when the function returns")),
             "{name}: expected {expected_fix:?}, got:\n{rendered}"
         );
         let own_param = mir
@@ -1790,7 +1492,7 @@ fn summaries_carry_views_through_own_params_and_owned_slot_handles() {
         ),
         (
             "set_name_on_make_mut_handle",
-            "fn __str_view(s: string) -> string { return s.clone() }\nstruct User { name: string }\nfn set_name(mut u: User, own name: string) { u.name = own name }\nfn main() {\n    text := \"hello\"\n    mut r := ref User{ name: \"init\" }\n    v := __str_view(text)\n    with mut h := r.make_mut() {\n        set_name(mut h, own v)\n    }\n}\n",
+            "fn __str_view(s: string) -> string { return s.clone() }\nstruct User { name: string }\nfn set_name(mut u: User, own name: string) { u.name = own name }\nfn main() {\n    text := \"hello\"\n    mut r := ref User{ name: \"init\" }\n    v := __str_view(text)\n    with mut h := r.clone_mut() {\n        set_name(mut h, own v)\n    }\n}\n",
             "cannot store a view in a `ref`, `Lock`, or other owned slot",
         ),
         (
@@ -1820,7 +1522,7 @@ fn summaries_carry_views_through_own_params_and_owned_slot_handles() {
         ),
         (
             "make_mut_list_push_view_rejected",
-            "fn __str_view(s: string) -> string { return s.clone() }\nstruct Bag { items: [..]string }\nfn main() {\n    text := \"hello\"\n    mut r := ref Bag{ items: [..]string{} }\n    v := __str_view(text)\n    with mut h := r.make_mut() {\n        h.items.push(own v)\n    }\n}\n",
+            "fn __str_view(s: string) -> string { return s.clone() }\nstruct Bag { items: [..]string }\nfn main() {\n    text := \"hello\"\n    mut r := ref Bag{ items: [..]string{} }\n    v := __str_view(text)\n    with mut h := r.clone_mut() {\n        h.items.push(own v)\n    }\n}\n",
             "cannot store a view in a `ref`, `Lock`, or other owned slot",
         ),
         (

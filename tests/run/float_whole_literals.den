@@ -67,7 +67,7 @@ fn main() {
     assert(q * 2 == 2 && 2 * q == 2)
     w := if a > 0 then 1.5 else 2
     assert(w == 1.5)
-    b := 2.5
+    b := f32(2.5)
     assert(small(b * 2) == 14)
     assert(small(2 * (1.5 + 2.5)) == 23)
     zs := [..][..]f64{ {1, 2}, {} }

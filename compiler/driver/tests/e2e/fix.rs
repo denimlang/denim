@@ -809,11 +809,11 @@ fn main() -> Result[u8, AllocError] {
     let fixed = fs::read_to_string(&path).expect("read fixed sort_fix.den");
     for expected in [
         "try_sort(mut xs)?",
-        "try_sort_by(mut xs, (a, b) => a < b)?",
-        "sort(mut a)",
-        "sort_by(mut a, (x, y) => {",
-        "sort_unstable(mut a)",
-        "sort_unstable_by(mut a, (x, y) => x < y)",
+        "try_sort_stable_alloc_by(mut xs, (a, b) => a < b)?",
+        "sort_stable_alloc_by(mut a, (left, right) => left < right)",
+        "sort_stable_alloc_by(mut a, (x, y) => {",
+        "sort_in_place(mut a)",
+        "sort_in_place_by(mut a, (x, y) => x < y)",
         "binary_search(a, 2)",
         "lower_bound(FIXED, 20)",
     ] {
@@ -1730,4 +1730,177 @@ fn main() {
     let after = run(&["run", "rows.den"]);
     assert_eq!(after.stdout, before.stdout);
     assert!(!String::from_utf8_lossy(&after.stderr).contains("hint:"));
+}
+
+/// A number local used to take its type from a later line. `denim fix` writes that type where
+/// the local is set.
+#[test]
+fn fix_writes_the_number_type_a_later_line_used_to_decide() {
+    let before = "\
+fn take_i32(mut v: i32) {
+    v += 1
+}
+
+fn take_u8(v: u8) {
+    _ := v
+}
+
+fn take_f32(v: f32) {
+    _ := v
+}
+
+fn main() {
+    mut status := 0
+    take_i32(mut status)
+    scale := 1.5
+    take_f32(scale)
+    for i in 8..33 {
+        take_u8(i)
+    }
+    mut total := 0
+    xs := [..]u64{1, 2}
+    for x in xs {
+        total += x
+    }
+    mut best := None
+    best = total
+    print(\"{status} {total} {best=}\")
+}
+";
+    let dir = temp_dir("fix_number_types");
+    let file = dir.join("n.den");
+    std::fs::write(&file, before).expect("write n.den");
+    let run = |command: &str| {
+        crate::common::denim_cmd()
+            .current_dir(&dir)
+            .args([command, "n.den"])
+            .output()
+            .expect("denim n.den")
+    };
+    let check = run("check");
+    let err = String::from_utf8_lossy(&check.stderr);
+    assert!(
+        !check.status.success()
+            && err.contains("`status` is `int` from the line that sets it, but is used as `i32`")
+            && err.contains("fix 14 │ mut status := i32(0)"),
+        "{err}"
+    );
+    assert!(run("fix").status.success());
+    let after = before
+        .replace("status := 0", "status := i32(0)")
+        .replace("scale := 1.5", "scale := f32(1.5)")
+        .replace("8..33", "u8(8)..33")
+        .replace("total := 0", "total := u64(0)");
+    assert_eq!(std::fs::read_to_string(&file).expect("read n.den"), after);
+    let check = run("check");
+    let err = String::from_utf8_lossy(&check.stderr);
+    assert!(check.status.success() && !err.contains("hint:"), "{err}");
+}
+
+/// `sort_by`, `sort_unstable`, `sort_unstable_by` and `make_mut` were renamed, and there is no
+/// plain `sort`. `denim fix` writes the new names.
+#[test]
+fn fix_renames_the_sort_functions_and_make_mut() {
+    let before = "\
+struct Counter {
+    n: int
+}
+
+fn main() {
+    mut xs := [..]int{3, 1, 2}
+    sort(mut xs)
+    sort_by(mut xs, (a, b) => a < b)
+    sort_unstable(mut xs)
+    sort_unstable_by(mut xs, (a, b) => a < b)
+    xs.sort()
+    xs.sort_by((a, b) => a < b)
+    try_sort_by(mut xs, (a, b) => a < b) or e {
+        panic(\"{e}\")
+    }
+    mut r := ref Counter{n: 1}
+    with mut c := r.make_mut() {
+        c.n += 1
+    }
+    print(\"{xs[0]} {xs[2]} {r.n}\")
+}
+";
+    let dir = temp_dir("fix_sort_names");
+    let file = dir.join("s.den");
+    std::fs::write(&file, before).expect("write s.den");
+    let run = |command: &str| {
+        crate::common::denim_cmd()
+            .current_dir(&dir)
+            .args([command, "s.den"])
+            .output()
+            .expect("denim s.den")
+    };
+    let check = run("check");
+    let err = String::from_utf8_lossy(&check.stderr);
+    for part in [
+        "there is no plain `sort`",
+        "`sort_by` is now `sort_stable_alloc_by`",
+        "`sort_unstable` is now `sort_in_place`",
+        "`sort_unstable_by` is now `sort_in_place_by`",
+        "`try_sort_by` is now `try_sort_stable_alloc_by`",
+        "`make_mut` is now `clone_mut`",
+    ] {
+        assert!(err.contains(part), "missing `{part}` in:\n{err}");
+    }
+    assert!(run("fix").status.success());
+    let stable = "sort_stable_alloc_by(mut xs, (left, right) => left < right)";
+    let after = before
+        .replace("    sort(mut xs)\n", &format!("    {stable}\n"))
+        .replace("    xs.sort()\n", &format!("    {stable}\n"))
+        .replace("    sort_by(mut xs, ", "    sort_stable_alloc_by(mut xs, ")
+        .replace("    xs.sort_by(", "    sort_stable_alloc_by(mut xs, ")
+        .replace("    sort_unstable(", "    sort_in_place(")
+        .replace("    sort_unstable_by(", "    sort_in_place_by(")
+        .replace("    try_sort_by(", "    try_sort_stable_alloc_by(")
+        .replace("r.make_mut()", "r.clone_mut()");
+    assert_eq!(std::fs::read_to_string(&file).expect("read s.den"), after);
+    let run_out = run("run");
+    assert_eq!(
+        String::from_utf8_lossy(&run_out.stdout).trim(),
+        "1 3 2",
+        "{}",
+        String::from_utf8_lossy(&run_out.stderr)
+    );
+}
+
+#[test]
+fn fix_of_plain_sort_does_not_reuse_a_visible_name() {
+    let dir = temp_dir("fix_sort_visible_names");
+    let file = dir.join("s.den");
+    let before = "\
+fn main() {
+    left := 1
+    mut xs := [..]int{2, 1}
+    sort(mut xs)
+    f := (right: int) => {
+        mut ys := [..]int{right, left}
+        ys.sort()
+        print(\"{ys[0]}\")
+    }
+    f(3)
+    print(\"{xs[0]}\")
+}
+";
+    std::fs::write(&file, before).expect("write s.den");
+    let run = |command: &str| {
+        crate::common::denim_cmd()
+            .current_dir(&dir)
+            .args([command, "s.den"])
+            .output()
+            .expect("denim s.den")
+    };
+    assert!(run("fix").status.success());
+    let check = run("check");
+    let fixed = std::fs::read_to_string(&file).expect("read s.den");
+    assert!(
+        check.status.success(),
+        "{}\n{fixed}",
+        String::from_utf8_lossy(&check.stderr)
+    );
+    let call = "(sort_left, sort_right) => sort_left < sort_right)";
+    assert_eq!(fixed.matches(call).count(), 2, "{fixed}");
 }

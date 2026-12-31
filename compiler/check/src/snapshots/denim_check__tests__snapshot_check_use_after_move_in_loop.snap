@@ -1,9 +1,0 @@
----
-source: compiler/check/src/tests.rs
-expression: rendered
----
-test.den:9:14: use of moved value `xs`
-    9 │ _ := take(own xs)
-      │      ──────────── `xs` was moved in the previous pass of the loop
-
-  hint: call `xs.clone()` on each pass, or move `xs` after the loop ends

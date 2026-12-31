@@ -1,5 +1,5 @@
 // expect: refused 8, copied 4, wrong 0
-// `try_make_mut()?` that runs out of memory, for the block or for the list inside it, leaves the
+// `try_clone_mut()?` that runs out of memory, for the block or for the list inside it, leaves the
 // count at 2: dropping one handle afterwards must not free the value the other still holds.
 use std.mem
 
@@ -16,7 +16,7 @@ fn seen(w: weak Box) -> int {
 }
 
 fn edit(mut r: ref Box) -> Result[void, _] {
-    with mut s := r.try_make_mut()? {
+    with mut s := r.try_clone_mut()? {
         s.x = 99
     }
     return

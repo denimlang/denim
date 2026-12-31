@@ -109,7 +109,9 @@ When debugging compiler behavior, `denim` includes several built-in inspection o
 - `denim build --emit-c <file.den>` - writes out the generated C11 so you can inspect `cgen` output directly
 - `denim build --target linux-x86_64 <file.den>` (or `linux-arm64`) - builds a static Linux program; needs the bundled toolchain
 - `denim build --target windows-x86_64 <file.den>` (or `windows-arm64`) - builds a Windows `.exe`; without the bundled toolchain, put a `clang` with mingw-w64, such as llvm-mingw's, first on `PATH`. With `--emit-c` it shows the Windows C
-- `denim report <path>` - prints checks that could not be proved statically, with source excerpts and fix hints
+- `denim report <path>` - prints checks that could not be proved statically, with source excerpts and fix hints. Its first line counts the program's own `unsafe` apart from the `unsafe` of std that it reaches
+- `denim report --effects <path>` - for each function of the program and its packages, what it allocates, which capabilities it touches and what it may trap on, through the functions it calls. It may list more than a run does, and writes `unknown` where it cannot follow a call
+- `denim review <path>` - lists what a person has to read before trusting a program: its `unsafe` code, the facts assumed about C and the authority granted in `package.toml`. std is left out
 - `denim fmt <path>` - formats `.den` source files
 - `denim fix <path>` - applies safe automatic rewrites
 - `denim check --json <path>` - structured diagnostics (and `--hover`, `--definition`, `--complete`, `--actions` for editor tooling)

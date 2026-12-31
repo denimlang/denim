@@ -1,0 +1,22 @@
+// error-line: 16
+// error-contains: `reset` replaces all of `self`, which would run this `drop` again
+
+struct R {
+    n: int
+
+    fn reset(mut self) {
+        self.again()
+    }
+
+    fn again(mut self) {
+        self = R{n: 0}
+    }
+
+    fn drop(mut self) {
+        self.reset()
+    }
+}
+
+fn main() {
+    _ := R{n: 7}
+}

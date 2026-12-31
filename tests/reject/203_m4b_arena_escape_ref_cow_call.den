@@ -7,7 +7,7 @@ struct Counter {
 }
 
 fn bump(mut r: ref Counter) {
-    with mut s := r.make_mut() {
+    with mut s := r.clone_mut() {
         s.xs = [..]int{2}
     }
 }

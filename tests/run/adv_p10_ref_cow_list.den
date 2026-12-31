@@ -5,7 +5,7 @@ fn main() {
     l.push(1)
     r := ref Box{xs: own l}
     mut r2 := r.clone()
-    with mut s := r2.make_mut() {
+    with mut s := r2.clone_mut() {
         s.xs.push(2)
     }
     print("r={r.xs.len} r2={r2.xs.len}")

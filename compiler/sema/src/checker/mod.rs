@@ -20,6 +20,8 @@ mod control_flow;
 mod cycles;
 mod decls;
 mod drop_clone_check;
+mod drop_fn_values;
+mod drop_self;
 mod eq_check;
 mod error_sets;
 mod exhaustiveness;
@@ -43,12 +45,14 @@ mod prelude_ops;
 mod ptr;
 mod purity;
 mod raw_ptr;
+mod renamed;
 mod set_later;
 mod std_fs;
 mod std_pkgs;
 mod stmt;
 mod switch;
 mod target_os;
+pub use target_os::ListedOs;
 mod types;
 mod unused;
 
@@ -67,7 +71,10 @@ use crate::types::{
     TypeParamId,
 };
 
-pub use authority::{AllowedCaps, InferredCaps, PackageReport};
+pub use alloc_none::std_by_name_allocation;
+pub use authority::{
+    AllowedCaps, InferredCaps, PackageReport, c_function_caps, intrinsic_caps, std_caps_by_name,
+};
 use context::{ConstInfo, FnSigInfo, GlobalInfo, TypeDefInfo};
 use error_sets::InferredErrInfo;
 pub use packages::{PackageInput, WorkspaceOptions, check_workspace, check_workspace_with_options};
@@ -112,6 +119,7 @@ pub fn check_with_options(source: &str, options: WorkspaceOptions) -> CheckResul
                 tests: Vec::new(),
                 entry_fn: None,
                 pin_64_bit: false,
+                unlisted_code: HashSet::new(),
                 unsafe_sites: Vec::new(),
                 c_externs: Vec::new(),
                 c_calls: Vec::new(),
@@ -133,6 +141,7 @@ pub fn check_with_options(source: &str, options: WorkspaceOptions) -> CheckResul
         deps: HashMap::new(),
         test_deps: HashMap::new(),
         int_width: crate::types::IntWidth::Portable32Or64,
+        listed_os: ListedOs::ALL,
         files: vec![parsed.file],
     };
     check_workspace_with_options(source, &[pkg], options)
@@ -182,6 +191,7 @@ pub fn check_package_files(
         deps: HashMap::new(),
         test_deps: HashMap::new(),
         int_width: crate::types::IntWidth::Portable32Or64,
+        listed_os: ListedOs::ALL,
         files: files.to_vec(),
     };
     check_workspace(source, &[pkg])
@@ -200,8 +210,9 @@ struct Checker<'a> {
     source: &'a str,
     errors: Vec<SemaError>,
     hints: Vec<SemaError>,
-    /// Set while checking arguments whose types decide a type parameter, so none is called redundant.
-    suppress_lit_conv_hint: bool,
+    /// Set while checking arguments whose types decide a type parameter, so no variant's enum
+    /// name is called redundant.
+    suppress_variant_hint: bool,
     /// Calls such as `Map.new()` whose type arguments wait for the first use.
     undecided_calls: first_use_args::UndecidedCalls,
     /// How many `name: T` declarations were checked, so bodies without one skip the set-once check.
@@ -259,6 +270,9 @@ struct Checker<'a> {
     checking_std_pkg: Option<StdPkg>,
     loading_core: bool,
     active_int_width: crate::types::IntWidth,
+    /// Each package's systems from `targets`, by the prefix its functions carry.
+    listed_os: HashMap<Option<String>, ListedOs>,
+    unlisted_code: HashSet<Span>,
     current_pkg: Option<String>,
     current_pkg_display: Option<String>,
     current_pkg_is_root: bool,
@@ -328,6 +342,8 @@ impl<'a> Checker<'a> {
             loading_core: false,
             global_value: None,
             active_int_width: crate::types::IntWidth::Portable32Or64,
+            listed_os: HashMap::new(),
+            unlisted_code: HashSet::new(),
             current_pkg,
             current_pkg_display: None,
             current_pkg_is_root: true,
@@ -338,7 +354,7 @@ impl<'a> Checker<'a> {
             file_used_pkgs: Vec::new(),
             interp_part_spans: HashSet::new(),
             definitions: Vec::new(),
-            suppress_lit_conv_hint: false,
+            suppress_variant_hint: false,
             undecided_calls: first_use_args::UndecidedCalls::default(),
             set_later_decls: 0,
             c_externs: Vec::new(),

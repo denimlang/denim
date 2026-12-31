@@ -8,12 +8,16 @@ use std::fmt::Write as _;
 use std::path::Path;
 
 use denim_sema::hir::{HirFn, HirModule};
-use denim_sema::{ParamMode, StdPkg, Type, TypeOwner, Visibility};
-use denim_syntax::ast::{Item, SourceFile, TypeExpr};
+use denim_sema::{StdPkg, Type, TypeOwner, Visibility};
+use denim_syntax::ast::{Item, SourceFile};
 
+use crate::cursor::{check_target, clamped_cursor_offset, find_entry_start, line_at};
 use crate::hover::{doc_comment_above, doc_comment_at_span};
 use crate::json_out::push_json_str;
 use crate::target::{LoadedTarget, load_target, load_target_with_stdin};
+use crate::type_names::{
+    TypeNames, fn_decl_sig, hir_fn_sig, package_display_name, root_pkg_prefix, type_expr_text,
+};
 
 struct CompletionItem {
     label: String,
@@ -75,12 +79,6 @@ struct DotCtx<'a> {
     enclosing_fn: Option<&'a HirFn>,
     recv: &'a str,
     replace_start: usize,
-}
-
-struct TypeNames {
-    structs: Vec<String>,
-    enums: Vec<String>,
-    distincts: Vec<String>,
 }
 
 /// Computes completion items for `(line_1, col_1)` (1-based line, 1-based UTF-8 byte column)
@@ -153,33 +151,14 @@ fn load_target_for_complete(
 }
 
 fn line_prefix_at(source: &str, line_1: usize, col_1: usize) -> String {
-    if line_1 == 0 {
-        return String::new();
-    }
-    let Some(line) = source.split('\n').nth(line_1 - 1) else {
+    let Some((_, line)) = line_at(source, line_1) else {
         return String::new();
     };
-    let line = line.strip_suffix('\r').unwrap_or(line);
     let mut byte_end = col_1.saturating_sub(1).min(line.len());
     while byte_end > 0 && !line.is_char_boundary(byte_end) {
         byte_end -= 1;
     }
     line[..byte_end].to_string()
-}
-
-fn cursor_byte_offset(source: &str, line_1: usize, col_1: usize) -> usize {
-    if line_1 <= 1 {
-        return col_1.saturating_sub(1).min(source.len());
-    }
-    let mut offset = 0usize;
-    for (idx, part) in source.split('\n').enumerate() {
-        if idx + 1 == line_1 {
-            let col = col_1.saturating_sub(1).min(part.len());
-            return offset + col;
-        }
-        offset += part.len() + 1;
-    }
-    source.len()
 }
 
 /// Blanks the incomplete cursor line with spaces (preserving line numbers and offsets
@@ -360,35 +339,12 @@ fn compute_completions(
     dot_receiver: Option<&str>,
     replace_start: usize,
 ) -> Vec<CompletionItem> {
-    let source = target.source_map.combined();
-    let oom_error = target
-        .manifest
-        .as_ref()
-        .is_some_and(|m| m.checks.oom == denim_pkg::OomMode::Error);
-    let checked = denim_sema::check_workspace_with_options(
-        source,
-        &target.packages,
-        denim_sema::WorkspaceOptions {
-            oom_error,
-            is_test_build: false,
-            std_offsets: target.std_offsets.clone(),
-            std_sources: Vec::new(),
-        },
-    );
+    let checked = check_target(target);
     let hir = &checked.module;
-    let names = TypeNames {
-        structs: hir.structs.iter().map(|s| s.name.clone()).collect(),
-        enums: hir.enums.iter().map(|e| e.name.clone()).collect(),
-        distincts: hir.distincts.iter().map(|d| d.name.clone()).collect(),
-    };
-    let target_offset = find_target_file_offset(target, raw_src, line_1, col_1);
+    let names = TypeNames::new(hir, |_, name| name.to_string());
+    let target_offset = find_entry_start(target) + clamped_cursor_offset(raw_src, line_1, col_1);
     let imports = collect_file_imports(target, raw_src);
-    let root_pkg: Option<String> = target
-        .packages
-        .iter()
-        .find(|p| p.is_root)
-        .and_then(|p| p.name.as_deref())
-        .map(denim_sema::sanitize_pkg_c_prefix);
+    let root_pkg = root_pkg_prefix(target);
     let root_pkg_ref = root_pkg.as_deref();
     let enclosing_fn = find_enclosing_fn(hir, root_pkg_ref, target_offset);
 
@@ -415,23 +371,6 @@ fn compute_completions(
     add_builtins_and_keywords(prefix, &mut items);
     add_std_qualified_items(&dot_ctx, &imports, prefix, &mut items);
     items
-}
-
-fn find_target_file_offset(
-    target: &LoadedTarget,
-    raw_src: &str,
-    line_1: usize,
-    col_1: usize,
-) -> usize {
-    let local_off = cursor_byte_offset(raw_src, line_1, col_1);
-    if let Some(label) = &target.target_file_label {
-        for entry in target.source_map.entries() {
-            if &entry.name == label {
-                return entry.start + local_off;
-            }
-        }
-    }
-    local_off
 }
 
 #[derive(Clone)]
@@ -590,7 +529,7 @@ fn complete_std_pkg_members(pkg: StdPkg, prefix: &str) -> Vec<CompletionItem> {
     let src = pkg.source();
     let parsed = denim_syntax::parse(src);
     let origin = format!("std.{}", pkg.name());
-    let mut items = collect_pub_ast_members(&parsed.file, &origin, prefix, &|off| {
+    let mut items = collect_pub_ast_members(&parsed.file, src, &origin, prefix, &|off| {
         doc_comment_above(src, off)
     });
     for intr in pkg.value_intrinsics() {
@@ -624,16 +563,22 @@ fn complete_dep_pkg_members(
         return Vec::new();
     };
     let mut items = Vec::new();
+    let source = target.source_map.combined();
     for file in &pkg.files {
-        items.extend(collect_pub_ast_members(file, dep_name, prefix, &|off| {
-            doc_comment_at_span(&target.source_map, off)
-        }));
+        items.extend(collect_pub_ast_members(
+            file,
+            source,
+            dep_name,
+            prefix,
+            &|off| doc_comment_at_span(&target.source_map, off),
+        ));
     }
     items
 }
 
 fn collect_pub_ast_members(
     file: &SourceFile,
+    source: &str,
     origin: &str,
     prefix: &str,
     doc_at: &dyn Fn(usize) -> Option<String>,
@@ -642,7 +587,7 @@ fn collect_pub_ast_members(
     for item in &file.items {
         match item {
             Item::Fn(d) if d.vis == Visibility::Pub && matches_prefix(&d.name.name, prefix) => {
-                let sig = format_ast_fn_sig(d);
+                let sig = format_ast_fn_sig(d, source);
                 items.push(CompletionItem {
                     label: d.name.name.clone(),
                     kind: "fn",
@@ -843,7 +788,7 @@ fn complete_std_type_static(
                     && matches_prefix(&m.name.name, prefix)
                 {
                     found = true;
-                    let sig = format_ast_fn_sig(m);
+                    let sig = format_ast_fn_sig(m, src);
                     items.push(CompletionItem {
                         label: m.name.name.clone(),
                         kind: "method",
@@ -876,7 +821,7 @@ fn complete_hir_type_static(
         && let Some(e) = hir.enums.get(eid.0)
     {
         let origin = external
-            .then(|| hir_pkg_display_name(target, e.pkg.as_deref()))
+            .then(|| package_display_name(target, e.pkg.as_deref()))
             .flatten();
         for v in &e.variants {
             if matches_prefix(&v.name, prefix) {
@@ -903,7 +848,7 @@ fn complete_hir_type_static(
             && matches_prefix(&f.name, prefix)
         {
             let origin = external
-                .then(|| hir_pkg_display_name(target, f.pkg.as_deref()))
+                .then(|| package_display_name(target, f.pkg.as_deref()))
                 .flatten();
             items.push(CompletionItem {
                 label: f.name.clone(),
@@ -1165,7 +1110,7 @@ fn find_method_return_type(hir: &HirModule, ty: &Type, method_name: &str) -> Opt
         Type::Ref(inner) => match method_name {
             "clone" | "clone_in" => Some(ty.clone()),
             "downgrade" => Some(Type::Weak(inner.clone())),
-            "make_mut" | "get" => Some((**inner).clone()),
+            "clone_mut" | "get" => Some((**inner).clone()),
             _ => find_method_return_type(hir, inner, method_name),
         },
         Type::Weak(inner) => match method_name {
@@ -1270,7 +1215,7 @@ fn collect_value_members_inner(
     include_snippets: bool,
     items: &mut Vec<CompletionItem>,
 ) {
-    let ty_str = ty.display(&ctx.names.structs, &ctx.names.enums, &ctx.names.distincts);
+    let ty_str = ctx.names.show(ty);
     match ty.peel_alias() {
         Type::Struct(sid) => add_struct_members(ctx, *sid, &ty_str, prefix, items),
         Type::Enum(eid) => {
@@ -1441,17 +1386,14 @@ fn add_struct_members(
     };
     let external = s.pkg.as_deref() != ctx.root_pkg;
     let origin = external
-        .then(|| hir_pkg_display_name(ctx.target, s.pkg.as_deref()))
+        .then(|| package_display_name(ctx.target, s.pkg.as_deref()))
         .flatten();
     for f in &s.fields {
         if (!external || f.vis == Visibility::Pub) && matches_prefix(&f.name, prefix) {
             items.push(CompletionItem::plain(
                 f.name.clone(),
                 "field",
-                format_detail_with_origin(
-                    f.ty.display(&ctx.names.structs, &ctx.names.enums, &ctx.names.distincts),
-                    origin.as_deref(),
-                ),
+                format_detail_with_origin(ctx.names.show(&f.ty), origin.as_deref()),
                 doc_comment_at_span(&ctx.target.source_map, f.span.start),
                 format!("0_{}", f.name),
             ));
@@ -1490,7 +1432,7 @@ fn add_owner_instance_methods(
             && seen.insert(f.name.clone())
         {
             let origin = external
-                .then(|| hir_pkg_display_name(target, f.pkg.as_deref()))
+                .then(|| package_display_name(target, f.pkg.as_deref()))
                 .flatten();
             items.push(CompletionItem {
                 label: f.name.clone(),
@@ -1538,7 +1480,7 @@ fn add_owner_instance_methods(
                 && seen.insert(f.name.clone())
             {
                 let origin = external
-                    .then(|| hir_pkg_display_name(target, f.pkg.as_deref()))
+                    .then(|| package_display_name(target, f.pkg.as_deref()))
                     .flatten();
                 items.push(CompletionItem {
                     label: f.name.clone(),
@@ -1594,7 +1536,7 @@ fn add_string_members(prefix: &str, items: &mut Vec<CompletionItem>) {
                     items.push(CompletionItem {
                         label: m.name.name.clone(),
                         kind: "method",
-                        detail: format_ast_fn_sig(m),
+                        detail: format_ast_fn_sig(m, core_src),
                         doc: doc_comment_above(core_src, m.span.start),
                         sort_text: format!("1_{}", m.name.name),
                         snippet: None,
@@ -1650,7 +1592,7 @@ fn add_seq_members(
     prefix: &str,
     items: &mut Vec<CompletionItem>,
 ) {
-    let elem_s = elem.display(&names.structs, &names.enums, &names.distincts);
+    let elem_s = names.show(elem);
     add_static_list(&[("len", "field", "int")], prefix, items);
     let ptr_entries = [
         ("as_ptr", format!("fn as_ptr(self) -> RawPtr[{elem_s}]")),
@@ -1779,7 +1721,7 @@ fn add_int_members(kind: denim_sema::IntKind, prefix: &str, items: &mut Vec<Comp
                     items.push(CompletionItem::plain(
                         m.name.name.clone(),
                         "method",
-                        format_ast_fn_sig(m),
+                        format_ast_fn_sig(m, core_src),
                         doc_comment_above(core_src, m.span.start),
                         format!("1_{}", m.name.name),
                     ));
@@ -1956,7 +1898,7 @@ fn add_ref_members(prefix: &str, items: &mut Vec<CompletionItem>) {
         &[
             ("clone", "method", "fn clone(self) -> ref T"),
             ("downgrade", "method", "fn downgrade(self) -> weak T"),
-            ("make_mut", "method", "fn make_mut(self) -> T"),
+            ("clone_mut", "method", "fn clone_mut(self) -> T"),
             (
                 "clone_in",
                 "method",
@@ -2001,7 +1943,7 @@ fn add_local_items(
             items.push(CompletionItem {
                 label: p.name.clone(),
                 kind: "variable",
-                detail: p.ty.display(&names.structs, &names.enums, &names.distincts),
+                detail: names.show(&p.ty),
                 doc: None,
                 sort_text: format!("0_{}", p.name),
                 snippet: None,
@@ -2018,9 +1960,7 @@ fn add_local_items(
             items.push(CompletionItem {
                 label: loc.name.clone(),
                 kind: "variable",
-                detail: loc
-                    .ty
-                    .display(&names.structs, &names.enums, &names.distincts),
+                detail: names.show(&loc.ty),
                 doc: None,
                 sort_text: format!("0_{}", loc.name),
                 snippet: None,
@@ -2112,7 +2052,7 @@ fn add_root_pkg_items(
             items.push(CompletionItem {
                 label: c.name.clone(),
                 kind: "const",
-                detail: c.ty.display(&names.structs, &names.enums, &names.distincts),
+                detail: names.show(&c.ty),
                 doc: doc_comment_at_span(&target.source_map, c.span.start),
                 sort_text: format!("2_{}", c.name),
                 snippet: None,
@@ -2126,7 +2066,7 @@ fn add_root_pkg_items(
             items.push(CompletionItem {
                 label: g.name.clone(),
                 kind: "global",
-                detail: g.ty.display(&names.structs, &names.enums, &names.distincts),
+                detail: names.show(&g.ty),
                 doc: doc_comment_at_span(&target.source_map, g.span.start),
                 sort_text: format!("2_{}", g.name),
                 snippet: None,
@@ -2223,7 +2163,7 @@ const META_KEYWORDS: &[&str] = &[
 fn add_std_core_prelude_items(prefix: &str, items: &mut Vec<CompletionItem>) {
     let src = StdPkg::Core.source();
     let parsed = denim_syntax::parse(src);
-    for mut item in collect_pub_ast_members(&parsed.file, "std.core", prefix, &|off| {
+    for mut item in collect_pub_ast_members(&parsed.file, src, "std.core", prefix, &|off| {
         doc_comment_above(src, off)
     }) {
         item.sort_text = format!("3_{}", item.label);
@@ -2372,23 +2312,6 @@ fn resolve_dep_pkg_name<'a>(target: &'a LoadedTarget, alias: &'a str) -> &'a str
         .map_or(alias, String::as_str)
 }
 
-fn hir_pkg_display_name(target: &LoadedTarget, hir_pkg: Option<&str>) -> Option<String> {
-    let raw = hir_pkg?;
-    if let Some(std_sub) = raw.strip_prefix("std_")
-        && StdPkg::from_name(std_sub).is_some()
-    {
-        return Some(format!("std.{std_sub}"));
-    }
-    for pkg in &target.packages {
-        if let Some(name) = pkg.name.as_deref()
-            && denim_sema::sanitize_pkg_c_prefix(name) == raw
-        {
-            return Some(name.to_string());
-        }
-    }
-    None
-}
-
 fn subst_type_for_display(
     ty: &Type,
     hir: &HirModule,
@@ -2469,129 +2392,29 @@ fn subst_type_for_display(
     }
 }
 
-/// `unsafe ` in front of the signature of an `unsafe fn`.
-fn unsafe_prefix(is_unsafe: bool) -> &'static str {
-    if is_unsafe { "unsafe " } else { "" }
-}
-
 fn format_hir_fn_sig_subst(
     f: &HirFn,
     hir: &HirModule,
     names: &TypeNames,
     subst: &[(denim_sema::TypeParamId, Type)],
 ) -> String {
-    let unsafety = unsafe_prefix(f.is_unsafe);
-    let mut parts = Vec::new();
-    if let Some(recv) = f.receiver {
-        parts.push(match recv.mode {
-            ParamMode::Read => "self".to_string(),
-            ParamMode::Mut => "mut self".to_string(),
-            ParamMode::Own => "own self".to_string(),
-        });
-    }
-    for p in &f.params {
-        let mode = match p.mode {
-            denim_sema::ParamMode::Read => "",
-            denim_sema::ParamMode::Mut => "mut ",
-            denim_sema::ParamMode::Own => "own ",
-        };
-        let ty = subst_type_for_display(&p.ty, hir, subst);
-        parts.push(format!(
-            "{mode}{}: {}",
-            p.name,
-            ty.display(&names.structs, &names.enums, &names.distincts)
-        ));
-    }
-    let ret_ty = subst_type_for_display(&f.return_type, hir, subst);
-    if matches!(ret_ty.peel_alias(), Type::Void) {
-        format!("{unsafety}fn {}({})", f.name, parts.join(", "))
-    } else {
-        format!(
-            "{unsafety}fn {}({}) -> {}",
-            f.name,
-            parts.join(", "),
-            ret_ty.display(&names.structs, &names.enums, &names.distincts)
-        )
-    }
+    hir_fn_sig(f, &f.name, &|ty| {
+        names.show(&subst_type_for_display(ty, hir, subst))
+    })
 }
 
 fn format_hir_fn_sig(f: &HirFn, names: &TypeNames) -> String {
-    let unsafety = unsafe_prefix(f.is_unsafe);
-    let mut parts = Vec::new();
-    if let Some(recv) = f.receiver {
-        parts.push(match recv.mode {
-            ParamMode::Read => "self".to_string(),
-            ParamMode::Mut => "mut self".to_string(),
-            ParamMode::Own => "own self".to_string(),
-        });
-    }
-    for p in &f.params {
-        let mode = match p.mode {
-            denim_sema::ParamMode::Read => "",
-            denim_sema::ParamMode::Mut => "mut ",
-            denim_sema::ParamMode::Own => "own ",
-        };
-        parts.push(format!(
-            "{mode}{}: {}",
-            p.name,
-            p.ty.display(&names.structs, &names.enums, &names.distincts)
-        ));
-    }
-    if matches!(f.return_type.peel_alias(), Type::Void) {
-        format!("{unsafety}fn {}({})", f.name, parts.join(", "))
-    } else {
-        format!(
-            "{unsafety}fn {}({}) -> {}",
-            f.name,
-            parts.join(", "),
-            f.return_type
-                .display(&names.structs, &names.enums, &names.distincts)
-        )
-    }
+    hir_fn_sig(f, &f.name, &|ty| names.show(ty))
 }
 
-fn format_ast_fn_sig(decl: &denim_syntax::ast::FnDecl) -> String {
-    let unsafety = unsafe_prefix(decl.is_unsafe);
-    let name = &decl.name.name;
-    let ps: Vec<String> = decl
-        .params
-        .iter()
-        .map(|p| {
-            let mode = match p.mode {
-                denim_sema::ParamMode::Read => "",
-                denim_sema::ParamMode::Mut => "mut ",
-                denim_sema::ParamMode::Own => "own ",
-            };
-            format!("{mode}{}: {}", p.name.name, format_type_expr(&p.ty))
+/// A declared signature, with type names as the declaring file writes them.
+fn format_ast_fn_sig(decl: &denim_syntax::ast::FnDecl, source: &str) -> String {
+    fn_decl_sig(decl, &decl.name.name, &|ty| {
+        type_expr_text(ty, source, &|pkg, name| match pkg {
+            Some(pkg) => format!("{pkg}.{name}"),
+            None => name.to_string(),
         })
-        .collect();
-    match &decl.return_type {
-        Some(r) => format!(
-            "{unsafety}fn {name}({}) -> {}",
-            ps.join(", "),
-            format_type_expr(r)
-        ),
-        None => format!("{unsafety}fn {name}({})", ps.join(", ")),
-    }
-}
-
-fn format_type_expr(ty: &TypeExpr) -> String {
-    use denim_syntax::ast::TypeKind;
-    match &ty.kind {
-        TypeKind::Named(id) => id.name.clone(),
-        TypeKind::Qualified(q) => format!("{}.{}", q.pkg.name, q.name.name),
-        TypeKind::Generic(g) => {
-            let rendered: Vec<String> = g.args.iter().map(format_type_expr).collect();
-            format!("{}[{}]", g.name.name, rendered.join(", "))
-        }
-        TypeKind::View { elem } => format!("[]{}", format_type_expr(elem)),
-        TypeKind::List { elem } => format!("[..]{}", format_type_expr(elem)),
-        TypeKind::Array { elem, .. } => format!("[_]{}", format_type_expr(elem)),
-        TypeKind::Ref { inner } => format!("ref {}", format_type_expr(inner)),
-        TypeKind::Weak { inner } => format!("weak {}", format_type_expr(inner)),
-        TypeKind::Ruled { base, .. } => format_type_expr(base),
-        TypeKind::Fn(_) => "fn(...)".to_string(),
-    }
+    })
 }
 
 fn dedupe_and_sort(mut items: Vec<CompletionItem>) -> Vec<CompletionItem> {

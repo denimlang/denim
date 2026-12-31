@@ -10,28 +10,30 @@ mod fmt_debug;
 mod fmt_debug_seq;
 mod list_helpers;
 mod liveness;
+mod names;
 mod opt;
 mod rc_sync;
+mod runtime_members;
 mod rvalue;
 mod shims;
 mod std_rt;
 mod stmt;
 mod types;
 
+use crate::c_ast::{CTree, child};
 use std::collections::{BTreeSet, HashMap, HashSet};
 
-use denim_mir::{
-    BlockId, EnumId, MirFn, MirLocalId, MirModule, MirType, Operand, Terminator, TypeOwner,
-};
+use denim_mir::{BlockId, EnumId, MirFn, MirLocalId, MirModule, MirType, Operand, Terminator};
 use denim_sema::{ConstId, FnId, IntKind, StructId};
 
 use crate::c_ast::{
-    CCmpOp, CExpr, CFile, CFn, CFnProto, CGlobal, CInit, CStmt, CType, CTypedef, RuntimeHelper,
-    StdRuntimeHelper,
+    CCmpOp, CExpr, CExprKind, CFile, CFn, CFnProto, CGlobal, CInit, CStmt, CType, CTypedef,
+    RuntimeHelper, StdRuntimeHelper,
 };
 
 use self::liveness::{collect_live_locals, collect_reachable_fns};
 
+pub use names::{fn_c_names, is_fn_symbol, without_fn_prefix};
 pub use shims::{SHIM_RESULT_DROPPED, SHIM_VOID_POINTER, SHIM_WRONG_RESULT, ShimFile, ShimHeaders};
 
 /// The shim files for the `extern fn`s that the C file of `mir` calls.
@@ -63,6 +65,8 @@ pub fn build_c_file(mir: &MirModule) -> CFile {
 
 pub(super) struct Emitter<'a> {
     pub(super) mir: &'a MirModule,
+    /// The nodes of every tree the emitter builds; it becomes the C file's.
+    pub(super) tree: CTree,
     pub(super) helpers: BTreeSet<RuntimeHelper>,
     pub(super) needs_trap: bool,
     pub(super) needs_alloc_fn: bool,
@@ -119,56 +123,16 @@ pub(super) struct Emitter<'a> {
     pub(super) cur_used_local_containers: HashSet<String>,
     /// Stack-allocated capture structs and argument temporaries in the current function.
     pub(super) cur_extra_locals: Vec<(String, CType)>,
+    /// The parameters and declared locals of the function being emitted.
+    pub(super) cur_locals: HashMap<String, CType>,
+    /// The C file's mutable globals and the runtime's, by name.
+    pub(super) global_tys: HashMap<String, CType>,
 }
 
 impl<'a> Emitter<'a> {
-    fn build_fn_c_names(mir: &MirModule) -> Vec<String> {
-        mir.functions
-            .iter()
-            .map(|f| {
-                let pkg_pfx = f
-                    .pkg
-                    .as_deref()
-                    .map_or_else(String::new, |p| format!("{p}_"));
-                let owner_name = match f.owner {
-                    Some(TypeOwner::Struct(sid)) => Some(
-                        mir.structs[sid.0]
-                            .c_name
-                            .as_deref()
-                            .unwrap_or(mir.structs[sid.0].name.as_str()),
-                    ),
-                    Some(TypeOwner::Enum(eid)) => Some(
-                        mir.enums[eid.0]
-                            .c_name
-                            .as_deref()
-                            .unwrap_or(mir.enums[eid.0].name.as_str()),
-                    ),
-                    Some(TypeOwner::Distinct(did)) => Some(mir.distincts[did.0].name.as_str()),
-                    Some(TypeOwner::BuiltinString) => Some("string"),
-                    Some(TypeOwner::BuiltinAlloc) => Some("Alloc"),
-                    Some(TypeOwner::BuiltinBytes) => Some("bytes"),
-                    Some(TypeOwner::BuiltinInt(k)) => Some(k.name()),
-                    None => None,
-                };
-                let fn_base = f.c_name.as_deref().unwrap_or(f.name.as_str());
-                match owner_name {
-                    Some(tname) => format!(
-                        "denim_fn_{pkg_pfx}{}{tname}_{}{fn_base}",
-                        tname.len(),
-                        fn_base.len(),
-                    ),
-                    None => format!("denim_fn_{pkg_pfx}{fn_base}"),
-                }
-            })
-            .collect()
-    }
-
     fn new(mir: &'a MirModule) -> Self {
         let shim_names = shims::shim_names(mir);
-        let mut fn_c_names = Self::build_fn_c_names(mir);
-        for (fid, name) in &shim_names {
-            fn_c_names[fid.0].clone_from(name);
-        }
+        let fn_c_names = fn_c_names(mir);
         let const_c_names = mir
             .consts
             .iter()
@@ -188,6 +152,11 @@ impl<'a> Emitter<'a> {
         let const_ptr_params = opt::compute_const_ptr_params(mir);
         Self {
             mir,
+            tree: {
+                let mut tree = CTree::default();
+                runtime_members::declare_runtime(&mut tree);
+                tree
+            },
             helpers: BTreeSet::new(),
             needs_trap: false,
             needs_alloc_fn: false,
@@ -239,7 +208,36 @@ impl<'a> Emitter<'a> {
             cur_local_fields: HashMap::new(),
             cur_used_local_containers: HashSet::new(),
             cur_extra_locals: Vec::new(),
+            cur_locals: HashMap::new(),
+            global_tys: HashMap::from([(
+                "denim_rt_ctx".to_string(),
+                CType::Named("denim_rt_context".to_string()),
+            )]),
         }
+    }
+
+    /// The variable `name` of the function being emitted, or a global.
+    pub(super) fn var(&self, name: impl Into<String>) -> CExpr {
+        let name = name.into();
+        let ty = self
+            .cur_locals
+            .get(&name)
+            .or_else(|| {
+                let extra = self.cur_extra_locals.iter().find(|(n, _)| *n == name);
+                extra.map(|(_, ty)| ty)
+            })
+            .or_else(|| self.global_tys.get(&name))
+            .unwrap_or_else(|| panic!("`{name}` is not declared here"))
+            .clone();
+        CExpr::ident(name, ty)
+    }
+
+    /// The `static const` of the top-level constant `cid`.
+    pub(super) fn const_value(&mut self, cid: ConstId) -> CExpr {
+        self.referenced_consts.insert(cid);
+        let mir_ty = self.mir.consts[cid.0].ty.clone();
+        let ty = self.type_without_declaring(&mir_ty);
+        CExpr::ident(self.const_c_names[cid.0].clone(), ty)
     }
 
     fn emit_module(mut self) -> CFile {
@@ -339,6 +337,7 @@ impl<'a> Emitter<'a> {
                 .any(|f| f.int_width == denim_sema::IntWidth::Pin64);
 
         CFile {
+            tree: self.tree,
             pin_64_bit,
             needs_errno_h: self.needs_errno_h,
             needs_stddef_h: self.needs_stddef_h,
@@ -407,6 +406,7 @@ impl<'a> Emitter<'a> {
             }
             mut_globals.push((self.global_c_names[g.id.0].clone(), ty));
         }
+        self.global_tys.extend(mut_globals.iter().cloned());
         mut_globals
     }
 
@@ -440,6 +440,8 @@ impl<'a> Emitter<'a> {
                 params.push(("denim_call_line".to_string(), CType::Int(IntKind::I32)));
             }
             let ret = self.lower_type(&f.return_type);
+            self.tree
+                .declare_fn(&self.fn_c_names[f.id.0], &params, ret.clone());
             prototypes.push(CFnProto {
                 // A C function is defined in a shim file and only declared here.
                 is_static: !self.shim_names.contains_key(&f.id),
@@ -476,6 +478,8 @@ impl<'a> Emitter<'a> {
     }
 
     pub(super) fn push_rt_helper(&mut self, func: CFn) {
+        self.tree
+            .declare_fn(&func.name, &func.params, func.ret.clone());
         self.rt_prototypes.push(CFnProto {
             is_static: func.is_static,
             is_inline: func.is_inline,
@@ -489,7 +493,11 @@ impl<'a> Emitter<'a> {
     fn emit_c_test_main_wrapper(&mut self) -> CFn {
         if self.mir.tests.is_empty() {
             return main_c_fn(
-                vec![CStmt::Return(Some(CExpr::IntLit(0, IntKind::Int)))],
+                vec![CStmt::Return(Some(CExpr::converted(
+                    CExpr::int(0, IntKind::Int),
+                    CType::CInt,
+                    &mut self.tree,
+                )))],
                 false,
             );
         }
@@ -500,29 +508,41 @@ impl<'a> Emitter<'a> {
 
         let mut body = Vec::new();
         self.emit_main_prologue(&mut body);
+        // `argv` as a pointer to pointers, so that `argv[1]` has a type.
+        let chars = CType::Ptr(child(CType::Int(IntKind::CChar), &mut self.tree));
+        let argv = CType::Ptr(child(chars, &mut self.tree));
         body.push(CStmt::VarDecl {
             name: "denim_test_idx".to_string(),
             ty: CType::CInt,
-            init: CInit::Expr(CExpr::Ternary {
-                cond: Box::new(CExpr::Cmp {
-                    op: crate::c_ast::CCmpOp::Gt,
-                    lhs: Box::new(CExpr::Ident("argc".to_string())),
-                    rhs: Box::new(CExpr::IntLit(1, IntKind::I32)),
-                }),
-                then_expr: Box::new(CExpr::Call {
-                    callee: "denim_rt_parse_test_idx".to_string(),
-                    args: vec![CExpr::Index {
-                        arr: Box::new(CExpr::Ident("argv".to_string())),
-                        index: Box::new(CExpr::IntLit(1, IntKind::I32)),
-                    }],
-                }),
-                else_expr: Box::new(CExpr::IntLit(-1, IntKind::I32)),
-            }),
+            init: CInit::Expr(CExpr::ternary(
+                child(
+                    CExpr::cmp(
+                        crate::c_ast::CCmpOp::Gt,
+                        child(CExpr::ident("argc", CType::CInt), &mut self.tree),
+                        child(CExpr::int(1, IntKind::I32), &mut self.tree),
+                    ),
+                    &mut self.tree,
+                ),
+                child(
+                    CExpr::call(
+                        "denim_rt_parse_test_idx".to_string(),
+                        vec![CExpr::index(
+                            child(CExpr::ident("argv", argv), &mut self.tree),
+                            child(CExpr::int(1, IntKind::I32), &mut self.tree),
+                            &self.tree,
+                        )],
+                        CType::CInt,
+                    ),
+                    &mut self.tree,
+                ),
+                child(CExpr::int(-1, IntKind::I32), &mut self.tree),
+                &self.tree,
+            )),
         });
         body.push(CStmt::VarDecl {
             name: "denim_exit".to_string(),
             ty: CType::CInt,
-            init: CInit::Expr(CExpr::IntLit(0, IntKind::I32)),
+            init: CInit::Expr(CExpr::int(0, IntKind::I32)),
         });
 
         let tests: Vec<(usize, FnId)> = self
@@ -534,20 +554,17 @@ impl<'a> Emitter<'a> {
             .collect();
         for (idx, fid) in tests {
             let ret_ty = self.mir.functions[fid.0].return_type.clone();
-            let call = CExpr::Call {
-                callee: self.fn_c_names[fid.0].clone(),
-                args: Vec::new(),
-            };
+            let call = CExpr::call_in(self.fn_c_names[fid.0].clone(), Vec::new(), &self.tree);
             let arm_body = self.emit_one_test_dispatch_arm(&ret_ty, call);
             body.push(CStmt::If {
-                cond: CExpr::Cmp {
-                    op: crate::c_ast::CCmpOp::Eq,
-                    lhs: Box::new(CExpr::Ident("denim_test_idx".to_string())),
-                    rhs: Box::new(CExpr::IntLit(
-                        i128::try_from(idx).unwrap_or(0),
-                        IntKind::I32,
-                    )),
-                },
+                cond: CExpr::cmp(
+                    crate::c_ast::CCmpOp::Eq,
+                    child(CExpr::ident("denim_test_idx", CType::CInt), &mut self.tree),
+                    child(
+                        CExpr::int(i128::try_from(idx).unwrap_or(0), IntKind::I32),
+                        &mut self.tree,
+                    ),
+                ),
                 then_body: arm_body,
                 else_body: Vec::new(),
             });
@@ -557,13 +574,14 @@ impl<'a> Emitter<'a> {
         if self.needs_sigpipe_ignore() {
             body.insert(
                 0,
-                CStmt::Expr(CExpr::Call {
-                    callee: "denim_rt_ignore_sigpipe".to_string(),
-                    args: Vec::new(),
-                }),
+                CStmt::Expr(CExpr::call(
+                    "denim_rt_ignore_sigpipe".to_string(),
+                    Vec::new(),
+                    CType::Void,
+                )),
             );
         }
-        body.push(CStmt::Return(Some(CExpr::Ident("denim_exit".to_string()))));
+        body.push(CStmt::Return(Some(CExpr::ident("denim_exit", CType::CInt))));
         main_c_fn(body, true)
     }
 
@@ -574,20 +592,30 @@ impl<'a> Emitter<'a> {
     }
 
     fn emit_main_prologue(&mut self, body: &mut Vec<CStmt>) {
+        // First, since the initializer of a global may recurse.
+        if self.std_helpers.contains(&StdRuntimeHelper::StackCheck) {
+            body.push(CStmt::Expr(CExpr::call(
+                "denim_rt_stack_init",
+                Vec::new(),
+                CType::Void,
+            )));
+        }
         if self.needs_cap_context {
-            body.push(CStmt::Expr(CExpr::Call {
-                callee: "denim_rt_ctx_init".to_string(),
-                args: Vec::new(),
-            }));
+            body.push(CStmt::Expr(CExpr::call(
+                "denim_rt_ctx_init".to_string(),
+                Vec::new(),
+                CType::Void,
+            )));
         }
         if self.needs_argv {
-            body.push(CStmt::Expr(CExpr::Call {
-                callee: "denim_rt_argv_init".to_string(),
-                args: vec![
-                    CExpr::Ident("argc".to_string()),
-                    CExpr::Ident("argv".to_string()),
+            body.push(CStmt::Expr(CExpr::call(
+                "denim_rt_argv_init".to_string(),
+                vec![
+                    CExpr::ident("argc", CType::CInt),
+                    CExpr::ident("argv", CType::CharPtrPtr),
                 ],
-            }));
+                CType::Void,
+            )));
         }
         for g in &self.mir.globals {
             if !self.live_globals.contains(&g.id) {
@@ -596,11 +624,8 @@ impl<'a> Emitter<'a> {
             let gname = self.global_c_names[g.id.0].clone();
             let init_fn_name = self.fn_c_names[g.init_fn.0].clone();
             body.push(CStmt::Assign {
-                lhs: CExpr::Ident(gname),
-                rhs: CExpr::Call {
-                    callee: init_fn_name,
-                    args: Vec::new(),
-                },
+                lhs: self.var(gname),
+                rhs: CExpr::call_in(init_fn_name, Vec::new(), &self.tree),
             });
         }
     }
@@ -616,22 +641,28 @@ impl<'a> Emitter<'a> {
             .collect();
         for (gname, gty) in global_drops {
             let drop_fn = self.ensure_drop_helper(&gty);
-            body.push(CStmt::Expr(CExpr::Call {
-                callee: drop_fn,
-                args: vec![CExpr::AddrOf(Box::new(CExpr::Ident(gname)))],
-            }));
+            body.push(CStmt::Expr(CExpr::call_in(
+                drop_fn,
+                vec![CExpr::addr_of(
+                    child(self.var(gname), &mut self.tree),
+                    &mut self.tree,
+                )],
+                &self.tree,
+            )));
         }
         if self.needs_cap_context {
-            body.push(CStmt::Expr(CExpr::Call {
-                callee: "denim_rt_ctx_cleanup".to_string(),
-                args: Vec::new(),
-            }));
+            body.push(CStmt::Expr(CExpr::call(
+                "denim_rt_ctx_cleanup".to_string(),
+                Vec::new(),
+                CType::Void,
+            )));
         }
         if self.needs_argv {
-            body.push(CStmt::Expr(CExpr::Call {
-                callee: "denim_rt_argv_cleanup".to_string(),
-                args: Vec::new(),
-            }));
+            body.push(CStmt::Expr(CExpr::call(
+                "denim_rt_argv_cleanup".to_string(),
+                Vec::new(),
+                CType::Void,
+            )));
         }
         if self.needs_alloc_fn
             || self.needs_realloc_fn
@@ -647,7 +678,7 @@ impl<'a> Emitter<'a> {
         let res_c_ty = self.lower_type(ret_ty);
         arm.push(CStmt::VarDecl {
             name: "denim_res".to_string(),
-            ty: res_c_ty,
+            ty: res_c_ty.clone(),
             init: CInit::Expr(call),
         });
         let err_ty = match ret_ty {
@@ -662,30 +693,39 @@ impl<'a> Emitter<'a> {
                 crate::c_ast::CFmtPart::Macro("PRIu64"),
                 crate::c_ast::CFmtPart::Literal("\n".to_string()),
             ],
-            args: vec![CExpr::Ident("denim_rt_test_err_offset".to_string())],
+            args: vec![self.var("denim_rt_test_err_offset")],
         }];
-        self.emit_main_err_print(&err_ty, "denim_res", &mut err_body);
+        self.emit_main_err_print(&err_ty, "denim_res", &res_c_ty, &mut err_body);
         err_body.push(CStmt::Assign {
-            lhs: CExpr::Ident("denim_exit".to_string()),
-            rhs: CExpr::IntLit(1, IntKind::I32),
+            lhs: CExpr::ident("denim_exit", CType::CInt),
+            rhs: CExpr::int(1, IntKind::I32),
         });
         arm.push(CStmt::If {
-            cond: CExpr::Cmp {
-                op: crate::c_ast::CCmpOp::NotEq,
-                lhs: Box::new(field_access(CExpr::Ident("denim_res".to_string()), "tag")),
-                rhs: Box::new(CExpr::IntLit(0, IntKind::U8)),
-            },
+            cond: CExpr::cmp(
+                crate::c_ast::CCmpOp::NotEq,
+                child(
+                    field_access(
+                        CExpr::ident("denim_res", res_c_ty.clone()),
+                        "tag",
+                        &mut self.tree,
+                    ),
+                    &mut self.tree,
+                ),
+                child(CExpr::int(0, IntKind::U8), &mut self.tree),
+            ),
             then_body: err_body,
             else_body: Vec::new(),
         });
         if self.mir.needs_drop(ret_ty) {
             let drop_fn = self.ensure_drop_helper(ret_ty);
-            arm.push(CStmt::Expr(CExpr::Call {
-                callee: drop_fn,
-                args: vec![CExpr::AddrOf(Box::new(CExpr::Ident(
-                    "denim_res".to_string(),
-                )))],
-            }));
+            arm.push(CStmt::Expr(CExpr::call_in(
+                drop_fn,
+                vec![CExpr::addr_of(
+                    child(CExpr::ident("denim_res", res_c_ty.clone()), &mut self.tree),
+                    &mut self.tree,
+                )],
+                &self.tree,
+            )));
         }
         arm
     }
@@ -699,10 +739,7 @@ impl<'a> Emitter<'a> {
         self.emit_main_prologue(&mut body);
 
         // 2. Call user `main` (void, int, or Result[void, E]).
-        let call = CExpr::Call {
-            callee: entry_name,
-            args: Vec::new(),
-        };
+        let call = CExpr::call_in(entry_name, Vec::new(), &self.tree);
         let global_drops: Vec<(String, MirType)> = self
             .mir
             .globals
@@ -729,20 +766,24 @@ impl<'a> Emitter<'a> {
                     body.push(CStmt::VarDecl {
                         name: "denim_exit".to_string(),
                         ty: CType::CInt,
-                        init: CInit::Expr(CExpr::CastToCInt(Box::new(call))),
+                        init: CInit::Expr(CExpr::cast_to_c_int(child(call, &mut self.tree))),
                     });
                     exit_var = Some("denim_exit".to_string());
                 } else {
                     if self.needs_sigpipe_ignore() {
                         body.insert(
                             0,
-                            CStmt::Expr(CExpr::Call {
-                                callee: "denim_rt_ignore_sigpipe".to_string(),
-                                args: Vec::new(),
-                            }),
+                            CStmt::Expr(CExpr::call(
+                                "denim_rt_ignore_sigpipe".to_string(),
+                                Vec::new(),
+                                CType::Void,
+                            )),
                         );
                     }
-                    body.push(CStmt::Return(Some(CExpr::CastToCInt(Box::new(call)))));
+                    body.push(CStmt::Return(Some(CExpr::cast_to_c_int(child(
+                        call,
+                        &mut self.tree,
+                    )))));
                     return main_c_fn(body, self.needs_argv);
                 }
             }
@@ -751,22 +792,28 @@ impl<'a> Emitter<'a> {
         // 3. Drop top-level globals & clean up runtime context/argv BEFORE leak check.
         for (gname, gty) in global_drops {
             let drop_fn = self.ensure_drop_helper(&gty);
-            body.push(CStmt::Expr(CExpr::Call {
-                callee: drop_fn,
-                args: vec![CExpr::AddrOf(Box::new(CExpr::Ident(gname)))],
-            }));
+            body.push(CStmt::Expr(CExpr::call_in(
+                drop_fn,
+                vec![CExpr::addr_of(
+                    child(self.var(gname), &mut self.tree),
+                    &mut self.tree,
+                )],
+                &self.tree,
+            )));
         }
         if self.needs_cap_context {
-            body.push(CStmt::Expr(CExpr::Call {
-                callee: "denim_rt_ctx_cleanup".to_string(),
-                args: Vec::new(),
-            }));
+            body.push(CStmt::Expr(CExpr::call(
+                "denim_rt_ctx_cleanup".to_string(),
+                Vec::new(),
+                CType::Void,
+            )));
         }
         if self.needs_argv {
-            body.push(CStmt::Expr(CExpr::Call {
-                callee: "denim_rt_argv_cleanup".to_string(),
-                args: Vec::new(),
-            }));
+            body.push(CStmt::Expr(CExpr::call(
+                "denim_rt_argv_cleanup".to_string(),
+                Vec::new(),
+                CType::Void,
+            )));
         }
 
         // 4. Emit `#ifdef DENIM_CHECK_LEAKS` exit check when runtime heap allocs exist.
@@ -781,16 +828,21 @@ impl<'a> Emitter<'a> {
         if self.needs_sigpipe_ignore() {
             body.insert(
                 0,
-                CStmt::Expr(CExpr::Call {
-                    callee: "denim_rt_ignore_sigpipe".to_string(),
-                    args: Vec::new(),
-                }),
+                CStmt::Expr(CExpr::call(
+                    "denim_rt_ignore_sigpipe".to_string(),
+                    Vec::new(),
+                    CType::Void,
+                )),
             );
         }
         if let Some(ev) = exit_var {
-            body.push(CStmt::Return(Some(CExpr::Ident(ev))));
+            body.push(CStmt::Return(Some(CExpr::ident(ev, CType::CInt))));
         } else {
-            body.push(CStmt::Return(Some(CExpr::IntLit(0, IntKind::Int))));
+            body.push(CStmt::Return(Some(CExpr::converted(
+                CExpr::int(0, IntKind::Int),
+                CType::CInt,
+                &mut self.tree,
+            ))));
         }
 
         main_c_fn(body, self.needs_argv)
@@ -807,52 +859,67 @@ impl<'a> Emitter<'a> {
         let res_c_ty = self.lower_type(entry_ret);
         body.push(CStmt::VarDecl {
             name: "denim_res".to_string(),
-            ty: res_c_ty,
+            ty: res_c_ty.clone(),
             init: CInit::Expr(call),
         });
         body.push(CStmt::VarDecl {
             name: "denim_exit".to_string(),
             ty: CType::CInt,
-            init: CInit::Expr(CExpr::IntLit(0, IntKind::I32)),
+            init: CInit::Expr(CExpr::int(0, IntKind::I32)),
         });
         let mut err_body = Vec::new();
-        self.emit_main_err_print(err, "denim_res", &mut err_body);
+        self.emit_main_err_print(err, "denim_res", &res_c_ty, &mut err_body);
         err_body.push(CStmt::Assign {
-            lhs: CExpr::Ident("denim_exit".to_string()),
-            rhs: CExpr::IntLit(1, IntKind::I32),
+            lhs: CExpr::ident("denim_exit", CType::CInt),
+            rhs: CExpr::int(1, IntKind::I32),
         });
         let ok_body = if *ok != MirType::Void {
             let ok_val = field_access(
                 field_access(
-                    field_access(CExpr::Ident("denim_res".to_string()), "data"),
+                    field_access(
+                        CExpr::ident("denim_res", res_c_ty.clone()),
+                        "data",
+                        &mut self.tree,
+                    ),
                     "ok",
+                    &mut self.tree,
                 ),
                 "f_0",
+                &mut self.tree,
             );
             vec![CStmt::Assign {
-                lhs: CExpr::Ident("denim_exit".to_string()),
-                rhs: CExpr::CastToCInt(Box::new(ok_val)),
+                lhs: CExpr::ident("denim_exit", CType::CInt),
+                rhs: CExpr::cast_to_c_int(child(ok_val, &mut self.tree)),
             }]
         } else {
             Vec::new()
         };
         body.push(CStmt::If {
-            cond: CExpr::Cmp {
-                op: crate::c_ast::CCmpOp::NotEq,
-                lhs: Box::new(field_access(CExpr::Ident("denim_res".to_string()), "tag")),
-                rhs: Box::new(CExpr::IntLit(0, IntKind::U8)),
-            },
+            cond: CExpr::cmp(
+                crate::c_ast::CCmpOp::NotEq,
+                child(
+                    field_access(
+                        CExpr::ident("denim_res", res_c_ty.clone()),
+                        "tag",
+                        &mut self.tree,
+                    ),
+                    &mut self.tree,
+                ),
+                child(CExpr::int(0, IntKind::U8), &mut self.tree),
+            ),
             then_body: err_body,
             else_body: ok_body,
         });
         if self.mir.needs_drop(entry_ret) {
             let drop_fn = self.ensure_drop_helper(entry_ret);
-            body.push(CStmt::Expr(CExpr::Call {
-                callee: drop_fn,
-                args: vec![CExpr::AddrOf(Box::new(CExpr::Ident(
-                    "denim_res".to_string(),
-                )))],
-            }));
+            body.push(CStmt::Expr(CExpr::call_in(
+                drop_fn,
+                vec![CExpr::addr_of(
+                    child(CExpr::ident("denim_res", res_c_ty.clone()), &mut self.tree),
+                    &mut self.tree,
+                )],
+                &self.tree,
+            )));
         }
     }
 
@@ -932,6 +999,7 @@ impl<'a> Emitter<'a> {
         self.cur_local_fields.clear();
         self.cur_used_local_containers.clear();
         self.cur_extra_locals.clear();
+        self.cur_locals = params.iter().chain(&locals).cloned().collect();
 
         let container_copies =
             opt::compute_local_container_copies(self.mir, f, &live_locals, &self.cur_captures);
@@ -939,14 +1007,16 @@ impl<'a> Emitter<'a> {
         let mut prologue = Vec::new();
         if uses_env {
             let env_ty_name = self.ensure_closure_env_type(f.id);
-            let env_ptr_ty = CType::Ptr(Box::new(CType::Named(env_ty_name)));
+            let env_ptr_ty = CType::Ptr(child(CType::Named(env_ty_name), &mut self.tree));
+            self.cur_locals
+                .insert("denim_e".to_string(), env_ptr_ty.clone());
             prologue.push(CStmt::VarDecl {
                 name: "denim_e".to_string(),
                 ty: env_ptr_ty.clone(),
-                init: CInit::Expr(CExpr::Cast {
-                    ty: env_ptr_ty,
-                    expr: Box::new(CExpr::Ident("denim_env".to_string())),
-                }),
+                init: CInit::Expr(CExpr::cast(
+                    env_ptr_ty,
+                    child(CExpr::ident("denim_env", CType::VoidPtr), &mut self.tree),
+                )),
             });
         }
         let mut pending_copies: Vec<(String, CStmt)> = Vec::new();
@@ -955,12 +1025,14 @@ impl<'a> Emitter<'a> {
                 let c_ty = self.lower_type(inner);
                 let pname = local_c_name(&f.locals[pid.0]);
                 let local_name = format!("_denim_v_{pname}");
+                self.cur_locals.insert(local_name.clone(), c_ty.clone());
+                let param = self.var(pname);
                 pending_copies.push((
                     local_name.clone(),
                     CStmt::VarDecl {
                         name: local_name.clone(),
                         ty: c_ty,
-                        init: CInit::Expr(CExpr::Deref(Box::new(CExpr::Ident(pname)))),
+                        init: CInit::Expr(CExpr::deref(child(param, &mut self.tree), &self.tree)),
                     },
                 ));
                 self.cur_local_views.insert(pid, local_name);
@@ -975,12 +1047,14 @@ impl<'a> Emitter<'a> {
                 let pname = local_c_name(&f.locals[pid.0]);
                 let fname = format!("f_{}", fld.name);
                 let local_name = format!("_denim_f_{pname}_{fname}");
+                self.cur_locals.insert(local_name.clone(), c_ty.clone());
+                let param = self.var(pname);
                 pending_copies.push((
                     local_name.clone(),
                     CStmt::VarDecl {
                         name: local_name.clone(),
                         ty: c_ty,
-                        init: CInit::Expr(field_access_ptr(CExpr::Ident(pname), &fname)),
+                        init: CInit::Expr(field_access_ptr(param, &fname, &mut self.tree)),
                     },
                 ));
                 self.cur_local_fields.insert((pid, fidx), local_name);
@@ -1027,7 +1101,7 @@ impl<'a> Emitter<'a> {
         if f.is_rule_check_fn() || f.is_test {
             return;
         }
-        let zero = CExpr::IntLit(0, IntKind::Int);
+        let zero = CExpr::int(0, IntKind::Int);
         for &pid in &f.params {
             if !live_locals.contains(&pid) || self.cur_captures.contains_key(&pid) {
                 continue;
@@ -1037,30 +1111,30 @@ impl<'a> Emitter<'a> {
             match ty {
                 MirType::View { .. } | MirType::List { .. } | MirType::String => {
                     let base = if self.cur_const_ptr_params.contains(&pid) {
-                        field_access_ptr(CExpr::Ident(pname), "len")
+                        field_access_ptr(self.var(pname), "len", &mut self.tree)
                     } else {
-                        field_access(CExpr::Ident(pname), "len")
+                        field_access(self.var(pname), "len", &mut self.tree)
                     };
-                    out.push(CStmt::Assume(CExpr::Cmp {
-                        op: CCmpOp::GtEq,
-                        lhs: Box::new(base),
-                        rhs: Box::new(zero.clone()),
-                    }));
+                    out.push(CStmt::Assume(CExpr::cmp(
+                        CCmpOp::GtEq,
+                        child(base, &mut self.tree),
+                        child(zero.clone(), &mut self.tree),
+                    )));
                 }
                 MirType::Ptr(inner) => match inner.as_ref() {
                     MirType::View { .. } | MirType::List { .. } | MirType::String => {
                         let len_expr = if let Some(vname) = self.cur_local_views.get(&pid)
                             && self.cur_used_local_containers.contains(vname)
                         {
-                            field_access(CExpr::Ident(vname.clone()), "len")
+                            field_access(self.var(vname.clone()), "len", &mut self.tree)
                         } else {
-                            field_access_ptr(CExpr::Ident(pname), "len")
+                            field_access_ptr(self.var(pname), "len", &mut self.tree)
                         };
-                        out.push(CStmt::Assume(CExpr::Cmp {
-                            op: CCmpOp::GtEq,
-                            lhs: Box::new(len_expr),
-                            rhs: Box::new(zero.clone()),
-                        }));
+                        out.push(CStmt::Assume(CExpr::cmp(
+                            CCmpOp::GtEq,
+                            child(len_expr, &mut self.tree),
+                            child(zero.clone(), &mut self.tree),
+                        )));
                     }
                     MirType::Struct(sid) => {
                         for (fidx, fld) in self.mir.structs[sid.0].fields.iter().enumerate() {
@@ -1072,21 +1146,23 @@ impl<'a> Emitter<'a> {
                                     self.cur_local_fields.get(&(pid, fidx))
                                     && self.cur_used_local_containers.contains(fname)
                                 {
-                                    field_access(CExpr::Ident(fname.clone()), "len")
+                                    field_access(self.var(fname.clone()), "len", &mut self.tree)
                                 } else {
                                     field_access(
                                         field_access_ptr(
-                                            CExpr::Ident(pname.clone()),
+                                            self.var(pname.clone()),
                                             &format!("f_{}", fld.name),
+                                            &mut self.tree,
                                         ),
                                         "len",
+                                        &mut self.tree,
                                     )
                                 };
-                                out.push(CStmt::Assume(CExpr::Cmp {
-                                    op: CCmpOp::GtEq,
-                                    lhs: Box::new(len_expr),
-                                    rhs: Box::new(zero.clone()),
-                                }));
+                                out.push(CStmt::Assume(CExpr::cmp(
+                                    CCmpOp::GtEq,
+                                    child(len_expr, &mut self.tree),
+                                    child(zero.clone(), &mut self.tree),
+                                )));
                             }
                         }
                     }
@@ -1101,20 +1177,22 @@ impl<'a> Emitter<'a> {
                         ) {
                             let fexpr = if via_ptr {
                                 field_access_ptr(
-                                    CExpr::Ident(pname.clone()),
+                                    self.var(pname.clone()),
                                     &format!("f_{}", fld.name),
+                                    &mut self.tree,
                                 )
                             } else {
                                 field_access(
-                                    CExpr::Ident(pname.clone()),
+                                    self.var(pname.clone()),
                                     &format!("f_{}", fld.name),
+                                    &mut self.tree,
                                 )
                             };
-                            out.push(CStmt::Assume(CExpr::Cmp {
-                                op: CCmpOp::GtEq,
-                                lhs: Box::new(field_access(fexpr, "len")),
-                                rhs: Box::new(zero.clone()),
-                            }));
+                            out.push(CStmt::Assume(CExpr::cmp(
+                                CCmpOp::GtEq,
+                                child(field_access(fexpr, "len", &mut self.tree), &mut self.tree),
+                                child(zero.clone(), &mut self.tree),
+                            )));
                         }
                     }
                 }
@@ -1135,11 +1213,11 @@ impl<'a> Emitter<'a> {
                     denim_sema::BinaryOp::NotEq => CCmpOp::NotEq,
                     _ => continue,
                 };
-                out.push(CStmt::Assume(CExpr::Cmp {
+                out.push(CStmt::Assume(CExpr::cmp(
                     op,
-                    lhs: Box::new(lhs),
-                    rhs: Box::new(rhs),
-                }));
+                    child(lhs, &mut self.tree),
+                    child(rhs, &mut self.tree),
+                )));
             }
         }
     }
@@ -1151,7 +1229,7 @@ impl<'a> Emitter<'a> {
         live_locals: &HashSet<MirLocalId>,
     ) -> Option<CExpr> {
         match atom {
-            denim_mir::MirFactAtom::Int(v, k) => Some(CExpr::IntLit(*v, *k)),
+            denim_mir::MirFactAtom::Int(v, k) => Some(CExpr::int(*v, *k)),
             denim_mir::MirFactAtom::Place(p) => {
                 if !self.fact_place_is_live(p, live_locals) {
                     return None;
@@ -1162,17 +1240,17 @@ impl<'a> Emitter<'a> {
                 if !self.fact_place_is_live(p, live_locals) {
                     return None;
                 }
-                Some(field_access(self.emit_place(f, p), "len"))
+                Some(field_access(self.emit_place(f, p), "len", &mut self.tree))
             }
             denim_mir::MirFactAtom::Shl(lhs, rhs, k) => {
                 let l = self.emit_fact_atom(f, lhs, live_locals)?;
                 let r = self.emit_fact_atom(f, rhs, live_locals)?;
-                Some(CExpr::Shift {
-                    op: crate::c_ast::CShiftOp::Shl,
-                    kind: *k,
-                    lhs: Box::new(l),
-                    rhs: Box::new(r),
-                })
+                Some(CExpr::shift(
+                    crate::c_ast::CShiftOp::Shl,
+                    *k,
+                    child(l, &mut self.tree),
+                    child(r, &mut self.tree),
+                ))
             }
         }
     }
@@ -1284,7 +1362,19 @@ impl<'a> Emitter<'a> {
                     });
                 }
                 Terminator::Return(opt_op) => {
-                    let expr = opt_op.as_ref().map(|op| self.emit_operand(f, op));
+                    // A `return` with nothing to compute is this statement alone, so it
+                    // names its own line, for a breakpoint.
+                    let (file, line) = self.mir.resolve_loc(bb.term_span, bb.term_line, f.span);
+                    if line > 0 && line != cur_line {
+                        body.push(CStmt::LineDirective {
+                            file: file.to_string(),
+                            line,
+                        });
+                    }
+                    let expr = opt_op.as_ref().map(|op| {
+                        let value = self.emit_operand(f, op);
+                        self.literal_as(value, &f.return_type)
+                    });
                     body.push(CStmt::Return(expr));
                 }
                 Terminator::Unreachable => {
@@ -1383,49 +1473,49 @@ fn collect_referenced_blocks(f: &MirFn) -> HashSet<BlockId> {
     referenced_blocks
 }
 
-pub(super) fn zero_expr_for_type(ty: &CType) -> CExpr {
+pub(super) fn zero_expr_for_type(ty: &CType, tree: &mut CTree) -> CExpr {
     match ty {
-        CType::Bool => CExpr::BoolLit(false),
-        CType::Int(k) => CExpr::IntLit(0, *k),
-        CType::Float(k) => CExpr::FloatLit { bits: 0, kind: *k },
-        CType::CInt | CType::Void | CType::Size | CType::UIntPtr => CExpr::IntLit(0, IntKind::Int),
+        CType::Bool => CExpr::boolean(false),
+        CType::Int(k) => CExpr::int(0, *k),
+        CType::Float(k) => CExpr::float(0, *k),
+        CType::CInt | CType::Void | CType::Size | CType::UIntPtr => CExpr::int(0, IntKind::Int),
         CType::ConstCharPtr
         | CType::CharPtrPtr
         | CType::VoidPtr
         | CType::DropFnPtr
         | CType::Ptr(_)
-        | CType::ConstPtr(_) => CExpr::Ident("NULL".to_string()),
-        CType::Named(_) => CExpr::CompoundLit {
-            ty: ty.clone(),
-            init: Box::new(CInit::Zero),
-        },
+        | CType::ConstPtr(_) => CExpr::null(),
+        CType::Unnamed(_) | CType::Array { .. } | CType::FnPtr { .. } => {
+            unreachable!("no value is declared with {ty:?}")
+        }
+        CType::Named(_) => CExpr::compound(ty.clone(), child(CInit::Zero, tree)),
     }
 }
 
-pub(super) fn alloc_err_expr(res_c_ty: CType) -> CExpr {
+pub(super) fn alloc_err_expr(res_c_ty: CType, tree: &mut CTree) -> CExpr {
     // `Err(AllocError.OutOfMemory)`: Result Err tag = 1, Enum variant 0 C tag = 1.
-    CExpr::CompoundLit {
-        ty: res_c_ty,
-        init: Box::new(CInit::StructFields(vec![
-            (
-                "tag".to_string(),
-                CInit::Expr(CExpr::IntLit(1, IntKind::U8)),
-            ),
-            (
-                "data".to_string(),
-                CInit::StructFields(vec![(
-                    "err".to_string(),
+    CExpr::compound(
+        res_c_ty,
+        child(
+            CInit::StructFields(vec![
+                ("tag".to_string(), CInit::Expr(CExpr::int(1, IntKind::U8))),
+                (
+                    "data".to_string(),
                     CInit::StructFields(vec![(
-                        "f_0".to_string(),
+                        "err".to_string(),
                         CInit::StructFields(vec![(
-                            "tag".to_string(),
-                            CInit::Expr(CExpr::IntLit(1, IntKind::U8)),
+                            "f_0".to_string(),
+                            CInit::StructFields(vec![(
+                                "tag".to_string(),
+                                CInit::Expr(CExpr::int(1, IntKind::U8)),
+                            )]),
                         )]),
                     )]),
-                )]),
-            ),
-        ])),
-    }
+                ),
+            ]),
+            tree,
+        ),
+    )
 }
 
 pub(super) fn local_c_name(loc: &denim_mir::MirLocal) -> String {
@@ -1465,25 +1555,13 @@ pub(super) fn operand_int_kind(f: &MirFn, op: &Operand) -> Option<IntKind> {
     }
 }
 
-pub(super) fn field_access(base: CExpr, name: &str) -> CExpr {
-    match base {
-        CExpr::Deref(inner) => CExpr::Field {
-            base: inner,
-            name: name.to_string(),
-            via_ptr: true,
-        },
-        other => CExpr::Field {
-            base: Box::new(other),
-            name: name.to_string(),
-            via_ptr: false,
-        },
+pub(super) fn field_access(base: CExpr, name: &str, tree: &mut CTree) -> CExpr {
+    match base.kind {
+        CExprKind::Deref(inner) => CExpr::field(inner, name, true, tree),
+        _ => CExpr::field(child(base, tree), name, false, tree),
     }
 }
 
-pub(super) fn field_access_ptr(base: CExpr, name: &str) -> CExpr {
-    CExpr::Field {
-        base: Box::new(base),
-        name: name.to_string(),
-        via_ptr: true,
-    }
+pub(super) fn field_access_ptr(base: CExpr, name: &str, tree: &mut CTree) -> CExpr {
+    CExpr::field(child(base, tree), name, true, tree)
 }

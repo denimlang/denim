@@ -582,7 +582,7 @@ impl<'a> Checker<'a> {
             let call_part = callee_name
                 .map(|c| format!("{c}(mut s)"))
                 .unwrap_or_else(|| "...".to_string());
-            format!("write `with mut s := {arg_src}.make_mut() {{ {call_part} }}`")
+            format!("write `with mut s := {arg_src}.clone_mut() {{ {call_part} }}`")
         } else {
             format!("pass a `mut` variable of type `{exp_name}`")
         };
@@ -709,7 +709,7 @@ impl<'a> Checker<'a> {
                         ),
                         expr.span,
                     )
-                    .with_fix(format!("use `with mut s := {target}.make_mut() {{ ... }}`")),
+                    .with_fix(format!("use `with mut s := {target}.clone_mut() {{ ... }}`")),
                 ))
             }
             HirExprKind::Global(gid) => {

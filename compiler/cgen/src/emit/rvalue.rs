@@ -1,5 +1,8 @@
 //! Lowering of MIR `Rvalue` expressions into C11 `CExpr` trees.
 
+use crate::c_ast::CTree;
+use crate::c_ast::child;
+use crate::print::expr_text;
 use denim_mir::{
     BinaryOp, IndexContainer, LenContainer, MirFn, MirType, Operand, PayloadKind, Place, Rvalue,
     UnaryOp,
@@ -7,7 +10,8 @@ use denim_mir::{
 use denim_sema::IntKind;
 
 use crate::c_ast::{
-    CBitOp, CCmpOp, CDivOp, CExpr, CFloatOp, CInit, CShiftOp, CType, CWrapOp, RuntimeHelper,
+    CBitOp, CCmpOp, CDivOp, CExpr, CExprKind, CFloatOp, CInit, CShiftOp, CType, CWrapOp,
+    RuntimeHelper,
 };
 
 use super::types::OptionLayout;
@@ -22,11 +26,11 @@ impl Emitter<'_> {
         line: u32,
     ) -> CExpr {
         match rv {
-            Rvalue::Use(op) => self.emit_operand(f, op),
-            Rvalue::ConstFloat { bits, kind } => CExpr::FloatLit {
-                bits: *bits,
-                kind: *kind,
-            },
+            Rvalue::Use(op) => {
+                let value = self.emit_operand(f, op);
+                self.literal_as(value, dest_ty)
+            }
+            Rvalue::ConstFloat { bits, kind } => CExpr::float(*bits, *kind),
             Rvalue::Unary { op, operand, ty } => self.emit_unary_rvalue(f, *op, operand, ty),
             Rvalue::Binary {
                 op,
@@ -35,19 +39,25 @@ impl Emitter<'_> {
                 operand_ty,
                 result_ty,
             } => self.emit_binary_rvalue(f, *op, lhs, rhs, operand_ty, result_ty),
-            Rvalue::Widen { operand, from, to } => CExpr::IntCast {
-                expr: Box::new(CExpr::read_int(self.emit_operand(f, operand), *from)),
-                to: *to,
-            },
+            Rvalue::Widen { operand, from, to } => CExpr::int_cast(
+                child(
+                    CExpr::read_int(self.emit_operand(f, operand), *from, &mut self.tree),
+                    &mut self.tree,
+                ),
+                *to,
+            ),
             Rvalue::Convert { operand, from, to } => {
                 let inner = self.emit_operand(f, operand);
                 if from == to {
                     inner
                 } else {
-                    CExpr::IntCast {
-                        expr: Box::new(CExpr::read_int(inner, *from)),
-                        to: *to,
-                    }
+                    CExpr::int_cast(
+                        child(
+                            CExpr::read_int(inner, *from, &mut self.tree),
+                            &mut self.tree,
+                        ),
+                        *to,
+                    )
                 }
             }
             Rvalue::IntFits { operand, from, to } => {
@@ -101,7 +111,11 @@ impl Emitter<'_> {
             | Rvalue::OptionNone
             | Rvalue::ResultOk(_)
             | Rvalue::ResultErr(_) => self.emit_aggregate_rvalue(f, rv, dest_ty),
-            Rvalue::ReadTag(place) => self.emit_read_tag(f, place),
+            Rvalue::ReadTag(place) => {
+                let tag = self.emit_read_tag(f, place);
+                let ty = self.lower_type(dest_ty);
+                CExpr::converted(tag, ty, &mut self.tree)
+            }
             Rvalue::ReadPayload {
                 place,
                 kind,
@@ -112,52 +126,38 @@ impl Emitter<'_> {
                 place,
                 kind,
                 field_idx,
-            } => {
-                let ptr_ty = self.lower_type(dest_ty);
-                CExpr::Cast {
-                    ty: ptr_ty,
-                    expr: Box::new(CExpr::AddrOf(Box::new(
-                        self.emit_payload_field(f, place, kind, *field_idx),
-                    ))),
-                }
-            }
+            } => self.emit_addr_of_payload(f, place, kind, *field_idx, dest_ty),
             Rvalue::ViewAddrOf { place, .. } => {
                 let ptr_ty = self.lower_type(dest_ty);
-                CExpr::Cast {
-                    ty: ptr_ty,
-                    expr: Box::new(CExpr::AddrOf(Box::new(self.emit_place(f, place)))),
-                }
+                CExpr::cast(
+                    ptr_ty,
+                    child(
+                        CExpr::addr_of(
+                            child(self.emit_place(f, place), &mut self.tree),
+                            &mut self.tree,
+                        ),
+                        &mut self.tree,
+                    ),
+                )
             }
-            Rvalue::PtrSame { lhs, rhs } => {
-                let lhs_c = self.emit_operand(f, lhs);
-                let rhs_c = self.emit_operand(f, rhs);
-                if lhs_c == rhs_c {
-                    CExpr::BoolLit(true)
-                } else {
-                    CExpr::Cmp {
-                        op: CCmpOp::Eq,
-                        lhs: Box::new(lhs_c),
-                        rhs: Box::new(rhs_c),
-                    }
-                }
-            }
+            Rvalue::PtrSame { lhs, rhs } => self.emit_ptr_same(f, lhs, rhs),
             Rvalue::SizeOf(ty) => {
                 let c_ty = self.lower_type(ty);
-                CExpr::Cast {
-                    ty: CType::Int(IntKind::Int),
-                    expr: Box::new(CExpr::SizeOf(c_ty)),
-                }
+                CExpr::cast(
+                    CType::Int(IntKind::Int),
+                    child(CExpr::size_of(c_ty), &mut self.tree),
+                )
             }
             Rvalue::AlignOf(ty) => {
                 let c_ty = self.lower_type(ty);
-                CExpr::Cast {
-                    ty: CType::Int(IntKind::Int),
-                    expr: Box::new(CExpr::AlignOf(c_ty)),
-                }
+                CExpr::cast(
+                    CType::Int(IntKind::Int),
+                    child(CExpr::align_of(c_ty), &mut self.tree),
+                )
             }
             Rvalue::RawRead { ptr, .. } => {
                 let p_c = self.emit_operand(f, ptr);
-                CExpr::Deref(Box::new(p_c))
+                CExpr::deref(child(p_c, &mut self.tree), &self.tree)
             }
             Rvalue::RawSlice {
                 ptr, len, elem_ty, ..
@@ -166,54 +166,52 @@ impl Emitter<'_> {
                 let l_c = self.emit_operand(f, len);
                 let view_c_ty = self.lower_type(dest_ty);
                 let elem_c_ty = self.lower_type(elem_ty);
-                let data_expr = CExpr::Cast {
-                    ty: CType::Ptr(Box::new(elem_c_ty)),
-                    expr: Box::new(CExpr::Cast {
-                        ty: CType::UIntPtr,
-                        expr: Box::new(p_c),
-                    }),
-                };
-                let len_expr = CExpr::Cast {
-                    ty: CType::Int(IntKind::Int),
-                    expr: Box::new(l_c),
-                };
-                CExpr::CompoundLit {
-                    ty: view_c_ty,
-                    init: Box::new(crate::c_ast::CInit::StructFields(vec![
-                        ("data".to_string(), crate::c_ast::CInit::Expr(data_expr)),
-                        ("len".to_string(), crate::c_ast::CInit::Expr(len_expr)),
-                    ])),
-                }
+                let data_expr = CExpr::cast(
+                    CType::Ptr(child(elem_c_ty, &mut self.tree)),
+                    child(
+                        CExpr::cast(CType::UIntPtr, child(p_c, &mut self.tree)),
+                        &mut self.tree,
+                    ),
+                );
+                let len_expr = CExpr::cast(CType::Int(IntKind::Int), child(l_c, &mut self.tree));
+                CExpr::compound(
+                    view_c_ty,
+                    child(
+                        crate::c_ast::CInit::StructFields(vec![
+                            ("data".to_string(), crate::c_ast::CInit::Expr(data_expr)),
+                            ("len".to_string(), crate::c_ast::CInit::Expr(len_expr)),
+                        ]),
+                        &mut self.tree,
+                    ),
+                )
             }
             Rvalue::PtrCast { operand, from, to } => {
                 let op_c = self.emit_operand(f, operand);
                 let to_c = self.lower_type(to);
                 match (from, to) {
                     (MirType::View { .. } | MirType::List { .. } | MirType::String, _) => {
-                        let data = CExpr::Field {
-                            base: Box::new(op_c),
-                            name: "data".to_string(),
-                            via_ptr: false,
-                        };
-                        CExpr::Cast {
-                            ty: to_c,
-                            expr: Box::new(data),
-                        }
+                        let data = CExpr::field(
+                            child(op_c, &mut self.tree),
+                            "data".to_string(),
+                            false,
+                            &mut self.tree,
+                        );
+                        CExpr::cast(to_c, child(data, &mut self.tree))
                     }
-                    (_, MirType::Int(_)) | (MirType::Int(_), _) => CExpr::Cast {
-                        ty: to_c,
-                        expr: Box::new(CExpr::Cast {
-                            ty: CType::UIntPtr,
-                            expr: Box::new(op_c),
-                        }),
-                    },
-                    _ => CExpr::Cast {
-                        ty: to_c,
-                        expr: Box::new(CExpr::Cast {
-                            ty: CType::UIntPtr,
-                            expr: Box::new(op_c),
-                        }),
-                    },
+                    (_, MirType::Int(_)) | (MirType::Int(_), _) => CExpr::cast(
+                        to_c,
+                        child(
+                            CExpr::cast(CType::UIntPtr, child(op_c, &mut self.tree)),
+                            &mut self.tree,
+                        ),
+                    ),
+                    _ => CExpr::cast(
+                        to_c,
+                        child(
+                            CExpr::cast(CType::UIntPtr, child(op_c, &mut self.tree)),
+                            &mut self.tree,
+                        ),
+                    ),
                 }
             }
         }
@@ -227,10 +225,15 @@ impl Emitter<'_> {
         to: IntKind,
     ) -> CExpr {
         self.helpers.insert(RuntimeHelper::ConvertFits { from, to });
-        CExpr::Call {
-            callee: format!("denim_rt_int_fits_{}_{}", from.name(), to.name()),
-            args: vec![CExpr::read_int(self.emit_operand(f, operand), from)],
-        }
+        CExpr::call(
+            format!("denim_rt_int_fits_{}_{}", from.name(), to.name()),
+            vec![CExpr::read_int(
+                self.emit_operand(f, operand),
+                from,
+                &mut self.tree,
+            )],
+            CType::Bool,
+        )
     }
 
     fn emit_unary_rvalue(
@@ -242,26 +245,26 @@ impl Emitter<'_> {
     ) -> CExpr {
         let inner = self.emit_operand(f, operand);
         match op {
-            UnaryOp::Deref => CExpr::Deref(Box::new(inner)),
-            UnaryOp::Not => CExpr::BoolNot(Box::new(inner)),
-            UnaryOp::BitNot => CExpr::BitNot {
-                expr: Box::new(inner),
-                kind: ty.as_int().unwrap_or(IntKind::Int),
-            },
+            UnaryOp::Deref => CExpr::deref(child(inner, &mut self.tree), &self.tree),
+            UnaryOp::Not => CExpr::not(child(inner, &mut self.tree)),
+            UnaryOp::BitNot => CExpr::bit_not(
+                child(inner, &mut self.tree),
+                ty.as_int().unwrap_or(IntKind::Int),
+            ),
             UnaryOp::Neg => {
                 if ty.as_float().is_some() {
-                    CExpr::FloatNeg(Box::new(inner))
+                    CExpr::float_neg(child(inner, &mut self.tree), &self.tree)
                 } else {
-                    CExpr::WrapNeg {
-                        kind: ty.as_int().unwrap_or(IntKind::Int),
-                        expr: Box::new(inner),
-                    }
+                    CExpr::wrap_neg(
+                        ty.as_int().unwrap_or(IntKind::Int),
+                        child(inner, &mut self.tree),
+                    )
                 }
             }
         }
     }
 
-    fn emit_float_binary(op: BinaryOp, lhs_c: CExpr, rhs_c: CExpr) -> CExpr {
+    fn emit_float_binary(op: BinaryOp, lhs_c: CExpr, rhs_c: CExpr, tree: &mut CTree) -> CExpr {
         let fop = match op {
             BinaryOp::Add => CFloatOp::Add,
             BinaryOp::Sub => CFloatOp::Sub,
@@ -269,11 +272,7 @@ impl Emitter<'_> {
             BinaryOp::Div => CFloatOp::Div,
             _ => unreachable!("non-arithmetic float op"),
         };
-        CExpr::FloatArith {
-            op: fop,
-            lhs: Box::new(lhs_c),
-            rhs: Box::new(rhs_c),
-        }
+        CExpr::float_arith(fop, child(lhs_c, tree), child(rhs_c, tree), tree)
     }
 
     fn emit_cmp_rvalue(
@@ -292,20 +291,20 @@ impl Emitter<'_> {
         };
         if *operand_ty == MirType::String {
             let helper = self.ensure_str_cmp_helper();
-            return CExpr::Cmp {
-                op: cmp,
-                lhs: Box::new(CExpr::Call {
-                    callee: helper,
-                    args: vec![lhs_c, rhs_c],
-                }),
-                rhs: Box::new(CExpr::IntLit(0, IntKind::Int)),
-            };
+            return CExpr::cmp(
+                cmp,
+                child(
+                    CExpr::call_in(helper, vec![lhs_c, rhs_c], &self.tree),
+                    &mut self.tree,
+                ),
+                child(CExpr::int(0, IntKind::Int), &mut self.tree),
+            );
         }
-        CExpr::Cmp {
-            op: cmp,
-            lhs: Box::new(lhs_c),
-            rhs: Box::new(rhs_c),
-        }
+        CExpr::cmp(
+            cmp,
+            child(lhs_c, &mut self.tree),
+            child(rhs_c, &mut self.tree),
+        )
     }
 
     fn emit_binary_rvalue(
@@ -323,9 +322,14 @@ impl Emitter<'_> {
         let byte_ty = MirType::Int(IntKind::U8);
         let mut operand_ty = operand_ty;
         if *operand_ty == MirType::Int(IntKind::CChar) {
-            lhs_c = CExpr::read_int(lhs_c, IntKind::CChar);
-            rhs_c = CExpr::read_int(rhs_c, IntKind::CChar);
+            lhs_c = CExpr::read_int(lhs_c, IntKind::CChar, &mut self.tree);
+            rhs_c = CExpr::read_int(rhs_c, IntKind::CChar, &mut self.tree);
             operand_ty = &byte_ty;
+        }
+        // A shift count has a type of its own.
+        lhs_c = self.literal_as(lhs_c, operand_ty);
+        if !matches!(op, BinaryOp::Shl | BinaryOp::Shr) {
+            rhs_c = self.literal_as(rhs_c, operand_ty);
         }
         match op {
             BinaryOp::Eq | BinaryOp::NotEq => {
@@ -343,35 +347,36 @@ impl Emitter<'_> {
                     BinaryOp::BitXor => CBitOp::Xor,
                     _ => unreachable!(),
                 };
-                CExpr::Bitwise {
-                    op: bop,
-                    lhs: Box::new(lhs_c),
-                    rhs: Box::new(rhs_c),
-                    kind: result_ty.as_int().unwrap_or(IntKind::Int),
-                }
+                CExpr::bitwise(
+                    bop,
+                    child(lhs_c, &mut self.tree),
+                    child(rhs_c, &mut self.tree),
+                    result_ty.as_int().unwrap_or(IntKind::Int),
+                )
             }
-            BinaryOp::Shl | BinaryOp::Shr => CExpr::Shift {
-                op: if op == BinaryOp::Shl {
+            BinaryOp::Shl | BinaryOp::Shr => CExpr::shift(
+                if op == BinaryOp::Shl {
                     CShiftOp::Shl
                 } else {
                     CShiftOp::Shr
                 },
-                kind: result_ty.as_int().unwrap_or(IntKind::Int),
-                lhs: Box::new(lhs_c),
-                rhs: Box::new(rhs_c),
-            },
+                result_ty.as_int().unwrap_or(IntKind::Int),
+                child(lhs_c, &mut self.tree),
+                child(rhs_c, &mut self.tree),
+            ),
             BinaryOp::Add | BinaryOp::Sub | BinaryOp::Mul => {
                 if operand_ty.as_float().is_some() {
-                    return Self::emit_float_binary(op, lhs_c, rhs_c);
+                    return Self::emit_float_binary(op, lhs_c, rhs_c, &mut self.tree);
                 }
                 if matches!(operand_ty, MirType::RawPtr(_) | MirType::RawMutPtr(_))
                     && matches!(op, BinaryOp::Add | BinaryOp::Sub)
                 {
-                    return CExpr::PtrArith {
-                        ptr: Box::new(lhs_c),
-                        offset: Box::new(rhs_c),
-                        sub: op == BinaryOp::Sub,
-                    };
+                    return CExpr::ptr_arith(
+                        child(lhs_c, &mut self.tree),
+                        child(rhs_c, &mut self.tree),
+                        op == BinaryOp::Sub,
+                        &self.tree,
+                    );
                 }
                 let wop = match op {
                     BinaryOp::Add => CWrapOp::Add,
@@ -379,35 +384,35 @@ impl Emitter<'_> {
                     BinaryOp::Mul => CWrapOp::Mul,
                     _ => unreachable!(),
                 };
-                CExpr::WrapArith {
-                    op: wop,
-                    kind: result_ty.as_int().unwrap_or(IntKind::Int),
-                    lhs: Box::new(lhs_c),
-                    rhs: Box::new(rhs_c),
-                }
+                CExpr::wrap_arith(
+                    wop,
+                    result_ty.as_int().unwrap_or(IntKind::Int),
+                    child(lhs_c, &mut self.tree),
+                    child(rhs_c, &mut self.tree),
+                )
             }
             BinaryOp::Div | BinaryOp::Rem => {
                 if operand_ty.as_float().is_some() {
-                    return Self::emit_float_binary(BinaryOp::Div, lhs_c, rhs_c);
+                    return Self::emit_float_binary(BinaryOp::Div, lhs_c, rhs_c, &mut self.tree);
                 }
                 let kind = result_ty.as_int().unwrap_or(IntKind::Int);
                 if op == BinaryOp::Rem && kind.is_signed() {
                     self.helpers
                         .insert(crate::c_ast::RuntimeHelper::SignedRem(kind));
                 }
-                CExpr::DivRem {
-                    op: if op == BinaryOp::Div {
+                CExpr::div_rem(
+                    if op == BinaryOp::Div {
                         CDivOp::Div
                     } else {
                         CDivOp::Rem
                     },
                     kind,
-                    lhs: Box::new(lhs_c),
-                    rhs: Box::new(rhs_c),
-                }
+                    child(lhs_c, &mut self.tree),
+                    child(rhs_c, &mut self.tree),
+                )
             }
-            BinaryOp::And => CExpr::LogicalAnd(Box::new(lhs_c), Box::new(rhs_c)),
-            BinaryOp::Or => CExpr::LogicalOr(Box::new(lhs_c), Box::new(rhs_c)),
+            BinaryOp::And => CExpr::and(child(lhs_c, &mut self.tree), child(rhs_c, &mut self.tree)),
+            BinaryOp::Or => CExpr::or(child(lhs_c, &mut self.tree), child(rhs_c, &mut self.tree)),
         }
     }
 
@@ -422,34 +427,33 @@ impl Emitter<'_> {
         if !negate {
             return eq_expr;
         }
-        match eq_expr {
-            CExpr::Cmp {
+        match eq_expr.kind {
+            CExprKind::Cmp {
                 op: CCmpOp::Eq,
                 lhs,
                 rhs,
-            } => CExpr::Cmp {
-                op: CCmpOp::NotEq,
-                lhs,
-                rhs,
-            },
-            other => CExpr::BoolNot(Box::new(other)),
+            } => CExpr::cmp(CCmpOp::NotEq, lhs, rhs),
+            _ => CExpr::not(child(eq_expr, &mut self.tree)),
         }
     }
 
     /// `x == x` is legal Denim, but clang rejects it under `-Wtautological-compare`.
     /// A cast of one side to its own type keeps the meaning and is accepted.
     fn hide_self_comparison(&mut self, cmp: CExpr, operand_ty: &MirType) -> CExpr {
-        match cmp {
-            CExpr::Cmp { op, lhs, rhs } if lhs == rhs => {
+        match cmp.kind {
+            CExprKind::Cmp { op, lhs, rhs }
+                if expr_text(&self.tree, &self.tree[lhs])
+                    == expr_text(&self.tree, &self.tree[rhs]) =>
+            {
                 // A payload-free enum is compared by its tag.
                 let ty = match operand_ty {
                     MirType::Enum(eid) => CType::Int(self.enum_tag_kind_of(*eid)),
                     _ => self.lower_type(operand_ty),
                 };
-                let rhs = Box::new(CExpr::Cast { ty, expr: rhs });
-                CExpr::Cmp { op, lhs, rhs }
+                let rhs = child(CExpr::cast(ty, rhs), &mut self.tree);
+                CExpr::cmp(op, lhs, rhs)
             }
-            other => other,
+            _ => cmp,
         }
     }
 
@@ -469,28 +473,37 @@ impl Emitter<'_> {
                 let view_ty = self.lower_type(dest_ty);
                 let data_init = if *len == 0 {
                     let sentinel = self.ensure_empty_view_sentinel(elem_ty);
-                    CInit::Expr(CExpr::AddrOf(Box::new(CExpr::Ident(sentinel))))
+                    CInit::Expr(CExpr::addr_of(
+                        child(self.sentinel(sentinel), &mut self.tree),
+                        &mut self.tree,
+                    ))
                 } else {
                     let arr_expr = self.emit_place(f, place);
-                    let data_ty = CType::Ptr(Box::new(self.lower_type(elem_ty)));
-                    CInit::Expr(CExpr::Cast {
-                        ty: data_ty,
-                        expr: Box::new(field_access(arr_expr, "data")),
-                    })
-                };
-                CExpr::CompoundLit {
-                    ty: view_ty,
-                    init: Box::new(CInit::StructFields(vec![
-                        ("data".to_string(), data_init),
-                        (
-                            "len".to_string(),
-                            CInit::Expr(CExpr::IntLit(
-                                i128::try_from(*len).unwrap_or(0),
-                                IntKind::Int,
-                            )),
+                    let data_ty = CType::Ptr(child(self.lower_type(elem_ty), &mut self.tree));
+                    CInit::Expr(CExpr::cast(
+                        data_ty,
+                        child(
+                            field_access(arr_expr, "data", &mut self.tree),
+                            &mut self.tree,
                         ),
-                    ])),
-                }
+                    ))
+                };
+                CExpr::compound(
+                    view_ty,
+                    child(
+                        CInit::StructFields(vec![
+                            ("data".to_string(), data_init),
+                            (
+                                "len".to_string(),
+                                CInit::Expr(CExpr::int(
+                                    i128::try_from(*len).unwrap_or(0),
+                                    IntKind::Int,
+                                )),
+                            ),
+                        ]),
+                        &mut self.tree,
+                    ),
+                )
             }
             Rvalue::ListToView { place, elem_ty } => {
                 self.emit_list_to_view_rvalue(f, place, elem_ty, dest_ty)
@@ -498,10 +511,7 @@ impl Emitter<'_> {
             Rvalue::ReadString(place) => {
                 let helper = self.ensure_str_view_helper();
                 let p_expr = self.emit_place(f, place);
-                CExpr::Call {
-                    callee: helper,
-                    args: vec![p_expr],
-                }
+                CExpr::call_in(helper, vec![p_expr], &self.tree)
             }
             Rvalue::ListZero { .. } => {
                 let list_ty = self.lower_type(dest_ty);
@@ -509,30 +519,25 @@ impl Emitter<'_> {
                 self.needs_stddef_h = true;
                 self.std_helpers
                     .insert(crate::c_ast::StdRuntimeHelper::CurAlloc);
-                CExpr::CompoundLit {
-                    ty: list_ty,
-                    init: Box::new(CInit::StructFields(vec![
-                        (
-                            "data".to_string(),
-                            CInit::Expr(CExpr::Ident("NULL".to_string())),
-                        ),
-                        (
-                            "len".to_string(),
-                            CInit::Expr(CExpr::IntLit(0, IntKind::Int)),
-                        ),
-                        (
-                            "cap".to_string(),
-                            CInit::Expr(CExpr::IntLit(0, IntKind::Int)),
-                        ),
-                        (
-                            "alloc".to_string(),
-                            CInit::Expr(CExpr::Call {
-                                callee: "denim_rt_cur_alloc".to_string(),
-                                args: Vec::new(),
-                            }),
-                        ),
-                    ])),
-                }
+                CExpr::compound(
+                    list_ty,
+                    child(
+                        CInit::StructFields(vec![
+                            ("data".to_string(), CInit::Expr(CExpr::null())),
+                            ("len".to_string(), CInit::Expr(CExpr::int(0, IntKind::Int))),
+                            ("cap".to_string(), CInit::Expr(CExpr::int(0, IntKind::Int))),
+                            (
+                                "alloc".to_string(),
+                                CInit::Expr(CExpr::call(
+                                    "denim_rt_cur_alloc".to_string(),
+                                    Vec::new(),
+                                    CType::VoidPtr,
+                                )),
+                            ),
+                        ]),
+                        &mut self.tree,
+                    ),
+                )
             }
             Rvalue::ListLit { .. }
             | Rvalue::ListPop { .. }
@@ -544,11 +549,11 @@ impl Emitter<'_> {
             Rvalue::Slice { .. } => self.emit_slice_rvalue(f, rv, dest_ty),
             Rvalue::Len { place, container } => match container {
                 LenContainer::FixedArray(len) => {
-                    CExpr::IntLit(i128::try_from(*len).unwrap_or(0), IntKind::Int)
+                    CExpr::int(i128::try_from(*len).unwrap_or(0), IntKind::Int)
                 }
                 LenContainer::View | LenContainer::List | LenContainer::String => {
                     let v = self.emit_place(f, place);
-                    field_access(v, "len")
+                    field_access(v, "len", &mut self.tree)
                 }
             },
             _ => unreachable!("only container rvalues dispatched here"),
@@ -564,38 +569,51 @@ impl Emitter<'_> {
     ) -> CExpr {
         let view_ty = self.lower_type(dest_ty);
         let list_expr = self.emit_place(f, place);
-        let data_f = field_access(list_expr.clone(), "data");
+        let data_f = field_access(list_expr.clone(), "data", &mut self.tree);
         let then_data = if place.ty == MirType::String {
-            CExpr::Cast {
-                ty: CType::Ptr(Box::new(self.lower_type(elem_ty))),
-                expr: Box::new(data_f.clone()),
-            }
+            CExpr::cast(
+                CType::Ptr(child(self.lower_type(elem_ty), &mut self.tree)),
+                child(data_f.clone(), &mut self.tree),
+            )
         } else {
             data_f.clone()
         };
         let sentinel = self.ensure_empty_view_sentinel(elem_ty);
         self.needs_stddef_h = true;
-        CExpr::CompoundLit {
-            ty: view_ty,
-            init: Box::new(CInit::StructFields(vec![
-                (
-                    "data".to_string(),
-                    CInit::Expr(CExpr::Ternary {
-                        cond: Box::new(CExpr::Cmp {
-                            op: CCmpOp::NotEq,
-                            lhs: Box::new(data_f),
-                            rhs: Box::new(CExpr::Ident("NULL".to_string())),
-                        }),
-                        then_expr: Box::new(then_data),
-                        else_expr: Box::new(CExpr::AddrOf(Box::new(CExpr::Ident(sentinel)))),
-                    }),
-                ),
-                (
-                    "len".to_string(),
-                    CInit::Expr(field_access(list_expr, "len")),
-                ),
-            ])),
-        }
+        CExpr::compound(
+            view_ty,
+            child(
+                CInit::StructFields(vec![
+                    (
+                        "data".to_string(),
+                        CInit::Expr(CExpr::ternary(
+                            child(
+                                CExpr::cmp(
+                                    CCmpOp::NotEq,
+                                    child(data_f, &mut self.tree),
+                                    child(CExpr::null(), &mut self.tree),
+                                ),
+                                &mut self.tree,
+                            ),
+                            child(then_data, &mut self.tree),
+                            child(
+                                CExpr::addr_of(
+                                    child(self.sentinel(sentinel), &mut self.tree),
+                                    &mut self.tree,
+                                ),
+                                &mut self.tree,
+                            ),
+                            &self.tree,
+                        )),
+                    ),
+                    (
+                        "len".to_string(),
+                        CInit::Expr(field_access(list_expr, "len", &mut self.tree)),
+                    ),
+                ]),
+                &mut self.tree,
+            ),
+        )
     }
 
     fn emit_list_op_rvalue(&mut self, f: &MirFn, rv: &Rvalue, line: u32) -> CExpr {
@@ -606,10 +624,14 @@ impl Emitter<'_> {
             Rvalue::ListPop { place, elem_ty } => {
                 let helper = self.ensure_list_pop_helper(elem_ty);
                 let p_expr = self.emit_place(f, place);
-                CExpr::Call {
-                    callee: helper,
-                    args: vec![CExpr::AddrOf(Box::new(p_expr))],
-                }
+                CExpr::call_in(
+                    helper,
+                    vec![CExpr::addr_of(
+                        child(p_expr, &mut self.tree),
+                        &mut self.tree,
+                    )],
+                    &self.tree,
+                )
             }
             Rvalue::ListClone { place, elem_ty } => {
                 let list_ty = MirType::List {
@@ -617,14 +639,15 @@ impl Emitter<'_> {
                 };
                 let helper = self.ensure_clone_helper(&list_ty);
                 let p_expr = self.emit_place(f, place);
-                CExpr::Call {
-                    callee: helper,
-                    args: vec![
+                CExpr::call_in(
+                    helper,
+                    vec![
                         p_expr,
-                        CExpr::StringLit(self.cur_file.clone()),
-                        CExpr::IntLit(i128::from(line), IntKind::I32),
+                        CExpr::string(self.cur_file.clone()),
+                        CExpr::int(i128::from(line), IntKind::I32),
                     ],
-                }
+                    &self.tree,
+                )
             }
             Rvalue::ListTryClone { .. }
             | Rvalue::ListTryPush { .. }
@@ -643,10 +666,7 @@ impl Emitter<'_> {
             } => {
                 let helper = self.ensure_list_try_clone_helper(elem_ty, *err_enum);
                 let p_expr = self.emit_place(f, place);
-                CExpr::Call {
-                    callee: helper,
-                    args: vec![p_expr],
-                }
+                CExpr::call_in(helper, vec![p_expr], &self.tree)
             }
             Rvalue::ListTryPush {
                 place,
@@ -657,10 +677,14 @@ impl Emitter<'_> {
                 let helper = self.ensure_list_try_push_helper(elem_ty, *err_enum);
                 let p_expr = self.emit_place(f, place);
                 let v_expr = self.emit_operand(f, value);
-                CExpr::Call {
-                    callee: helper,
-                    args: vec![CExpr::AddrOf(Box::new(p_expr)), v_expr],
-                }
+                CExpr::call_in(
+                    helper,
+                    vec![
+                        CExpr::addr_of(child(p_expr, &mut self.tree), &mut self.tree),
+                        v_expr,
+                    ],
+                    &self.tree,
+                )
             }
             Rvalue::ListTryInsert {
                 place,
@@ -673,10 +697,15 @@ impl Emitter<'_> {
                 let p_expr = self.emit_place(f, place);
                 let i_expr = self.emit_operand(f, index);
                 let v_expr = self.emit_operand(f, value);
-                CExpr::Call {
-                    callee: helper,
-                    args: vec![CExpr::AddrOf(Box::new(p_expr)), i_expr, v_expr],
-                }
+                CExpr::call_in(
+                    helper,
+                    vec![
+                        CExpr::addr_of(child(p_expr, &mut self.tree), &mut self.tree),
+                        i_expr,
+                        v_expr,
+                    ],
+                    &self.tree,
+                )
             }
             Rvalue::ListTryReserve {
                 place,
@@ -687,15 +716,16 @@ impl Emitter<'_> {
                 let helper = self.ensure_list_try_reserve_helper(elem_ty, *err_enum);
                 let p_expr = self.emit_place(f, place);
                 let cap_expr = self.emit_operand(f, cap);
-                CExpr::Call {
-                    callee: helper,
-                    args: vec![
-                        CExpr::AddrOf(Box::new(p_expr)),
+                CExpr::call_in(
+                    helper,
+                    vec![
+                        CExpr::addr_of(child(p_expr, &mut self.tree), &mut self.tree),
                         cap_expr,
-                        CExpr::StringLit(self.cur_file.clone()),
-                        CExpr::IntLit(i128::from(line), IntKind::I32),
+                        CExpr::string(self.cur_file.clone()),
+                        CExpr::int(i128::from(line), IntKind::I32),
                     ],
-                }
+                    &self.tree,
+                )
             }
             _ => unreachable!("only fallible list op rvalues dispatched here"),
         }
@@ -722,31 +752,36 @@ impl Emitter<'_> {
         };
         self.needs_stddef_h = true;
         let data_ptr = match container {
-            IndexContainer::FixedArray(0) => CExpr::Ident("NULL".to_string()),
+            IndexContainer::FixedArray(0) => CExpr::null(),
             IndexContainer::FixedArray(_) => {
                 let base_expr = self.emit_place(f, place);
-                let data_ty = CType::Ptr(Box::new(self.lower_type(elem_ty)));
-                CExpr::Cast {
-                    ty: data_ty,
-                    expr: Box::new(field_access(base_expr, "data")),
-                }
+                let data_ty = CType::Ptr(child(self.lower_type(elem_ty), &mut self.tree));
+                CExpr::cast(
+                    data_ty,
+                    child(
+                        field_access(base_expr, "data", &mut self.tree),
+                        &mut self.tree,
+                    ),
+                )
             }
             IndexContainer::View | IndexContainer::List | IndexContainer::String => {
                 let base_expr = self.emit_place(f, place);
-                field_access(base_expr, "data")
+                field_access(base_expr, "data", &mut self.tree)
             }
         };
         let start_c = self.emit_operand(f, start);
         let end_c = self.emit_operand(f, end);
-        CExpr::SliceConstruct {
+        let ty = view_ty.clone();
+        let kind = CExprKind::SliceConstruct {
             view_ty,
-            data_ptr: Box::new(data_ptr),
+            data_ptr: child(data_ptr, &mut self.tree),
             empty_sentinel,
-            start: Box::new(start_c),
-            end: Box::new(end_c),
+            start: child(start_c, &mut self.tree),
+            end: child(end_c, &mut self.tree),
             inclusive: *inclusive,
             is_string,
-        }
+        };
+        CExpr { kind, ty }
     }
 
     fn emit_clone_rvalue(&mut self, f: &MirFn, rv: &Rvalue, line: u32) -> CExpr {
@@ -754,14 +789,15 @@ impl Emitter<'_> {
             Rvalue::ValueClone { place, ty } => {
                 let helper = self.ensure_clone_helper(ty);
                 let p_expr = self.emit_place(f, place);
-                CExpr::Call {
-                    callee: helper,
-                    args: vec![
+                CExpr::call_in(
+                    helper,
+                    vec![
                         p_expr,
-                        CExpr::StringLit(self.cur_file.clone()),
-                        CExpr::IntLit(i128::from(line), IntKind::I32),
+                        CExpr::string(self.cur_file.clone()),
+                        CExpr::int(i128::from(line), IntKind::I32),
                     ],
-                }
+                    &self.tree,
+                )
             }
             Rvalue::ValueTryClone {
                 place,
@@ -770,30 +806,38 @@ impl Emitter<'_> {
             } => {
                 let helper = self.ensure_value_try_clone_helper(ty, *err_enum);
                 let p_expr = self.emit_place(f, place);
-                CExpr::Call {
-                    callee: helper,
-                    args: vec![p_expr],
-                }
+                CExpr::call_in(helper, vec![p_expr], &self.tree)
             }
             Rvalue::CloneIn { place, ty } => {
                 self.needs_alloc_fn = true;
                 let helper = self.ensure_clone_in_helper(ty);
                 let p_expr = self.emit_place(f, place);
-                let heap_alloc = CExpr::Cast {
-                    ty: CType::VoidPtr,
-                    expr: Box::new(CExpr::AddrOf(Box::new(CExpr::Ident(
-                        "denim_rt_heap_hdr".to_string(),
-                    )))),
-                };
-                CExpr::Call {
-                    callee: helper,
-                    args: vec![
+                let heap_alloc = CExpr::cast(
+                    CType::VoidPtr,
+                    child(
+                        CExpr::addr_of(
+                            child(
+                                CExpr::ident(
+                                    "denim_rt_heap_hdr",
+                                    CType::Named("denim_rt_alloc_hdr".to_string()),
+                                ),
+                                &mut self.tree,
+                            ),
+                            &mut self.tree,
+                        ),
+                        &mut self.tree,
+                    ),
+                );
+                CExpr::call_in(
+                    helper,
+                    vec![
                         p_expr,
                         heap_alloc,
-                        CExpr::StringLit(self.cur_file.clone()),
-                        CExpr::IntLit(i128::from(line), IntKind::I32),
+                        CExpr::string(self.cur_file.clone()),
+                        CExpr::int(i128::from(line), IntKind::I32),
                     ],
-                }
+                    &self.tree,
+                )
             }
             Rvalue::TryCloneIn {
                 place,
@@ -803,16 +847,23 @@ impl Emitter<'_> {
                 self.needs_alloc_fn = true;
                 let helper = self.ensure_try_clone_in_helper(ty, *err_enum);
                 let p_expr = self.emit_place(f, place);
-                let heap_alloc = CExpr::Cast {
-                    ty: CType::VoidPtr,
-                    expr: Box::new(CExpr::AddrOf(Box::new(CExpr::Ident(
-                        "denim_rt_heap_hdr".to_string(),
-                    )))),
-                };
-                CExpr::Call {
-                    callee: helper,
-                    args: vec![p_expr, heap_alloc],
-                }
+                let heap_alloc = CExpr::cast(
+                    CType::VoidPtr,
+                    child(
+                        CExpr::addr_of(
+                            child(
+                                CExpr::ident(
+                                    "denim_rt_heap_hdr",
+                                    CType::Named("denim_rt_alloc_hdr".to_string()),
+                                ),
+                                &mut self.tree,
+                            ),
+                            &mut self.tree,
+                        ),
+                        &mut self.tree,
+                    ),
+                );
+                CExpr::call_in(helper, vec![p_expr, heap_alloc], &self.tree)
             }
             _ => unreachable!("only clone rvalues dispatched here"),
         }
@@ -829,14 +880,15 @@ impl Emitter<'_> {
             Rvalue::RefNew { inner_ty, value } => {
                 let helper = self.ensure_ref_new_helper(inner_ty);
                 let v_expr = self.emit_operand(f, value);
-                CExpr::Call {
-                    callee: helper,
-                    args: vec![
+                CExpr::call_in(
+                    helper,
+                    vec![
                         v_expr,
-                        CExpr::StringLit(self.cur_file.clone()),
-                        CExpr::IntLit(i128::from(line), IntKind::I32),
+                        CExpr::string(self.cur_file.clone()),
+                        CExpr::int(i128::from(line), IntKind::I32),
                     ],
-                }
+                    &self.tree,
+                )
             }
             Rvalue::RefTryNew {
                 inner_ty,
@@ -845,35 +897,31 @@ impl Emitter<'_> {
             } => {
                 let helper = self.ensure_ref_try_new_helper(inner_ty, *err_enum);
                 let v_expr = self.emit_operand(f, value);
-                CExpr::Call {
-                    callee: helper,
-                    args: vec![v_expr],
-                }
+                CExpr::call_in(helper, vec![v_expr], &self.tree)
             }
             Rvalue::RefClone { place, inner_ty } => {
                 let helper = self.ensure_ref_clone_helper(inner_ty);
                 let p_expr = self.emit_place(f, place);
-                CExpr::Call {
-                    callee: helper,
-                    args: vec![p_expr],
-                }
+                CExpr::call_in(helper, vec![p_expr], &self.tree)
             }
-            Rvalue::RefGet { place, .. } => CExpr::Field {
-                base: Box::new(self.emit_place(f, place)),
-                name: "val".to_string(),
-                via_ptr: true,
-            },
+            Rvalue::RefGet { place, .. } => CExpr::field(
+                child(self.emit_place(f, place), &mut self.tree),
+                "val".to_string(),
+                true,
+                &mut self.tree,
+            ),
             Rvalue::RefMakeMut { place, inner_ty } => {
                 let helper = self.ensure_ref_make_mut_helper(inner_ty);
                 let p_expr = self.emit_place(f, place);
-                CExpr::Call {
-                    callee: helper,
-                    args: vec![
-                        CExpr::AddrOf(Box::new(p_expr)),
-                        CExpr::StringLit(self.cur_file.clone()),
-                        CExpr::IntLit(i128::from(line), IntKind::I32),
+                CExpr::call_in(
+                    helper,
+                    vec![
+                        CExpr::addr_of(child(p_expr, &mut self.tree), &mut self.tree),
+                        CExpr::string(self.cur_file.clone()),
+                        CExpr::int(i128::from(line), IntKind::I32),
                     ],
-                }
+                    &self.tree,
+                )
             }
             Rvalue::RefTryMakeMut {
                 place,
@@ -882,39 +930,37 @@ impl Emitter<'_> {
             } => {
                 let helper = self.ensure_ref_try_make_mut_helper(inner_ty, *err_enum);
                 let p_expr = self.emit_place(f, place);
-                CExpr::Call {
-                    callee: helper,
-                    args: vec![CExpr::AddrOf(Box::new(p_expr))],
-                }
+                CExpr::call_in(
+                    helper,
+                    vec![CExpr::addr_of(
+                        child(p_expr, &mut self.tree),
+                        &mut self.tree,
+                    )],
+                    &self.tree,
+                )
             }
             Rvalue::RefSame { lhs, rhs, .. } => {
                 let lhs_c = self.emit_operand(f, lhs);
                 let rhs_c = self.emit_operand(f, rhs);
                 if lhs_c == rhs_c {
-                    CExpr::BoolLit(true)
+                    CExpr::boolean(true)
                 } else {
-                    CExpr::Cmp {
-                        op: CCmpOp::Eq,
-                        lhs: Box::new(lhs_c),
-                        rhs: Box::new(rhs_c),
-                    }
+                    CExpr::cmp(
+                        CCmpOp::Eq,
+                        child(lhs_c, &mut self.tree),
+                        child(rhs_c, &mut self.tree),
+                    )
                 }
             }
             Rvalue::WeakNew { place, inner_ty } | Rvalue::WeakClone { place, inner_ty } => {
                 let helper = self.ensure_weak_inc_helper(inner_ty);
                 let p_expr = self.emit_place(f, place);
-                CExpr::Call {
-                    callee: helper,
-                    args: vec![p_expr],
-                }
+                CExpr::call_in(helper, vec![p_expr], &self.tree)
             }
             Rvalue::WeakUpgrade { place, inner_ty } => {
                 let helper = self.ensure_weak_upgrade_helper(inner_ty);
                 let p_expr = self.emit_place(f, place);
-                CExpr::Call {
-                    callee: helper,
-                    args: vec![p_expr],
-                }
+                CExpr::call_in(helper, vec![p_expr], &self.tree)
             }
             Rvalue::AtomicNew { .. }
             | Rvalue::LockNew { .. }
@@ -933,16 +979,22 @@ impl Emitter<'_> {
             Rvalue::AtomicNew { value, .. } | Rvalue::LockNew { value, .. } => {
                 let c_ty = self.lower_type(dest_ty);
                 let v_expr = self.emit_operand(f, value);
-                CExpr::CompoundLit {
-                    ty: c_ty,
-                    init: Box::new(CInit::StructFields(vec![(
-                        "val".to_string(),
-                        CInit::Expr(v_expr),
-                    )])),
-                }
+                CExpr::compound(
+                    c_ty,
+                    child(
+                        CInit::StructFields(vec![("val".to_string(), CInit::Expr(v_expr))]),
+                        &mut self.tree,
+                    ),
+                )
             }
-            Rvalue::AtomicLoad { place, .. } | Rvalue::LockGet { place, .. } => {
-                field_access(self.emit_place(f, place), "val")
+            Rvalue::AtomicLoad { place, inner_ty } => {
+                let val_c_ty = self.lower_type(inner_ty);
+                let cell = self.emit_place(f, place);
+                let val = field_access(cell, "val", &mut self.tree);
+                self.atomic_op("__atomic_load_n", val, Vec::new(), val_c_ty)
+            }
+            Rvalue::LockGet { place, .. } => {
+                field_access(self.emit_place(f, place), "val", &mut self.tree)
             }
             Rvalue::AtomicAdd {
                 place,
@@ -953,15 +1005,15 @@ impl Emitter<'_> {
                 let helper = self.ensure_atomic_add_helper(kind);
                 let p_expr = self.emit_place(f, place);
                 let d_expr = self.emit_operand(f, delta);
-                let mut args = vec![CExpr::AddrOf(Box::new(p_expr)), d_expr];
+                let mut args = vec![
+                    CExpr::addr_of(child(p_expr, &mut self.tree), &mut self.tree),
+                    d_expr,
+                ];
                 if !kind.is_wrapping() {
-                    args.push(CExpr::StringLit(self.cur_file.clone()));
-                    args.push(CExpr::IntLit(i128::from(line), IntKind::I32));
+                    args.push(CExpr::string(self.cur_file.clone()));
+                    args.push(CExpr::int(i128::from(line), IntKind::I32));
                 }
-                CExpr::Call {
-                    callee: helper,
-                    args,
-                }
+                CExpr::call_in(helper, args, &self.tree)
             }
             Rvalue::AtomicCompareExchange {
                 place,
@@ -973,10 +1025,15 @@ impl Emitter<'_> {
                 let p_expr = self.emit_place(f, place);
                 let c_expr = self.emit_operand(f, current);
                 let n_expr = self.emit_operand(f, new);
-                CExpr::Call {
-                    callee: helper,
-                    args: vec![CExpr::AddrOf(Box::new(p_expr)), c_expr, n_expr],
-                }
+                CExpr::call_in(
+                    helper,
+                    vec![
+                        CExpr::addr_of(child(p_expr, &mut self.tree), &mut self.tree),
+                        c_expr,
+                        n_expr,
+                    ],
+                    &self.tree,
+                )
             }
             Rvalue::LockReplace {
                 place,
@@ -986,19 +1043,27 @@ impl Emitter<'_> {
                 let helper = self.ensure_lock_replace_helper(inner_ty);
                 let p_expr = self.emit_place(f, place);
                 let v_expr = self.emit_operand(f, value);
-                CExpr::Call {
-                    callee: helper,
-                    args: vec![CExpr::AddrOf(Box::new(p_expr)), v_expr],
-                }
+                CExpr::call_in(
+                    helper,
+                    vec![
+                        CExpr::addr_of(child(p_expr, &mut self.tree), &mut self.tree),
+                        v_expr,
+                    ],
+                    &self.tree,
+                )
             }
             Rvalue::Replace { place, ty, value } => {
                 let helper = self.ensure_replace_helper(ty);
                 let p_expr = self.emit_place(f, place);
                 let v_expr = self.emit_operand(f, value);
-                CExpr::Call {
-                    callee: helper,
-                    args: vec![CExpr::AddrOf(Box::new(p_expr)), v_expr],
-                }
+                CExpr::call_in(
+                    helper,
+                    vec![
+                        CExpr::addr_of(child(p_expr, &mut self.tree), &mut self.tree),
+                        v_expr,
+                    ],
+                    &self.tree,
+                )
             }
             _ => unreachable!("only sync rvalues dispatched here"),
         }
@@ -1018,27 +1083,24 @@ impl Emitter<'_> {
         let c_fn_ty = self.lower_type(fn_ty);
         if captures.is_empty() {
             self.needs_stddef_h = true;
-            CExpr::CompoundLit {
-                ty: c_fn_ty,
-                init: Box::new(CInit::StructFields(vec![
-                    (
-                        "fn".to_string(),
-                        CInit::Expr(CExpr::Ident(self.fn_c_names[fn_id.0].clone())),
-                    ),
-                    (
-                        "env".to_string(),
-                        CInit::Expr(CExpr::Ident("NULL".to_string())),
-                    ),
-                    (
-                        "drop".to_string(),
-                        CInit::Expr(CExpr::Ident("NULL".to_string())),
-                    ),
-                    (
-                        "clone".to_string(),
-                        CInit::Expr(CExpr::Ident("NULL".to_string())),
-                    ),
-                ])),
-            }
+            CExpr::compound(
+                c_fn_ty,
+                child(
+                    CInit::StructFields(vec![
+                        (
+                            "fn".to_string(),
+                            CInit::Expr(CExpr::fn_value(
+                                self.fn_c_names[fn_id.0].clone(),
+                                &self.tree,
+                            )),
+                        ),
+                        ("env".to_string(), CInit::Expr(CExpr::null())),
+                        ("drop".to_string(), CInit::Expr(CExpr::null())),
+                        ("clone".to_string(), CInit::Expr(CExpr::null())),
+                    ]),
+                    &mut self.tree,
+                ),
+            )
         } else {
             let mk_fn = self.ensure_closure_maker(*fn_id, fn_ty);
             let mut args: Vec<CExpr> = captures
@@ -1046,12 +1108,9 @@ impl Emitter<'_> {
                 .enumerate()
                 .map(|(i, c)| self.emit_closure_capture_operand(f, *fn_id, *is_own, i, c))
                 .collect();
-            args.push(CExpr::StringLit(self.cur_file.clone()));
-            args.push(CExpr::IntLit(i128::from(line), IntKind::I32));
-            CExpr::Call {
-                callee: mk_fn,
-                args,
-            }
+            args.push(CExpr::string(self.cur_file.clone()));
+            args.push(CExpr::int(i128::from(line), IntKind::I32));
+            CExpr::call_in(mk_fn, args, &self.tree)
         }
     }
 
@@ -1068,38 +1127,27 @@ impl Emitter<'_> {
                         .collect();
                     CInit::StructFields(vec![("data".to_string(), CInit::ArrayElems(elem_inits))])
                 };
-                CExpr::CompoundLit {
-                    ty: arr_ty,
-                    init: Box::new(init),
-                }
+                CExpr::compound(arr_ty, child(init, &mut self.tree))
             }
-            Rvalue::ArrayZero { .. } => CExpr::CompoundLit {
-                ty: self.lower_type(dest_ty),
-                init: Box::new(CInit::Zero),
-            },
+            Rvalue::ArrayZero { .. } => {
+                CExpr::compound(self.lower_type(dest_ty), child(CInit::Zero, &mut self.tree))
+            }
             Rvalue::StructLit { struct_id, fields } => {
                 let struct_ty = self.lower_type(dest_ty);
-                let has_user_drop = self.has_user_drop_struct(*struct_id);
-                let init = if fields.is_empty() && !has_user_drop {
+                let init = if fields.is_empty() {
                     CInit::Zero
                 } else {
                     let sdef = &self.mir.structs[struct_id.0];
-                    let mut inits: Vec<(String, CInit)> = fields
+                    let inits: Vec<(String, CInit)> = fields
                         .iter()
                         .map(|(idx, op)| {
                             let fname = format!("f_{}", sdef.fields[*idx].name);
                             (fname, CInit::Expr(self.emit_operand(f, op)))
                         })
                         .collect();
-                    if has_user_drop {
-                        inits.push(("_denim_live".to_string(), CInit::Expr(CExpr::BoolLit(true))));
-                    }
                     CInit::StructFields(inits)
                 };
-                CExpr::CompoundLit {
-                    ty: struct_ty,
-                    init: Box::new(init),
-                }
+                CExpr::compound(struct_ty, child(init, &mut self.tree))
             }
             Rvalue::EnumLit {
                 enum_id,
@@ -1123,10 +1171,7 @@ impl Emitter<'_> {
             Rvalue::OptionNone => self.emit_option_none_expr(dest_ty),
             Rvalue::ResultOk(opt_val) => {
                 let res_ty = self.lower_type(dest_ty);
-                let mut fields = vec![(
-                    "tag".to_string(),
-                    CInit::Expr(CExpr::IntLit(0, IntKind::U8)),
-                )];
+                let mut fields = vec![("tag".to_string(), CInit::Expr(CExpr::int(0, IntKind::U8)))];
                 if let Some(val) = opt_val {
                     let val_c = self.emit_operand(f, val);
                     fields.push((
@@ -1137,30 +1182,30 @@ impl Emitter<'_> {
                         )]),
                     ));
                 }
-                CExpr::CompoundLit {
-                    ty: res_ty,
-                    init: Box::new(CInit::StructFields(fields)),
-                }
+                CExpr::compound(res_ty, child(CInit::StructFields(fields), &mut self.tree))
             }
             Rvalue::ResultErr(val) => {
                 let res_ty = self.lower_type(dest_ty);
                 let val_c = self.emit_operand(f, val);
-                CExpr::CompoundLit {
-                    ty: res_ty,
-                    init: Box::new(CInit::StructFields(vec![
-                        (
-                            "tag".to_string(),
-                            CInit::Expr(CExpr::IntLit(1, IntKind::U8)),
-                        ),
-                        (
-                            "data".to_string(),
-                            CInit::StructFields(vec![(
-                                "err".to_string(),
-                                CInit::StructFields(vec![("f_0".to_string(), CInit::Expr(val_c))]),
-                            )]),
-                        ),
-                    ])),
-                }
+                CExpr::compound(
+                    res_ty,
+                    child(
+                        CInit::StructFields(vec![
+                            ("tag".to_string(), CInit::Expr(CExpr::int(1, IntKind::U8))),
+                            (
+                                "data".to_string(),
+                                CInit::StructFields(vec![(
+                                    "err".to_string(),
+                                    CInit::StructFields(vec![(
+                                        "f_0".to_string(),
+                                        CInit::Expr(val_c),
+                                    )]),
+                                )]),
+                            ),
+                        ]),
+                        &mut self.tree,
+                    ),
+                )
             }
             _ => unreachable!("only Option/Result rvalues dispatched here"),
         }
@@ -1172,62 +1217,77 @@ impl Emitter<'_> {
             match self.option_layout(inner) {
                 OptionLayout::NullPtr => {
                     self.needs_stddef_h = true;
-                    return CExpr::IntCast {
-                        to: IntKind::Int,
-                        expr: Box::new(CExpr::Cmp {
-                            op: CCmpOp::NotEq,
-                            lhs: Box::new(base),
-                            rhs: Box::new(CExpr::Ident("NULL".to_string())),
-                        }),
-                    };
+                    return CExpr::int_cast(
+                        child(
+                            CExpr::cmp(
+                                CCmpOp::NotEq,
+                                child(base, &mut self.tree),
+                                child(CExpr::null(), &mut self.tree),
+                            ),
+                            &mut self.tree,
+                        ),
+                        IntKind::Int,
+                    );
                 }
                 OptionLayout::NullView => {
                     self.needs_stddef_h = true;
-                    return CExpr::IntCast {
-                        to: IntKind::Int,
-                        expr: Box::new(CExpr::Cmp {
-                            op: CCmpOp::NotEq,
-                            lhs: Box::new(field_access(base, "data")),
-                            rhs: Box::new(CExpr::Ident("NULL".to_string())),
-                        }),
-                    };
+                    return CExpr::int_cast(
+                        child(
+                            CExpr::cmp(
+                                CCmpOp::NotEq,
+                                child(field_access(base, "data", &mut self.tree), &mut self.tree),
+                                child(CExpr::null(), &mut self.tree),
+                            ),
+                            &mut self.tree,
+                        ),
+                        IntKind::Int,
+                    );
                 }
                 OptionLayout::NullFn => {
                     self.needs_stddef_h = true;
-                    return CExpr::IntCast {
-                        to: IntKind::Int,
-                        expr: Box::new(CExpr::Cmp {
-                            op: CCmpOp::NotEq,
-                            lhs: Box::new(field_access(base, "fn")),
-                            rhs: Box::new(CExpr::Ident("NULL".to_string())),
-                        }),
-                    };
+                    return CExpr::int_cast(
+                        child(
+                            CExpr::cmp(
+                                CCmpOp::NotEq,
+                                child(field_access(base, "fn", &mut self.tree), &mut self.tree),
+                                child(CExpr::null(), &mut self.tree),
+                            ),
+                            &mut self.tree,
+                        ),
+                        IntKind::Int,
+                    );
                 }
                 OptionLayout::EnumNiche(enum_id) => {
-                    return CExpr::IntCast {
-                        to: IntKind::Int,
-                        expr: Box::new(CExpr::Cmp {
-                            op: CCmpOp::NotEq,
-                            lhs: Box::new(field_access(base, "tag")),
-                            rhs: Box::new(CExpr::IntLit(0, self.enum_tag_kind_of(enum_id))),
-                        }),
-                    };
+                    return CExpr::int_cast(
+                        child(
+                            CExpr::cmp(
+                                CCmpOp::NotEq,
+                                child(field_access(base, "tag", &mut self.tree), &mut self.tree),
+                                child(
+                                    CExpr::int(0, self.enum_tag_kind_of(enum_id)),
+                                    &mut self.tree,
+                                ),
+                            ),
+                            &mut self.tree,
+                        ),
+                        IntKind::Int,
+                    );
                 }
                 OptionLayout::Tagged => {}
             }
         }
-        let tag_expr = field_access(base, "tag");
+        let tag_expr = field_access(base, "tag", &mut self.tree);
         if matches!(place.ty, MirType::Enum(_)) {
             // Enum tags in C are 1-based (`1..=N`) so `0` is reserved for `Option[E]` `None`.
-            return CExpr::WrapArith {
-                op: CWrapOp::Sub,
-                kind: IntKind::Int,
-                lhs: Box::new(CExpr::IntCast {
-                    to: IntKind::Int,
-                    expr: Box::new(tag_expr),
-                }),
-                rhs: Box::new(CExpr::IntLit(1, IntKind::Int)),
-            };
+            return CExpr::wrap_arith(
+                CWrapOp::Sub,
+                IntKind::Int,
+                child(
+                    CExpr::int_cast(child(tag_expr, &mut self.tree), IntKind::Int),
+                    &mut self.tree,
+                ),
+                child(CExpr::int(1, IntKind::Int), &mut self.tree),
+            );
         }
         tag_expr
     }
@@ -1244,7 +1304,7 @@ impl Emitter<'_> {
         let tag_kind = self.enum_tag_kind_of(enum_id);
         let mut fields = vec![(
             "tag".to_string(),
-            CInit::Expr(CExpr::IntLit(
+            CInit::Expr(CExpr::int(
                 i128::try_from(variant_idx + 1).unwrap_or(1),
                 tag_kind,
             )),
@@ -1269,10 +1329,34 @@ impl Emitter<'_> {
                 )]),
             ));
         }
-        CExpr::CompoundLit {
-            ty: enum_ty,
-            init: Box::new(CInit::StructFields(fields)),
+        CExpr::compound(enum_ty, child(CInit::StructFields(fields), &mut self.tree))
+    }
+
+    fn emit_ptr_same(&mut self, f: &MirFn, lhs: &Operand, rhs: &Operand) -> CExpr {
+        let lhs_c = self.emit_operand(f, lhs);
+        let rhs_c = self.emit_operand(f, rhs);
+        if lhs_c == rhs_c {
+            return CExpr::boolean(true);
         }
+        CExpr::cmp(
+            CCmpOp::Eq,
+            child(lhs_c, &mut self.tree),
+            child(rhs_c, &mut self.tree),
+        )
+    }
+
+    fn emit_addr_of_payload(
+        &mut self,
+        f: &MirFn,
+        place: &Place,
+        kind: &PayloadKind,
+        field_idx: usize,
+        dest_ty: &MirType,
+    ) -> CExpr {
+        let ptr_ty = self.lower_type(dest_ty);
+        let field = self.emit_payload_field(f, place, kind, field_idx);
+        let address = CExpr::addr_of(child(field, &mut self.tree), &mut self.tree);
+        CExpr::cast(ptr_ty, child(address, &mut self.tree))
     }
 
     fn emit_read_payload(
@@ -1289,10 +1373,14 @@ impl Emitter<'_> {
             return payload_expr;
         }
         let move_fn = self.ensure_move_helper(dest_ty);
-        CExpr::Call {
-            callee: move_fn,
-            args: vec![CExpr::AddrOf(Box::new(payload_expr))],
-        }
+        CExpr::call_in(
+            move_fn,
+            vec![CExpr::addr_of(
+                child(payload_expr, &mut self.tree),
+                &mut self.tree,
+            )],
+            &self.tree,
+        )
     }
 
     fn emit_payload_field(
@@ -1309,22 +1397,34 @@ impl Emitter<'_> {
         {
             return base;
         }
-        let data = field_access(base, "data");
+        let data = field_access(base, "data", &mut self.tree);
         match kind {
             PayloadKind::Enum {
                 enum_id,
                 variant_idx,
             } => {
-                let v_member = field_access(data, &format!("v_{variant_idx}"));
+                let v_member = field_access(data, &format!("v_{variant_idx}"), &mut self.tree);
                 let fname = format!(
                     "f_{}",
                     self.mir.enums[enum_id.0].variants[*variant_idx].fields[field_idx].name
                 );
-                field_access(v_member, &fname)
+                field_access(v_member, &fname, &mut self.tree)
             }
-            PayloadKind::OptionSome => field_access(field_access(data, "some"), "f_0"),
-            PayloadKind::ResultOk => field_access(field_access(data, "ok"), "f_0"),
-            PayloadKind::ResultErr => field_access(field_access(data, "err"), "f_0"),
+            PayloadKind::OptionSome => field_access(
+                field_access(data, "some", &mut self.tree),
+                "f_0",
+                &mut self.tree,
+            ),
+            PayloadKind::ResultOk => field_access(
+                field_access(data, "ok", &mut self.tree),
+                "f_0",
+                &mut self.tree,
+            ),
+            PayloadKind::ResultErr => field_access(
+                field_access(data, "err", &mut self.tree),
+                "f_0",
+                &mut self.tree,
+            ),
         }
     }
 }

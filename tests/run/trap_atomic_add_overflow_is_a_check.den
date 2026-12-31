@@ -1,0 +1,10 @@
+// trap: trap_atomic_add_overflow_is_a_check.den:9
+// trap-contains: 2147483605 + 100 overflows i32
+
+mut G := Atomic.new(i32(2147483600))
+
+fn main() {
+    _ := G.add(i32(0))
+    print("{G.add(i32(5))}")
+    print("{G.add(i32(100))}")
+}

@@ -1,0 +1,16 @@
+// error-line: 10
+// error-contains: `mem.replace` in `drop` replaces all of `self`
+
+use std.mem
+
+struct R {
+    n: int
+
+    fn drop(mut self) {
+        _ := mem.replace(mut self, R{n: 0})
+    }
+}
+
+fn main() {
+    _ := R{n: 7}
+}

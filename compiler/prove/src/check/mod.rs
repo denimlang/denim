@@ -346,7 +346,7 @@ fn check_fact_core(core: &CoreState, fact: &CheckFact, env: &FnEnv<'_>) -> bool 
                 });
             lo_ok && hi_ok
         }
-        CheckFact::Panic { .. } | CheckFact::Assert { .. } => false,
+        CheckFact::Panic { .. } | CheckFact::Assert { .. } | CheckFact::StackDepth { .. } => false,
         CheckFact::DisjointRanges {
             a_start,
             a_end,

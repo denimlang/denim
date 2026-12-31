@@ -1,6 +1,7 @@
 //! `denim report` and prover output: golden reports, excerpts, rule and fix wording.
 
 use crate::common::temp_dir;
+use crate::review::without_std_unsafe;
 use std::fs;
 
 #[test]
@@ -567,7 +568,7 @@ fn f5_rule3_no_repeating_label_and_no_missing_restating_assert() {
         .output()
         .expect("report r3");
     assert_eq!(
-        String::from_utf8_lossy(&out.stdout),
+        without_std_unsafe(&String::from_utf8_lossy(&out.stdout)),
         "\n\
 r3.den:4:5  in main: assert could fail
     4 │ assert(n > 5)
@@ -595,7 +596,7 @@ fn f5_rule4_gutter_only_line_and_fix_facts_indented_below() {
         .output()
         .expect("report r4");
     assert_eq!(
-        String::from_utf8_lossy(&out.stdout),
+        without_std_unsafe(&String::from_utf8_lossy(&out.stdout)),
         "\n\
 r4.den:3:10  in main: could overflow int
     3 │ i := os.args().len * 1000
@@ -664,7 +665,7 @@ fn main() {
         .output()
         .expect("report r6");
     assert_eq!(
-        String::from_utf8_lossy(&out.stdout),
+        without_std_unsafe(&String::from_utf8_lossy(&out.stdout)),
         "\n\
 r6.den:4:10  in main: could overflow int
     4 │ i := os.args().len * 1000
@@ -761,7 +762,7 @@ fn r8_report_known_lines_filtered_and_deduped() {
         String::from_utf8_lossy(&out.stderr)
     );
     assert_eq!(
-        String::from_utf8_lossy(&out.stdout),
+        without_std_unsafe(&String::from_utf8_lossy(&out.stdout)),
         "\n\
 req.den:9:6  in mid: requirement `i >= 0` could fail
     9 │ v := get(arr[..], i)
@@ -1891,4 +1892,39 @@ fn main() {{
         "{report}"
     );
     assert!(!report.contains("split `few`"), "{report}");
+}
+
+#[test]
+fn report_lists_std_recursion_that_the_program_reaches() {
+    let report = |name: &str, src: &str| {
+        let dir = temp_dir(name);
+        let path = dir.join("app.den");
+        std::fs::write(&path, src).expect("write app.den");
+        let out = crate::common::denim_cmd()
+            .args(["report", "--short", path.to_str().unwrap()])
+            .output()
+            .expect("invoke denim report --short");
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        String::from_utf8_lossy(&out.stdout).into_owned()
+    };
+    let src = "use std.fs\n\nfn main() {\n    _ := fs.copy_all(\"a\", \"b\")\n    _ := fs.remove_all(\"a\")\n}\n";
+    let out = report("report-std-recursion", src);
+    let section = "\
+  recursion in std not proved to end
+    fs.copy_all    std/fs/fs.den:548
+    fs.remove_all  std/fs/fs.den:460
+";
+    assert!(out.contains(section), "{out}");
+    // `mkdir_all` recurses too, but only what the program reaches is named.
+    assert_eq!(report("report-std-recursion-again", src), out);
+
+    let quiet = report(
+        "report-no-std-recursion",
+        "use std.fs\n\nfn main() {\n    _ := fs.exists(\"a\")\n}\n",
+    );
+    assert!(!quiet.contains("recursion in std"), "{quiet}");
 }

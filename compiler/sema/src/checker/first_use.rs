@@ -1,5 +1,6 @@
-//! Types from first use for locals set from bare literals or `None`,
-//! plus redundant-type hints for literal conversions (`spec/statements.md`).
+//! Types from first use for locals set from `None` (`spec/statements.md`). A number local
+//! takes its type from its own line; where that breaks a body written for the earlier rule,
+//! the earlier rule is run on the side to name the type to write.
 
 use std::collections::{HashMap, HashSet};
 
@@ -33,18 +34,10 @@ pub(super) struct PendingLocal {
     pub(super) decider_span: Option<Span>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum RedundantDeclKind {
-    IntLitConv(IntKind),
-    FloatLitConv(FloatKind),
-}
-
-#[derive(Debug, Clone)]
-pub(super) struct RedundantDeclCandidate {
-    pub(super) kind: RedundantDeclKind,
-    pub(super) init_span: Span,
-    pub(super) replacement: String,
-    pub(super) label: String,
+impl PendingKind {
+    pub(super) fn is_number(self) -> bool {
+        matches!(self, Self::IntLit | Self::FloatLit | Self::ForRangeLit)
+    }
 }
 
 pub(super) fn strip_parens(mut expr: &Expr) -> &Expr {
@@ -81,7 +74,8 @@ pub(super) fn is_undecided_or_literal_expr(expr: &Expr, ctx: &FnContext) -> bool
                 return true;
             }
             ctx.lookup(&id.name)
-                .is_some_and(|lid| ctx.pending_locals.contains_key(&lid))
+                .and_then(|lid| ctx.pending_locals.get(&lid))
+                .is_some_and(|pending| ctx.takes_type_from_use(pending))
         }
         _ => false,
     }
@@ -100,12 +94,31 @@ pub(super) fn unruled_base(ty: &Type) -> Type {
     }
 }
 
+/// The numbers whose type from a later use is not the one their own line gives.
+fn changed_numbers(decided: Vec<PendingLocal>) -> Vec<PendingLocal> {
+    let mut numbers: Vec<PendingLocal> = decided
+        .into_iter()
+        .filter(|p| {
+            let own_line = match p.kind {
+                PendingKind::IntLit | PendingKind::ForRangeLit => Type::Int(IntKind::Int),
+                PendingKind::FloatLit => Type::Float(FloatKind::F64),
+                PendingKind::NoneLit | PendingKind::RemovedEmptyList => return false,
+            };
+            p.decided.as_ref().is_some_and(|(ty, _)| *ty != own_line)
+        })
+        .collect();
+    numbers.sort_by_key(|p| p.decl_span.start);
+    numbers.dedup_by_key(|p| p.decl_span);
+    numbers
+}
+
 /// Carries the types this pass decided into the next one; true when the body must be checked again.
 /// A `None` or `list()` still undecided may be waiting on a `for` range, so those then become `int`.
 pub(super) fn record_decided_locals(
     ctx: &FnContext,
     predecided: &mut HashMap<Span, (Type, Span)>,
     decider_spans: &mut Vec<Span>,
+    decided: &mut Vec<PendingLocal>,
 ) -> bool {
     let mut changed = false;
     for pend in ctx.pending_locals.values() {
@@ -113,6 +126,7 @@ pub(super) fn record_decided_locals(
             && predecided.get(&pend.decl_span).map(|(t, _)| t) != Some(ty)
         {
             predecided.insert(pend.decl_span, (ty.clone(), *use_span));
+            decided.push(pend.clone());
             if let Some(ds) = pend.decider_span {
                 decider_spans.push(ds);
             }
@@ -256,6 +270,7 @@ impl<'a> Checker<'a> {
     ) {
         if let Some(pend) = ctx.pending_locals.get(&lid)
             && pend.decided.is_none()
+            && ctx.takes_type_from_use(pend)
             && let Some(ty) = self.decided_type_for_pending(pend.kind, expected, allow_lift)
             && let Some(p) = ctx.pending_locals.get_mut(&lid)
         {
@@ -304,60 +319,6 @@ impl<'a> Checker<'a> {
         self.note_local_use_expected(lid, &list_ty, use_span, false, ctx);
     }
 
-    pub(super) fn detect_redundant_decl_candidate(
-        &self,
-        value: &Expr,
-        hir_ty: &Type,
-        has_elem_rule: bool,
-    ) -> Option<RedundantDeclCandidate> {
-        if hir_ty.is_error()
-            || has_elem_rule
-            || matches!(hir_ty, Type::Alias { .. } | Type::Distinct(_))
-        {
-            return None;
-        }
-        let e = strip_parens(value);
-        match &e.kind {
-            ExprKind::Call { callee, args } if args.len() == 1 && !args[0].mutable => {
-                let ExprKind::Ident(id) = &callee.kind else {
-                    return None;
-                };
-                let arg_expr = &args[0].value;
-                let raw = self.slice(arg_expr.span).trim();
-                if raw.is_empty()
-                    || raw.contains(['\n', '\r'])
-                    || self.slice(value.span).contains(['\n', '\r'])
-                {
-                    return None;
-                }
-                if let Some(k) = IntKind::from_name(&id.name)
-                    && is_untyped_int_expr(arg_expr)
-                    && *hir_ty == Type::Int(k)
-                {
-                    return Some(RedundantDeclCandidate {
-                        kind: RedundantDeclKind::IntLitConv(k),
-                        init_span: value.span,
-                        replacement: raw.to_string(),
-                        label: format!("removed redundant `{}(...)`", k.name()),
-                    });
-                }
-                if let Some(fk) = FloatKind::from_name(&id.name)
-                    && is_untyped_float_expr(arg_expr)
-                    && *hir_ty == Type::Float(fk)
-                {
-                    return Some(RedundantDeclCandidate {
-                        kind: RedundantDeclKind::FloatLitConv(fk),
-                        init_span: value.span,
-                        replacement: raw.to_string(),
-                        label: format!("removed redundant `{}(...)`", fk.name()),
-                    });
-                }
-                None
-            }
-            _ => None,
-        }
-    }
-
     pub(super) fn finish_pending_locals(&mut self, ctx: &FnContext) {
         for pend in ctx.pending_locals.values() {
             if pend.decided.is_some() {
@@ -397,12 +358,11 @@ impl<'a> Checker<'a> {
         check: &mut dyn FnMut(&mut Self, &mut FnContext) -> R,
     ) -> (FnContext, R) {
         let err_start = self.errors.len();
-        let (ctx, checked) = self.check_body_passes(errors, new_ctx, &HashSet::new(), check);
+        let (ctx, checked) = self.check_body_passes(errors, new_ctx, None, &mut Vec::new(), check);
         self.finish_pending_locals(&ctx);
         self.annotate_decided_local_errors(err_start, &ctx);
-        if self.errors.len() == err_start && self.checking_std_pkg.is_none() {
-            let hints = self.redundant_decl_hints(errors, new_ctx, &ctx, check);
-            self.hints.extend(hints);
+        if self.errors.len() > err_start {
+            self.name_number_types(err_start, errors, new_ctx, check);
         }
         (ctx, checked)
     }
@@ -411,7 +371,8 @@ impl<'a> Checker<'a> {
         &mut self,
         errors: Option<EnumId>,
         new_ctx: &dyn Fn() -> FnContext,
-        bare_decls: &HashSet<Span>,
+        numbers_from_use: Option<&HashSet<Span>>,
+        decided: &mut Vec<PendingLocal>,
         check: &mut dyn FnMut(&mut Self, &mut FnContext) -> R,
     ) -> (FnContext, R) {
         const MAX_PASSES: usize = 8;
@@ -430,11 +391,12 @@ impl<'a> Checker<'a> {
             let mut ctx = new_ctx();
             ctx.predecided_locals.clone_from(&predecided);
             ctx.decider_spans.clone_from(&decider_spans);
-            ctx.bare_decls.clone_from(bare_decls);
+            ctx.numbers_from_use = numbers_from_use.cloned();
             self.undecided_calls.start_pass();
             let checked = check(self, &mut ctx);
             self.undecided_calls.in_body = false;
-            let locals_changed = record_decided_locals(&ctx, &mut predecided, &mut decider_spans);
+            let locals_changed =
+                record_decided_locals(&ctx, &mut predecided, &mut decider_spans, decided);
             // Locals first: in `m.set("a", n)` the type of `n` may have just changed.
             let changed = locals_changed || self.undecided_calls.record_pass(&mut decider_spans);
             let settled = !changed || pass >= MAX_PASSES;
@@ -450,93 +412,100 @@ impl<'a> Checker<'a> {
         }
     }
 
-    /// Hints for each `x := T(1)` that means the same as `x := 1`. The body is checked again with
-    /// the conversion left out, so a hint is given only when every local keeps its type.
-    fn redundant_decl_hints<R>(
+    /// A number local used to take its type from a later line. Where the body fails only
+    /// because it no longer does, those errors give way to one for each such local, with the
+    /// type written where the local is set.
+    fn name_number_types<R>(
         &mut self,
+        err_start: usize,
         errors: Option<EnumId>,
         new_ctx: &dyn Fn() -> FnContext,
-        ctx: &FnContext,
         check: &mut dyn FnMut(&mut Self, &mut FnContext) -> R,
-    ) -> Vec<SemaError> {
-        // Trying one conversion at a time checks the body once for each.
-        const MAX_SINGLE_TRIALS: usize = 16;
-        let mut cands: Vec<(LocalId, &RedundantDeclCandidate)> = ctx
-            .redundant_decl_candidates
-            .iter()
-            .map(|(&local, cand)| (local, cand))
-            .collect();
-        if cands.is_empty() {
-            return Vec::new();
-        }
-        cands.sort_by_key(|(_, c)| c.init_span.start);
+    ) {
+        let found = self.errors.split_off(err_start);
         let error_set = errors.map(|eid| self.enum_defs[eid.0].variants.clone());
-        let mut means_the_same = |checker: &mut Self, bare: &HashSet<Span>| {
-            let (err_len, hint_len, def_len) = (
-                checker.errors.len(),
-                checker.hints.len(),
-                checker.definitions.len(),
-            );
-            let (trial, _) = checker.check_body_passes(errors, new_ctx, bare, check);
+        // What this body gives when the numbers in `own_line` alone keep their own type.
+        let mut try_from_use = |checker: &mut Self, own_line: &HashSet<Span>| {
+            let (hint_len, def_len) = (checker.hints.len(), checker.definitions.len());
+            let mut decided = Vec::new();
+            let (trial, _) =
+                checker.check_body_passes(errors, new_ctx, Some(own_line), &mut decided, check);
             checker.finish_pending_locals(&trial);
-            let same = checker.errors.len() == err_len
-                && trial.locals.len() == ctx.locals.len()
-                && trial
-                    .locals
-                    .iter()
-                    .zip(&ctx.locals)
-                    .all(|(a, b)| a.ty == b.ty);
-            checker.errors.truncate(err_len);
+            checker.annotate_decided_local_errors(err_start, &trial);
             checker.hints.truncate(hint_len);
             checker.definitions.truncate(def_len);
-            same.then_some(trial)
+            (checker.errors.split_off(err_start), decided)
         };
-        // Two hints may each be right alone and wrong together, so the trials add up.
-        let mut bare: HashSet<Span> = cands.iter().map(|(_, c)| c.init_span).collect();
-        let mut accepted = means_the_same(self, &bare);
-        if accepted.is_none() {
-            bare.clear();
-            if cands.len() > 1 && cands.len() <= MAX_SINGLE_TRIALS {
-                for (_, cand) in &cands {
-                    bare.insert(cand.init_span);
-                    if let Some(trial) = means_the_same(self, &bare) {
-                        accepted = Some(trial);
-                    } else {
-                        bare.remove(&cand.init_span);
-                    }
+        let (left, decided) = try_from_use(self, &HashSet::new());
+        let numbers = changed_numbers(decided);
+        let same_place = |a: &SemaError, b: &SemaError| a.span == b.span;
+        // The earlier rule must take errors away and bring none of its own. An error it
+        // keeps may not be about one of these numbers: then no single type would fix them.
+        let about_a_number = |error: &SemaError| {
+            let uses = numbers.iter().filter_map(|n| n.decided.as_ref());
+            uses.into_iter()
+                .any(|(_, used)| error.secondary.iter().any(|(at, _)| at == used))
+        };
+        let explains = !numbers.is_empty()
+            && left.len() < found.len()
+            && left
+                .iter()
+                .all(|l| !about_a_number(l) && found.iter().any(|f| same_place(f, l)));
+        let mut needed = Vec::new();
+        if explains {
+            for number in &numbers {
+                let (without, _) = try_from_use(self, &HashSet::from([number.decl_span]));
+                if without.len() > left.len() {
+                    needed.push(number.clone());
                 }
+            }
+            if needed.is_empty() {
+                needed = numbers;
             }
         }
         if let (Some(eid), Some(variants)) = (errors, error_set) {
             self.enum_defs[eid.0].variants = variants;
         }
-        let Some(trial) = accepted else {
-            return Vec::new();
+        if !explains {
+            self.errors.extend(found);
+            return;
+        }
+        self.errors.extend(
+            found
+                .into_iter()
+                .filter(|f| left.iter().any(|l| same_place(f, l))),
+        );
+        for number in &needed {
+            let error = self.number_type_error(number);
+            self.errors.push(error);
+        }
+    }
+
+    fn number_type_error(&self, number: &PendingLocal) -> SemaError {
+        let (ty, use_span) = number.decided.as_ref().expect("only decided numbers");
+        let ty_name = self.type_name(ty);
+        let name = self.slice(number.decl_span);
+        let written = self.slice(number.init_span);
+        // A `for` range states the type on its first end.
+        let (own_type, replacement) = match written.split_once("..") {
+            Some((start, end)) if number.kind == PendingKind::ForRangeLit => {
+                ("int", format!("{ty_name}({start})..{end}"))
+            }
+            _ if number.kind == PendingKind::FloatLit => ("f64", format!("{ty_name}({written})")),
+            _ => ("int", format!("{ty_name}({written})")),
         };
-        cands
-            .into_iter()
-            .filter(|(_, c)| bare.contains(&c.init_span))
-            .map(|(local, cand)| {
-                let (name, literals) = match cand.kind {
-                    RedundantDeclKind::IntLitConv(k) => (k.name(), "integer"),
-                    RedundantDeclKind::FloatLitConv(k) => (k.name(), "float"),
-                };
-                let why = if trial.decided_from_use.contains_key(&local) {
-                    format!("first use decides `{name}`")
-                } else {
-                    format!("{literals} literals default to `{name}`")
-                };
-                SemaError::hint(
-                    format!("`{name}(...)` is not needed here; {why}"),
-                    cand.init_span,
-                )
-                .with_safe_fix(
-                    cand.init_span,
-                    cand.replacement.clone(),
-                    cand.label.clone(),
-                )
-            })
-            .collect()
+        SemaError::new(
+            format!(
+                "`{name}` is `{own_type}` from the line that sets it, but is used as `{ty_name}`"
+            ),
+            *use_span,
+        )
+        .with_secondary(number.decl_span, format!("write `{ty_name}` here"))
+        .with_safe_fix(
+            number.init_span,
+            replacement,
+            format!("wrote the type `{ty_name}` of `{name}`"),
+        )
     }
 
     pub(super) fn annotate_decided_local_errors(&mut self, err_start: usize, ctx: &FnContext) {

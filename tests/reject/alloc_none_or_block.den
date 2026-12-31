@@ -1,0 +1,19 @@
+// error-line: 13
+// error-contains: allocation is not allowed inside `with Alloc = mem.none`
+
+use std.mem
+
+fn none() -> Option[int] {
+    return None
+}
+
+fn main() {
+    with Alloc = mem.none {
+        x := none() or {
+            ys := [..]int{1, 2}
+            print("{ys=}")
+            return
+        }
+        print("{x}")
+    }
+}

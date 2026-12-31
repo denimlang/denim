@@ -8,10 +8,11 @@ pub mod std_lib;
 pub mod types;
 
 pub use checker::{
-    AllowedCaps, CheckResult, InferredCaps, PackageInput, PackageReport, WorkspaceOptions, check,
-    check_ast, check_package_files, check_with_options, check_workspace,
+    AllowedCaps, CheckResult, InferredCaps, ListedOs, PackageInput, PackageReport,
+    WorkspaceOptions, check, check_ast, check_package_files, check_with_options, check_workspace,
     check_workspace_with_options, sanitize_pkg_c_prefix,
 };
+pub use checker::{c_function_caps, intrinsic_caps, std_by_name_allocation, std_caps_by_name};
 pub use denim_syntax::ast::{
     AssignOp, BinaryOp, FormatAlign, FormatRadix, FormatSpec, ParamMode, UnaryOp, Visibility,
 };

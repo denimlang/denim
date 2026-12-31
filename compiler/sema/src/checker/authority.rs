@@ -1,6 +1,6 @@
 //! Per-package capability inference and manifest `allow` enforcement (outside trusted core).
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap};
 
 use denim_syntax::Span;
 use denim_syntax::ast::Visibility;
@@ -12,7 +12,7 @@ use crate::types::{FnId, StdIntrinsic, TypeOwner};
 
 use super::Checker;
 use super::packages::PackageInput;
-use super::std_fs::std_fs_fn;
+use super::std_fs::{std_fs_fn, std_fs_of};
 
 /// Fine-grained gated capability usage inferred per package.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -78,7 +78,7 @@ impl InferredCaps {
 
 /// What a C function may touch: its `caps [..]` line, or everything when it has none,
 /// because the compiler cannot see what C does.
-fn c_function_caps(declared: Option<&[String]>) -> InferredCaps {
+pub fn c_function_caps(declared: Option<&[String]>) -> InferredCaps {
     let has = |cap: &str| declared.is_none_or(|list| list.iter().any(|c| c == cap));
     InferredCaps {
         fs_read: has("fs"),
@@ -161,7 +161,7 @@ impl<'a> Checker<'a> {
         &mut self,
         packages: &[PackageInput],
         hir_fns: &[HirFn],
-        allocating_fns: &HashSet<FnId>,
+        allocating_fns: &HashMap<FnId, (Span, String)>,
     ) -> HashMap<String, PackageReport> {
         let fn_caps = infer_fn_caps(hir_fns, &self.c_externs);
         self.check_string_interp_purity(hir_fns, &fn_caps);
@@ -198,7 +198,7 @@ impl<'a> Checker<'a> {
             if f.vis == Visibility::Pub {
                 let display = self.format_pub_fn_name(f);
                 rep.pub_fn_allocs
-                    .insert(display, allocating_fns.contains(&f.id));
+                    .insert(display, allocating_fns.contains_key(&f.id));
             }
         }
 
@@ -412,7 +412,7 @@ fn infer_fn_caps(hir_fns: &[HirFn], c_externs: &[HirExtern]) -> HashMap<FnId, In
             .map_or_else(InferredCaps::default, |c| {
                 c_function_caps(c.caps.as_deref())
             });
-        if let Some(fs) = std_fs_fn(f) {
+        if let Some(fs) = std_fs_of(f) {
             direct.merge(fs.caps());
         }
         let mut callees = Vec::new();
@@ -468,7 +468,12 @@ fn infer_fn_caps(hir_fns: &[HirFn], c_externs: &[HirExtern]) -> HashMap<FnId, In
     fn_caps
 }
 
-fn intrinsic_caps(kind: StdIntrinsic) -> InferredCaps {
+/// What a std function needs that neither its body nor its calls into C can say.
+pub fn std_caps_by_name(pkg: Option<&str>, is_method: bool, name: &str) -> InferredCaps {
+    std_fs_fn(pkg, is_method, name).map_or_else(InferredCaps::default, |fs| fs.caps())
+}
+
+pub fn intrinsic_caps(kind: StdIntrinsic) -> InferredCaps {
     let mut c = InferredCaps::default();
     // What a function of `std.fs` needs goes by its name (`std_fs.rs`): its intrinsics are
     // for simulated disks and are called by reading and writing functions alike.

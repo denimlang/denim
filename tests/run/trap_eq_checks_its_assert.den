@@ -1,0 +1,16 @@
+// trap: trap_eq_checks_its_assert.den:9
+// trap-contains: assertion failed: self.n < 100
+
+struct Loud {
+    n: int
+
+    fn eq(self, other: Loud) -> bool {
+        // Below a comment and still at the top.
+        assert(self.n < 100)
+        return self.n == other.n
+    }
+}
+
+fn main() {
+    print("{Loud{n: 500} == Loud{n: 500}}")
+}

@@ -391,7 +391,7 @@ impl FnBuilder<'_, '_> {
         }
     }
 
-    /// Checks any dirty structs inside a `with mut s := r.make_mut()` block on a non-trap exit.
+    /// Checks any dirty structs inside a `with mut s := r.clone_mut()` block on a non-trap exit.
     pub(in crate::lower) fn emit_with_make_mut_exit_struct_checks(
         &mut self,
         local: MirLocalId,

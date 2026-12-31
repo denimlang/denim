@@ -1,0 +1,20 @@
+// error-line: 8
+// error-contains: `drop` may not allocate
+
+struct A {
+    f: fn(int)
+
+    fn drop(mut self) {
+        each(2, self.f)
+    }
+}
+
+fn each(n: int, f: fn(int)) {
+    for i in 0..n {
+        f(i)
+    }
+}
+
+fn main() {
+    _ := A{f: n => print(n)}
+}

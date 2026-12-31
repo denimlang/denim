@@ -33,11 +33,11 @@ const fn read(allocation: Option<&'static str>) -> FsFn {
     }
 }
 
-const fn write(allocation: &'static str) -> FsFn {
+const fn write(allocation: Option<&'static str>) -> FsFn {
     FsFn {
         reads: false,
         writes: true,
-        allocation: Some(allocation),
+        allocation,
     }
 }
 
@@ -51,19 +51,24 @@ const fn open_dir(allocation: &'static str) -> FsFn {
 }
 
 /// The entry for `f`, when it is one of the `std.fs` functions listed here.
-pub(super) fn std_fs_fn(f: &HirFn) -> Option<FsFn> {
-    if f.pkg.as_deref() != Some(StdPkg::Fs.c_prefix()) {
+pub(super) fn std_fs_of(f: &HirFn) -> Option<FsFn> {
+    std_fs_fn(f.pkg.as_deref(), f.owner.is_some(), &f.name)
+}
+
+/// The same, for whoever knows a function by package and name only.
+pub(super) fn std_fs_fn(pkg: Option<&str>, is_method: bool, name: &str) -> Option<FsFn> {
+    if pkg != Some(StdPkg::Fs.c_prefix()) {
         return None;
     }
     // Methods: only those of `Dir` are public.
-    if f.owner.is_some() {
-        return match f.name.as_str() {
+    if is_method {
+        return match name {
             "next" => Some(open_dir("`fs.Dir` iteration allocation")),
             "close" => Some(open_dir("`fs.Dir.close` allocation")),
             _ => None,
         };
     }
-    Some(match f.name.as_str() {
+    Some(match name {
         "exists" | "is_dir" => read(None),
         "stat" => read(Some("`fs.stat` allocation")),
         "read" => read(Some("`fs.read` allocation")),
@@ -72,16 +77,17 @@ pub(super) fn std_fs_fn(f: &HirFn) -> Option<FsFn> {
         "read_link" => read(Some("`fs.read_link` allocation")),
         "real_path" => read(Some("`fs.real_path` allocation")),
         "temp_dir" => read(Some("`fs.temp_dir` allocation")),
-        "write" => write("`fs.write` allocation"),
-        "create" => write("`fs.create` allocation"),
-        "open_append" => write("`fs.open_append` allocation"),
-        "mkdir" => write("`fs.mkdir` allocation"),
-        "remove" => write("`fs.remove` allocation"),
-        "rename" => write("`fs.rename` allocation"),
-        "link" => write("`fs.link` allocation"),
-        "set_mode" => write("`fs.set_mode` allocation"),
-        "set_len" => write("`fs.set_len` allocation"),
-        "make_temp_dir" => write("`fs.make_temp_dir` allocation"),
+        "write" => write(Some("`fs.write` allocation")),
+        "create" => write(Some("`fs.create` allocation")),
+        "open_append" => write(Some("`fs.open_append` allocation")),
+        "mkdir" => write(Some("`fs.mkdir` allocation")),
+        "remove" => write(Some("`fs.remove` allocation")),
+        "remove_code" => write(None),
+        "rename" => write(Some("`fs.rename` allocation")),
+        "link" => write(Some("`fs.link` allocation")),
+        "set_mode" => write(Some("`fs.set_mode` allocation")),
+        "set_len" => write(Some("`fs.set_len` allocation")),
+        "make_temp_dir" => write(Some("`fs.make_temp_dir` allocation")),
         _ => return None,
     })
 }

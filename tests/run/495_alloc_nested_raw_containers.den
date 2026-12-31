@@ -182,7 +182,7 @@ fn show() {
     other := shared.clone()
     print(other.len)
     mut changed := shared.clone()
-    with mut c := changed.make_mut() {
+    with mut c := changed.clone_mut() {
         c.push(99)
     }
     print(changed.len + shared.len)

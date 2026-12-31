@@ -85,6 +85,11 @@ pub struct MirCCall {
 }
 
 impl MirModule {
+    /// The `unsafe fn`s and blocks of the program and its packages, std left out.
+    pub fn own_unsafe_sites(&self) -> impl Iterator<Item = &MirUnsafeSite> {
+        self.unsafe_sites.iter().filter(|s| !s.is_std)
+    }
+
     /// The line of an `extern fn` in its facts file, once `source_files` is set.
     #[must_use]
     pub fn extern_line(&self, ext: &MirExtern) -> u32 {
@@ -119,6 +124,8 @@ pub struct MirUnsafeSite {
     pub pkg: Option<String>,
     pub span: Span,
     pub line: u32,
+    /// The site is in std, which is counted apart from the program's own.
+    pub is_std: bool,
 }
 
 /// A lowered `test "name" { ... }` entry point.
@@ -517,7 +524,7 @@ impl MirModule {
 
     /// Pushes the functions that `rvalue` calls without naming them in an operand: a closure's
     /// body, and the `eq`, `clone`, formatting and writer functions of the types it works on.
-    fn push_implicit_fns_in_rvalue(
+    pub(crate) fn push_implicit_fns_in_rvalue(
         &self,
         rvalue: &super::Rvalue,
         stack: &mut Vec<FnId>,
@@ -1537,6 +1544,13 @@ pub struct MirFn {
 }
 
 impl MirFn {
+    /// Whether what it needs is checked inside it, since the compiler calls it where nobody
+    /// wrote a call, see [`denim_sema::hir::is_called_by_compiler`].
+    #[must_use]
+    pub fn checks_its_own_requirements(&self) -> bool {
+        self.owner.is_some() && denim_sema::hir::is_called_by_compiler(&self.name)
+    }
+
     /// Returns `true` if this function is a synthetic struct-rule or element-rule check helper.
     #[must_use]
     pub fn is_rule_check_fn(&self) -> bool {

@@ -355,29 +355,24 @@ fn posix_mkdir(path: string) -> Result[void, Error] {
     return posix_done(unsafe { dfs_mkdir(c_ptr(name), 511) }, path)
 }
 
-fn posix_remove(path: string) -> Result[void, Error] {
-    name := c_str([]u8(path)) or { return Err(uncoded(path)) }
+fn posix_remove(path: string) -> Result[void, os.Code] {
+    name := c_str([]u8(path)) or { return Err(os.Code(0)) }
     if unsafe { unlink(c_ptr(name)) } == 0 {
         return
     }
     code := last_errno()
     // 21 is `EISDIR` and 1 `EPERM`: what `unlink` says of a folder.
     if code == 21 || code == 1 {
-        if posix_is_folder_here(path) {
-            return posix_done(unsafe { rmdir(c_ptr(name)) }, path)
+        if unsafe { rmdir(c_ptr(name)) } == 0 {
+            return
+        }
+        // 20 is `ENOTDIR`: it was no folder, so what `unlink` said stands.
+        folder_code := last_errno()
+        if folder_code != 20 {
+            return Err(os.Code(int(folder_code)))
         }
     }
-    return Err(posix_error(code, path))
-}
-
-// A folder itself, not a link to one.
-fn posix_is_folder_here(path: string) -> bool {
-    switch posix_meta(path, false) {
-        case Ok(m):
-            return m.kind == 2
-        case Err(_):
-            return false
-    }
+    return Err(os.Code(int(code)))
 }
 
 fn posix_rename(from: string, to: string) -> Result[void, Error] {

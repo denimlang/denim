@@ -1,0 +1,37 @@
+// trap: trap_for_asks_what_next_needs.den:33
+// trap-contains: self.at < 3
+
+struct Box {
+    n: int
+
+    fn start(self) -> Run {
+        return Run{n: self.n, at: 0}
+    }
+}
+
+struct Run {
+    n: int
+    at: int
+
+    fn next(mut self) -> Option[int] {
+        assert(self.at < 3)
+        if self.at < self.n {
+            self.at += 1
+            return self.at
+        }
+        return None
+    }
+}
+
+fn boxed(n: int) -> Box {
+    return Box{n: n}
+}
+
+fn main() {
+    b := boxed(5)
+    mut s := 0
+    for x in b {
+        s = (s + x) & 1023
+    }
+    print("{s}")
+}

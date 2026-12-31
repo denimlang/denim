@@ -36,18 +36,17 @@ pub(super) fn report_moved_twice_in_call(
     span: Span,
     line: u32,
 ) {
-    let (msg, fix) = if ctx.stmt_is_call {
-        (
-            format!("`{name}` is moved twice in this call"),
-            format!("call `{name}.clone()` for one of the arguments"),
-        )
+    let noun = if ctx.stmt_is_call {
+        "call"
     } else {
-        (
-            format!("`{name}` is moved twice in this expression"),
-            format!("call `{name}.clone()` for one of the uses"),
-        )
+        "expression"
     };
-    let err = CheckError::new(msg, span).with_fix(fix);
+    let msg = format!("`{name}` is moved twice in this {noun}");
+    let fix = CheckFix::MovedTwice {
+        name: name.to_string(),
+        in_call: ctx.stmt_is_call,
+    };
+    let err = CheckError::new(msg, span).with_check_fix(fix);
     push_unique(
         ctx.errors,
         ctx.reported,
@@ -76,7 +75,9 @@ pub(super) fn report_use_after_move(
             format!("`{name}` is moved and also used in this {noun}"),
             span,
         )
-        .with_fix(format!("call `{name}.clone()` before moving `{name}`"));
+        .with_check_fix(CheckFix::CloneBeforeMove {
+            name: name.to_string(),
+        });
         push_unique(
             ctx.errors,
             ctx.reported,
@@ -94,24 +95,24 @@ pub(super) fn report_use_after_move(
         (
             format!("`{name}` was moved in the previous pass of the loop"),
             "moved in the previous pass of the loop".to_string(),
-            format!("call `{name}.clone()` on each pass, or move `{name}` after the loop ends"),
+            CheckFix::MovedInPreviousPass {
+                name: name.to_string(),
+            },
         )
     } else {
+        let moved_line = shown_line(ctx.mir, ctx.func, origin.line);
         (
             format!("`{name}` was already moved"),
-            format!(
-                "moved on line {}",
-                shown_line(ctx.mir, ctx.func, origin.line)
-            ),
-            format!(
-                "call `{name}.clone()` before moving it, or do not use `{name}` after line {}",
-                shown_line(ctx.mir, ctx.func, origin.line)
-            ),
+            format!("moved on line {moved_line}"),
+            CheckFix::MovedOnLine {
+                name: name.to_string(),
+                line: moved_line,
+            },
         )
     };
     let mut err = CheckError::new(format!("use of moved value `{name}`"), span)
         .with_label(label)
-        .with_fix(fix);
+        .with_check_fix(fix);
     if origin.span != span {
         err = err.with_secondary(origin.span, secondary);
     }
@@ -145,7 +146,9 @@ pub(super) fn report_use_of_partially_moved(
             format!("`{field_name}` is moved and `{whole_name}` is also used in this {noun}"),
             span,
         )
-        .with_fix(format!("call `{field_name}.clone()` before moving it"));
+        .with_check_fix(CheckFix::CloneBeforeMovingField {
+            field: field_name.to_string(),
+        });
         push_unique(
             ctx.errors,
             ctx.reported,
@@ -163,7 +166,9 @@ pub(super) fn report_use_of_partially_moved(
         (
             format!("field `{field_name}` was moved in the previous pass of the loop"),
             format!("field `{field_name}` moved in the previous pass of the loop"),
-            format!("call `{field_name}.clone()` on each pass, or move it after the loop ends"),
+            CheckFix::FieldMovedInPreviousPass {
+                field: field_name.to_string(),
+            },
         )
     } else {
         (
@@ -172,14 +177,15 @@ pub(super) fn report_use_of_partially_moved(
                 "field `{field_name}` moved on line {}",
                 shown_line(ctx.mir, ctx.func, origin.line)
             ),
-            format!(
-                "call `{field_name}.clone()` before moving it, or use the remaining fields of `{whole_name}` directly"
-            ),
+            CheckFix::FieldMovedEarlier {
+                field: field_name.to_string(),
+                whole: whole_name.to_string(),
+            },
         )
     };
     let mut err = CheckError::new(format!("use of partially moved value `{whole_name}`"), span)
         .with_label(label)
-        .with_fix(fix);
+        .with_check_fix(fix);
     if origin.span != span {
         err = err.with_secondary(origin.span, secondary);
     }
@@ -267,72 +273,32 @@ pub(super) fn with_loan_fix(
             line: loan.line,
         })
     } else {
-        err.with_fix(loan_conflict_fix(
-            mir,
-            func,
-            loan,
-            target_name,
-            conflict_line,
-        ))
+        err.with_check_fix(loan_conflict(mir, func, loan, target_name, conflict_line))
     }
 }
 
-fn loan_conflict_fix(
+fn loan_conflict(
     mir: &MirModule,
     func: &MirFn,
     loan: &ActiveLoan,
     target_name: &str,
     conflict_line: u32,
-) -> String {
+) -> CheckFix {
     let holder_loc = &func.locals[loan.holder.0];
-    let holder_desc = describe_loan_holder(mir, func, loan);
-    if !holder_loc.is_temp
+    let used_until = if !holder_loc.is_temp
         && matches!(loan.kind, LoanKind::View | LoanKind::Closure)
-        && let Some(last_line) = find_last_use_line(func, loan.holder, conflict_line)
     {
-        let last_line = shown_line(mir, func, last_line);
-        return format!(
-            "{holder_desc} is still used on line {last_line}: move this after that line, or copy what you need first"
-        );
-    }
-    match (loan.kind, loan.mutable) {
-        (LoanKind::With, true) => {
-            format!("use {holder_desc} inside the `with mut` block, or move this after the block")
-        }
-        (LoanKind::With, false) => {
-            format!(
-                "move this after the `with` block, or copy what you need from `{target_name}` first"
-            )
-        }
-        (LoanKind::For, true) => {
-            format!("mutate {holder_desc} inside the `for mut` loop, or move this after the loop")
-        }
-        (LoanKind::For, false) => {
-            "collect changes into a separate list, or update after the `for` loop".to_string()
-        }
-        (LoanKind::Switch, true) => {
-            format!("mutate {holder_desc} inside the `case`, or move this after the `switch`")
-        }
-        (LoanKind::Switch, false) => {
-            format!(
-                "move this after the `switch`, or copy what you need from `{target_name}` first"
-            )
-        }
-        (LoanKind::Closure, _) if holder_loc.is_temp => format!(
-            "copy what you need from `{target_name}` before the call, or mutate `{target_name}` after the call"
-        ),
-        (LoanKind::Closure, _) => format!(
-            "move this after {holder_desc} is last called, or copy what you need from `{target_name}` first"
-        ),
-        (LoanKind::View, _) => {
-            format!("move this after {holder_desc} is last used, or copy what you need first")
-        }
-        (LoanKind::Call, _) => format!(
-            "copy what you need from `{target_name}` before the call, or mutate `{target_name}` after the call"
-        ),
-        (LoanKind::Comparison, _) => format!(
-            "copy what you need from `{target_name}` before the comparison, or mutate `{target_name}` after the comparison"
-        ),
+        find_last_use_line(func, loan.holder, conflict_line).map(|line| shown_line(mir, func, line))
+    } else {
+        None
+    };
+    CheckFix::LoanConflict {
+        kind: loan.kind,
+        mutable: loan.mutable,
+        holder: describe_loan_holder(mir, func, loan),
+        holder_is_temp: holder_loc.is_temp,
+        used_until,
+        target_name: target_name.to_string(),
     }
 }
 
@@ -586,7 +552,7 @@ pub(super) fn check_loans_for_access(
                                 span,
                             )
                             .with_secondary(loan.span, "already borrowed")
-                            .with_fix("use two different indices"),
+                            .with_check_fix(CheckFix::UseDifferentIndices),
                         );
                         } else {
                             push_unique_borrow_check(
@@ -666,7 +632,7 @@ fn check_loan_ranged_access(
                     span,
                 )
                 .with_secondary(loan.span, describe_loan_secondary(mir, func, loan))
-                .with_fix("use non-overlapping ranges"),
+                .with_check_fix(CheckFix::DisjointRanges),
             );
         }
         RangeOverlap::Dynamic(pair) => {
@@ -693,6 +659,7 @@ fn report_freed_while_borrowed(
             fn_id,
             src_id,
             dest_id,
+            ..
         }) => fn_id == func.id && Some(src_id) == base_local(target) && dest_id == loan.holder,
         Some(CheckFix::ReturnLocalView { fn_id, local_id }) => {
             fn_id == func.id && Some(local_id) == base_local(target)
@@ -718,15 +685,14 @@ fn report_freed_while_borrowed(
             "{target_name} is freed at the end of the block while {holder_desc} still borrows it"
         )
     };
-    let fix = if is_temp {
-        format!("bind the value to a variable declared before {holder_desc}")
-    } else {
-        format!("declare {target_name} before {holder_desc}, so that it is freed after it")
+    let fix = CheckFix::FreedWhileBorrowed {
+        holder: holder_desc,
+        target: (!is_temp).then(|| target_name.clone()),
     };
     let err = CheckError::new(msg, loan.span)
         .with_label("borrowed here")
         .with_secondary(brace, format!("{target_name} is freed here"))
-        .with_fix(fix);
+        .with_check_fix(fix);
     push_unique(
         errors,
         reported,

@@ -285,29 +285,6 @@ impl<'a> Checker<'a> {
         });
     }
 
-    /// Rejects any user-defined `fn hash(self, mut h: Hasher)` that allocates.
-    pub(super) fn check_hash_no_alloc(
-        &mut self,
-        hir_fns: &[HirFn],
-        allocating_fns: &HashSet<FnId>,
-    ) {
-        let mut reported = HashSet::new();
-        for f in hir_fns {
-            if f.pkg.as_deref().is_some_and(|p| p.starts_with("std_")) {
-                continue;
-            }
-            if !self.is_hash_fn_sig(&self.fn_sigs[f.id.0]) {
-                continue;
-            }
-            if allocating_fns.contains(&f.id) && reported.insert((f.span.start, f.span.end)) {
-                self.errors.push(
-                    SemaError::new("`hash` must be pure and cannot allocate", f.span)
-                        .with_fix("remove heap allocations and allocating calls from `hash`"),
-                );
-            }
-        }
-    }
-
     /// Type-checks `k.hash(mut h)` for any `Key` type or `Key`-bounded type parameter.
     pub(super) fn check_key_hash_method_call(
         &mut self,

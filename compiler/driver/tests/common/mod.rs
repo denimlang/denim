@@ -341,6 +341,7 @@ pub fn compile_and_run_sanitized(dir: &std::path::Path, src: &str, is_test: bool
             name: None,
             is_root: true,
             int_width: denim_sema::IntWidth::Portable32Or64,
+            listed_os: denim_sema::ListedOs::ALL,
             allowed: denim_sema::AllowedCaps::all(),
             dep_alias: None,
             dep_path: None,

@@ -1,5 +1,5 @@
 // error-line: 9
-// error-contains: make_mut()
+// error-contains: clone_mut()
 use std.mem
 struct S { xs: [..]int }
 fn main() -> int {

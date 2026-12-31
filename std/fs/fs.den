@@ -265,7 +265,7 @@ pub fn list(path: string) -> Result[[..]DirEntry, Error] {
     for entry := d.next() {
         items.push(own entry)
     }
-    sort_by(mut items, (a, b) => a.name < b.name)
+    sort_stable_alloc_by(mut items, (a, b) => a.name < b.name)
     return items
 }
 
@@ -432,8 +432,21 @@ pub fn mkdir_all(path: string) -> Result[void, Error] {
 }
 
 pub fn remove(path: string) -> Result[void, Error] {
+    remove_code(path) or code {
+        switch target.os {
+            case .MacOs, .Linux:
+                return Err(posix_error(c_int(int(code)), path))
+            case .Windows:
+                return Err(windows_coded(code, path))
+        }
+    }
+    return
+}
+
+// `remove` with only the system's error number, 0 when it gave none. It takes no `Alloc` memory, so a `drop` can call it.
+pub fn remove_code(path: string) -> Result[void, os.Code] {
     if simulated() {
-        return Err(uncoded(path))
+        return Err(os.Code(0))
     }
     switch target.os {
         case .MacOs, .Linux:

@@ -351,7 +351,8 @@ pub fn prove_module_with_progress(
     on_step: &mut dyn FnMut(&ProveStep<'_>),
 ) -> (ProofSummary, LinearModuleCert) {
     let (summary, _, module_cert) =
-        prove_module_inner(mir, true, Some(store), need_evidence, on_step);
+        prove_module_inner(mir, true, Some(&mut *store), need_evidence, on_step);
+    store.trim();
     (summary, module_cert)
 }
 

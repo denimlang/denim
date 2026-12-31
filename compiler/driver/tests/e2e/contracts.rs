@@ -1134,26 +1134,44 @@ fn m5c_17_proof_store_tamper_recheck_and_size_cap() {
         "tampered cached cert must restore checks to runtime:\nbefore: {ok_line}\nafter:  {tampered_line}"
     );
 
-    // Size-capped store evicts older entries to stay within DENIM_PROOF_STORE_MAX_BYTES.
+    // A run keeps its own proofs even over DENIM_PROOF_STORE_MAX_BYTES, and the next run of
+    // another program removes them to get back within it.
     let capped_dir = dir.join("capped_store");
+    let other_path = dir.join("other.den");
+    fs::write(
+        &other_path,
+        "fn main() {\n    xs := [7]\n    print(\"{xs[0]}\")\n}\n",
+    )
+    .expect("write other program");
+    let certs_after = |program: &std::path::Path, cap: u64| {
+        let out = Command::new(denim)
+            .env("DENIM_PROOF_STORE_DIR", &capped_dir)
+            .env("DENIM_PROOF_STORE_MAX_BYTES", cap.to_string())
+            .args(["check", program.to_str().unwrap()])
+            .output()
+            .expect("capped denim check");
+        assert!(out.status.success());
+        fs::read_dir(&capped_dir)
+            .expect("read capped store")
+            .flatten()
+            .filter(|e| e.path().extension().and_then(|x| x.to_str()) == Some("cert"))
+            .map(|e| (e.file_name(), e.metadata().expect("meta").len()))
+            .collect::<std::collections::BTreeMap<_, _>>()
+    };
     let cap: u64 = 1200;
-    let capped = Command::new(denim)
-        .env("DENIM_PROOF_STORE_DIR", &capped_dir)
-        .env("DENIM_PROOF_STORE_MAX_BYTES", cap.to_string())
-        .args(["check", src_path.to_str().unwrap()])
-        .output()
-        .expect("capped denim check");
-    assert!(capped.status.success());
-    let total_bytes: u64 = fs::read_dir(&capped_dir)
-        .expect("read capped store")
-        .flatten()
-        .filter(|e| e.path().extension().and_then(|x| x.to_str()) == Some("cert"))
-        .map(|e| e.metadata().expect("meta").len())
-        .sum();
+    let first = certs_after(&src_path, cap);
+    let first_bytes: u64 = first.values().sum();
     assert!(
-        total_bytes <= cap,
-        "capped proof store size ({total_bytes} B) exceeded cap ({cap} B)"
+        first_bytes > cap,
+        "the run's own proofs must stay: {first_bytes} B, cap {cap} B"
     );
+    let second = certs_after(&other_path, cap);
+    let second_bytes: u64 = second.values().sum();
+    assert!(
+        second_bytes <= cap,
+        "capped proof store size ({second_bytes} B) exceeded cap ({cap} B)"
+    );
+    assert!(second.keys().any(|name| !first.contains_key(name)));
 }
 
 #[test]

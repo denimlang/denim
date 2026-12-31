@@ -1,0 +1,10 @@
+---
+source: compiler/driver/src/report/wording_tests.rs
+expression: user_output(src)
+---
+test.den:13:10: cannot both read and mutate `s` in the same call
+   13 │ _ := s.grow(s.xs)
+      │      ─ mutated here
+      │             ──── also read here
+
+  hint: copy what you need into a local first, or pass two different places

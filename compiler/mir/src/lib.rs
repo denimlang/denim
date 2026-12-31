@@ -1,5 +1,6 @@
 //! Lowering to the mid-level IR (MIR).
 
+pub mod effects;
 pub mod exposure;
 pub mod ir;
 pub mod lower;
@@ -8,6 +9,7 @@ pub use denim_sema::{
     BinaryOp, CapKind, DistinctId, EnumId, FloatKind, FnId, FormatAlign, FormatRadix, FormatSpec,
     GlobalId, IntKind, ParamMode, Span, StdIntrinsic, StructId, TypeOwner, UnaryOp,
 };
+pub use effects::{Allocation, Effect, FnEffects, Trap, Unknown, function_effects};
 pub use exposure::MirExposure;
 pub use ir::{
     AssertOrigin, BasicBlock, BlockId, CallGraphEdges, CallScc, CheckFact, CheckKind, FormatKind,
@@ -23,7 +25,7 @@ pub use ir::{
 };
 pub use lower::{
     HoverProbeResult, LowerOptions, SingleFnLower, lower, lower_single_fn_with_probe,
-    lower_with_options,
+    lower_with_options, stack_needs, unproved_std_recursion,
 };
 
 #[cfg(test)]

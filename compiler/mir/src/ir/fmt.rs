@@ -57,6 +57,7 @@ impl CheckFact {
                 format!("{} in {}", fmt_operand(f, value), to.name())
             }
             Self::Panic { .. } => "unreachable (panic)".to_string(),
+            Self::StackDepth { .. } => "stack depth".to_string(),
             Self::Assert { cond, is_test, .. } => {
                 if *is_test {
                     format!("test assert({})", fmt_operand(f, cond))

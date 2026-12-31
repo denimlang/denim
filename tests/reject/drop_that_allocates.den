@@ -1,0 +1,16 @@
+// error-line: 8
+// error-contains: `drop` may not allocate: string interpolation
+
+struct Ticket {
+    id: int
+
+    fn drop(mut self) {
+        line := "done {self.id}"
+        print(line)
+    }
+}
+
+fn main() {
+    t := Ticket{id: 1}
+    print("{t.id}")
+}

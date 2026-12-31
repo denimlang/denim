@@ -10,8 +10,8 @@ mod rule_check_fns;
 mod struct_rules;
 mod views;
 
-use denim_mir::{FnId, MirLocalId, MirModule, Span};
-use denim_syntax::{Fix, FixTarget, SyntaxError};
+use denim_mir::{FnId, LoanKind, MirLocalId, MirModule, Span};
+use denim_syntax::SyntaxError;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CopyViewSite {
@@ -20,7 +20,7 @@ pub enum CopyViewSite {
     Store,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CheckFix {
     ArenaCloneExpr,
     ArenaReturnExpr,
@@ -61,6 +61,7 @@ pub enum CheckFix {
         fn_id: FnId,
         src_id: MirLocalId,
         dest_id: MirLocalId,
+        dest_name: String,
     },
     CellCopy {
         is_payload: bool,
@@ -73,6 +74,86 @@ pub enum CheckFix {
         clone_in: bool,
         holds_view: bool,
     },
+    BindTemporaryFirst {
+        dest_name: String,
+    },
+    BorrowFromParam,
+    BorrowingClosureOrCopy,
+    CellMethods,
+    CloneBeforeLock,
+    CloneBeforeMove {
+        name: String,
+    },
+    CloneBeforeMovingField {
+        field: String,
+    },
+    CloneInstead,
+    CloneLocal {
+        name: String,
+    },
+    CloneNotCloneIn,
+    CloneOrPop,
+    CloneSelfInFormat {
+        is_string: bool,
+    },
+    CloneViewThere,
+    CopyFirst,
+    CopyOrDeclareInner,
+    DifferentIndices,
+    DisjointRanges,
+    DropWeakHandles,
+    FieldMovedEarlier {
+        field: String,
+        whole: String,
+    },
+    FieldMovedInPreviousPass {
+        field: String,
+    },
+    FreedWhileBorrowed {
+        holder: String,
+        target: Option<String>,
+    },
+    GhostCallNamedFn,
+    GhostCallPureFn,
+    GhostKeepPure {
+        name: String,
+    },
+    LoanConflict {
+        kind: LoanKind,
+        mutable: bool,
+        holder: String,
+        holder_is_temp: bool,
+        used_until: Option<u32>,
+        target_name: String,
+    },
+    MakeWithCurrentAlloc,
+    MovedInPreviousPass {
+        name: String,
+    },
+    MovedOnLine {
+        name: String,
+        line: u32,
+    },
+    MovedTwice {
+        name: String,
+        in_call: bool,
+    },
+    OwnCapturedClosure,
+    OwnClosureMovesCaptures,
+    OwnClosureOrDeclareOuter {
+        name: String,
+    },
+    OwnClosureOwnsCaptures,
+    OwnParamOrClone {
+        name: String,
+    },
+    ReturnOwnedValue,
+    SeparateStatement,
+    StoreOwnText {
+        holds_text: bool,
+    },
+    StoreOwnedList,
+    UseDifferentIndices,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -81,8 +162,6 @@ pub struct CheckError {
     pub span: Span,
     pub label: Option<String>,
     pub secondary: Vec<(Span, String)>,
-    pub hint: Option<String>,
-    pub fix: Option<Fix>,
     pub check_fix: Option<CheckFix>,
 }
 
@@ -94,8 +173,6 @@ impl CheckError {
             span,
             label: None,
             secondary: Vec::new(),
-            hint: None,
-            fix: None,
             check_fix: None,
         }
     }
@@ -109,23 +186,6 @@ impl CheckError {
     #[must_use]
     pub fn with_secondary(mut self, span: Span, label: impl Into<String>) -> Self {
         self.secondary.push((span, label.into()));
-        self
-    }
-
-    #[must_use]
-    pub fn with_fix(mut self, hint: impl Into<String>) -> Self {
-        self.hint = Some(hint.into());
-        self
-    }
-
-    #[must_use]
-    pub fn with_code_fix(mut self, span: Span, replacement: impl Into<String>) -> Self {
-        self.fix = Some(Fix {
-            target: FixTarget::SameLine(span),
-            code: replacement.into(),
-            safe: false,
-            description: None,
-        });
         self
     }
 
@@ -144,8 +204,6 @@ impl CheckError {
         for (sec_span, sec_label) in &self.secondary {
             diag = diag.with_secondary(*sec_span, sec_label.clone());
         }
-        diag.hint.clone_from(&self.hint);
-        diag.fix.clone_from(&self.fix);
         diag
     }
 }

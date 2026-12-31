@@ -19,7 +19,7 @@ use super::authority::{AllowedCaps, PackageReport};
 use super::context::{EvalState, FnContext, FnSigInfo};
 use super::control_flow::block_always_returns;
 use super::std_pkgs::{PkgExports, full_line_span};
-use super::{CheckResult, Checker, sanitize_pkg_c_prefix};
+use super::{CheckResult, Checker, ListedOs, sanitize_pkg_c_prefix};
 
 /// One package in a multi-package workspace, provided in dependency-first order.
 #[derive(Debug, Clone)]
@@ -44,6 +44,8 @@ pub struct PackageInput {
     pub test_deps: HashMap<String, String>,
     /// Target `int` width mode for this package (`Portable32Or64` or `Pin64`).
     pub int_width: crate::types::IntWidth,
+    /// The systems `targets` lists for this package.
+    pub listed_os: ListedOs,
     /// Parsed AST files in this flat package folder.
     pub files: Vec<SourceFile>,
 }
@@ -158,7 +160,9 @@ impl<'a> Checker<'a> {
         self.report_unused_pure_calls(&all_functions, &impure_fns);
         self.compute_struct_invariant_walks_list(&mut all_functions);
         let allocating_fns = self.check_alloc_none_blocks(&all_functions);
-        self.check_hash_no_alloc(&all_functions, &allocating_fns);
+        self.check_methods_that_may_not_allocate(&all_functions, &allocating_fns);
+        self.check_drop_fn_values(&all_functions, &allocating_fns);
+        self.check_drops_keep_self(&all_functions);
         if options.oom_error {
             self.check_oom_error_mode(packages, &all_functions);
         }
@@ -186,6 +190,7 @@ impl<'a> Checker<'a> {
                 pin_64_bit: packages
                     .iter()
                     .any(|p| p.int_width == crate::types::IntWidth::Pin64),
+                unlisted_code: std::mem::take(&mut self.unlisted_code),
                 unsafe_sites,
                 c_externs,
                 c_calls,
@@ -201,23 +206,10 @@ impl<'a> Checker<'a> {
             if f.instantiated_from.is_some() || self.c_wrappers.contains(&f.id) {
                 continue;
             }
-            // The `unsafe` std needs to call C for itself is not the program's to review.
-            let calls_c_for_itself = [
-                StdPkg::Core,
-                StdPkg::Fs,
-                StdPkg::Io,
-                StdPkg::Os,
-                StdPkg::Proc,
-            ];
-            if calls_c_for_itself
-                .iter()
-                .any(|p| f.pkg.as_deref() == Some(p.c_prefix()))
-            {
-                continue;
-            }
             if self.c_externs.iter().any(|c| c.fn_id == f.id) {
                 continue;
             }
+            let is_std = f.pkg.as_deref().is_some_and(|p| p.starts_with("std_"));
             let fn_name = match f.owner {
                 Some(crate::types::TypeOwner::Struct(sid)) => {
                     format!("{}.{}", self.struct_names[sid.0], f.name)
@@ -236,6 +228,7 @@ impl<'a> Checker<'a> {
                     name: fn_name.clone(),
                     pkg: f.pkg.clone(),
                     span: f.span,
+                    is_std,
                 });
             }
             crate::hir_walk::walk_block_exprs(&f.body, &mut |e| {
@@ -245,6 +238,7 @@ impl<'a> Checker<'a> {
                         name: fn_name.clone(),
                         pkg: f.pkg.clone(),
                         span: e.span,
+                        is_std,
                     });
                 }
             });
@@ -464,6 +458,8 @@ impl<'a> Checker<'a> {
         self.current_pkg_deps = pkg.deps.clone();
         self.current_pkg_test_deps = pkg.test_deps.clone();
         self.active_int_width = pkg.int_width;
+        self.listed_os
+            .insert(self.active_pkg_prefix(), pkg.listed_os);
         self.file_used_pkgs = vec![HashSet::new(); pkg.files.len()];
         self.active_file_idx = 0;
         self.file_starts

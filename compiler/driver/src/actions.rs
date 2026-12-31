@@ -10,7 +10,7 @@ use denim_syntax::Span;
 use denim_syntax::ast::{Claim, Item};
 use denim_syntax::render::byte_pos_to_line_col;
 
-use crate::definition::{exact_cursor_offset, find_entry_start};
+use crate::cursor::{exact_cursor_offset, find_entry_start};
 use crate::guard_action::guard_edit_at;
 use crate::hover::concepts_met;
 use crate::json_out::push_json_str;

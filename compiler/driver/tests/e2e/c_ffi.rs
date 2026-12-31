@@ -443,6 +443,56 @@ fn one_function(name: &str, header: &str, facts: &str, body: &str) -> TestDir {
     )
 }
 
+/// What a `drop` is often for: handing something back to C.
+#[test]
+fn a_drop_may_call_c() {
+    if !clang_available() {
+        return;
+    }
+    let toml = format!("{ROOT_TOML}\n[c.lib]\nheaders = [\"h.h\"]\n");
+    let dir = write_tree(
+        "drop_calls_c",
+        &[
+            ("package.toml", &toml),
+            (
+                "c/h.h",
+                "static inline int close_it(int x) { return x + 1; }\n",
+            ),
+            (
+                "facts/lib.facts",
+                "extern fn close_it(x: c_int) -> c_int {\n    caps []\n}\n",
+            ),
+            (
+                "src/main.den",
+                "\
+use lib
+
+struct Handle {
+    fd: i32
+
+    fn drop(mut self) {
+        got := unsafe { lib.close_it(self.fd) }
+        print(\"closed {got}\")
+    }
+}
+
+fn main() {
+    h := Handle{fd: 6}
+    print(\"open {h.fd}\")
+}
+",
+            ),
+        ],
+    );
+    let out = denim_cmd()
+        .args(["run"])
+        .current_dir(dir.path())
+        .output()
+        .expect("run denim");
+    assert!(out.status.success(), "{}", text(&out));
+    assert_eq!(String::from_utf8_lossy(&out.stdout), "open 6\nclosed 7\n");
+}
+
 #[test]
 fn c_declarations_that_do_not_match_the_header_are_rejected() {
     if !clang_available() {
@@ -1110,9 +1160,9 @@ fn main() {
     print(\"{c == 200} {c != 200} {c == HIGH} {c == read} {c == u8(200)}\")
     print(\"{digest(c) == digest(u8(200))} {digest(c) == digest(int(c))}\")
     mut xs := [..]c_char{c, low, 0, read}
-    sort(mut xs)
+    sort_stable_alloc_by(mut xs, (a, b) => a < b)
     print(\"{xs=}\")
-    sort_by(mut xs, (a, b) => b < a)
+    sort_stable_alloc_by(mut xs, (a, b) => b < a)
     print(\"{xs=}\")
     print(unsafe { lib.is_high(c_char(u8(c))) })
     mut table := [..]int{}

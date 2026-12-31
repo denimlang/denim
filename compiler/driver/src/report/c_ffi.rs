@@ -27,7 +27,7 @@ pub(crate) fn c_call_diagnostics(mir: &MirModule) -> impl Iterator<Item = Syntax
 }
 
 /// The facts no proof or runtime check backs, as `(place, fact)`.
-fn assumed_facts(
+pub(crate) fn assumed_facts(
     mir: &MirModule,
     source_map: &SourceMap,
     c_sources: &[CSource],

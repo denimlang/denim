@@ -1,0 +1,9 @@
+// error-line: 7
+// error-contains: there is no plain `sort`
+// error-contains: sort_stable_alloc_by(mut xs, (left, right) => left < right)
+
+fn main() {
+    mut xs := [..]int{2, 1}
+    sort(mut xs)
+    print("{xs[0]}")
+}

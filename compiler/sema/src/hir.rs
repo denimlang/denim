@@ -1,6 +1,6 @@
 //! Typed high-level IR (HIR) produced by `denim-sema`.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use denim_syntax::Span;
 use denim_syntax::ast::{AssignOp, BinaryOp, ParamMode, Receiver, UnaryOp, Visibility};
@@ -64,6 +64,8 @@ pub struct HirUnsafeSite {
     pub name: String,
     pub pkg: Option<String>,
     pub span: Span,
+    /// The site is in std, which is counted apart from the program's own.
+    pub is_std: bool,
 }
 
 /// A C function declared by an `extern fn` line of a facts file.
@@ -119,6 +121,9 @@ pub struct HirModule {
     pub entry_fn: Option<FnId>,
     /// True if any package in this workspace pins `targets = ["64-bit"]`.
     pub pin_64_bit: bool,
+    /// Blocks and branch values of `target.os` that only a system missing from `targets`
+    /// reaches. They are neither proved nor emitted.
+    pub unlisted_code: HashSet<Span>,
     /// Every `unsafe fn` and `unsafe { ... }` block in the module.
     pub unsafe_sites: Vec<HirUnsafeSite>,
     /// Every C function declared in a facts file.
@@ -394,6 +399,25 @@ pub struct HirFn {
     /// Target `int` width mode of the package that defined this function.
     pub int_width: IntWidth,
     pub span: Span,
+}
+
+/// Whether the compiler itself calls a method of this name, as `==`, a drop, a clone, a hash,
+/// `{x}` and `for x in` do. Nobody writes such a call, so there is no caller to ask: what the
+/// method needs is checked inside it, never where it is called.
+#[must_use]
+pub fn is_called_by_compiler(name: &str) -> bool {
+    matches!(
+        name,
+        "eq" | "hash" | "drop" | "clone" | "try_clone" | "format"
+    )
+}
+
+impl HirFn {
+    /// Whether its `assert`s at the top are checked inside it, see [`is_called_by_compiler`].
+    #[must_use]
+    pub fn checks_its_own_requirements(&self) -> bool {
+        self.owner.is_some() && is_called_by_compiler(&self.name)
+    }
 }
 
 /// A resolved function parameter.

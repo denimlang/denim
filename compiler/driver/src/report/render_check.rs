@@ -124,14 +124,19 @@ pub(super) fn describe_fact(fact: &CheckFact, ctx: &ReportCtx<'_>) -> String {
             format!("{} in {}", fmt_operand(value, ctx), to.name())
         }
         CheckFact::Panic { .. } => "unreachable (panic)".to_string(),
+        CheckFact::StackDepth { .. } => "stack depth".to_string(),
         CheckFact::Assert {
             cond,
             is_test,
             origin,
             ..
         } => {
-            if matches!(origin, denim_mir::AssertOrigin::LoopTermination { .. }) {
-                "loop termination".to_string()
+            if let denim_mir::AssertOrigin::LoopTermination { recursive_call, .. } = origin {
+                if *recursive_call {
+                    "recursion".to_string()
+                } else {
+                    "loop termination".to_string()
+                }
             } else if *is_test {
                 format!("test assert({})", fmt_operand(cond, ctx))
             } else {
@@ -227,6 +232,8 @@ pub(super) fn build_unproved_report(
         | CheckFact::ShlNoOverflow { .. } => report_overflow_check(ev, fact, ctx),
         CheckFact::ShiftInRange { kind, shift } => report_shift_in_range(ev, *kind, shift, ctx),
         CheckFact::InIntRange { value, to, .. } => report_in_int_range(ev, value, *to, ctx),
+        // Added after proving, so it has no report entry.
+        CheckFact::StackDepth { .. } => unreachable!("the stack test is never put to the prover"),
         CheckFact::Panic { .. } => UnprovedReport {
             reason: "reachable panic".to_string(),
             full_reason: None,

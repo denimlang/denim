@@ -1,0 +1,9 @@
+---
+source: compiler/driver/src/report/wording_tests.rs
+expression: user_output(src)
+---
+test.den:9:14: cannot move out of borrowed binding `b`
+    9 │ _ := consume(own b)
+      │      ────────────── borrowed on line 8
+
+  hint: call `b.clone()` instead

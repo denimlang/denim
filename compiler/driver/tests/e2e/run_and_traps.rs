@@ -1,6 +1,7 @@
 //! Running programs: exit codes, output ordering, signal crashes, and trap messages.
 
 use crate::common::{TempDir, build_emit_and_run_san, clang_available, temp_dir};
+use crate::review::without_std_unsafe;
 use std::fs;
 use std::path::Path;
 use std::process::Command;
@@ -1759,7 +1760,7 @@ fn main() -> Result[void, io.Error] {
     assert!(report.status.success());
     assert!(report.stderr.is_empty());
     assert_eq!(
-        String::from_utf8_lossy(&report.stdout),
+        without_std_unsafe(&String::from_utf8_lossy(&report.stdout)),
         "echo.den: 1 check, 1 proved, 0 run at runtime\n"
     );
 
@@ -6704,5 +6705,218 @@ fn each_emitted_function_starts_at_its_own_fn_line() {
             before.starts_with(&format!("#line {fn_line} ")) && before.ends_with("lines.den\""),
             "{name}: {before}"
         );
+    }
+}
+
+#[test]
+fn a_crash_report_names_methods_as_the_source_does() {
+    let dir = temp_dir("method_frames");
+    let src = dir.join("m.den");
+    fs::write(
+        &src,
+        "struct Row[T] {\n    items: [..]T\n\n    fn at(self, i: int) -> T {\n        return self.items[i].clone()\n    }\n}\n\nstruct Grid {\n    w: int\n\n    fn cell(self, i: int) -> int {\n        row := Row[int]{items: [..]int{1, 2, 3}}\n        return row.at(i + self.w)\n    }\n}\n\nfn main() {\n    g := Grid{w: 4}\n    print(g.cell(5))\n}\n",
+    )
+    .expect("write m.den");
+    let run = crate::common::denim_cmd()
+        .arg("run")
+        .arg(&src)
+        .output()
+        .expect("denim run");
+    let stderr = String::from_utf8_lossy(&run.stderr);
+    for frame in ["  in Row[int].at  ", "  in Grid.cell  ", "  in main  "] {
+        assert!(stderr.contains(frame), "no `{frame}` in:\n{stderr}");
+    }
+    assert!(!stderr.contains("denim_fn_"), "{stderr}");
+}
+
+#[test]
+fn recursion_that_runs_out_of_stack_reports_the_function_and_line() {
+    if !clang_available() {
+        return;
+    }
+    let dir = temp_dir("stack-overflow");
+    let src_path = dir.join("down.den");
+    let src = "\
+fn down(xs: []int, n: int >= 0) -> int {
+    if n == 0 {
+        return xs.len
+    }
+    return down(xs, n - 1) % 7
+}
+
+struct Deep {
+    n: int
+
+    fn walk(self, left: int) -> int {
+        if left <= 0 {
+            return self.n
+        }
+        return self.walk(left - 1) % 7
+    }
+}
+
+fn main() {
+    xs := [1, 2, 3]
+    d := Deep{n: 4}
+    print(\"{down(xs, 20000)} {d.walk(20000)}\")
+    print(\"{down(xs, 100000000)}\")
+}
+";
+    fs::write(&src_path, src).expect("write down.den");
+    let bin = dir.join("down");
+    for mode in [None, Some("--release")] {
+        let build = crate::common::denim_cmd()
+            .arg("build")
+            .args(mode)
+            .args(["-o", bin.to_str().unwrap(), src_path.to_str().unwrap()])
+            .output()
+            .expect("denim build");
+        assert!(
+            build.status.success(),
+            "{}",
+            String::from_utf8_lossy(&build.stderr)
+        );
+        let run = Command::new(&bin).output().expect("run binary");
+        let stderr = String::from_utf8_lossy(&run.stderr);
+        assert_eq!(run.status.code(), Some(70), "{mode:?}: {stderr}");
+        assert_eq!(String::from_utf8_lossy(&run.stdout), "3 4\n");
+        assert!(
+            stderr.contains("down.den:1: trap: stack overflow: `down` recursed too deeply"),
+            "{mode:?}: {stderr}"
+        );
+    }
+}
+
+/// Recursive functions whose frames, or whose callees' frames, are far larger than what the
+/// runtime keeps free: a call must trap before it can fault.
+const LARGE_FRAMES: &[(&str, &str)] = &[
+    (
+        "own-array",
+        "\
+fn down(n: int) -> int {
+    mut a := [40000]int{}
+    a[n % 40000] = n
+    if n == 0 {
+        return a[0]
+    }
+    return down(n - 1) + a[n % 40000]
+}
+
+fn main() {
+    print(\"{down(1000000)}\")
+}
+",
+    ),
+    (
+        "callee-array",
+        "\
+fn work(n: int) -> int {
+    mut a := [60000]int{}
+    a[n % 60000] = n
+    return a[n % 60000] % 7
+}
+
+fn down(n: int) -> int {
+    if n == 0 {
+        return 0
+    }
+    w := work(n)
+    return (down(n - 1) + w) % 1000
+}
+
+fn main() {
+    print(\"{down(100000000)}\")
+}
+",
+    ),
+    (
+        "one-of-two",
+        "\
+struct Big {
+    a: [30000]int
+}
+
+fn make(n: int) -> Big {
+    mut b := Big{}
+    b.a[n % 30000] = n
+    return b
+}
+
+fn down(b: Big, n: int) -> int {
+    if n == 0 {
+        return b.a[0]
+    }
+    return (small(n - 1) + b.a[1]) % 1000
+}
+
+fn small(n: int) -> int {
+    if n <= 0 {
+        return 0
+    }
+    return (down(make(n), n - 1) + 1) % 1000
+}
+
+fn main() {
+    print(\"{small(100000000)}\")
+}
+",
+    ),
+];
+
+#[test]
+fn large_frames_run_out_of_stack_with_a_report() {
+    if !clang_available() {
+        return;
+    }
+    // A large local of `main` and a shallow recursion still fit.
+    let shallow = "\
+fn down(n: int) -> int {
+    if n == 0 {
+        return 0
+    }
+    return (down(n - 1) + 1) % 1000
+}
+
+fn main() {
+    mut a := [500000]int{}
+    a[down(100) % 500000] = 1
+    print(\"{a[100] + down(1000)}\")
+}
+";
+    let dir = temp_dir("stack-large-frames");
+    let modes: [&[&str]; 3] = [&["--release"], &["--debug"], &["--debug", "--backend=llvm"]];
+    let programs = LARGE_FRAMES
+        .iter()
+        .map(|&(name, src)| (name, src, 70))
+        .chain([("shallow", shallow, 0)]);
+    for (name, src, expected) in programs {
+        let src_path = dir.join(format!("{name}.den"));
+        fs::write(&src_path, src).expect("write the program");
+        let bin = dir.join(name);
+        for mode in modes {
+            let build = crate::common::denim_cmd()
+                .arg("build")
+                .args(mode)
+                .args(["-o", bin.to_str().unwrap(), src_path.to_str().unwrap()])
+                .output()
+                .expect("denim build");
+            assert!(
+                build.status.success(),
+                "{}",
+                String::from_utf8_lossy(&build.stderr)
+            );
+            let run = Command::new(&bin).output().expect("run binary");
+            let stderr = String::from_utf8_lossy(&run.stderr);
+            assert_eq!(
+                run.status.code(),
+                Some(expected),
+                "{name} {mode:?}: {stderr}"
+            );
+            assert_eq!(
+                stderr.contains("trap: stack overflow: `"),
+                expected == 70,
+                "{name} {mode:?}: {stderr}"
+            );
+        }
     }
 }

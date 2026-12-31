@@ -235,7 +235,7 @@ fn check_type_param_closure_args(
                 "a borrowing closure cannot enter a type parameter",
                 arg_span,
             )
-            .with_fix("write `own (...) => ...` to move its captures"),
+            .with_check_fix(CheckFix::OwnClosureMovesCaptures),
         );
     }
 }
@@ -290,7 +290,7 @@ fn check_type_param_fn_args(
                 "this function's result enters a type parameter, so it cannot borrow",
                 arg_span,
             )
-            .with_fix("return an owned value, adding `.clone()` where it borrows"),
+            .with_check_fix(CheckFix::ReturnOwnedValue),
         );
     }
 }
@@ -1286,7 +1286,7 @@ fn check_own_borrowing_closure_args(
             ctx.reported,
             line,
             key,
-            CheckError::new(msg, span).with_fix("write `own (...) => ...` to move its captures"),
+            CheckError::new(msg, span).with_check_fix(CheckFix::OwnClosureMovesCaptures),
         );
     }
 }
